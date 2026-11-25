@@ -274,6 +274,25 @@ pub fn pick_files(used: usize, limit: usize) -> Result<Vec<Picked>, String> {
 mod tests {
     use super::*;
 
+    /// A handle to a directory that can change its times: Windows opens a
+    /// directory only with backup semantics and write access to attributes.
+    fn dir_handle(path: &std::path::Path) -> std::fs::File {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap()
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::File::open(path).unwrap()
+        }
+    }
+
     #[test]
     fn files_written_for_open_are_removed_a_day_later() {
         let root = std::env::temp_dir().join(format!("nomailer-open-sweep-{}", std::process::id()));
@@ -286,10 +305,7 @@ mod tests {
         std::fs::write(fresh.join("b.pdf"), b"x").unwrap();
         let now = std::time::SystemTime::now();
         let day = std::time::Duration::from_secs(24 * 60 * 60);
-        std::fs::File::open(&old)
-            .unwrap()
-            .set_modified(now - 2 * day)
-            .unwrap();
+        dir_handle(&old).set_modified(now - 2 * day).unwrap();
         sweep_opened(&root, now, day);
         assert!(!old.exists());
         assert!(fresh.join("b.pdf").exists());
