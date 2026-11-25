@@ -1,0 +1,58 @@
+# An iCloud-like server: CONDSTORE without QRESYNC (whether the hosted
+# service offers QRESYNC is unknown), special-use attributes on some
+# folders only (card ux-31). The core's header backfill and reconciliation
+# run against it with a store that already holds UID 5 from the first
+# sync (D49, card ux-34). Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE UIDPLUS CONDSTORE
+S: {tag} OK CAPABILITY completed
+# Backfill page: the ids, then the summaries the store lacks.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: * OK [HIGHESTMODSEQ 20] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 2 3 5
+S: {tag} OK SEARCH completed
+C: UID FETCH 2:3 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])
+S: * 1 FETCH (UID 2 FLAGS (\Seen) INTERNALDATE "02-Nov-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Older" NIL NIL NIL NIL NIL NIL NIL "<older@example.org>"))
+S: * 2 FETCH (UID 3 FLAGS () INTERNALDATE "03-Nov-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Old" NIL NIL NIL NIL NIL NIL NIL "<old@example.org>"))
+S: {tag} OK FETCH completed
+# Check: STATUS counted 4 (UID 4 is marked \Deleted); the count at the
+# stored state is 3, as stored.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: * OK [HIGHESTMODSEQ 20] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 2 3 5
+S: {tag} OK SEARCH completed
+# Check after a fault: the store holds UID 4, which the server expunged.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: * OK [HIGHESTMODSEQ 20] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 2 3 5
+S: {tag} OK SEARCH completed
+# Repair: the whole set, then the unlisted stored id asked for by UID.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: * OK [HIGHESTMODSEQ 20] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 2 3 5
+S: {tag} OK SEARCH completed
+C: UID FETCH 4 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])
+S: {tag} OK FETCH completed

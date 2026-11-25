@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-eml-attachment"
+description = "Enables the eml_attachment command without any pre-configured scope."
+commands.allow = ["eml_attachment"]
+
+[[permission]]
+identifier = "deny-eml-attachment"
+description = "Denies the eml_attachment command without any pre-configured scope."
+commands.deny = ["eml_attachment"]

@@ -1,0 +1,29 @@
+[package]
+name = "nomailer-import-pst"
+description = "Reads Outlook PST files and converts their mail to RFC 5322 messages. Native only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Contact and event forms the converted items are built with; the core
+# never depends on this crate (invariant 3).
+nomailer-core.workspace = true
+serde_json = "1.0.154"
+# The patched PST reader and RTF decompressor (MIT), vendored by D25.
+outlook-pst = { path = "../../vendor/outlook-pst" }
+compressed-rtf = { path = "../../vendor/compressed-rtf" }
+# Windows code page numbers to encodings, for `PtypString8` values and HTML
+# bodies (Apache-2.0 OR MIT).
+codepage = "0.1.3"
+# The decoders behind those code pages; already in the tree through
+# mail-parser.
+encoding_rs = "0.8.44"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Parses converted messages back in the opt-in sample test.
+mail-parser = { version = "1.0.1", features = ["full_encoding"] }

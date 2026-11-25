@@ -1,0 +1,38 @@
+# A server without SPECIAL-USE or LIST-STATUS: roles come from folder
+# names and counts from one STATUS per folder. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*"
+S: * LIST (\HasNoChildren) "." "INBOX"
+S: * LIST (\HasNoChildren) "." "Sent Messages"
+S: * LIST (\HasNoChildren) "." "Drafts"
+S: * LIST (\HasNoChildren) "." "Deleted Messages"
+S: * LIST (\HasNoChildren) "." "Junk E-mail"
+S: * LIST (\HasNoChildren) "." "Archive"
+S: * LIST (\HasNoChildren) "." "Receipts"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 4 UNSEEN 1)
+S: {tag} OK STATUS completed
+C: STATUS "Sent Messages" (MESSAGES UNSEEN)
+S: * STATUS "Sent Messages" (MESSAGES 2 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Drafts" (MESSAGES UNSEEN)
+S: * STATUS "Drafts" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Deleted Messages" (MESSAGES UNSEEN)
+S: * STATUS "Deleted Messages" (MESSAGES 1 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Junk E-mail" (MESSAGES UNSEEN)
+S: * STATUS "Junk E-mail" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Archive" (MESSAGES UNSEEN)
+S: * STATUS "Archive" (MESSAGES 7 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Receipts" (MESSAGES UNSEEN)
+S: * STATUS "Receipts" (MESSAGES 3 UNSEEN 3)
+S: {tag} OK STATUS completed

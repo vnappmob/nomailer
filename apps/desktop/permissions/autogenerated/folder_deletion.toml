@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-folder-deletion"
+description = "Enables the folder_deletion command without any pre-configured scope."
+commands.allow = ["folder_deletion"]
+
+[[permission]]
+identifier = "deny-folder-deletion"
+description = "Denies the folder_deletion command without any pre-configured scope."
+commands.deny = ["folder_deletion"]

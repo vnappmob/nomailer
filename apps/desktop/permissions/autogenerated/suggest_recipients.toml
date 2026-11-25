@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-suggest-recipients"
+description = "Enables the suggest_recipients command without any pre-configured scope."
+commands.allow = ["suggest_recipients"]
+
+[[permission]]
+identifier = "deny-suggest-recipients"
+description = "Denies the suggest_recipients command without any pre-configured scope."
+commands.deny = ["suggest_recipients"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-category-list"
+description = "Enables the set_category_list command without any pre-configured scope."
+commands.allow = ["set_category_list"]
+
+[[permission]]
+identifier = "deny-set-category-list"
+description = "Denies the set_category_list command without any pre-configured scope."
+commands.deny = ["set_category_list"]

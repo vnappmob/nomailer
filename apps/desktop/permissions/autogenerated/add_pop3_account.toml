@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-pop3-account"
+description = "Enables the add_pop3_account command without any pre-configured scope."
+commands.allow = ["add_pop3_account"]
+
+[[permission]]
+identifier = "deny-add-pop3-account"
+description = "Denies the add_pop3_account command without any pre-configured scope."
+commands.deny = ["add_pop3_account"]

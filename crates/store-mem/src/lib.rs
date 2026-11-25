@@ -1,0 +1,2779 @@
+//! The core's [`Store`] in memory, for the web shell.
+//!
+//! See the architecture document, "P4: web shell foundation". Everything is
+//! lost when the page closes. The semantics follow the SQLite store, and both
+//! run the conformance suite in `crates/store-tests`. Search is delegated to
+//! the server, so nothing is indexed. Drafts, their attachments, identities,
+//! signature saves, and saves of automatic replies and rules follow the
+//! SQLite store.
+//!
+//! The store is single-threaded, like the browser: state sits behind a
+//! `RefCell` and no borrow is held across a call.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use nomailer_core::backend::mail::{
+    EmailAddress, EmailChange, EmailSummary, Keyword, MailboxChange, MailboxRole, RemoteEmailId,
+    RemoteMailbox, RemoteMailboxId,
+};
+use nomailer_core::backend::submit::{RemoteIdentity, WriteCheckpoint};
+use nomailer_core::backend::vacation::AutoReplySettings;
+use nomailer_core::model::LinkedAccount;
+use nomailer_core::model::{
+    Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
+    DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
+    ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
+    OperationKind, OperationState, PendingReport, QuotaUsage, ReplySignature, RulesScript,
+    RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
+};
+use nomailer_core::rules::RuleSet;
+use nomailer_core::share::{self, MailboxAccess, Principal};
+use nomailer_core::shell::Store;
+use nomailer_core::shell::persistence::{StoreError, ThreadingLookup, ThreadingRow};
+
+mod pim;
+
+struct EmailRow {
+    account: AccountId,
+    remote_id: RemoteEmailId,
+    message_id: Option<String>,
+    thread_id: Option<String>,
+    /// Parent chain for local threading.
+    references: Vec<String>,
+    subject: Option<String>,
+    from: Vec<EmailAddress>,
+    to: Vec<EmailAddress>,
+    has_attachment: bool,
+    received_at: Option<i64>,
+    keywords: BTreeSet<Keyword>,
+    preview: Option<String>,
+    /// Size of the raw message from the server, in octets.
+    size: u64,
+    /// Local ids of the mailboxes the email is in.
+    mailboxes: BTreeSet<MailboxId>,
+}
+
+impl EmailRow {
+    /// The list row; `mailboxes` are the store's folders, for whether the
+    /// email is in Sent or Drafts.
+    fn item(&self, id: EmailId, mailboxes: &BTreeMap<MailboxId, Mailbox>) -> EmailListItem {
+        EmailListItem {
+            id,
+            subject: self.subject.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+            received_at: self.received_at,
+            keywords: self.keywords.clone(),
+            preview: self.preview.clone(),
+            has_attachment: self.has_attachment,
+            in_sent_or_drafts: self.mailboxes.iter().any(|m| {
+                matches!(
+                    mailboxes.get(m).and_then(|m| m.role),
+                    Some(MailboxRole::Sent | MailboxRole::Drafts)
+                )
+            }),
+        }
+    }
+
+    fn is_unread(&self) -> bool {
+        !self.keywords.contains(&Keyword::new(Keyword::SEEN))
+    }
+
+    fn is_flagged(&self) -> bool {
+        self.keywords.contains(&Keyword::new(Keyword::FLAGGED))
+    }
+
+    /// The first sender's name, or address, lower case (ASCII only, as
+    /// SQLite's `lower`).
+    fn sort_from(&self) -> String {
+        self.from
+            .first()
+            .map(|a| {
+                a.name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&a.email)
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default()
+    }
+
+    fn sort_subject(&self) -> String {
+        self.subject
+            .as_deref()
+            .map(|s| {
+                nomailer_core::thread::base_subject(s)
+                    .0
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sort key for "newest first": arrival time, then local id. A missing
+    /// time sorts before every time, as NULL does in SQLite.
+    fn key(&self, id: EmailId) -> (Option<i64>, EmailId) {
+        (self.received_at, id)
+    }
+}
+
+#[derive(Clone)]
+struct StoredAttachment {
+    draft: DraftId,
+    meta: DraftAttachment,
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct State {
+    last_id: i64,
+    accounts: BTreeMap<AccountId, Account>,
+    mailboxes: BTreeMap<MailboxId, Mailbox>,
+    /// Sync tokens of backends that keep one per mailbox (D21).
+    mailbox_states: HashMap<MailboxId, String>,
+    emails: BTreeMap<EmailId, EmailRow>,
+    by_remote: HashMap<(AccountId, RemoteEmailId), EmailId>,
+    bodies: HashMap<EmailId, Vec<u8>>,
+    /// Emails the reader chose "Show images" for.
+    images_shown: HashSet<EmailId>,
+    identities: BTreeMap<IdentityId, Identity>,
+    /// Server order of the identities, which local ids do not follow once
+    /// the server adds one in front of another.
+    identity_position: HashMap<IdentityId, usize>,
+    /// Local copies of signatures with pictures (card p2-sig-01).
+    local_signatures: HashMap<IdentityId, LocalSignature>,
+    drafts: BTreeMap<DraftId, Draft>,
+    attachments: BTreeMap<AttachmentId, StoredAttachment>,
+    auto_replies: HashMap<AccountId, AutoRepliesState>,
+    rules: HashMap<AccountId, RulesState>,
+    operations: BTreeMap<OperationId, Operation>,
+    quotas: HashMap<AccountId, QuotaUsage>,
+    /// Principals the server reported, per account (cards p4-16, p4-17).
+    principals: HashMap<AccountId, BTreeMap<String, Principal>>,
+    /// Ids of the principals in the directory listing (card p4-21).
+    listed: HashMap<AccountId, BTreeSet<String>>,
+    /// The state of each account's directory listing (card p4-21).
+    directories: HashMap<AccountId, nomailer_core::directory::DirectoryInfo>,
+    /// Linked accounts the last session left out (see
+    /// `Store::replace_linked_accounts`).
+    linked_missing: BTreeSet<AccountId>,
+    /// The order the user chose for the accounts (card ux-38, D50).
+    account_positions: HashMap<AccountId, usize>,
+    /// Server fingerprints and staging marks (card ux-41, D51).
+    fingerprints: HashMap<AccountId, String>,
+    pending_secrets: HashSet<AccountId>,
+    pim: pim::PimData,
+}
+
+impl State {
+    /// Ids are issued from one counter, so they are unique across kinds and
+    /// never reused.
+    fn next_id(&mut self) -> i64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// The colour for a new account, or for `except` when it is reset: the
+    /// first one no other account uses.
+    fn new_account_colour(&self, except: Option<AccountId>) -> u8 {
+        let used: Vec<u8> = self
+            .accounts
+            .values()
+            .filter(|a| Some(a.id) != except)
+            .filter_map(|a| a.colour)
+            .collect();
+        nomailer_core::model::next_account_colour(&used, self.accounts.len())
+    }
+
+    fn local_mailbox(&self, account: AccountId, remote: &RemoteMailboxId) -> Option<MailboxId> {
+        self.mailboxes
+            .values()
+            .find(|m| m.account == account && &m.remote_id == remote)
+            .map(|m| m.id)
+    }
+
+    fn remove_email(&mut self, id: EmailId) {
+        if let Some(row) = self.emails.remove(&id) {
+            self.by_remote.remove(&(row.account, row.remote_id));
+        }
+        self.bodies.remove(&id);
+        self.images_shown.remove(&id);
+    }
+
+    fn push_operation(&mut self, account: AccountId, kind: OperationKind, now: i64) {
+        let id = OperationId(self.next_id());
+        self.operations.insert(
+            id,
+            Operation {
+                id,
+                account,
+                kind,
+                state: OperationState::Pending,
+                attempts: 0,
+                next_attempt_at: now,
+                last_error: None,
+            },
+        );
+    }
+
+    /// Drops the account's waiting or failed operations of one kind, so a
+    /// new save replaces them.
+    fn drop_waiting(&mut self, account: AccountId, kind: impl Fn(&OperationKind) -> bool) {
+        self.operations.retain(|_, o| {
+            !(o.account == account
+                && matches!(o.state, OperationState::Pending | OperationState::Failed)
+                && kind(&o.kind))
+        });
+    }
+
+    /// Removes a draft with its attachments and the operations that read it.
+    fn remove_draft(&mut self, draft: DraftId) {
+        self.drafts.remove(&draft);
+        self.attachments.retain(|_, a| a.draft != draft);
+        self.operations.retain(|_, o| o.kind.draft() != Some(draft));
+    }
+
+    /// Deletes a draft and queues the removal of copies it may have on the
+    /// server.
+    fn discard(&mut self, draft: DraftId, now: i64) {
+        let Some(d) = self.drafts.get(&draft).cloned() else {
+            return;
+        };
+        // An operation in flight may still create a copy: its attempt
+        // marked the draft unconfirmed before it left, so the discard
+        // looks for it.
+        let attempted = self
+            .operations
+            .values()
+            .any(|o| o.kind.draft() == Some(draft) && o.attempts > 0);
+        let unconfirmed_since = if d.unconfirmed || attempted {
+            d.checkpoint.clone()
+        } else {
+            None
+        };
+        self.remove_draft(draft);
+        // A first attempt still in flight has no checkpoint yet; the
+        // queue queues the removal of what it creates once it ends.
+        if d.remote_id.is_some() || unconfirmed_since.is_some() {
+            self.push_operation(
+                d.account,
+                OperationKind::DiscardDraft {
+                    message_id: d.message_id,
+                    remote_id: d.remote_id,
+                    unconfirmed_since,
+                },
+                now,
+            );
+        }
+    }
+
+    fn is_editing(&self, draft: DraftId) -> bool {
+        self.drafts
+            .get(&draft)
+            .is_some_and(|d| d.status == DraftStatus::Editing)
+    }
+
+    /// Makes sure one save of `draft` is waiting, due at `now`.
+    fn enqueue_save(&mut self, draft: DraftId, now: i64) {
+        // One waiting save is enough: it reads the latest content when it
+        // runs. A save in flight read older content, so another is queued.
+        let mut waiting = false;
+        for o in self.operations.values_mut() {
+            if matches!(&o.kind, OperationKind::SaveDraft(d) if *d == draft)
+                && matches!(o.state, OperationState::Pending | OperationState::Failed)
+            {
+                o.state = OperationState::Pending;
+                o.next_attempt_at = now;
+                waiting = true;
+            }
+        }
+        if !waiting && let Some(account) = self.drafts.get(&draft).map(|d| d.account) {
+            self.push_operation(account, OperationKind::SaveDraft(draft), now);
+        }
+    }
+
+    /// Updates an editable draft's content; false if it is gone or frozen.
+    fn update_content(
+        &mut self,
+        draft: DraftId,
+        content: &DraftContent,
+        status: DraftStatus,
+        now: i64,
+    ) -> bool {
+        match self.drafts.get_mut(&draft) {
+            Some(d) if d.status == DraftStatus::Editing => {
+                d.content = content.clone();
+                d.status = status;
+                d.updated_at = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds to a mailbox's stored counts; unknown counts stay unknown and
+    /// counts never go below zero.
+    fn adjust(&mut self, mailbox: MailboxId, total: i64, unread: i64) {
+        fn add(value: &mut Option<u32>, delta: i64) {
+            if let Some(v) = value {
+                *v = u32::try_from((i64::from(*v) + delta).max(0)).unwrap_or(u32::MAX);
+            }
+        }
+        if let Some(m) = self.mailboxes.get_mut(&mailbox) {
+            add(&mut m.total, total);
+            add(&mut m.unread, unread);
+        }
+    }
+
+    fn apply_change(
+        &mut self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+    ) -> bool {
+        let Some(&id) = self.by_remote.get(&(account, email.clone())) else {
+            return false;
+        };
+        let Some(row) = self.emails.get(&id) else {
+            return false;
+        };
+        let was_unread = i64::from(row.is_unread());
+        let mut keywords = row.keywords.clone();
+        let before: BTreeSet<RemoteMailboxId> = row
+            .mailboxes
+            .iter()
+            .filter_map(|m| self.mailboxes.get(m).map(|m| m.remote_id.clone()))
+            .collect();
+        let mut after = before.clone();
+        if !change.apply(&mut keywords, &mut after) {
+            for remote in &before {
+                if let Some(mailbox) = self.local_mailbox(account, remote) {
+                    self.adjust(mailbox, -1, -was_unread);
+                }
+            }
+            self.remove_email(id);
+            return true;
+        }
+        let now_unread = i64::from(!keywords.contains(&Keyword::new(Keyword::SEEN)));
+        let mut members = row.mailboxes.clone();
+        for remote in before.difference(&after) {
+            if let Some(mailbox) = self.local_mailbox(account, remote) {
+                self.adjust(mailbox, -1, -was_unread);
+                members.remove(&mailbox);
+            }
+        }
+        for remote in after.difference(&before) {
+            if let Some(mailbox) = self.local_mailbox(account, remote) {
+                self.adjust(mailbox, 1, now_unread);
+                members.insert(mailbox);
+            }
+        }
+        for remote in before.intersection(&after) {
+            if let Some(mailbox) = self.local_mailbox(account, remote) {
+                self.adjust(mailbox, 0, now_unread - was_unread);
+            }
+        }
+        if let Some(row) = self.emails.get_mut(&id) {
+            row.keywords = keywords;
+            row.mailboxes = members;
+        }
+        true
+    }
+
+    /// Emails in a mailbox in the order of `sort` (card p4-19), with the
+    /// same keys and ties as the SQLite store.
+    fn in_mailbox_sorted(&self, mailbox: MailboxId, sort: ListSort) -> Vec<(EmailId, &EmailRow)> {
+        self.sorted(|e| e.mailboxes.contains(&mailbox), sort)
+    }
+
+    /// The emails of a unified view over `accounts` (card ux-38, D50).
+    fn in_view_sorted(
+        &self,
+        view: UnifiedView,
+        accounts: &[AccountId],
+        sort: ListSort,
+    ) -> Vec<(EmailId, &EmailRow)> {
+        let role = |m: &MailboxId| self.mailboxes.get(m).and_then(|m| m.role);
+        let excluded = view.excluded_roles();
+        self.sorted(
+            |e| {
+                if !accounts.contains(&e.account) || e.mailboxes.is_empty() {
+                    return false;
+                }
+                if e.mailboxes
+                    .iter()
+                    .any(|m| role(m).is_some_and(|r| excluded.contains(&r)))
+                {
+                    return false;
+                }
+                match view {
+                    UnifiedView::AllInboxes => e
+                        .mailboxes
+                        .iter()
+                        .any(|m| role(m) == Some(MailboxRole::Inbox)),
+                    UnifiedView::Unread => e.is_unread(),
+                    UnifiedView::Flagged => e.is_flagged(),
+                }
+            },
+            sort,
+        )
+    }
+
+    /// The emails `keep` selects in the order of `sort`.
+    fn sorted(
+        &self,
+        keep: impl Fn(&EmailRow) -> bool,
+        sort: ListSort,
+    ) -> Vec<(EmailId, &EmailRow)> {
+        let mut list: Vec<_> = self
+            .emails
+            .iter()
+            .filter(|(_, e)| keep(e))
+            .map(|(id, e)| (*id, e))
+            .collect();
+        list.sort_by(|(a_id, a), (b_id, b)| {
+            let primary = match sort.key {
+                SortKey::Date => std::cmp::Ordering::Equal,
+                SortKey::From => a.sort_from().cmp(&b.sort_from()),
+                SortKey::Subject => a.sort_subject().cmp(&b.sort_subject()),
+                SortKey::Size => a.size.cmp(&b.size),
+                SortKey::Flagged => a.is_flagged().cmp(&b.is_flagged()),
+            };
+            let order = primary.then_with(|| a.key(*a_id).cmp(&b.key(*b_id)));
+            if sort.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+        list
+    }
+
+    /// Applies a folder change (card p4-19); see `Store::apply_mailbox_change`.
+    fn apply_mailbox_change(&mut self, account: AccountId, change: &MailboxChange) {
+        match change {
+            MailboxChange::Update {
+                mailbox,
+                name,
+                parent,
+            } => {
+                if let Some(id) = self.local_mailbox(account, mailbox)
+                    && let Some(m) = self.mailboxes.get_mut(&id)
+                {
+                    m.name.clone_from(name);
+                    m.parent.clone_from(parent);
+                }
+            }
+            MailboxChange::Destroy { mailboxes } => {
+                for remote in mailboxes {
+                    if let Some(id) = self.local_mailbox(account, remote) {
+                        self.destroy_mailbox(id);
+                    }
+                }
+            }
+            MailboxChange::MarkRead { mailbox, before } => {
+                let Some(id) = self.local_mailbox(account, mailbox) else {
+                    return;
+                };
+                let unread: Vec<RemoteEmailId> = self
+                    .emails
+                    .values()
+                    .filter(|e| {
+                        e.mailboxes.contains(&id)
+                            && e.is_unread()
+                            && e.received_at.is_none_or(|t| t < *before)
+                    })
+                    .map(|e| e.remote_id.clone())
+                    .collect();
+                let seen = EmailChange::Keyword {
+                    keyword: Keyword::new(Keyword::SEEN),
+                    set: true,
+                };
+                for remote in unread {
+                    self.apply_change(account, &remote, &seen);
+                }
+                let left = self
+                    .emails
+                    .values()
+                    .filter(|e| e.mailboxes.contains(&id) && e.is_unread())
+                    .count();
+                if let Some(m) = self.mailboxes.get_mut(&id) {
+                    m.unread = Some(u32::try_from(left).unwrap_or(u32::MAX));
+                }
+            }
+            MailboxChange::Empty {
+                mailbox,
+                before,
+                children,
+            } => {
+                if let Some(id) = self.local_mailbox(account, mailbox) {
+                    let old: Vec<EmailId> = self
+                        .emails
+                        .iter()
+                        .filter(|(_, e)| {
+                            e.mailboxes.contains(&id) && e.received_at.is_none_or(|t| t < *before)
+                        })
+                        .map(|(i, _)| *i)
+                        .collect();
+                    for e in old {
+                        let only_here = self.emails.get(&e).is_some_and(|r| r.mailboxes.len() == 1);
+                        if only_here {
+                            self.remove_email(e);
+                        } else if let Some(r) = self.emails.get_mut(&e) {
+                            r.mailboxes.remove(&id);
+                        }
+                    }
+                    let (total, unread) = self
+                        .emails
+                        .values()
+                        .filter(|e| e.mailboxes.contains(&id))
+                        .fold((0u32, 0u32), |(t, u), e| {
+                            (t + 1, u + u32::from(e.is_unread()))
+                        });
+                    if let Some(m) = self.mailboxes.get_mut(&id) {
+                        m.total = Some(total);
+                        m.unread = Some(unread);
+                    }
+                }
+                for remote in children {
+                    if let Some(child) = self.local_mailbox(account, remote) {
+                        self.destroy_mailbox(child);
+                    }
+                }
+            }
+            MailboxChange::Share {
+                mailbox,
+                principal,
+                rights,
+            } => {
+                if let Some(id) = self.local_mailbox(account, mailbox)
+                    && let Some(m) = self.mailboxes.get_mut(&id)
+                {
+                    let access = m.access.get_or_insert_with(MailboxAccess::full);
+                    share::apply_share(access, principal, rights.as_ref());
+                }
+            }
+        }
+    }
+
+    /// Removes a folder with the emails that are only in it.
+    fn destroy_mailbox(&mut self, id: MailboxId) {
+        let inside: Vec<EmailId> = self
+            .emails
+            .iter()
+            .filter(|(_, e)| e.mailboxes.contains(&id))
+            .map(|(i, _)| *i)
+            .collect();
+        for e in inside {
+            let only_here = self.emails.get(&e).is_some_and(|r| r.mailboxes.len() == 1);
+            if only_here {
+                self.remove_email(e);
+            } else if let Some(r) = self.emails.get_mut(&e) {
+                r.mailboxes.remove(&id);
+            }
+        }
+        self.mailboxes.remove(&id);
+        self.mailbox_states.remove(&id);
+    }
+
+    /// Emails in a mailbox, newest first.
+    fn in_mailbox(&self, mailbox: MailboxId) -> Vec<(EmailId, &EmailRow)> {
+        let mut list: Vec<_> = self
+            .emails
+            .iter()
+            .filter(|(_, e)| e.mailboxes.contains(&mailbox))
+            .map(|(id, e)| (*id, e))
+            .collect();
+        list.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(*id)));
+        list
+    }
+}
+
+/// The in-memory store.
+#[derive(Default)]
+pub struct MemStore {
+    state: RefCell<State>,
+}
+
+impl MemStore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> Result<T, StoreError> {
+        let mut state = self
+            .state
+            .try_borrow_mut()
+            .map_err(|_| StoreError("the store is busy".into()))?;
+        Ok(f(&mut state))
+    }
+}
+
+fn page<T>(list: impl Iterator<Item = T>, offset: u32, limit: u32) -> Vec<T> {
+    list.skip(offset as usize).take(limit as usize).collect()
+}
+
+impl Store for MemStore {
+    fn create_account(&self, account: &NewAccount) -> Result<AccountId, StoreError> {
+        self.with(|s| {
+            let id = AccountId(s.next_id());
+            let colour = s.new_account_colour(None);
+            s.accounts.insert(
+                id,
+                Account {
+                    id,
+                    name: account.name.clone(),
+                    session_url: account.session_url.clone(),
+                    username: account.username.clone(),
+                    mail_state: None,
+                    parent: None,
+                    remote_account: None,
+                    owner_email: None,
+                    colour: Some(colour),
+                },
+            );
+            id
+        })
+    }
+
+    fn replace_linked_accounts(
+        &self,
+        parent: AccountId,
+        linked: &[LinkedAccount],
+    ) -> Result<Vec<AccountId>, StoreError> {
+        let (created, gone) = self.with(|s| {
+            let Some(base) = s
+                .accounts
+                .get(&parent)
+                .filter(|a| a.parent.is_none())
+                .cloned()
+            else {
+                return (Vec::new(), Vec::new());
+            };
+            let mut created = Vec::new();
+            for l in linked {
+                let found = s.accounts.values_mut().find(|a| {
+                    a.parent == Some(parent)
+                        && a.remote_account.as_deref() == Some(&l.remote_account)
+                });
+                if let Some(a) = found {
+                    a.name.clone_from(&l.name);
+                    a.owner_email.clone_from(&l.owner_email);
+                    let id = a.id;
+                    s.linked_missing.remove(&id);
+                } else {
+                    let id = AccountId(s.next_id());
+                    let colour = s.new_account_colour(None);
+                    s.accounts.insert(
+                        id,
+                        Account {
+                            id,
+                            name: l.name.clone(),
+                            session_url: base.session_url.clone(),
+                            username: base.username.clone(),
+                            mail_state: None,
+                            parent: Some(parent),
+                            remote_account: Some(l.remote_account.clone()),
+                            owner_email: l.owner_email.clone(),
+                            colour: Some(colour),
+                        },
+                    );
+                    created.push(id);
+                }
+            }
+            let gone: Vec<AccountId> = s
+                .accounts
+                .values()
+                .filter(|a| {
+                    a.parent == Some(parent)
+                        && !linked
+                            .iter()
+                            .any(|l| a.remote_account.as_deref() == Some(&l.remote_account))
+                })
+                .map(|a| a.id)
+                .collect();
+            // Gone after two sessions in a row without it.
+            let mut delete = Vec::new();
+            for id in gone {
+                if !s.linked_missing.insert(id) {
+                    s.linked_missing.remove(&id);
+                    delete.push(id);
+                }
+            }
+            (created, delete)
+        })?;
+        for id in gone {
+            self.delete_account(id)?;
+        }
+        Ok(created)
+    }
+
+    fn upsert_principals(
+        &self,
+        account: AccountId,
+        principals: &[Principal],
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return;
+            }
+            let known = s.principals.entry(account).or_default();
+            for p in principals {
+                known.insert(p.id.clone(), p.clone());
+            }
+        })
+    }
+
+    fn replace_directory(
+        &self,
+        account: AccountId,
+        listed: &[Principal],
+        complete: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return;
+            }
+            let known = s.principals.entry(account).or_default();
+            for p in listed {
+                known.insert(p.id.clone(), p.clone());
+            }
+            let ids = s.listed.entry(account).or_default();
+            if complete {
+                ids.clear();
+            }
+            ids.extend(listed.iter().map(|p| p.id.clone()));
+        })
+    }
+
+    fn directory(&self, account: AccountId) -> Result<Vec<Principal>, StoreError> {
+        let listed = self.with(|s| s.listed.get(&account).cloned().unwrap_or_default())?;
+        Ok(self
+            .principals(account)?
+            .into_iter()
+            .filter(|p| listed.contains(&p.id))
+            .collect())
+    }
+
+    fn set_directory_state(
+        &self,
+        account: AccountId,
+        state: nomailer_core::directory::DirectoryState,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if s.accounts.contains_key(&account) {
+                s.directories.insert(
+                    account,
+                    nomailer_core::directory::DirectoryInfo {
+                        state,
+                        refreshed_at: at,
+                    },
+                );
+            }
+        })
+    }
+
+    fn directory_state(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<nomailer_core::directory::DirectoryInfo>, StoreError> {
+        self.with(|s| s.directories.get(&account).copied())
+    }
+
+    fn principals(&self, account: AccountId) -> Result<Vec<Principal>, StoreError> {
+        self.with(|s| {
+            let mut list: Vec<Principal> = s
+                .principals
+                .get(&account)
+                .map(|m| m.values().cloned().collect())
+                .unwrap_or_default();
+            list.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            list
+        })
+    }
+
+    fn rename_account(&self, account: AccountId, name: &str) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(a) = s.accounts.get_mut(&account) {
+                a.name = name.to_owned();
+            }
+        })
+    }
+
+    fn delete_account(&self, account: AccountId) -> Result<(), StoreError> {
+        // Linked accounts go with the account they are reached through, as
+        // `ON DELETE CASCADE` does in SQLite.
+        let linked: Vec<AccountId> = self.with(|s| {
+            s.accounts
+                .values()
+                .filter(|a| a.parent == Some(account))
+                .map(|a| a.id)
+                .collect()
+        })?;
+        for id in linked {
+            self.delete_account(id)?;
+        }
+        self.with(|s| {
+            s.accounts.remove(&account);
+            s.principals.remove(&account);
+            s.listed.remove(&account);
+            s.directories.remove(&account);
+            s.quotas.remove(&account);
+            s.fingerprints.remove(&account);
+            s.pending_secrets.remove(&account);
+            s.mailboxes.retain(|_, m| m.account != account);
+            let gone: Vec<EmailId> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in gone {
+                s.remove_email(id);
+            }
+            s.identities.retain(|_, i| i.account != account);
+            let drafts: Vec<DraftId> = s
+                .drafts
+                .values()
+                .filter(|d| d.account == account)
+                .map(|d| d.id)
+                .collect();
+            for id in drafts {
+                s.remove_draft(id);
+            }
+            s.auto_replies.remove(&account);
+            s.rules.remove(&account);
+            s.operations.retain(|_, o| o.account != account);
+            s.account_positions.remove(&account);
+            s.fingerprints.remove(&account);
+            s.pending_secrets.remove(&account);
+            s.pim.clear_account(account);
+        })
+    }
+
+    fn accounts(&self) -> Result<Vec<Account>, StoreError> {
+        self.with(|s| s.accounts.values().cloned().collect())
+    }
+
+    fn account(&self, account: AccountId) -> Result<Option<Account>, StoreError> {
+        self.with(|s| s.accounts.get(&account).cloned())
+    }
+
+    fn account_order(&self) -> Result<Vec<AccountId>, StoreError> {
+        self.with(|s| {
+            let mut ids: Vec<AccountId> = s.accounts.keys().copied().collect();
+            ids.sort_by_key(|id| {
+                (
+                    s.account_positions.get(id).map_or((1, 0), |p| (0, *p)),
+                    id.0,
+                )
+            });
+            ids
+        })
+    }
+
+    fn set_account_colour(&self, account: AccountId, colour: Option<u8>) -> Result<(), StoreError> {
+        if colour.is_some_and(|c| !(1..=nomailer_core::model::ACCOUNT_COLOURS).contains(&c)) {
+            return Err(StoreError("the colour is not in the palette".into()));
+        }
+        self.with(|s| {
+            let chosen = colour.unwrap_or_else(|| s.new_account_colour(Some(account)));
+            if let Some(a) = s.accounts.get_mut(&account) {
+                a.colour = Some(chosen);
+            }
+        })
+    }
+
+    fn set_account_order(&self, order: &[AccountId]) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.account_positions = order
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| s.accounts.contains_key(id))
+                .map(|(position, id)| (*id, position))
+                .collect();
+        })
+    }
+
+    fn set_mail_state(&self, account: AccountId, state: Option<&str>) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(a) = s.accounts.get_mut(&account) {
+                a.mail_state = state.map(str::to_owned);
+            }
+        })
+    }
+
+    fn server_fingerprint(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+        self.with(|s| s.fingerprints.get(&account).cloned())
+    }
+
+    fn set_server_fingerprint(
+        &self,
+        account: AccountId,
+        fingerprint: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return;
+            }
+            match fingerprint {
+                Some(f) => {
+                    s.fingerprints.insert(account, f.to_owned());
+                }
+                None => {
+                    s.fingerprints.remove(&account);
+                }
+            }
+        })
+    }
+
+    fn change_connection(
+        &self,
+        account: AccountId,
+        session_url: &str,
+        username: &str,
+        pending_secret: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return;
+            }
+            for a in s.accounts.values_mut() {
+                if a.id == account || a.parent == Some(account) {
+                    a.session_url = session_url.to_owned();
+                    a.username = username.to_owned();
+                }
+            }
+            if pending_secret {
+                s.pending_secrets.insert(account);
+            } else {
+                s.pending_secrets.remove(&account);
+            }
+        })
+    }
+
+    fn pending_secret(&self, account: AccountId) -> Result<bool, StoreError> {
+        self.with(|s| s.pending_secrets.contains(&account))
+    }
+
+    fn clear_pending_secret(&self, account: AccountId) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.pending_secrets.remove(&account);
+        })
+    }
+
+    fn email_samples(
+        &self,
+        mailbox: MailboxId,
+        limit: u32,
+    ) -> Result<Vec<nomailer_core::model::SampleEmail>, StoreError> {
+        self.with(|s| {
+            s.in_mailbox(mailbox)
+                .into_iter()
+                .take(limit as usize)
+                .map(|(_, e)| nomailer_core::model::SampleEmail {
+                    id: e.remote_id.clone(),
+                    message_id: e.message_id.clone(),
+                    size: e.size,
+                })
+                .collect()
+        })
+    }
+
+    fn replace_mailboxes(
+        &self,
+        account: AccountId,
+        mailboxes: &[RemoteMailbox],
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            for m in mailboxes {
+                if let Some(local) = s.local_mailbox(account, &m.id) {
+                    if let Some(stored) = s.mailboxes.get_mut(&local) {
+                        stored.name.clone_from(&m.name);
+                        stored.parent.clone_from(&m.parent);
+                        stored.role = m.role;
+                        stored.total = m.total_emails;
+                        stored.unread = m.unread_emails;
+                        stored.access.clone_from(&m.access);
+                    }
+                } else {
+                    let id = MailboxId(s.next_id());
+                    s.mailboxes.insert(
+                        id,
+                        Mailbox {
+                            id,
+                            account,
+                            remote_id: m.id.clone(),
+                            name: m.name.clone(),
+                            parent: m.parent.clone(),
+                            role: m.role,
+                            total: m.total_emails,
+                            unread: m.unread_emails,
+                            list_before: None,
+                            list_complete: false,
+                            backfill_cursor: None,
+                            backfill_done: false,
+                            access: m.access.clone(),
+                        },
+                    );
+                }
+            }
+            let gone: BTreeSet<MailboxId> = s
+                .mailboxes
+                .values()
+                .filter(|m| m.account == account && !mailboxes.iter().any(|r| r.id == m.remote_id))
+                .map(|m| m.id)
+                .collect();
+            s.mailboxes.retain(|id, _| !gone.contains(id));
+            for e in s.emails.values_mut() {
+                e.mailboxes.retain(|m| !gone.contains(m));
+            }
+        })
+    }
+
+    fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>, StoreError> {
+        self.with(|s| {
+            s.mailboxes
+                .values()
+                .filter(|m| m.account == account)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn upsert_emails(&self, account: AccountId, emails: &[EmailSummary]) -> Result<(), StoreError> {
+        self.with(|s| {
+            for e in emails {
+                let members: BTreeSet<MailboxId> = e
+                    .mailboxes
+                    .iter()
+                    .filter_map(|m| s.local_mailbox(account, m))
+                    .collect();
+                let key = (account, e.id.clone());
+                // As in the SQLite store: a summary without a thread id keeps
+                // the one already stored (local threading sets it).
+                let stored_thread = s
+                    .by_remote
+                    .get(&key)
+                    .and_then(|id| s.emails.get(id))
+                    .and_then(|row| row.thread_id.clone());
+                let row = EmailRow {
+                    account,
+                    remote_id: e.id.clone(),
+                    message_id: e.message_id.clone(),
+                    thread_id: e.thread_id.clone().or(stored_thread),
+                    references: e.references.clone(),
+                    subject: e.subject.clone(),
+                    from: e.from.clone(),
+                    to: e.to.clone(),
+                    has_attachment: e.has_attachment,
+                    received_at: e.received_at,
+                    keywords: e.keywords.clone(),
+                    preview: e.preview.clone(),
+                    size: e.size,
+                    mailboxes: members,
+                };
+                let id = match s.by_remote.get(&key) {
+                    Some(id) => *id,
+                    None => {
+                        let id = EmailId(s.next_id());
+                        s.by_remote.insert(key, id);
+                        id
+                    }
+                };
+                s.emails.insert(id, row);
+            }
+        })
+    }
+
+    fn remove_emails(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<usize, StoreError> {
+        self.with(|s| {
+            let mut removed = 0;
+            for remote in ids {
+                if let Some(&id) = s.by_remote.get(&(account, remote.clone())) {
+                    s.remove_email(id);
+                    removed += 1;
+                }
+            }
+            removed
+        })
+    }
+
+    fn clear_emails(&self, account: AccountId) -> Result<(), StoreError> {
+        self.with(|s| {
+            let gone: Vec<EmailId> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in gone {
+                s.remove_email(id);
+            }
+            for m in s.mailboxes.values_mut().filter(|m| m.account == account) {
+                m.list_before = None;
+                m.list_complete = false;
+                m.backfill_cursor = None;
+                m.backfill_done = false;
+            }
+            let ids: Vec<MailboxId> = s
+                .mailboxes
+                .values()
+                .filter(|m| m.account == account)
+                .map(|m| m.id)
+                .collect();
+            for id in ids {
+                s.mailbox_states.remove(&id);
+            }
+        })
+    }
+
+    fn emails_in_mailbox(
+        &self,
+        mailbox: MailboxId,
+        sort: ListSort,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError> {
+        self.with(|s| {
+            page(
+                s.in_mailbox_sorted(mailbox, sort)
+                    .into_iter()
+                    .map(|(id, e)| e.item(id, &s.mailboxes)),
+                offset,
+                limit,
+            )
+        })
+    }
+
+    fn emails_in_view(
+        &self,
+        view: UnifiedView,
+        accounts: &[AccountId],
+        sort: ListSort,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ViewEmail>, StoreError> {
+        self.with(|s| {
+            page(
+                s.in_view_sorted(view, accounts, sort)
+                    .into_iter()
+                    .map(|(id, e)| ViewEmail {
+                        account: e.account,
+                        email: e.item(id, &s.mailboxes),
+                    }),
+                offset,
+                limit,
+            )
+        })
+    }
+
+    fn rule_candidates(
+        &self,
+        mailbox: MailboxId,
+        limit: u32,
+    ) -> Result<Vec<nomailer_core::rules::Candidate>, StoreError> {
+        self.with(|s| {
+            s.in_mailbox(mailbox)
+                .into_iter()
+                .take(limit as usize)
+                .map(|(id, e)| nomailer_core::rules::Candidate {
+                    id,
+                    subject: e.subject.clone().unwrap_or_default(),
+                    from: e.from.clone(),
+                    to: e.to.clone(),
+                    has_attachment: e.has_attachment,
+                    keywords: e.keywords.clone(),
+                })
+                .collect()
+        })
+    }
+
+    fn conversations_in_mailbox(
+        &self,
+        mailbox: MailboxId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, StoreError> {
+        self.with(|s| {
+            // Newest first, so the first email seen of a group is its row.
+            let mut groups: Vec<Conversation> = Vec::new();
+            let mut index: HashMap<&str, usize> = HashMap::new();
+            for (id, e) in s.in_mailbox(mailbox) {
+                let unread = u32::from(e.is_unread());
+                let existing = e.thread_id.as_deref().and_then(|t| index.get(t).copied());
+                if let Some(group) = existing.and_then(|i| groups.get_mut(i)) {
+                    group.count += 1;
+                    group.unread += unread;
+                    group.has_attachment |= e.has_attachment;
+                    continue;
+                }
+                if let Some(thread) = e.thread_id.as_deref() {
+                    index.insert(thread, groups.len());
+                }
+                groups.push(Conversation {
+                    latest: e.item(id, &s.mailboxes),
+                    count: 1,
+                    unread,
+                    has_attachment: e.has_attachment,
+                });
+            }
+            page(groups.into_iter(), offset, limit)
+        })
+    }
+
+    fn conversation_of(&self, email: EmailId) -> Result<Vec<EmailListItem>, StoreError> {
+        self.with(|s| {
+            let Some(target) = s.emails.get(&email) else {
+                return Vec::new();
+            };
+            let mut list: Vec<_> = s
+                .emails
+                .iter()
+                .filter(|(id, e)| {
+                    **id == email
+                        || (target.thread_id.is_some()
+                            && e.account == target.account
+                            && e.thread_id == target.thread_id)
+                })
+                .collect();
+            list.sort_by_key(|(id, e)| e.key(**id));
+            list.into_iter()
+                .map(|(id, e)| e.item(*id, &s.mailboxes))
+                .collect()
+        })
+    }
+
+    fn emails_without_thread(
+        &self,
+        account: AccountId,
+        limit: u32,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        self.with(|s| {
+            let mut list: Vec<_> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account && e.thread_id.is_none())
+                .collect();
+            list.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(**id)));
+            page(list.into_iter().map(|(_, e)| e.remote_id.clone()), 0, limit)
+        })
+    }
+
+    fn threading_rows(
+        &self,
+        account: AccountId,
+        lookup: &ThreadingLookup,
+    ) -> Result<Vec<ThreadingRow>, StoreError> {
+        self.with(|s| {
+            let mut unthreaded: Vec<_> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account && e.thread_id.is_none())
+                .collect();
+            unthreaded.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(**id)));
+            let mut picked: BTreeSet<EmailId> = unthreaded
+                .into_iter()
+                .take(usize::try_from(lookup.unthreaded).unwrap_or(usize::MAX))
+                .map(|(id, _)| *id)
+                .collect();
+            let ids: BTreeSet<&str> = lookup.ids.iter().map(String::as_str).collect();
+            let threads: BTreeSet<&str> = lookup.thread_ids.iter().map(String::as_str).collect();
+            for (id, e) in &s.emails {
+                if e.account != account {
+                    continue;
+                }
+                let by_id = e.message_id.as_deref().is_some_and(|m| ids.contains(m))
+                    || e.references.iter().any(|r| ids.contains(r.as_str()));
+                let by_thread = e.thread_id.as_deref().is_some_and(|t| threads.contains(t));
+                let by_subject = !lookup.subjects.is_empty()
+                    && e.received_at.is_some_and(|date| {
+                        let base = e
+                            .subject
+                            .as_deref()
+                            .map(|subject| nomailer_core::thread::base_subject(subject).0)
+                            .unwrap_or_default();
+                        !base.is_empty()
+                            && lookup
+                                .subjects
+                                .iter()
+                                .any(|w| w.base == base && (w.from..=w.to).contains(&date))
+                    });
+                if by_id || by_thread || by_subject {
+                    picked.insert(*id);
+                }
+            }
+            picked
+                .into_iter()
+                .filter_map(|id| {
+                    s.emails.get(&id).map(|e| ThreadingRow {
+                        email: id,
+                        message_id: e.message_id.clone(),
+                        references: e.references.clone(),
+                        subject: e.subject.clone(),
+                        received_at: e.received_at,
+                        thread_id: e.thread_id.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn set_thread_ids(
+        &self,
+        account: AccountId,
+        threads: &[(EmailId, String)],
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            for (id, thread) in threads {
+                if let Some(e) = s.emails.get_mut(id)
+                    && e.account == account
+                {
+                    e.thread_id = Some(thread.clone());
+                }
+            }
+        })
+    }
+
+    fn email(&self, email: EmailId) -> Result<Option<EmailListItem>, StoreError> {
+        self.with(|s| s.emails.get(&email).map(|e| e.item(email, &s.mailboxes)))
+    }
+
+    fn email_locator(&self, email: EmailId) -> Result<Option<EmailLocator>, StoreError> {
+        self.with(|s| {
+            s.emails.get(&email).map(|e| EmailLocator {
+                account: e.account,
+                remote_id: e.remote_id.clone(),
+            })
+        })
+    }
+
+    fn recount_mailboxes(&self, account: AccountId) -> Result<(), StoreError> {
+        self.with(|s| {
+            let counts: Vec<(MailboxId, u32, u32)> = s
+                .mailboxes
+                .iter()
+                .filter(|(_, m)| m.account == account)
+                .map(|(id, _)| {
+                    let members = s.emails.values().filter(|e| e.mailboxes.contains(id));
+                    let (mut total, mut unread) = (0_u32, 0_u32);
+                    for e in members {
+                        total += 1;
+                        unread += u32::from(e.is_unread());
+                    }
+                    (*id, total, unread)
+                })
+                .collect();
+            for (id, total, unread) in counts {
+                if let Some(m) = s.mailboxes.get_mut(&id) {
+                    m.total = Some(total);
+                    m.unread = Some(unread);
+                }
+            }
+        })
+    }
+
+    fn email_by_remote(
+        &self,
+        account: AccountId,
+        remote: &RemoteEmailId,
+    ) -> Result<Option<EmailId>, StoreError> {
+        self.with(|s| s.by_remote.get(&(account, remote.clone())).copied())
+    }
+
+    fn raw_body(&self, email: EmailId) -> Result<Option<Vec<u8>>, StoreError> {
+        self.with(|s| s.bodies.get(&email).cloned())
+    }
+
+    fn images_shown(&self, email: EmailId) -> Result<bool, StoreError> {
+        self.with(|s| s.images_shown.contains(&email))
+    }
+
+    fn show_images(&self, email: EmailId) -> Result<(), StoreError> {
+        self.with(|s| {
+            if s.emails.contains_key(&email) {
+                s.images_shown.insert(email);
+            }
+        })
+    }
+
+    fn emails_without_body(
+        &self,
+        mailbox: MailboxId,
+        newest: u32,
+        max_size: u64,
+    ) -> Result<Vec<(EmailId, u64)>, StoreError> {
+        self.with(|s| {
+            s.in_mailbox(mailbox)
+                .into_iter()
+                .take(newest as usize)
+                .filter(|(id, e)| e.size <= max_size && !s.bodies.contains_key(id))
+                .map(|(id, e)| (id, e.size))
+                .collect()
+        })
+    }
+
+    fn set_raw_body(&self, email: EmailId, raw: &[u8]) -> Result<(), StoreError> {
+        self.with(|s| {
+            if s.emails.contains_key(&email) {
+                s.bodies.insert(email, raw.to_vec());
+            }
+        })
+    }
+
+    fn set_has_attachment(&self, email: EmailId, value: bool) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(e) = s.emails.get_mut(&email) {
+                e.has_attachment = value;
+            }
+        })
+    }
+
+    fn replace_identities(
+        &self,
+        account: AccountId,
+        identities: &[RemoteIdentity],
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            // A signature save that has not reached the server stays as the
+            // user left it.
+            let waiting: BTreeSet<IdentityId> = s
+                .operations
+                .values()
+                .filter(|o| {
+                    o.account == account
+                        && matches!(o.state, OperationState::Pending | OperationState::InFlight)
+                })
+                .filter_map(|o| match &o.kind {
+                    OperationKind::SetSignature { identity, .. } => Some(*identity),
+                    _ => None,
+                })
+                .collect();
+            let mut kept = BTreeSet::new();
+            for (position, remote) in identities.iter().enumerate() {
+                let existing = s
+                    .identities
+                    .values()
+                    .find(|i| i.account == account && i.remote_id == remote.id)
+                    .map(|i| i.id);
+                let id = existing.unwrap_or_else(|| IdentityId(s.next_id()));
+                kept.insert(id);
+                s.identity_position.insert(id, position);
+                let reply_signature = s
+                    .identities
+                    .get(&id)
+                    .and_then(|i| i.reply_signature.clone());
+                let (text_signature, html_signature) = match s.identities.get(&id) {
+                    Some(old) if waiting.contains(&id) => {
+                        (old.text_signature.clone(), old.html_signature.clone())
+                    }
+                    _ => (remote.text_signature.clone(), remote.html_signature.clone()),
+                };
+                s.identities.insert(
+                    id,
+                    Identity {
+                        id,
+                        account,
+                        remote_id: remote.id.clone(),
+                        name: remote.name.clone(),
+                        email: remote.email.clone(),
+                        text_signature,
+                        html_signature,
+                        reply_signature,
+                    },
+                );
+            }
+            let gone: Vec<IdentityId> = s
+                .identities
+                .values()
+                .filter(|i| i.account == account && !kept.contains(&i.id))
+                .map(|i| i.id)
+                .collect();
+            for id in gone {
+                s.identities.remove(&id);
+                s.identity_position.remove(&id);
+                s.local_signatures.remove(&id);
+                // A draft keeps its content when its identity goes.
+                for d in s.drafts.values_mut() {
+                    if d.content.identity == Some(id) {
+                        d.content.identity = None;
+                    }
+                }
+            }
+        })
+    }
+
+    fn identities(&self, account: AccountId) -> Result<Vec<Identity>, StoreError> {
+        self.with(|s| {
+            let mut list: Vec<Identity> = s
+                .identities
+                .values()
+                .filter(|i| i.account == account)
+                .cloned()
+                .map(|mut i| {
+                    if let Some(l) = s.local_signatures.get(&i.id)
+                        && l.server_html == i.html_signature
+                    {
+                        i.html_signature = l.html.clone();
+                        i.text_signature = l.text.clone();
+                    }
+                    i
+                })
+                .collect();
+            list.sort_by_key(|i| (s.identity_position.get(&i.id).copied(), i.id));
+            list
+        })
+    }
+
+    fn set_local_signature(
+        &self,
+        identity: IdentityId,
+        local: Option<&LocalSignature>,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.identities.contains_key(&identity) {
+                return false;
+            }
+            match local {
+                Some(l) => s.local_signatures.insert(identity, l.clone()),
+                None => s.local_signatures.remove(&identity),
+            };
+            true
+        })
+    }
+
+    fn set_reply_signature(
+        &self,
+        identity: IdentityId,
+        reply: &ReplySignature,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| match s.identities.get_mut(&identity) {
+            Some(stored) => {
+                stored.reply_signature = Some(reply.clone());
+                true
+            }
+            None => false,
+        })
+    }
+
+    fn queue_signature(
+        &self,
+        identity: IdentityId,
+        text: &str,
+        html: &str,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            let Some(stored) = s.identities.get_mut(&identity) else {
+                return false;
+            };
+            stored.text_signature = text.to_owned();
+            stored.html_signature = html.to_owned();
+            let account = stored.account;
+            // The last save of an identity wins; an attempt in flight
+            // finishes first because the runner handles operations in order.
+            s.operations.retain(|_, o| {
+                let stale = o.account == account
+                    && matches!(o.state, OperationState::Pending | OperationState::Failed)
+                    && matches!(&o.kind, OperationKind::SetSignature { identity: i, .. } if *i == identity);
+                !stale
+            });
+            s.push_operation(
+                account,
+                OperationKind::SetSignature {
+                    identity,
+                    text: text.to_owned(),
+                    html: html.to_owned(),
+                },
+                now,
+            );
+            true
+        })
+    }
+
+    fn create_draft(&self, draft: &NewDraft) -> Result<DraftId, StoreError> {
+        self.with(|s| {
+            // The Message-ID is unique, as in the SQLite store.
+            if s.drafts.values().any(|d| d.message_id == draft.message_id) {
+                return Err(StoreError("a draft with this Message-ID exists".into()));
+            }
+            let id = DraftId(s.next_id());
+            s.drafts.insert(
+                id,
+                Draft {
+                    id,
+                    account: draft.account,
+                    message_id: draft.message_id.clone(),
+                    content: draft.content.clone(),
+                    quote: draft.quote.clone(),
+                    in_reply_to: draft.in_reply_to.clone(),
+                    references: draft.references.clone(),
+                    source: draft.source.clone(),
+                    remote_id: None,
+                    checkpoint: None,
+                    unconfirmed: false,
+                    status: DraftStatus::Editing,
+                    send_at: None,
+                    held: None,
+                    updated_at: draft.now,
+                },
+            );
+            Ok(id)
+        })?
+    }
+
+    fn draft(&self, draft: DraftId) -> Result<Option<Draft>, StoreError> {
+        self.with(|s| s.drafts.get(&draft).cloned())
+    }
+
+    fn drafts(&self, account: AccountId) -> Result<Vec<Draft>, StoreError> {
+        self.with(|s| {
+            s.drafts
+                .values()
+                .filter(|d| d.account == account)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn draft_for_email(&self, email: EmailId) -> Result<Option<DraftId>, StoreError> {
+        self.with(|s| {
+            let row = s.emails.get(&email)?;
+            let message_id = row.message_id.as_deref()?;
+            s.drafts
+                .values()
+                .find(|d| d.account == row.account && d.message_id == message_id)
+                .map(|d| d.id)
+        })
+    }
+
+    fn save_draft(
+        &self,
+        draft: DraftId,
+        content: &DraftContent,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.update_content(draft, content, DraftStatus::Editing, now) {
+                return false;
+            }
+            s.enqueue_save(draft, now);
+            true
+        })
+    }
+
+    fn queue_send(
+        &self,
+        draft: DraftId,
+        content: &DraftContent,
+        now: i64,
+        send_at: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.update_content(draft, content, DraftStatus::Sending, now) {
+                return false;
+            }
+            if let Some(d) = s.drafts.get_mut(&draft) {
+                d.send_at = send_at;
+                d.held = None;
+            }
+            // A save in flight finishes and records its copy; the send
+            // replaces it.
+            s.operations.retain(|_, o| {
+                !(matches!(&o.kind, OperationKind::SaveDraft(d) if *d == draft)
+                    && o.state != OperationState::InFlight)
+            });
+            if let Some(account) = s.drafts.get(&draft).map(|d| d.account) {
+                s.push_operation(account, OperationKind::Send(draft), now);
+            }
+            true
+        })
+    }
+
+    fn reopen_draft(&self, draft: DraftId) -> Result<bool, StoreError> {
+        self.with(|s| {
+            let before = s.operations.len();
+            s.operations.retain(|_, o| {
+                !(matches!(&o.kind, OperationKind::Send(d) if *d == draft)
+                    && matches!(o.state, OperationState::Failed | OperationState::Pending))
+            });
+            if s.operations.len() == before {
+                return false;
+            }
+            if let Some(d) = s.drafts.get_mut(&draft) {
+                d.status = DraftStatus::Editing;
+                d.send_at = None;
+            }
+            true
+        })
+    }
+
+    fn record_send_held(&self, draft: DraftId, submission: &str) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(d) = s.drafts.get_mut(&draft) {
+                d.held = Some(submission.to_owned());
+            }
+        })
+    }
+
+    fn reopen_held(&self, draft: DraftId, remote_id: &RemoteEmailId) -> Result<bool, StoreError> {
+        self.with(|s| {
+            let Some(d) = s.drafts.get_mut(&draft) else {
+                return false;
+            };
+            d.status = DraftStatus::Editing;
+            d.send_at = None;
+            d.held = None;
+            d.remote_id = Some(remote_id.clone());
+            d.checkpoint = None;
+            d.unconfirmed = false;
+            s.operations.retain(
+                |_, o| !(matches!(&o.kind, OperationKind::CancelScheduled(x) if *x == draft)),
+            );
+            true
+        })
+    }
+
+    fn purge_released(&self, before: i64) -> Result<usize, StoreError> {
+        self.with(|s| {
+            let gone: Vec<DraftId> = s
+                .drafts
+                .values()
+                .filter(|d| d.held.is_some() && d.send_at.is_some_and(|t| t < before))
+                .map(|d| d.id)
+                .collect();
+            for id in &gone {
+                s.remove_draft(*id);
+            }
+            gone.len()
+        })
+    }
+
+    fn queue_cancel_scheduled(&self, draft: DraftId, now: i64) -> Result<bool, StoreError> {
+        self.with(|s| {
+            let Some(account) = s
+                .drafts
+                .get(&draft)
+                .filter(|d| d.held.is_some())
+                .map(|d| d.account)
+            else {
+                return false;
+            };
+            let queued = s
+                .operations
+                .values()
+                .any(|o| matches!(&o.kind, OperationKind::CancelScheduled(x) if *x == draft));
+            if !queued {
+                s.push_operation(account, OperationKind::CancelScheduled(draft), now);
+            }
+            true
+        })
+    }
+
+    fn quota(&self, account: AccountId) -> Result<Option<QuotaUsage>, StoreError> {
+        self.with(|s| s.quotas.get(&account).copied())
+    }
+
+    fn set_quota(&self, account: AccountId, quota: Option<QuotaUsage>) -> Result<(), StoreError> {
+        self.with(|s| match quota {
+            Some(q) => {
+                s.quotas.insert(account, q);
+            }
+            None => {
+                s.quotas.remove(&account);
+            }
+        })
+    }
+
+    fn queue_discard(&self, draft: DraftId, now: i64) -> Result<(), StoreError> {
+        self.with(|s| s.discard(draft, now))
+    }
+
+    fn move_draft(&self, draft: DraftId, new: &NewDraft) -> Result<Option<DraftId>, StoreError> {
+        self.with(|s| {
+            if !s.is_editing(draft) {
+                return Ok(None);
+            }
+            // The Message-ID is unique, as in the SQLite store.
+            if s.drafts.values().any(|d| d.message_id == new.message_id) {
+                return Err(StoreError("a draft with this Message-ID exists".into()));
+            }
+            let id = DraftId(s.next_id());
+            s.drafts.insert(
+                id,
+                Draft {
+                    id,
+                    account: new.account,
+                    message_id: new.message_id.clone(),
+                    content: new.content.clone(),
+                    quote: new.quote.clone(),
+                    in_reply_to: new.in_reply_to.clone(),
+                    references: new.references.clone(),
+                    source: new.source.clone(),
+                    remote_id: None,
+                    checkpoint: None,
+                    unconfirmed: false,
+                    status: DraftStatus::Editing,
+                    send_at: None,
+                    held: None,
+                    updated_at: new.now,
+                },
+            );
+            let copies: Vec<StoredAttachment> = s
+                .attachments
+                .values()
+                .filter(|a| a.draft == draft)
+                .cloned()
+                .collect();
+            for copy in copies {
+                let attachment = AttachmentId(s.next_id());
+                s.attachments.insert(
+                    attachment,
+                    StoredAttachment {
+                        draft: id,
+                        meta: DraftAttachment {
+                            id: attachment,
+                            ..copy.meta
+                        },
+                        data: copy.data,
+                    },
+                );
+            }
+            s.discard(draft, new.now);
+            s.enqueue_save(id, new.now);
+            Ok(Some(id))
+        })?
+    }
+
+    fn queue_discard_copies(
+        &self,
+        account: AccountId,
+        message_id: &str,
+        remote_id: Option<&RemoteEmailId>,
+        unconfirmed_since: Option<&WriteCheckpoint>,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.push_operation(
+                account,
+                OperationKind::DiscardDraft {
+                    message_id: message_id.to_owned(),
+                    remote_id: remote_id.cloned(),
+                    unconfirmed_since: unconfirmed_since.cloned(),
+                },
+                now,
+            );
+        })
+    }
+
+    fn set_draft_checkpoint(
+        &self,
+        draft: DraftId,
+        checkpoint: Option<&WriteCheckpoint>,
+        unconfirmed: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(d) = s.drafts.get_mut(&draft) {
+                d.checkpoint = checkpoint.cloned();
+                d.unconfirmed = unconfirmed;
+            }
+        })
+    }
+
+    fn record_draft_saved(
+        &self,
+        draft: DraftId,
+        remote_id: &RemoteEmailId,
+        checkpoint: &WriteCheckpoint,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| match s.drafts.get_mut(&draft) {
+            Some(d) => {
+                d.remote_id = Some(remote_id.clone());
+                d.checkpoint = Some(checkpoint.clone());
+                d.unconfirmed = false;
+                true
+            }
+            None => false,
+        })
+    }
+
+    fn add_draft_attachment(
+        &self,
+        draft: DraftId,
+        name: &str,
+        content_type: &str,
+        data: &[u8],
+        now: i64,
+    ) -> Result<Option<AttachmentId>, StoreError> {
+        self.with(|s| {
+            if !s.is_editing(draft) {
+                return None;
+            }
+            let id = AttachmentId(s.next_id());
+            s.attachments.insert(
+                id,
+                StoredAttachment {
+                    draft,
+                    meta: DraftAttachment {
+                        id,
+                        name: name.to_owned(),
+                        content_type: content_type.to_owned(),
+                        size: data.len(),
+                    },
+                    data: data.to_vec(),
+                },
+            );
+            s.enqueue_save(draft, now);
+            Some(id)
+        })
+    }
+
+    fn remove_draft_attachment(
+        &self,
+        draft: DraftId,
+        attachment: AttachmentId,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.is_editing(draft) {
+                return false;
+            }
+            if s.attachments
+                .get(&attachment)
+                .is_some_and(|a| a.draft == draft)
+            {
+                s.attachments.remove(&attachment);
+            }
+            s.enqueue_save(draft, now);
+            true
+        })
+    }
+
+    fn draft_attachments(&self, draft: DraftId) -> Result<Vec<DraftAttachment>, StoreError> {
+        self.with(|s| {
+            s.attachments
+                .values()
+                .filter(|a| a.draft == draft)
+                .map(|a| a.meta.clone())
+                .collect()
+        })
+    }
+
+    fn draft_attachment_data(
+        &self,
+        attachment: AttachmentId,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        self.with(|s| s.attachments.get(&attachment).map(|a| a.data.clone()))
+    }
+
+    fn delete_draft(&self, draft: DraftId) -> Result<(), StoreError> {
+        self.with(|s| s.remove_draft(draft))
+    }
+
+    fn due_operations(&self, now: i64) -> Result<Vec<Operation>, StoreError> {
+        self.with(|s| {
+            s.operations
+                .values()
+                .filter(|o| o.state == OperationState::Pending && o.next_attempt_at <= now)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn next_due(&self) -> Result<Option<i64>, StoreError> {
+        self.with(|s| {
+            s.operations
+                .values()
+                .filter(|o| o.state == OperationState::Pending)
+                .map(|o| o.next_attempt_at)
+                .min()
+        })
+    }
+
+    fn operations(&self, account: AccountId) -> Result<Vec<Operation>, StoreError> {
+        self.with(|s| {
+            s.operations
+                .values()
+                .filter(|o| o.account == account)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn begin_attempt(&self, op: OperationId) -> Result<bool, StoreError> {
+        self.with(|s| match s.operations.get_mut(&op) {
+            Some(o) if o.state == OperationState::Pending => {
+                o.state = OperationState::InFlight;
+                o.attempts += 1;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    fn finish_operation(&self, op: OperationId) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.operations.remove(&op);
+        })
+    }
+
+    fn defer_operation(
+        &self,
+        op: OperationId,
+        next_attempt_at: i64,
+        error: &str,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(o) = s.operations.get_mut(&op) {
+                o.state = OperationState::Pending;
+                o.next_attempt_at = next_attempt_at;
+                o.last_error = Some(error.to_owned());
+            }
+        })
+    }
+
+    fn fail_operation(&self, op: OperationId, error: &str) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(o) = s.operations.get_mut(&op) {
+                o.state = OperationState::Failed;
+                o.last_error = Some(error.to_owned());
+            }
+        })
+    }
+
+    fn retry_draft_operations(&self, draft: DraftId, now: i64) -> Result<(), StoreError> {
+        self.with(|s| {
+            for o in s.operations.values_mut() {
+                if o.kind.draft() == Some(draft)
+                    && matches!(o.state, OperationState::Pending | OperationState::Failed)
+                {
+                    o.state = OperationState::Pending;
+                    o.next_attempt_at = now;
+                }
+            }
+        })
+    }
+
+    fn wake_operations(&self, account: AccountId, now: i64) -> Result<(), StoreError> {
+        self.with(|s| {
+            for o in s.operations.values_mut() {
+                if o.account == account
+                    && o.state == OperationState::Pending
+                    && o.next_attempt_at > now
+                {
+                    o.next_attempt_at = now;
+                }
+            }
+        })
+    }
+
+    fn reset_in_flight(&self) -> Result<(), StoreError> {
+        self.with(|s| {
+            for o in s.operations.values_mut() {
+                if o.state == OperationState::InFlight {
+                    o.state = OperationState::Pending;
+                }
+            }
+        })
+    }
+
+    fn mailbox(&self, mailbox: MailboxId) -> Result<Option<Mailbox>, StoreError> {
+        self.with(|s| s.mailboxes.get(&mailbox).cloned())
+    }
+
+    fn email_mailboxes(&self, email: EmailId) -> Result<Vec<RemoteMailboxId>, StoreError> {
+        self.with(|s| {
+            let mut list: Vec<RemoteMailboxId> = s
+                .emails
+                .get(&email)
+                .map(|e| {
+                    e.mailboxes
+                        .iter()
+                        .filter_map(|m| s.mailboxes.get(m).map(|m| m.remote_id.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            list.sort();
+            list
+        })
+    }
+
+    fn apply_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| s.apply_change(account, email, change))
+    }
+
+    fn queue_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.apply_change(account, email, change) {
+                return false;
+            }
+            if let EmailChange::Keyword { keyword, .. } = change {
+                s.operations.retain(|_, o| {
+                    let same = o.account == account
+                        && o.state == OperationState::Pending
+                        && matches!(&o.kind, OperationKind::ChangeEmail {
+                            email: e,
+                            change: EmailChange::Keyword { keyword: k, .. },
+                        } if e == email && k == keyword);
+                    !same
+                });
+            }
+            s.push_operation(
+                account,
+                OperationKind::ChangeEmail {
+                    email: email.clone(),
+                    change: change.clone(),
+                },
+                now,
+            );
+            true
+        })
+    }
+
+    fn apply_mailbox_change(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+    ) -> Result<(), StoreError> {
+        self.with(|s| s.apply_mailbox_change(account, change))
+    }
+
+    fn queue_mailbox_change(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.apply_mailbox_change(account, change);
+            s.operations.retain(|_, o| {
+                let same = o.account == account
+                    && o.state == OperationState::Pending
+                    && matches!(&o.kind, OperationKind::ChangeMailbox { change: c } if match (c, change) {
+                        (MailboxChange::Update { mailbox: a, .. }, MailboxChange::Update { mailbox: b, .. })
+                        | (MailboxChange::MarkRead { mailbox: a, .. }, MailboxChange::MarkRead { mailbox: b, .. }) => a == b,
+                        (
+                            MailboxChange::Share { mailbox: a, principal: p, .. },
+                            MailboxChange::Share { mailbox: b, principal: q, .. },
+                        ) => a == b && p == q,
+                        _ => false,
+                    });
+                !same
+            });
+            s.push_operation(
+                account,
+                OperationKind::ChangeMailbox {
+                    change: change.clone(),
+                },
+                now,
+            );
+        })
+    }
+
+    fn queue_create_mailbox(
+        &self,
+        account: AccountId,
+        name: &str,
+        parent: Option<MailboxId>,
+        now: i64,
+    ) -> Result<Option<Mailbox>, StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return None;
+            }
+            let parent_remote = match parent {
+                Some(p) => match s.mailboxes.get(&p) {
+                    Some(m) if m.account == account => Some(m.remote_id.clone()),
+                    _ => return None,
+                },
+                None => None,
+            };
+            let id = MailboxId(s.next_id());
+            let temp = RemoteMailboxId(format!("local:{}", id.0));
+            let mailbox = Mailbox {
+                access: None,
+                id,
+                account,
+                remote_id: temp.clone(),
+                name: name.to_owned(),
+                parent: parent_remote.clone(),
+                role: None,
+                total: Some(0),
+                unread: Some(0),
+                list_before: None,
+                list_complete: false,
+                backfill_cursor: None,
+                backfill_done: false,
+            };
+            s.mailboxes.insert(id, mailbox.clone());
+            s.push_operation(
+                account,
+                OperationKind::CreateMailbox {
+                    temp,
+                    name: name.to_owned(),
+                    parent: parent_remote,
+                },
+                now,
+            );
+            Some(mailbox)
+        })
+    }
+
+    fn complete_mailbox_creation(
+        &self,
+        account: AccountId,
+        temp: &RemoteMailboxId,
+        created: &RemoteMailbox,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            let swap = |id: &RemoteMailboxId| {
+                if id == temp {
+                    created.id.clone()
+                } else {
+                    id.clone()
+                }
+            };
+            if let Some(local) = s.local_mailbox(account, temp) {
+                if let Some(real) = s.local_mailbox(account, &created.id) {
+                    for e in s.emails.values_mut() {
+                        if e.mailboxes.remove(&local) {
+                            e.mailboxes.insert(real);
+                        }
+                    }
+                    s.mailboxes.remove(&local);
+                } else if let Some(m) = s.mailboxes.get_mut(&local) {
+                    m.remote_id = created.id.clone();
+                }
+            }
+            for m in s.mailboxes.values_mut().filter(|m| m.account == account) {
+                m.parent = m.parent.as_ref().map(swap);
+            }
+            for o in s.operations.values_mut().filter(|o| o.account == account) {
+                match &mut o.kind {
+                    OperationKind::ChangeEmail {
+                        change: EmailChange::Mailboxes { remove, add, .. },
+                        ..
+                    } => {
+                        for r in remove.iter_mut() {
+                            *r = swap(r);
+                        }
+                        *add = swap(add);
+                    }
+                    OperationKind::CreateMailbox { parent, .. } => {
+                        *parent = parent.as_ref().map(swap);
+                    }
+                    OperationKind::ChangeMailbox { change } => match change {
+                        MailboxChange::Update {
+                            mailbox, parent, ..
+                        } => {
+                            *mailbox = swap(mailbox);
+                            *parent = parent.as_ref().map(swap);
+                        }
+                        MailboxChange::Destroy { mailboxes } => {
+                            for m in mailboxes.iter_mut() {
+                                *m = swap(m);
+                            }
+                        }
+                        MailboxChange::MarkRead { mailbox, .. }
+                        | MailboxChange::Share { mailbox, .. } => *mailbox = swap(mailbox),
+                        MailboxChange::Empty {
+                            mailbox, children, ..
+                        } => {
+                            *mailbox = swap(mailbox);
+                            for m in children.iter_mut() {
+                                *m = swap(m);
+                            }
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    fn discard_placeholder_mailbox(
+        &self,
+        account: AccountId,
+        temp: &RemoteMailboxId,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            let gone: Vec<MailboxId> = s
+                .mailboxes
+                .values()
+                .filter(|m| {
+                    m.account == account
+                        && (&m.remote_id == temp || m.parent.as_ref() == Some(temp))
+                })
+                .map(|m| m.id)
+                .collect();
+            for id in gone {
+                s.mailboxes.remove(&id);
+                for e in s.emails.values_mut() {
+                    e.mailboxes.remove(&id);
+                }
+            }
+        })
+    }
+
+    fn auto_replies(&self, account: AccountId) -> Result<Option<AutoRepliesState>, StoreError> {
+        self.with(|s| s.auto_replies.get(&account).cloned())
+    }
+
+    fn set_auto_replies_support(
+        &self,
+        account: AccountId,
+        supported: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.auto_replies
+                .entry(account)
+                .or_insert_with(|| AutoRepliesState {
+                    supported,
+                    settings: AutoReplySettings::default(),
+                })
+                .supported = supported;
+        })
+    }
+
+    fn replace_auto_replies(
+        &self,
+        account: AccountId,
+        settings: &AutoReplySettings,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.auto_replies.insert(
+                account,
+                AutoRepliesState {
+                    supported: true,
+                    settings: settings.clone(),
+                },
+            );
+        })
+    }
+
+    fn queue_auto_replies(
+        &self,
+        account: AccountId,
+        settings: &AutoReplySettings,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return false;
+            }
+            s.auto_replies.insert(
+                account,
+                AutoRepliesState {
+                    supported: true,
+                    settings: settings.clone(),
+                },
+            );
+            // The last save wins; an attempt in flight finishes first
+            // because the runner handles operations in order.
+            s.drop_waiting(account, |k| matches!(k, OperationKind::SetAutoReplies(_)));
+            s.push_operation(
+                account,
+                OperationKind::SetAutoReplies(settings.clone()),
+                now,
+            );
+            true
+        })
+    }
+
+    fn rules(&self, account: AccountId) -> Result<Option<RulesState>, StoreError> {
+        self.with(|s| s.rules.get(&account).cloned())
+    }
+
+    fn replace_rules(
+        &self,
+        account: AccountId,
+        supported: bool,
+        extensions: &[String],
+        script: &RulesScript,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.rules.insert(
+                account,
+                RulesState {
+                    supported,
+                    extensions: extensions.to_vec(),
+                    script: script.clone(),
+                },
+            );
+        })
+    }
+
+    fn queue_rules(
+        &self,
+        account: AccountId,
+        rules: &RuleSet,
+        replace_foreign: bool,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return false;
+            }
+            let (supported, extensions) = s
+                .rules
+                .get(&account)
+                .map_or((true, Vec::new()), |r| (r.supported, r.extensions.clone()));
+            s.rules.insert(
+                account,
+                RulesState {
+                    supported,
+                    extensions,
+                    script: RulesScript::Own(rules.clone()),
+                },
+            );
+            s.drop_waiting(account, |k| matches!(k, OperationKind::SetRules { .. }));
+            s.push_operation(
+                account,
+                OperationKind::SetRules {
+                    rules: rules.clone(),
+                    replace_foreign,
+                },
+                now,
+            );
+            true
+        })
+    }
+
+    fn set_mailbox_listing(
+        &self,
+        mailbox: MailboxId,
+        before: Option<i64>,
+        complete: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(m) = s.mailboxes.get_mut(&mailbox) {
+                m.list_before = before;
+                m.list_complete = complete;
+            }
+        })
+    }
+
+    fn set_mailbox_backfill(
+        &self,
+        mailbox: MailboxId,
+        cursor: Option<&str>,
+        done: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(m) = s.mailboxes.get_mut(&mailbox) {
+                m.backfill_cursor = cursor.map(str::to_owned);
+                m.backfill_done = done;
+            }
+        })
+    }
+
+    fn missing_remote_ids(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        self.with(|s| {
+            ids.iter()
+                .filter(|id| !s.by_remote.contains_key(&(account, (*id).clone())))
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn mailbox_stored_counts(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(MailboxId, u32)>, StoreError> {
+        self.with(|s| {
+            let mut counts: BTreeMap<MailboxId, u32> = BTreeMap::new();
+            for e in s.emails.values().filter(|e| e.account == account) {
+                for m in &e.mailboxes {
+                    *counts.entry(*m).or_default() += 1;
+                }
+            }
+            counts.into_iter().collect()
+        })
+    }
+
+    fn mailbox_sync_state(&self, mailbox: MailboxId) -> Result<Option<String>, StoreError> {
+        self.with(|s| {
+            s.mailboxes
+                .contains_key(&mailbox)
+                .then(|| s.mailbox_states.get(&mailbox).cloned())
+                .flatten()
+        })
+    }
+
+    fn set_mailbox_sync_state(
+        &self,
+        mailbox: MailboxId,
+        state: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.with(|s| match state {
+            Some(state) if s.mailboxes.contains_key(&mailbox) => {
+                s.mailbox_states.insert(mailbox, state.to_owned());
+            }
+            _ => {
+                s.mailbox_states.remove(&mailbox);
+            }
+        })
+    }
+
+    fn remote_ids_in_mailbox(&self, mailbox: MailboxId) -> Result<Vec<RemoteEmailId>, StoreError> {
+        self.with(|s| {
+            s.emails
+                .values()
+                .filter(|e| e.mailboxes.contains(&mailbox))
+                .map(|e| e.remote_id.clone())
+                .collect()
+        })
+    }
+
+    fn set_body_text(&self, _email: EmailId, _text: &str) -> Result<(), StoreError> {
+        // Nothing is indexed: search is delegated to the server.
+        Ok(())
+    }
+
+    /// Indexes no text, so a full-text query finds nothing; without one the
+    /// filters select from the stored emails (card p4-19), as the SQLite
+    /// store does, newest first.
+    fn search_emails(
+        &self,
+        account: AccountId,
+        query: Option<&str>,
+        filters: &SearchFilters,
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError> {
+        if query.is_some() {
+            return Ok(Vec::new());
+        }
+        let contains = |hay: &str, value: &Option<String>| {
+            let hay = hay.to_lowercase();
+            value.as_deref().is_none_or(|v| {
+                nomailer_core::search::filter_parts(v)
+                    .iter()
+                    .all(|p| hay.contains(&p.to_lowercase()))
+            })
+        };
+        let people = |list: &[EmailAddress]| {
+            list.iter()
+                .map(|a| format!("{} {}", a.name.as_deref().unwrap_or(""), a.email))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        self.with(|s| {
+            let mut rows: Vec<(EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(id, e)| {
+                    e.account == account
+                        && filters.mailbox.is_none_or(|m| e.mailboxes.contains(&m))
+                        && contains(&people(&e.from), &filters.from)
+                        && contains(&people(&e.to), &filters.to)
+                        && contains(e.subject.as_deref().unwrap_or(""), &filters.subject)
+                        && (!filters.flagged || e.is_flagged())
+                        && (!filters.unread || e.is_unread())
+                        && (!filters.has_attachment || e.has_attachment)
+                        && filters
+                            .after
+                            .is_none_or(|t| e.received_at.is_some_and(|r| r >= t))
+                        && filters
+                            .before
+                            .is_none_or(|t| e.received_at.is_some_and(|r| r < t))
+                        && filters.within.as_ref().is_none_or(|w| w.contains(id))
+                        && filters
+                            .keyword
+                            .as_ref()
+                            .is_none_or(|k| e.keywords.contains(k))
+                })
+                .map(|(id, e)| (*id, e))
+                .collect();
+            rows.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(*id)));
+            rows.into_iter()
+                .take(limit as usize)
+                .map(|(id, e)| e.item(id, &s.mailboxes))
+                .collect()
+        })
+    }
+
+    fn recent_senders(
+        &self,
+        account: AccountId,
+        scan: u32,
+    ) -> Result<Vec<EmailAddress>, StoreError> {
+        self.with(|s| {
+            let mut rows: Vec<(&EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account)
+                .collect();
+            rows.sort_by(|a, b| {
+                b.1.received_at
+                    .cmp(&a.1.received_at)
+                    .then_with(|| b.0.cmp(a.0))
+            });
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for (_, e) in rows.into_iter().take(scan as usize) {
+                for a in &e.from {
+                    if seen.insert(a.email.to_lowercase()) {
+                        out.push(a.clone());
+                    }
+                }
+            }
+            out
+        })
+    }
+
+    fn emails_with_addresses(
+        &self,
+        account: AccountId,
+        addresses: &[String],
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError> {
+        let wanted: Vec<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
+        self.with(|s| {
+            let mut rows: Vec<(&EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| {
+                    e.account == account
+                        && e.from
+                            .iter()
+                            .chain(e.to.iter())
+                            .any(|a| wanted.contains(&a.email.trim().to_lowercase()))
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                b.1.received_at
+                    .cmp(&a.1.received_at)
+                    .then_with(|| b.0.cmp(a.0))
+            });
+            rows.into_iter()
+                .take(limit as usize)
+                .map(|(id, e)| e.item(*id, &s.mailboxes))
+                .collect()
+        })
+    }
+
+    fn emails_by_remote(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<EmailListItem>, StoreError> {
+        self.with(|s| {
+            ids.iter()
+                .filter_map(|r| {
+                    let id = *s.by_remote.get(&(account, r.clone()))?;
+                    s.emails.get(&id).map(|e| e.item(id, &s.mailboxes))
+                })
+                .collect()
+        })
+    }
+
+    fn emails_with_keyword_prefix(
+        &self,
+        account: AccountId,
+        prefix: &str,
+    ) -> Result<Vec<EmailListItem>, StoreError> {
+        if prefix.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with(|s| {
+            let mut rows: Vec<(EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| {
+                    e.account == account
+                        && e.keywords.iter().any(|k| k.as_str().starts_with(prefix))
+                })
+                .map(|(id, e)| (*id, e))
+                .collect();
+            rows.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(*id)));
+            rows.into_iter()
+                .map(|(id, e)| e.item(id, &s.mailboxes))
+                .collect()
+        })
+    }
+
+    fn queue_report(
+        &self,
+        account: AccountId,
+        report: &PendingReport,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.push_operation(
+                account,
+                OperationKind::SendReport(Box::new(report.clone())),
+                now,
+            );
+        })
+    }
+
+    fn set_report_checkpoint(
+        &self,
+        op: OperationId,
+        checkpoint: Option<&WriteCheckpoint>,
+        unconfirmed: bool,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(Operation {
+                kind: OperationKind::SendReport(report),
+                ..
+            }) = s.operations.get_mut(&op)
+            {
+                report.checkpoint = checkpoint.cloned();
+                report.unconfirmed = unconfirmed;
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    nomailer_store_tests::conformance!(MemStore::new());
+
+    #[test]
+    fn nothing_is_indexed_for_local_search() {
+        let store = MemStore::new();
+        store.set_body_text(EmailId(1), "budget").unwrap();
+        assert!(
+            store
+                .search_emails(
+                    AccountId(1),
+                    Some("\"budget\"*"),
+                    &SearchFilters::default(),
+                    10
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

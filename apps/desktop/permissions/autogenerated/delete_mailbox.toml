@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-mailbox"
+description = "Enables the delete_mailbox command without any pre-configured scope."
+commands.allow = ["delete_mailbox"]
+
+[[permission]]
+identifier = "deny-delete-mailbox"
+description = "Denies the delete_mailbox command without any pre-configured scope."
+commands.deny = ["delete_mailbox"]

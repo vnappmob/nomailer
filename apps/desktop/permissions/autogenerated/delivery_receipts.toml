@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delivery-receipts"
+description = "Enables the delivery_receipts command without any pre-configured scope."
+commands.allow = ["delivery_receipts"]
+
+[[permission]]
+identifier = "deny-delivery-receipts"
+description = "Denies the delivery_receipts command without any pre-configured scope."
+commands.deny = ["delivery_receipts"]

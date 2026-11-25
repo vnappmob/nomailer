@@ -1,0 +1,1634 @@
+import type { CalendarBridge } from "./calendar";
+
+export type * from "./calendar";
+
+/**
+ * The only way the UI reaches the core. Each shell supplies an
+ * implementation: the desktop shell through Tauri commands, the web shell
+ * through the core compiled to WebAssembly.
+ *
+ * Ids are local ids issued by the store; the UI never sees server ids.
+ * Every query reads the local store only. `addAccount`, `syncAccount`,
+ * `loadMessage`, `createReply`, `searchServer` and `loadOlder` may reach
+ * the server. Writes (saving, sending, discarding, read state, flags,
+ * moving, deleting) are applied to the store and queued by the core, and
+ * return at once.
+ */
+export interface CoreBridge {
+  /** Version of the core the UI is talking to. */
+  coreVersion(): Promise<string>;
+  listAccounts(): Promise<Account[]>;
+  /**
+   * Looks for the JMAP server of an email address. No password is sent;
+   * rejects with an explanation, listing what was tried, when none is found.
+   */
+  discoverServer(email: string): Promise<DiscoveredServer>;
+  /** Checks the server address and credentials, then stores the account. */
+  addAccount(server: string, username: string, password: string): Promise<Account>;
+  /**
+   * The shell can add IMAP accounts (the desktop app; browsers cannot open
+   * connections to mail servers).
+   */
+  readonly offersImap: boolean;
+  /**
+   * Checks an IMAP account with its IMAP server (login) and its SMTP server
+   * (sign-in only), then stores it. `username` may be empty for the email
+   * address. Rejects where `offersImap` is false.
+   */
+  addImapAccount(
+    servers: ImapServers,
+    email: string,
+    username: string,
+    password: string,
+  ): Promise<Account>;
+  /**
+   * Checks a POP3 account with its POP3 server (login) and its SMTP server
+   * (sign-in only), then stores it. `username` may be empty for the email
+   * address. Rejects where `offersImap` is false (no raw connections).
+   */
+  addPop3Account(
+    servers: Pop3Servers,
+    email: string,
+    username: string,
+    password: string,
+  ): Promise<Account>;
+  /**
+   * Removes an account with its local mail, drafts, queued changes and saved
+   * password. The server is not contacted. Ask the user first.
+   */
+  removeAccount(accountId: number): Promise<void>;
+  /** Whether new Inbox mail raises a system notification. */
+  getNotifications(): Promise<boolean>;
+  setNotifications(enabled: boolean): Promise<void>;
+  /** Changes an account's display name (a label on this computer only). */
+  renameAccount(accountId: number, name: string): Promise<void>;
+  /**
+   * Records the order of the user's own accounts (card ux-38, D50), a
+   * preference of this device; `listAccounts` returns them in it, each
+   * followed by nothing else (linked accounts are placed by the UI).
+   */
+  setAccountOrder(accountIds: number[]): Promise<void>;
+  /** Sets an account's colour, 1 to 8; null gives it the first colour no other account uses. A local preference (D50). */
+  setAccountColour(accountId: number, colour: number | null): Promise<void>;
+  /**
+   * Replaces the account's saved password: signs in to the account's
+   * servers with it first and stores it only when they accept it. Rejects
+   * with a `BridgeError` (kind `auth` when the server refused it) and
+   * changes nothing otherwise. Mail and queued changes are kept.
+   */
+  updatePassword(accountId: number, password: string): Promise<void>;
+  /**
+   * The account's connection settings for "Change account settings…" (card
+   * ux-41, D51), split into the form's fields by the shell, and the server
+   * types the account may change to. Never the password. Desktop only: the
+   * web client lists `"account-settings"` in `settings.hidden`.
+   */
+  accountSettings(accountId: number): Promise<AccountSettingsForm>;
+  /**
+   * Signs in to every server with `settings` (and `password`, or the saved
+   * one when it is null or empty) and decides whether they reach the same
+   * mailbox. Writes nothing. Rejects with a `BridgeError` only when the test
+   * could not run; a refused sign-in is a row of the report.
+   */
+  testAccountSettings(
+    accountId: number,
+    settings: ConnectionSettings,
+    password: string | null,
+  ): Promise<SettingsTestReport>;
+  /**
+   * Tests `settings` again and saves them when every server signed in and
+   * the mailbox is the same; the account then reconnects without
+   * downloading anything again. `saved` is false, with the report saying
+   * why, otherwise.
+   */
+  changeAccountSettings(
+    accountId: number,
+    settings: ConnectionSettings,
+    password: string | null,
+  ): Promise<SettingsSaveOutcome>;
+  /** Chooses the account new messages are sent from. */
+  setDefaultAccount(accountId: number): Promise<void>;
+  /** The remote-image policy and the senders and domains allowed to show images. */
+  getPrivacy(): Promise<Privacy>;
+  setRemoteImages(policy: RemoteImagesPolicy): Promise<void>;
+  /** Adds a sender to the list; the address is stored in lower case. */
+  allowImagesFrom(email: string): Promise<void>;
+  removeAllowedSender(email: string): Promise<void>;
+  /** Adds a sender's exact domain; refused for a public mail provider (D52). */
+  allowImagesFromDomain(domain: string): Promise<void>;
+  removeAllowedDomain(domain: string): Promise<void>;
+  /** Per account, the folders and which of them raise a notification; the Dock badge setting. */
+  getNotifySettings(): Promise<NotifySettings>;
+  setNotifyFolders(accountId: number, folderIds: number[]): Promise<void>;
+  setDockBadge(enabled: boolean): Promise<void>;
+  /**
+   * The problem report exactly as it would be saved: counts, versions and
+   * recent log lines, with addresses, host names and secrets removed. Show it
+   * to the user before `saveProblemReport`.
+   */
+  previewProblemReport(): Promise<string>;
+  /**
+   * Asks where to save `text` (the previewed report) and writes it. Resolves
+   * with the file name, or null when the user cancelled.
+   */
+  saveProblemReport(text: string): Promise<string | null>;
+  listMailboxes(accountId: number): Promise<Mailbox[]>;
+  /** A page of a mailbox's messages in the order of `sort` (newest first without it). */
+  listEmails(mailboxId: number, offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
+  /**
+   * A page of a folder's conversations, newest first: one row per
+   * conversation that has a message in the folder (see `EmailRow.count`).
+   */
+  listConversations(mailboxId: number, offset: number, limit: number): Promise<EmailRow[]>;
+  /** Every stored message of the conversation of `emailId`, oldest first. */
+  listConversation(emailId: number): Promise<EmailRow[]>;
+  /**
+   * The shell offers the unified views (card ux-38, D50): false for the web
+   * client, which stores only the open folder (D49), so a view would show
+   * partial results.
+   */
+  readonly unifiedViews: boolean;
+  /**
+   * A page of a unified view over `accountIds` in the order of `sort`
+   * (newest first without it); each row carries its `accountId`. Rejects
+   * where `unifiedViews` is false.
+   */
+  listViewEmails(view: UnifiedViewName, accountIds: number[], offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
+  /** A page of All Inboxes over `accountIds` as conversations, newest first; a conversation never spans accounts. */
+  listViewConversations(accountIds: number[], offset: number, limit: number): Promise<EmailRow[]>;
+  /** Brings the local store up to date with the server. Rejects with a
+   * `BridgeError`, whose `kind` says what failed. */
+  syncAccount(accountId: number): Promise<SyncReport>;
+  /** A message for the reading pane; its body is fetched on first open. */
+  /**
+   * `showImages` is the reader's choice to load this message's remote images;
+   * it counts only under the Ask policy (see `getPrivacy`), never in Junk.
+   * Without it the policy, the trust list and the folder decide (D52).
+   */
+  loadMessage(emailId: number, showImages?: boolean): Promise<Message>;
+
+  /** Addresses the account may send from, as of the last sync. */
+  listIdentities(accountId: number): Promise<Identity[]>;
+  /** A new, empty draft; it reaches the server on its first save. */
+  createDraft(accountId: number): Promise<Draft>;
+  /** A reply or forward of a stored message, with the original quoted. */
+  createReply(emailId: number, mode: ReplyMode): Promise<Draft>;
+  loadDraft(draftId: number): Promise<Draft>;
+  /** Stores the fields and queues the draft for the server. */
+  saveDraft(draftId: number, fields: DraftFields): Promise<void>;
+  /**
+   * Moves the draft to another account with these fields (card ux-10): a new
+   * draft on that account replaces it, its save and the removal of the old
+   * draft's server copies are queued. Returns the draft with its new id.
+   */
+  moveDraft(draftId: number, accountId: number, fields: DraftFields): Promise<Draft>;
+  /**
+   * Stores the final fields and queues the message for sending. With
+   * `sendAt` (seconds since the epoch) it is not sent before then: send
+   * later and undo send (card p4-13).
+   */
+  sendDraft(draftId: number, fields: DraftFields, sendAt?: number | null): Promise<void>;
+  /**
+   * Takes back a send that has not happened yet. "editable": the draft can
+   * be edited now. "queued": the server holds the message and its
+   * cancellation is queued; the draft becomes editable when that is done.
+   */
+  unscheduleDraft(draftId: number): Promise<"editable" | "queued">;
+  /** The longest delay in seconds the account's server holds a message for sending later; null when it cannot (the send then waits in this app). */
+  delayedSendLimit(accountId: number): Promise<number | null>;
+  /** The mailbox quota last read from the account's server; null when it reports none (card p4-15). */
+  accountQuota(accountId: number): Promise<Quota | null>;
+  /**
+   * What the reading pane does about a message's read-receipt request under
+   * the user's policy (card p4-14). Called after the message was opened;
+   * under "Never send" and "Always send" the answer is queued here.
+   */
+  receiptState(emailId: number, policy: ReceiptPolicy, outsideDomain: boolean): Promise<ReceiptAnswer>;
+  /** The read-receipt bar: Send receipt (`send`) or Don't send. Never asked again either way. */
+  answerReceipt(emailId: number, send: boolean): Promise<void>;
+  /** What a received delivery or read report says; null for any other message. */
+  reportSummary(emailId: number): Promise<ReportSummary | null>;
+  /** The account's server returns delivery receipts, as the last sync found. */
+  deliveryReceipts(accountId: number): Promise<boolean>;
+  /** Adds the category `name` to a message (`on`) or removes it (card p4-23); queued. */
+  setCategory(emailId: number, name: string, on: boolean): Promise<void>;
+  /** Sets the follow-up of a message; the keyword changes are queued. */
+  setFollowUp(emailId: number, target: FollowUpTarget, context: DateContext): Promise<void>;
+  /** The account's master list of categories on this device. */
+  getCategoryList(accountId: number): Promise<CategoryDef[]>;
+  /** Replaces the master list; mail keeps its categories. */
+  setCategoryList(accountId: number, list: CategoryDef[]): Promise<void>;
+  /** Deletes the draft and queues the removal of its server copies. */
+  discardDraft(draftId: number): Promise<void>;
+  /** Makes a draft whose send failed editable again. */
+  reopenDraft(draftId: number): Promise<void>;
+  /** Retries a draft's failed operations now. */
+  retryDraft(draftId: number): Promise<void>;
+  /** The local draft a message in the Drafts folder belongs to, if any. */
+  draftForEmail(emailId: number): Promise<number | null>;
+  /** Drafts waiting for the server: queued sends and unsaved changes. */
+  listOutbox(accountId: number): Promise<OutboxItem[]>;
+
+  setRead(emailId: number, read: boolean): Promise<void>;
+  setFlagged(emailId: number, flagged: boolean): Promise<void>;
+  /**
+   * Moves a message out of `fromMailboxId` into `toMailboxId`. Without
+   * `fromMailboxId` (search results) it leaves every other folder.
+   */
+  moveEmail(emailId: number, fromMailboxId: number | null, toMailboxId: number): Promise<void>;
+  /** Moves a message to Deleted Items. */
+  deleteEmail(emailId: number): Promise<void>;
+  /**
+   * Conversation view: the same three actions on every message of the
+   * conversation of `emailId` that is in `mailboxId`; the conversation's
+   * messages in other folders stay where they are.
+   */
+  moveConversation(emailId: number, fromMailboxId: number, toMailboxId: number): Promise<void>;
+  deleteConversation(emailId: number, mailboxId: number): Promise<void>;
+  setConversationFlagged(emailId: number, mailboxId: number, flagged: boolean): Promise<void>;
+  /** Deletes a message in Deleted Items permanently. Ask the user first. */
+  destroyEmail(emailId: number): Promise<void>;
+  /** Changes the server refused; their effect was undone. */
+  listFailedChanges(accountId: number): Promise<FailedChange[]>;
+  dismissChange(accountId: number, operationId: number): Promise<void>;
+  /**
+   * Makes a refused change again, if its message and destination folder
+   * still exist; otherwise rejects and the change stays listed.
+   */
+  retryChange(accountId: number, operationId: number): Promise<void>;
+  /**
+   * Stored messages of the account matching the text and the filters, newest
+   * first. Without text the filters alone select the messages.
+   */
+  searchLocal(accountId: number, text: string, filters?: SearchFilters): Promise<EmailRow[]>;
+  /**
+   * Asks the server for the text; the results are stored, and those that pass
+   * the filters are returned.
+   */
+  searchServer(accountId: number, text: string, filters?: SearchFilters): Promise<EmailRow[]>;
+  /**
+   * Creates a folder under `parentId` (top level without one). The folder is
+   * in the store at once and is created on the server through the queue; mail
+   * can be moved into it meanwhile.
+   */
+  createMailbox(accountId: number, name: string, parentId: number | null): Promise<Mailbox>;
+  /** Renames a folder through the queue (card p4-19). Folders with a role are refused. */
+  renameMailbox(mailboxId: number, name: string): Promise<void>;
+  /** Moves a folder under `parentId`, or to the top level with null. */
+  moveMailbox(mailboxId: number, parentId: number | null): Promise<void>;
+  /** What deleting the folder would do: move it into Deleted Items, or delete it for good. */
+  folderDeletion(mailboxId: number): Promise<FolderDeletion>;
+  /** Deletes a folder (into Deleted Items, or for good when it is already there). Ask the user first. */
+  deleteMailbox(mailboxId: number): Promise<FolderDeletion>;
+  /** Marks every message of the folder read, on the server too. */
+  markMailboxRead(mailboxId: number): Promise<void>;
+  /** Deletes every message of Deleted Items or Junk for good, with its subfolders. Ask the user first. */
+  emptyMailbox(mailboxId: number): Promise<void>;
+  /**
+   * Junk (`junk` true: to the Junk folder with `$junk`) or Not junk (to the
+   * Inbox with `$notjunk`) for a message shown in `fromMailboxId`.
+   */
+  markJunk(emailId: number, fromMailboxId: number | null, junk: boolean): Promise<void>;
+  /** Adds a sender to the blocked senders (saved in the account's rules); see `Rules.blocked`. */
+  blockSender(accountId: number, address: string): Promise<void>;
+  unblockSender(accountId: number, address: string): Promise<void>;
+  /** Fetches the next older messages of a folder into the store. */
+  loadOlder(mailboxId: number): Promise<OlderReport>;
+  /**
+   * The folder the list shows, or null; the background download of message
+   * lists takes it first (D49). Never reaches the server itself.
+   */
+  focusMailbox(mailboxId: number | null): Promise<void>;
+  /** Calls `handler` after each page of the background download of message lists (D49). */
+  onMailCoverage(handler: (event: MailCoverage) => void): Promise<() => void>;
+  /**
+   * The account's automatic replies as the store holds them. `supported` is
+   * false for accounts whose server offers none; the UI then shows nothing.
+   */
+  getAutoReplies(accountId: number): Promise<AutoReplies>;
+  /** Stores the settings and queues them for the server; returns at once. */
+  setAutoReplies(accountId: number, fields: AutoReplyFields): Promise<void>;
+  /** Removes the note about a refused save. */
+  dismissAutoRepliesFailure(accountId: number): Promise<void>;
+  /** Which signature saves wait for the server, and why one was refused. */
+  getSignatureState(accountId: number): Promise<SignatureState>;
+  /**
+   * Stores an identity's signature (the core sanitizes the HTML) and queues
+   * it for the server; returns at once.
+   */
+  setSignature(accountId: number, identityId: number, html: string, reply?: ReplySignature): Promise<void>;
+  /** Removes the note about a refused signature save. */
+  dismissSignatureFailure(accountId: number): Promise<void>;
+  /**
+   * The account's rules as the store holds them. `supported` is false for
+   * accounts whose server stores no Sieve scripts; the UI then shows nothing.
+   */
+  getRules(accountId: number): Promise<Rules>;
+  /**
+   * Stores the rules and queues them for the server; returns at once.
+   * `replaceForeign` is the user's agreement to replace another program's
+   * active script.
+   */
+  setRules(accountId: number, rules: Rule[], replaceForeign: boolean): Promise<void>;
+  /** Removes the note about a refused save. */
+  dismissRulesFailure(accountId: number): Promise<void>;
+  /**
+   * How many stored messages of a folder the rule matches; reads only the
+   * store. Fails for a rule that looks at Cc, which the store does not keep.
+   */
+  countRuleMatches(mailboxId: number, rule: Rule): Promise<RuleRun>;
+  /**
+   * Runs the rule on the stored messages of a folder; the moves and flags are
+   * queued like changes made by hand, so they also work offline.
+   */
+  runRuleNow(mailboxId: number, rule: Rule): Promise<RuleRun>;
+  /**
+   * Calls `handler` with the account id whenever the shell synced an
+   * account by itself (push or the periodic fallback), so the UI can read
+   * the store again. Resolves to a function that stops the calls.
+   */
+  onMailChanged(handler: (accountId: number) => void): Promise<() => void>;
+  /**
+   * Calls `handler` when the shell synced only the calendars, the contacts
+   * or both of an account because push reported changes to them (card
+   * p4-10). A sync that covered mail is announced by `onMailChanged`
+   * instead, which covers calendars and contacts too. Never fires in the
+   * web client, whose syncs always cover mail, calendars and contacts.
+   */
+  onPimChanged(handler: (event: PimChangedEvent) => void): Promise<() => void>;
+  /**
+   * Calls `handler` with a shortcut action (`reply`, `delete`, …) when the
+   * user picks a mail command from the macOS menu bar (ux-06). Never fires
+   * where there is no menu bar (other platforms, the web client).
+   */
+  onMenuCommand(handler: (action: string) => void): Promise<() => void>;
+  /** Tells the menu bar which mail commands apply now; the rest are disabled. A no-op without a menu bar. */
+  setMenuState(enabled: string[]): Promise<void>;
+  /**
+   * Calls `handler` after a sync the shell started by itself (push or the
+   * periodic fallback, on the desktop and on the web) failed, or succeeded
+   * again after a failure (`error` is null then), and when push stops
+   * because the server refused the sign-in. Resolves to a function that
+   * stops the calls.
+   */
+  onSyncError(handler: (event: SyncErrorEvent) => void): Promise<() => void>;
+  /**
+   * Saves an attachment where the user chooses in a native dialog, or with
+   * `open` opens it with the system's application. Resolves to the file
+   * name, or null if the user cancelled. Programs and scripts are never
+   * opened, only saved.
+   */
+  saveAttachment(emailId: number, index: number, open: boolean): Promise<string | null>;
+  /** The decoded bytes of an attachment of a stored message, for the preview (card p4-22). */
+  attachmentData(emailId: number, index: number): Promise<Uint8Array>;
+  /** The bytes of an event attachment, for the preview (card p4-22); downloaded when not stored. */
+  eventAttachmentData(eventId: number, key: string): Promise<Uint8Array>;
+  /**
+   * Saves an event attachment where the user chooses, or opens it (desktop);
+   * the web client downloads it. Resolves to the file name, or null if cancelled.
+   */
+  saveEventAttachment(eventId: number, key: string, name: string, open: boolean): Promise<string | null>;
+  /** Mutes or unmutes the conversation of an email (`$muted`, card p4-22). */
+  muteConversation(emailId: number, muted: boolean): Promise<void>;
+  /**
+   * The contact photos of these addresses as `data:` URIs, keyed by the
+   * address in lower case; addresses without a photo are left out (card p4-22).
+   */
+  contactPhotos(addresses: string[]): Promise<Record<string, string>>;
+
+  /** The files attached to a draft. */
+  listDraftAttachments(draftId: number): Promise<DraftAttachment[]>;
+  /**
+   * Lets the user pick files in a native dialog and attaches them to the
+   * draft. Resolves to the draft's attachments; a cancelled dialog changes
+   * nothing. Rejects when a file is too large for the account's server (its stated limit, else 25 MB per message).
+   */
+  attachFiles(draftId: number): Promise<DraftAttachment[]>;
+  /** Removes a file from the draft; resolves to the remaining attachments. */
+  removeAttachment(draftId: number, attachmentId: number): Promise<DraftAttachment[]>;
+  /**
+   * Attaches an image that was pasted or inserted in the composer, through
+   * the same draft-attachment path as a picked file. `name` carries the image
+   * type in its extension (png, jpg, jpeg, gif, webp). Resolves to the
+   * draft's attachments.
+   */
+  attachImage(draftId: number, name: string, data: Uint8Array): Promise<DraftAttachment[]>;
+  // ---- files in and out (card p4-20) -------------------------------------------
+
+  /**
+   * Opens the system's print dialog for this window (a browser's print
+   * dialog on the web). The UI puts its print-only document in the page
+   * first.
+   */
+  printPage(): Promise<void>;
+  /**
+   * Saves a stored message as an `.eml` file where the user chooses (a
+   * download on the web). Resolves to the file name, or null when the user
+   * cancelled.
+   */
+  saveEml(emailId: number): Promise<string | null>;
+  /** Whether the shell can start a native drag of files out of the window (desktop only). */
+  readonly canDragOut: boolean;
+  /**
+   * The shell does not download message lists in the background (D49, slice
+   * 5, the web client): `loadOlder` lists one more page of the open folder,
+   * which the list asks for as it is scrolled, and the progress row shows
+   * only while that page is on its way.
+   */
+  readonly backfillOnScroll: boolean;
+  /** Starts dragging stored messages out of the window as `.eml` files. */
+  dragMessages(emailIds: number[]): Promise<void>;
+  /** Starts dragging one attachment of a stored message out of the window as a file. */
+  dragAttachment(emailId: number, index: number): Promise<void>;
+  /** Lets the user pick a message file (`.eml`) and opens it; null when the user cancels. */
+  openEmlFile(): Promise<EmlFile | null>;
+  /**
+   * Calls `handler` while a file is dragged over the window and when message
+   * files are dropped on it (opened, or the reason one was not).
+   */
+  onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
+  /** The opened message again, with its remote images shown when `showImages`. */
+  renderEml(token: string, showImages: boolean): Promise<Message>;
+  /** Saves or opens an attachment of an opened message file; see `saveAttachment`. */
+  saveEmlAttachment(token: string, index: number, open: boolean): Promise<string | null>;
+  /** Saves a copy of the opened message file where the user chooses. */
+  saveEmlCopy(token: string): Promise<string | null>;
+  /** Forgets an opened message file. */
+  closeEml(token: string): Promise<void>;
+  /**
+   * Imports an opened message file into a folder of an account with the
+   * server's import. Rejects with the reason when the account's server
+   * cannot import a file.
+   */
+  importEml(token: string, mailboxId: number): Promise<EmlImportResult>;
+  /**
+   * Saves the contact cards of an address book (all of the account's when
+   * `addressBookId` is null), or only `contactIds`, as a `.vcf` file. Null
+   * when the user cancelled.
+   */
+  exportContacts(
+    accountId: number,
+    addressBookId: number | null,
+    contactIds: number[] | null,
+  ): Promise<ExportedFile | null>;
+  /** Saves the events of a calendar (all of the account's when null) as an `.ics` file. */
+  exportCalendar(accountId: number, calendarId: number | null): Promise<ExportedFile | null>;
+  /**
+   * Exports a mail folder as an `.mbox` file. Asks where to save, then runs
+   * in the background: progress and the end come to `onExportProgress`.
+   * Resolves to the file name, or null when the user cancelled.
+   */
+  exportMailbox(mailboxId: number): Promise<string | null>;
+  /** Stops the running mail export; the partial file is removed. */
+  cancelExport(): Promise<void>;
+  /** Calls `handler` with the progress and the end of a mail export. */
+  onExportProgress(handler: (progress: ExportProgress) => void): Promise<() => void>;
+  /** Whether the shell can open a message in a window of its own. */
+  readonly hasMessageWindow: boolean;
+  /** Opens a stored message in a window of its own, or brings its window forward. */
+  openMessageWindow(emailId: number): Promise<void>;
+  /** Closes the message window this is called from. */
+  closeMessageWindow(): Promise<void>;
+  /** Whether the shell can open the composer in a window of its own. */
+  readonly hasComposerWindow: boolean;
+  /**
+   * Opens the draft in a composer window, or brings its window forward. The
+   * caller saves the draft first and stops editing it.
+   */
+  openComposer(draftId: number): Promise<void>;
+  /** Closes the composer window this is called from, after the draft was saved, sent or discarded. */
+  closeComposer(): Promise<void>;
+  /** Calls `handler` when the user asks to close this composer window (the draft is then saved and the window closed). */
+  onComposerCloseRequested(handler: () => void): Promise<() => void>;
+  /** Calls `handler` when a composer window closed, so the lists can refresh. */
+  onComposerClosed(handler: () => void): Promise<() => void>;
+  /** Lets the user pick a PST file; `null` when the user cancels. */
+  importPickPst(): Promise<PstPreview | null>;
+  /** Starts importing the chosen folders into a new top-level folder. */
+  importStart(
+    token: string,
+    accountId: number,
+    folders: string[],
+    target: string,
+    calendarTarget?: string,
+    contactsTarget?: string,
+  ): Promise<number>;
+  importJobs(): Promise<ImportJob[]>;
+  /** Stops the running job after its current batch. */
+  importStop(jobId: number): Promise<void>;
+  importResume(jobId: number): Promise<void>;
+  /** Forgets a job; mail already imported stays on the server. */
+  importDiscard(jobId: number): Promise<void>;
+  importReport(jobId: number): Promise<ImportReport>;
+  onImportProgress(handler: (progress: ImportProgress) => void): Promise<() => void>;
+  /** Lets the user pick a `.ics` file (`calendar`) or a `.vcf` or CSV file (`contacts`); `null` when cancelled. */
+  importPimPick(kind: "calendar" | "contacts"): Promise<PimFile | null>;
+  /** What the picked file holds; for CSV, `mapping` and `encoding` override the suggestions. */
+  importPimPreview(
+    token: string,
+    encoding?: string | null,
+    mapping?: CsvMapping[] | null,
+  ): Promise<PimPreview>;
+  /** Imports the file into an existing calendar or address book, or a new one with `newName`. */
+  importPimRun(
+    token: string,
+    accountId: number,
+    collectionId: number | null,
+    newName: string | null,
+    encoding?: string | null,
+    mapping?: CsvMapping[] | null,
+  ): Promise<PimRunResult>;
+  /** How this shell shows Settings and which parts it can back (card p4-08). */
+  settings: SettingsShell;
+  /**
+   * Opens Settings at a page, or brings them to the front. On the desktop
+   * Settings are a window of their own (D28). Where `settings.window` is
+   * false the main view shows them in a dialog; this then only tells an open
+   * dialog to show the page.
+   */
+  openSettings(page?: SettingsPage): Promise<void>;
+  /** Calls the handler when an open Settings view is asked to show a page. */
+  onSettingsPage(handler: (page: SettingsPage) => void): Promise<() => void>;
+  /** Tells every window that something it shows has changed. */
+  settingsChanged(topic: SettingsTopic): Promise<void>;
+  /** Calls the handler when a window reports a change; see `settingsChanged`. */
+  onSettingsChanged(handler: (topic: SettingsTopic) => void): Promise<() => void>;
+  /** Opens the third-party licence notices shipped with the app. */
+  openLicences(): Promise<void>;
+  /** Opens the developer tools of the calling window; refused outside debug builds of the desktop shell. */
+  openDevtools(): Promise<void>;
+  /** Version, update channel and whether this build can update itself (P2). */
+  getUpdateState(): Promise<UpdateState>;
+  setUpdateChannel(channel: UpdateChannel): Promise<void>;
+  /** Asks the update server of the chosen channel; `null` means up to date. */
+  checkForUpdate(): Promise<UpdateOffer | null>;
+  /** Installs the update found by the last check and restarts the app. */
+  installUpdate(): Promise<void>;
+  /** Calls the handler with the download progress while an update installs. */
+  onUpdateProgress(handler: (progress: UpdateProgress) => void): Promise<() => void>;
+  /** Calendars and events (P3). */
+  calendar: CalendarBridge;
+  /** Browser sign-in with OAuth (D17); null where the shell has none (the desktop app). */
+  oauth: OAuthBridge | null;
+
+  /** Who a folder is shared with, from the local store (cards p4-16, p4-17). */
+  folderShares(mailboxId: number): Promise<ShareRow[]>;
+  /** Who a calendar or address book is shared with, from the local store. */
+  collectionShares(collectionId: number): Promise<ShareRow[]>;
+  /** Shares a folder at a preset, or stops sharing it with `preset` null; queued. */
+  shareFolder(mailboxId: number, principalId: string, preset: SharePreset | null): Promise<void>;
+  /** Shares a calendar or address book at a preset, or stops with null; queued. */
+  shareCollection(collectionId: number, principalId: string, preset: SharePreset | null): Promise<void>;
+  /** Searches the server's directory for people to share with (needs the network). */
+  searchPrincipals(accountId: number, text: string): Promise<Principal[]>;
+  /** What others share with the user through this account. */
+  sharedWithMe(accountId: number): Promise<LinkedSummary[]>;
+  /** The organization's directory from the store; works offline (card p4-21). */
+  directoryList(accountId: number): Promise<Directory>;
+  /** Reads the directory from the server now, then returns it (needs the network). */
+  refreshDirectory(accountId: number): Promise<Directory>;
+  /** The account list changed (linked accounts added or removed); desktop only. */
+  onAccountsChanged?(handler: () => void): Promise<() => void>;
+
+  /**
+   * Address books of an account with their contact groups. Empty when the
+   * account's server offers no contacts (and always in the web client).
+   */
+  listAddressBooks(accountId: number): Promise<AddressBook[]>;
+  /** Individual contacts of an address book by name; `query` words must all occur. */
+  listContacts(accountId: number, bookId: number, query: string): Promise<ContactRow[]>;
+  getContact(contactId: number): Promise<Contact>;
+  /**
+   * The newest messages to or from the card's addresses, from the local
+   * store (From and To fields; not Cc). Empty for a group.
+   */
+  contactRecentMail(contactId: number, limit: number): Promise<EmailRow[]>;
+  /**
+   * The next occurrence of each event that has one of the card's addresses
+   * as organizer or participant, nearest first, from the local store.
+   */
+  contactUpcomingEvents(contactId: number, zone: string, limit: number): Promise<EventHit[]>;
+  /** The contact with this address in the account's address books, if any. */
+  findContact(accountId: number, email: string): Promise<Contact | null>;
+  /** Writes go through the operation queue; the id is local. */
+  createContact(accountId: number, bookId: number, input: ContactInput): Promise<number>;
+  updateContact(contactId: number, input: ContactInput): Promise<void>;
+  /** Deletes a contact or a group; the members of a group stay contacts. */
+  deleteContact(contactId: number): Promise<void>;
+  createGroup(accountId: number, bookId: number, name: string): Promise<number>;
+  renameGroup(groupId: number, name: string): Promise<void>;
+  /** Sets the group's members to exactly these contacts. */
+  setGroupMembers(groupId: number, memberIds: number[]): Promise<void>;
+  /**
+   * Recipient autocomplete from the local store: contacts, groups and recent
+   * senders. The web client offers recent senders only.
+   */
+  suggestRecipients(accountId: number, query: string): Promise<Suggestion[]>;
+  /**
+   * Events and contacts that match every word of `query`, for the shared
+   * search. Reads the local store only; `zone` is the viewer's IANA zone.
+   */
+  searchPim(accountId: number, query: string, zone: string): Promise<PimSearchResults>;
+}
+
+export interface OAuthBridge {
+  /** Sends the browser to the server's sign-in page; the page is left. */
+  signIn(): Promise<void>;
+  /**
+   * Finishes a sign-in when the page was opened by the server's answer and
+   * returns the account that was added, or null when it was not.
+   */
+  resume(): Promise<Account | null>;
+  /** Whether an account of this tab was added through the sign-in (so Sign out or Sign in again applies). */
+  hasAccount(): boolean;
+  /** Whether the page holds sign-in tokens now; false after a sign-out or a refused renewal. */
+  signedIn(): boolean;
+  /**
+   * Signs out: asks the server to revoke the refresh token, drops the tokens,
+   * and removes the accounts that were added through the sign-in together with
+   * the mail, calendar and contacts held for them in this tab.
+   */
+  signOut(): Promise<void>;
+}
+
+/** An event found by the shared search, with the occurrence to show for it. */
+export interface EventHit {
+  eventId: number;
+  /** Null for an event that does not repeat. */
+  recurrenceId: string | null;
+  /** Milliseconds since the Unix epoch. */
+  start: number;
+  end: number;
+  allDay: boolean;
+  title: string;
+  location: string | null;
+  calendarIds: number[];
+  /** No occurrence in the year before or the two years after now; `start` is not meaningful. */
+  outsideWindow: boolean;
+}
+
+/** A contact found by the shared search. */
+export interface ContactHit {
+  id: number;
+  name: string;
+  /** The first address, or the organization. */
+  subtitle: string;
+}
+
+export interface PimSearchResults {
+  events: EventHit[];
+  /** How many events matched; `events` holds the first few. */
+  eventTotal: number;
+  contacts: ContactHit[];
+  contactTotal: number;
+}
+
+/** Single controls of the Settings pages that a shell may not back. */
+export type SettingsControl = "rename-account" | "default-account" | "updates" | "licences" | "account-settings";
+
+export interface SettingsShell {
+  /** Settings are a window of their own; otherwise a dialog in the page. */
+  window: boolean;
+  /** Pages left out of the navigation and the settings search. */
+  hiddenPages: readonly (SettingsPage | "general")[];
+  /** Controls left out of their pages. */
+  hidden: readonly SettingsControl[];
+  /** Where passwords are kept, for the Accounts page. */
+  passwordsKept: "keychain" | "memory";
+}
+
+/** Pages of Settings that can be opened directly. */
+export type SettingsPage =
+  | "accounts"
+  | "appearance"
+  | "signatures"
+  | "auto-replies"
+  | "rules"
+  | "categories"
+  | "calendar"
+  | "contacts"
+  | "notifications"
+  | "privacy"
+  | "import"
+  | "diagnostics"
+  | "about"
+  /** Accounts, with the password field of the account with this id open (ux-05). */
+  | `password-${number}`
+  /** Accounts, with "Change account settings" of the account with this id open (ux-41). */
+  | `server-${number}`
+  /** Rules or Automatic replies of the account with this id: the selected folder's (D50). */
+  | `rules-${number}`
+  | `auto-replies-${number}`;
+
+/**
+ * What changed: the list of accounts, an appearance preference, an account's
+ * mail settings (signatures, automatic replies, rules) or notifications.
+ */
+export type SettingsTopic = "accounts" | "appearance" | "mail" | "notifications" | "privacy" | "calendar" | "contacts";
+
+/** Which stream of releases the app follows. */
+export type UpdateChannel = "stable" | "beta";
+
+export interface UpdateState {
+  /** Version of this build. */
+  version: string;
+  channel: UpdateChannel;
+  /** The channels this build can follow; a choice is offered only when there are several. */
+  channels: UpdateChannel[];
+  /** False when this build has no update address or key (and always on the web). */
+  configured: boolean;
+}
+
+export interface UpdateOffer {
+  version: string;
+  notes: string | null;
+  /** Release date, RFC 3339. */
+  date: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
+/** What the reading pane does with remote images. `ask` is the default (D52); `block` is "Never load". */
+export type RemoteImagesPolicy = "block" | "ask" | "always";
+
+export interface Privacy {
+  remoteImages: RemoteImagesPolicy;
+  allowedSenders: string[];
+  allowedDomains: string[];
+}
+
+/** What was decided for a message's remote images. */
+export type ImagesState = "allowed" | "blocked" | "junk";
+
+export interface NotifyFolder {
+  id: number;
+  name: string;
+  role: MailboxRole | null;
+  notify: boolean;
+}
+
+export interface NotifySettings {
+  dockBadge: boolean;
+  accounts: { accountId: number; folders: NotifyFolder[] }[];
+}
+
+export interface DraftAttachment {
+  id: number;
+  name: string;
+  contentType: string;
+  size: number;
+}
+
+export interface Attachment {
+  /** Position among the message's attachments. */
+  index: number;
+  name: string;
+  contentType: string;
+  /** Decoded size in bytes. */
+  size: number;
+  /** Marked inline or carrying a Content-ID. */
+  inline: boolean;
+  /** Shown in the body as a picture (`cid:`, card p4-18); the reader lists it only when asked. */
+  shownInBody: boolean;
+}
+
+export interface FailedChange {
+  operationId: number;
+  /** What the user did, for example "Move". */
+  action: string;
+  subject: string | null;
+  error: string | null;
+  errorKind: ErrorKind | null;
+}
+
+/** What kind of failure an error is (card ux-05). */
+export type ErrorKind = "auth" | "network" | "server" | "other";
+
+/** What a sync of only calendars or contacts brought up to date. */
+export interface PimChangedEvent {
+  accountId: number;
+  calendar: boolean;
+  contacts: boolean;
+}
+
+/** The outcome of a sync the shell started by itself. */
+export interface SyncErrorEvent {
+  accountId: number;
+  error: { kind: ErrorKind; message: string } | null;
+}
+
+export interface OlderReport {
+  stored: number;
+  /** Every message of the folder is now stored. */
+  complete: boolean;
+}
+
+export interface Identity {
+  id: number;
+  name: string | null;
+  email: string;
+  /** The signature as sanitized HTML; empty for none. */
+  htmlSignature: string;
+  /** The signature for replies and forwards, kept on this device; null when never chosen. */
+  replySignature: ReplySignature | null;
+}
+
+/** `same`: the new-message signature; `none`: no signature; `own`: `html`. */
+export type ReplySignatureMode = "same" | "none" | "own";
+
+/** Which signature replies and forwards get (card p2-sig-01). */
+export interface ReplySignature {
+  mode: ReplySignatureMode;
+  /** Sanitized HTML of an own signature; empty otherwise. */
+  html: string;
+}
+
+export interface SignatureState {
+  /** Identities whose signature save is waiting for the server. */
+  pending: number[];
+  /** Why the last save was refused. */
+  error: string | null;
+}
+
+/** `forwardAttachment` attaches the original as `message/rfc822` (card p4-22). */
+export type ReplyMode = "reply" | "replyAll" | "forward" | "forwardAttachment";
+
+export interface Draft {
+  id: number;
+  accountId: number;
+  identityId: number | null;
+  /** Recipient fields as text: addresses separated by commas. */
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  /** The editor's HTML, as sanitized by the core. */
+  bodyHtml: string;
+  /**
+   * The quoted original as a complete, sanitized document, to be shown only
+   * in a sandboxed frame. It is sent below the new text and never edited.
+   */
+  quote: string | null;
+  /** Queued for sending; the content can no longer change. */
+  sending: boolean;
+  /** The receipts the message asks for (card p4-14); missing means none. */
+  receipts?: Receipts;
+  /** Sent on behalf of this address (card p4-16); null or absent for none. */
+  onBehalfOf?: Address | null;
+}
+
+/** The receipts a message asks for when it is sent (card p4-14). */
+export interface Receipts {
+  read: boolean;
+  delivery: boolean;
+}
+
+export interface DraftFields {
+  identityId: number | null;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  bodyHtml: string;
+  /** Missing asks for none. */
+  receipts?: Receipts;
+  /** Send on behalf of this address (card p4-16); null or absent for none. */
+  onBehalfOf?: Address | null;
+}
+
+/** Settings, Mail, "Read receipts" (card p4-14). */
+export type ReceiptPolicy = "ask" | "never" | "always";
+
+/**
+ * What became of a read-receipt request when the message was opened: none
+ * asked or already answered, the bar is to be shown, a receipt was sent
+ * without asking, or the request was marked answered without sending.
+ */
+export type ReceiptState = "none" | "ask" | "sent" | "ignored";
+
+/**
+ * The receipt state with, for `ask`, the addresses the receipt would go to
+ * and whether any of them is not the sender's (`elsewhere`).
+ */
+export interface ReceiptAnswer {
+  state: ReceiptState;
+  to: string[];
+  elsewhere: boolean;
+}
+
+export interface ReportLine {
+  status: "delivered" | "failed" | "delayed" | "relayed" | "read" | "deleted" | "processed";
+  /** The line in English, without the time of a read receipt. */
+  text: string;
+  /** For a read receipt, the report's date in seconds since the Unix epoch. */
+  at: number | null;
+}
+
+/** A received delivery report (DSN) or read report (MDN). */
+export interface ReportSummary {
+  kind: "delivery" | "read";
+  lines: ReportLine[];
+}
+
+/** A category of the master list (card p4-23): a name and a colour of the calendar palette, 1 to 8. */
+export interface CategoryDef {
+  name: string;
+  colour: number;
+}
+
+/** What the follow-up menu sets (card p4-23); a custom reminder is seconds since the Unix epoch. */
+export type FollowUpTarget =
+  | { kind: "today" | "tomorrow" | "thisWeek" | "nextWeek" | "noDate" | "complete" | "clear" }
+  | { kind: "custom"; due: string | null; remindAt: number | null };
+
+/** The user's day: `YYYY-MM-DD`, the zone's offset in minutes east of UTC, and whether quick choices set a reminder. */
+export interface DateContext {
+  today: string;
+  offsetMinutes: number;
+  reminders: boolean;
+}
+
+export interface OutboxItem {
+  draftId: number;
+  subject: string;
+  to: Address[];
+  /** Queued for sending; otherwise only a save is waiting. */
+  sending: boolean;
+  /** Refused or unconfirmed; waits for Retry or Edit. */
+  failed: boolean;
+  attempts: number;
+  error: string | null;
+  errorKind: ErrorKind | null;
+  /** Seconds since the epoch: the time chosen for the send, while it is still ahead or the server holds the message. */
+  sendAt: number | null;
+  /** The server holds the message until `sendAt`; the app need not be running then. */
+  held: boolean;
+  /** The cancellation of a held send is queued. */
+  cancelling: boolean;
+}
+
+/** How full an account's mailbox is (card p4-15). */
+export interface Quota {
+  /** Bytes in use and the hard limit in bytes. */
+  used: number;
+  limit: number;
+  /** Percent of the limit in use, rounded down, at most 100. */
+  percent: number;
+  /** "near" from 90 percent (or the server's own warning limit); "full" at the limit. */
+  level: "ok" | "near" | "full";
+}
+
+export interface DiscoveredServer {
+  /** The address to pass to `addAccount`. */
+  sessionUrl: string;
+  host: string;
+  /** How it was found, as a phrase: "a DNS SRV record of your email domain". */
+  via: string;
+  /**
+   * The protocol found, and each server the account would use. The desktop
+   * shell sets both; the web shell neither (its server is always JMAP over
+   * HTTPS, read from `sessionUrl`).
+   */
+  protocol?: "jmap" | "imap" | "pop3";
+  servers?: FoundServer[];
+  /**
+   * The user name to sign in with, when it is not the email address (an
+   * autoconfig file can name the local part only). Desktop shell only.
+   */
+  username?: string;
+}
+
+/** One server of a discovered account. */
+export interface FoundServer {
+  role: "jmap" | "imap" | "pop3" | "smtp";
+  host: string;
+  port: number;
+  security: "https" | "tls" | "starttls";
+}
+
+/** How a connection to a mail server is encrypted: TLS from the start, or STARTTLS. */
+export type ConnectionSecurity = "tls" | "starttls";
+
+/** The servers of an IMAP account, typed by the user. */
+export interface ImapServers {
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ConnectionSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ConnectionSecurity;
+}
+
+/**
+ * The servers of a POP3 account, typed by the user. With `leaveOnServer`,
+ * downloaded messages stay on the server, for `leaveDays` days when that is
+ * not zero.
+ */
+export interface Pop3Servers {
+  popHost: string;
+  popPort: number;
+  popSecurity: ConnectionSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ConnectionSecurity;
+  leaveOnServer: boolean;
+  leaveDays: number;
+}
+
+/** The server type of the account settings form, as when adding an account. */
+export type ServerKind = "jmap" | "imap" | "pop3";
+
+/** One server of an IMAP or POP3 account in the account settings form. */
+export interface ServerFields {
+  host: string;
+  port: number;
+  security: ConnectionSecurity;
+}
+
+/** An account's connection settings as the form shows them (card ux-41). Never the password. */
+export interface ConnectionSettings {
+  kind: ServerKind;
+  /** The JMAP server address; empty for the other types. */
+  server: string;
+  username: string;
+  /** The sending address of an IMAP or POP3 account; empty for JMAP. */
+  email: string;
+  incoming: ServerFields | null;
+  outgoing: ServerFields | null;
+  leaveOnServer: boolean;
+  /** With `leaveOnServer`: days to keep messages on the server, 0 for always. */
+  leaveDays: number;
+}
+
+export interface AccountSettingsForm {
+  settings: ConnectionSettings;
+  /** The server types the account may change to; never POP3 from another type. */
+  kinds: ServerKind[];
+}
+
+/** Signing in to one server during a test of new settings. */
+export interface ServerCheck {
+  role: "incoming" | "outgoing" | "server";
+  protocol: "JMAP" | "IMAP" | "POP3" | "SMTP";
+  host: string;
+  port: number;
+  security: "https" | ConnectionSecurity;
+  signedIn: boolean;
+  /** Why it failed; `tls`: the server was reached but the connection could not be secured. */
+  kind: "auth" | "network" | "tls" | "server" | "other" | null;
+  /** What went wrong and what to do. */
+  message: string | null;
+}
+
+export interface SettingsTestReport {
+  servers: ServerCheck[];
+  /** Once every server signed in: the same mailbox, a moved one, or another server type. */
+  verdict: "same" | "moved" | "protocol" | null;
+  movedBecause: "fingerprint" | "missing" | "different" | "nothing" | null;
+  /** Features the new server offers that the current one did not, and the other way round. */
+  gained: string[];
+  lost: string[];
+  /** The settings may be saved: every server signed in and the mailbox is the same. */
+  passed: boolean;
+}
+
+export interface SettingsSaveOutcome {
+  saved: boolean;
+  report: SettingsTestReport;
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  username: string;
+  /** New messages are sent from this account. */
+  isDefault: boolean;
+  /** The account's server offers calendars; missing means it is not known yet (shown). */
+  calendar?: boolean;
+  /** Likewise for contacts. */
+  contacts?: boolean;
+  /** The account's colour, 1 to 8 (`--cal-1` … `--cal-8`); a local preference of the device (D50). */
+  colour?: number | null;
+  /**
+   * `server`: the account signed in through the browser's OAuth flow and
+   * signs in again instead of taking a new password (web client only).
+   */
+  signIn?: "server";
+  /**
+   * For a linked account, another user's account shared with this user
+   * (cards p4-16, p4-17): the account it is reached through. Absent or null
+   * for the user's own accounts.
+   */
+  parentId?: number | null;
+  /** For a linked account: the owner's address, when known. */
+  ownerEmail?: string | null;
+  /** For a linked account: the owner allows sending on their behalf (cards p4-16, p4-17). */
+  sendOnBehalf?: boolean;
+}
+
+/** Outlook's permission levels offered by the Share dialog. */
+export type SharePreset = "reviewer" | "editor" | "owner";
+
+/** One row of a "Shared with" list, read from the local store. */
+export interface ShareRow {
+  principalId: string;
+  name: string;
+  email: string | null;
+  /** Null when the rights match no preset ("Custom"). */
+  preset: SharePreset | null;
+  /** The change is still waiting for the server. */
+  pending: boolean;
+}
+
+/** A person, group, resource or place from the server's directory. */
+export interface Principal {
+  id: string;
+  name: string;
+  email: string | null;
+  kind: "individual" | "group" | "resource" | "location" | "other";
+}
+
+/** A principal of the organization's directory, from the store (card p4-21). */
+export interface DirectoryEntry extends Principal {
+  description: string | null;
+}
+
+/** The cached directory serving an account (card p4-21). */
+export interface Directory {
+  /** `unknown` before the first listing. */
+  state: "listed" | "refused" | "unsupported" | "unknown";
+  /** When it was read, milliseconds since the Unix epoch. */
+  refreshedAt: number | null;
+  /** Every listed principal by name, the user's own address left out. */
+  entries: DirectoryEntry[];
+}
+
+/** One folder, calendar or address book someone shares with the user. */
+export interface SharedItem {
+  name: string;
+  preset: SharePreset | null;
+}
+
+/** What a linked account shares with the user, for Settings, Accounts. */
+export interface LinkedSummary {
+  accountId: number;
+  name: string;
+  ownerEmail: string | null;
+  folders: SharedItem[];
+  calendars: SharedItem[];
+  addressBooks: SharedItem[];
+}
+
+export type MailboxRole = "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive";
+
+export interface Mailbox {
+  id: number;
+  name: string;
+  role: MailboxRole | null;
+  parentId: number | null;
+  total: number | null;
+  unread: number | null;
+  /** Every message of the folder is stored; nothing older to load. */
+  listComplete: boolean;
+  /** The user may only read the folder's mail (cards p4-16, p4-17). */
+  readOnly?: boolean;
+  /** The user may share the folder. */
+  canShare?: boolean;
+  /** The folder's rights; null or absent when the server reports none. */
+  rights?: string[] | null;
+  /**
+   * How far the folder's message list is downloaded, when the account fills
+   * every folder in the background (D49); null or absent when it uses
+   * `loadOlder` instead.
+   */
+  backfill?: { stored: number; done: boolean } | null;
+}
+
+/** A folder's coverage after a page of the background download (D49). */
+export interface MailCoverage {
+  accountId: number;
+  mailboxId: number;
+  /** Messages of the folder in the store. */
+  stored: number;
+  /** Messages of the folder on the server, when known. */
+  total: number | null;
+  /** Every message of the folder is in the store. */
+  done: boolean;
+}
+
+/** What deleting a folder does (card p4-19). */
+export type FolderDeletion = "deletedItems" | "permanently";
+
+/** What the message list is sorted by (card p4-19). */
+export type SortKey = "date" | "from" | "subject" | "size" | "flagged";
+
+/** A unified view across accounts (card ux-38, D50). */
+export type UnifiedViewName = "inboxes" | "unread" | "flagged";
+
+export interface ListSort {
+  key: SortKey;
+  descending: boolean;
+}
+
+/** Narrows a search; every field that is set must hold. Dates are seconds since the Unix epoch. */
+export interface SearchFilters {
+  mailboxId?: number | null;
+  /** Part of the sender's name or address. */
+  from?: string | null;
+  /** Part of a recipient's (To) name or address. */
+  to?: string | null;
+  /** Part of the subject. */
+  subject?: string | null;
+  flagged?: boolean;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  /** Received at or after this time. */
+  after?: number | null;
+  /** Received before this time. */
+  before?: number | null;
+  /** Has this category (card p4-23). */
+  category?: string | null;
+}
+
+export interface Address {
+  name: string | null;
+  email: string;
+}
+
+export interface EmailRow {
+  id: number;
+  subject: string | null;
+  from: Address[];
+  /** Seconds since the Unix epoch. */
+  receivedAt: number | null;
+  unread: boolean;
+  flagged: boolean;
+  /** Replied to or forwarded (card p4-19); missing means not. */
+  answered?: boolean;
+  forwarded?: boolean;
+  preview: string | null;
+  /**
+   * Only on conversation rows: the messages of the conversation that are in
+   * the folder, and how many of them are unread. The row's other fields are
+   * those of the newest of them.
+   */
+  count?: number;
+  unreadCount?: number;
+  /** Category names in lower case (card p4-23); missing means none. */
+  categories?: string[];
+  /** The follow-up's due date, `YYYY-MM-DD`, while flagged. */
+  due?: string | null;
+  /** The follow-up was marked complete. */
+  complete?: boolean;
+  /** The conversation is muted (card p4-22). */
+  muted?: boolean;
+  /** The `To` addresses, shown instead of the sender in Sent and Drafts (card ux-15). */
+  to?: Address[];
+  /**
+   * The message has a file attached (not a picture in the body); on a
+   * conversation row, any of its messages in the folder (card ux-18).
+   */
+  hasAttachment?: boolean;
+  /** The message is in a Sent or Drafts folder, for search results (card ux-15). */
+  inSentOrDrafts?: boolean;
+  /** The message has the `$draft` keyword (card ux-15). */
+  draft?: boolean;
+  /** The account that holds the message; only on rows of a unified view (card ux-38, D50). */
+  accountId?: number;
+}
+
+/** A message file opened in the viewer (card p4-20). */
+export interface EmlFile {
+  /** Names the open file for the other calls; never a path. */
+  token: string;
+  name: string;
+  size: number;
+  message: Message;
+}
+
+/** What happens when something is dropped on the window. */
+export type FileDropEvent =
+  | { type: "over" }
+  | { type: "leave" }
+  | { type: "opened"; file: EmlFile }
+  | { type: "error"; message: string };
+
+/** What importing an opened message file did. */
+export interface EmlImportResult {
+  outcome: "imported" | "exists" | "paused";
+  /** For `paused`, why. */
+  message: string | null;
+}
+
+/** A contacts or calendar export that was written. */
+export interface ExportedFile {
+  name: string;
+  count: number;
+}
+
+/** Progress of a mail export, and its end. */
+export interface ExportProgress {
+  mailboxId: number;
+  state: "running" | "done" | "cancelled" | "failed";
+  done: number;
+  /** The folder's total as the last sync found it; 0 when unknown. */
+  total: number;
+  /** Messages that could not be read. */
+  skipped: number;
+  /** The file name, once done. */
+  name: string | null;
+  error: string | null;
+}
+
+export interface Message {
+  subject: string | null;
+  from: Address[];
+  to: Address[];
+  cc: Address[];
+  /** Seconds since the Unix epoch. */
+  date: number | null;
+  text: string | null;
+  /**
+   * A complete, sanitized HTML document with its own Content Security
+   * Policy, to be shown only in a sandboxed frame.
+   */
+  html: string | null;
+  /** Remote images and style references removed by the sanitizer. */
+  blockedRemote: number;
+  /** The reader's remote-image policy, so the pane knows whether to offer "Show images". */
+  remotePolicy: RemoteImagesPolicy;
+  /** What was decided for this message; absent from older answers, read as blocked when references were removed. */
+  images?: ImagesState;
+  /** Whether "Always from" choices may be offered (false on the web). */
+  trust?: boolean;
+  /** The sender's domain when "Always from @domain" may be offered (never a public mail provider). */
+  trustDomain?: string | null;
+  attachments: Attachment[];
+}
+
+export interface SyncReport {
+  full: boolean;
+  stored: number;
+  removed: number;
+}
+
+export interface AutoReplyFields {
+  enabled: boolean;
+  /** Milliseconds since the Unix epoch; null means from now on. */
+  from: number | null;
+  /** Milliseconds since the Unix epoch; null means until switched off. */
+  until: number | null;
+  /** Empty lets the server choose the subject. */
+  subject: string;
+  /** Plain text. */
+  message: string;
+}
+
+export interface AutoReplies extends AutoReplyFields {
+  supported: boolean;
+  /** The server holds a formatted (HTML) version, which saving replaces. */
+  hasHtml: boolean;
+  /** A save is waiting for the server. */
+  pending: boolean;
+  /** Why the last save was refused. */
+  error: string | null;
+}
+
+export type ConditionKind = "from" | "to" | "cc" | "subject" | "attachment";
+
+export interface RuleCondition {
+  kind: ConditionKind;
+  /** The text to look for; empty for `attachment`. */
+  text: string;
+}
+
+export interface Rule {
+  name: string;
+  enabled: boolean;
+  /** All of them must hold; none means every message. */
+  conditions: RuleCondition[];
+  markRead: boolean;
+  flag: boolean;
+  /** `delete` moves to the Trash folder. */
+  action: "keep" | "move" | "delete";
+  /** The folder path of a `move`. */
+  folder: string;
+  /** Later rules do not run on a message this rule matched. */
+  stop: boolean;
+}
+
+export interface RuleRun {
+  /** Messages of the folder the rule matches. */
+  matched: number;
+  /** Messages whose changes were queued (zero for a count). */
+  changed: number;
+  /** Messages a change was refused for. */
+  failed: number;
+}
+
+export interface Rules {
+  supported: boolean;
+  rules: Rule[];
+  /** Another program's active script, shown read-only. */
+  foreign: { name: string; text: string } | null;
+  /** Folder paths a rule can move messages to. */
+  folders: string[];
+  /** Blocked senders, in lower case (card p4-19). */
+  blocked: string[];
+  /** A save is waiting for the server. */
+  pending: boolean;
+  /** Why the last save was refused. */
+  error: string | null;
+}
+
+export interface PstFolder {
+  key: string;
+  parent: string | null;
+  name: string;
+  depth: number;
+  /** Items of every kind. */
+  items: number;
+  mailItems: number;
+  /** What the folder holds. */
+  kind: "mail" | "calendar" | "contacts" | "other";
+  /** For `other`, the folder type (tasks, notes…). */
+  otherKind: string | null;
+}
+
+export interface PstPreview {
+  token: string;
+  name: string;
+  size: number;
+  format: "Unicode" | "ANSI";
+  /** Parents before children; the first is the top of the file. */
+  folders: PstFolder[];
+}
+
+export type ImportState = "running" | "paused" | "done";
+
+export interface ImportJob {
+  id: number;
+  accountId: number;
+  name: string;
+  size: number;
+  target: string;
+  state: ImportState;
+  /** Running in this app run; a `running` job that is not active was interrupted. */
+  active: boolean;
+  error: string | null;
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+}
+
+export interface ImportProgress {
+  job: number;
+  state: ImportState;
+  active: boolean;
+  total: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  folder: number;
+  folders: number;
+  folderName: string;
+  /** The server is limiting or unavailable; the import waits and retries. */
+  waiting: boolean;
+}
+
+export interface ImportFolderReport {
+  path: string;
+  kind: "mail" | "events" | "contacts";
+  selected: boolean;
+  sourceItems: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  waiting: number;
+  serverTotal: number | null;
+  error: string | null;
+  classes: { state: string; class: string; count: number }[];
+}
+
+export interface ImportReport {
+  job: ImportJob;
+  folders: ImportFolderReport[];
+}
+
+export interface PimFile {
+  token: string;
+  name: string;
+  size: number;
+  format: "ics" | "vcf" | "csv";
+  kind: "calendar" | "contacts";
+}
+
+export interface CsvMapping {
+  /** A contact field id, for example `given` or `email1`. */
+  field: string;
+  /** The column that fills it, or null. */
+  column: number | null;
+}
+
+export interface PimPreview {
+  count: number;
+  skipped: { class: string; count: number }[];
+  unreadable: number;
+  sample: { title: string; detail: string }[];
+  csv: { header: string[]; rows: number; mapping: CsvMapping[] } | null;
+}
+
+export interface PimRunResult {
+  created: number;
+  existing: number;
+  failed: number;
+  skipped: number;
+  unreadable: number;
+}
+
+export interface GroupRow {
+  id: number;
+  name: string;
+  members: number;
+}
+
+export interface AddressBook {
+  id: number;
+  name: string;
+  isDefault: boolean;
+  mayWrite: boolean;
+  /** The user may share the address book (cards p4-16, p4-17). */
+  canShare?: boolean;
+  /** Cards that are not groups. */
+  contacts: number;
+  groups: GroupRow[];
+}
+
+export interface ContactRow {
+  id: number;
+  name: string;
+  /** The name parts, for sorting by first or last name; empty when the card has none. */
+  given: string;
+  surname: string;
+  /** Title and organisation, or the first address. */
+  subtitle: string;
+}
+
+export type EntryLabel = "work" | "home" | "mobile" | "other";
+
+export interface ContactEntry {
+  /** Set on an existing entry so properties the form does not edit survive. */
+  key?: string | null;
+  label: EntryLabel;
+  value: string;
+}
+
+export interface Birthday {
+  day: number;
+  month: number;
+  year: number | null;
+}
+
+export interface ContactInput {
+  given: string;
+  surname: string;
+  title: string;
+  organization: string;
+  emails: ContactEntry[];
+  phones: ContactEntry[];
+  addresses: ContactEntry[];
+  birthday: Birthday | null;
+  notes: string;
+  /** The photo was changed in the form (card p4-22); `photo` is then the new `data:` URI, or null to remove it. */
+  photoChanged?: boolean;
+  /** As read: the photo as a `data:` URI, or null without one. */
+  photo?: string | null;
+}
+
+export interface Contact extends ContactInput {
+  id: number;
+  accountId: number;
+  isGroup: boolean;
+  displayName: string;
+  /** For a group, its member contacts. */
+  members: ContactRow[];
+  bookIds: number[];
+  mayWrite: boolean;
+  /** A change has not reached the server yet. */
+  pending: boolean;
+}
+
+export interface Suggestion {
+  /** `directory` and `list` come from the organization's directory (card p4-21). */
+  kind: "contact" | "group" | "recent" | "directory" | "list";
+  name: string | null;
+  /** Empty for a group. */
+  email: string;
+  detail: string | null;
+  /** For a group, one address per member. */
+  members: Address[];
+}

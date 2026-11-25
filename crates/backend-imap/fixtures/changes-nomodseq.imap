@@ -1,0 +1,20 @@
+# Server with CONDSTORE whose mailbox reports NOMODSEQ. Previous state carries
+# no mod-sequence (0), so changes() scans instead of sending CHANGEDSINCE.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 CONDSTORE
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 5] Predicted next UID
+S: * OK [NOMODSEQ] Sorry, this mailbox format doesn't support modsequences
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 4:*
+S: * SEARCH 4
+S: {tag} OK SEARCH completed
+C: UID SEARCH UID 1:3 UNDELETED
+S: * SEARCH 1 3
+S: {tag} OK SEARCH completed

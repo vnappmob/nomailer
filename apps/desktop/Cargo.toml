@@ -1,0 +1,120 @@
+[package]
+name = "nomailer-desktop"
+description = "nomailer desktop shell (Tauri 2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+nomailer-core.workspace = true
+nomailer-backend-jmap.workspace = true
+# IMAP + SMTP accounts (P5, D33); native only.
+nomailer-backend-imap.workspace = true
+nomailer-backend-pop3.workspace = true
+nomailer-store-sqlite.workspace = true
+# PST import (native only; D24).
+nomailer-import-pst = { path = "../../crates/import-pst" }
+# The shell's HttpClient. Tauri already runs tokio, which reqwest needs. TLS
+# uses the platform library (Security.framework on macOS) instead of rustls,
+# whose default crypto provider brings licences outside the allow-list.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+# The `log` facade: libraries log through it; see `logging::LogBridge`.
+log = "0.4.35"
+serde = { version = "1.0.229", features = ["derive"] }
+# The shell's `Random`, for Message-IDs; already in the tree through Tauri.
+getrandom = "0.3.4"
+# Timer for backing off when the server limits requests, and the lock of the
+# password cache; Tauri already runs tokio. `net` and `io-util` for the IMAP
+# and SMTP connections.
+tokio = { version = "1", default-features = false, features = ["time", "sync", "net", "io-util"] }
+# TLS for IMAP and SMTP with the platform library, as reqwest uses for HTTP;
+# already in the tree through reqwest (MIT).
+tokio-native-tls = "0.3.1"
+# TCP keepalive on IMAP and SMTP sockets; already in the tree through tokio
+# (MIT OR Apache-2.0).
+socket2 = { version = "0.6.5", features = ["all"] }
+tauri = { version = "2", features = [] }
+# System notifications for new mail, called from Rust only (Apache-2.0 OR MIT).
+tauri-plugin-notification = "2.8.1"
+serde_json = "1.0.154"
+# The system time zone, for placing floating and all-day events when a
+# reminder is due (MIT OR Apache-2.0; already in the tree through Tauri).
+iana-time-zone = "0.1.65"
+# Native file dialogs for saving and attaching files; the UI never sees paths.
+rfd = { version = "0.16.0", default-features = false }
+# Starts a native drag of files out of the window (messages and attachments
+# dragged to Finder or the desktop); a page cannot start one in WKWebView or
+# WebView2. Apache-2.0 OR MIT (card p4-20, D42).
+drag = "2.1.1"
+# The shell's `Dns`, for the SRV lookup of JMAP discovery. The platform has no
+# portable SRV API; this stub resolver reads the system's DNS settings
+# (MIT OR Apache-2.0, accepted by the licence check).
+hickory-resolver = "0.26.3"
+# Automatic updates (P2). The platform TLS library, as for reqwest above; the
+# default rustls feature would bring licences outside the allow-list.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "zip"] }
+
+# The shell's SecretStore: a generic password item in the macOS Keychain, the
+# Windows Credential Manager, or the Secret Service on Linux (D54). The same
+# crate on every platform (MIT OR Apache-2.0); each platform's feature brings
+# only that platform's backend.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+# Filtering WKWebView's context menu (`native/platform_mac.rs`); both are
+# already in the tree through wry (MIT).
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+# Marking files written from mail with the quarantine attribute, so
+# Gatekeeper checks them when they are opened (`files::write_untrusted`);
+# already in the tree through the updater's `tar` (MIT OR Apache-2.0).
+xattr = "1.7.0"
+
+# WebView2 settings and the context menu filter (`native/platform_win.rs`);
+# the same versions wry uses, already in the tree (MIT, and MIT OR Apache-2.0).
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", default-features = false }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
+# The Secret Service over D-Bus (GNOME Keyring, KWallet); building needs the
+# libdbus development package. `crypto-rust` encrypts the session with the
+# service without OpenSSL.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+# File dialogs through the XDG desktop portal over D-Bus, which works from
+# any thread and inside sandboxed packages; rfd's own default on Linux. The
+# `async-std` feature gives the portal client its own executor, so a dialog
+# does not depend on being called inside the tokio runtime.
+rfd = { version = "0.16.0", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[dev-dependencies]
+# A mock app for the opt-in update test in `updates.rs`.
+tauri = { version = "2", features = ["test"] }
+# Reads the parts of a received message in the opt-in signature test (already
+# in the workspace through the core).
+mail-parser = { version = "1.0.1", features = ["full_encoding"] }
+
+[features]
+# Serves the built UI from the app bundle instead of the dev server.
+# Release builds must enable it: `cargo build -p nomailer-desktop --release --features custom-protocol`.
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true
+
+# Shell checks in a real WKWebView (`tests/shell.rs`): AppKit needs the main
+# thread, which the default test harness does not give, so the file has its
+# own `main`. See "Test automation" in docs/02-architecture.md.
+[[test]]
+name = "shell"
+harness = false
+
+# UI checks in a real WKWebView (`tests/shell_ui.rs`): the UI built with the
+# stub bridge (`ui/dist-e2e`) under the app's own security settings.
+[[test]]
+name = "shell_ui"
+harness = false

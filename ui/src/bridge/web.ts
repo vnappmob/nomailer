@@ -1,0 +1,716 @@
+import init, * as core from "nomailer-wasm";
+import * as oauth from "../oauth/session";
+import type {
+  Account,
+  CoreBridge,
+  DraftAttachment,
+  EmailRow,
+  EmlFile,
+  ExportProgress,
+  FileDropEvent,
+  Message,
+} from "./types";
+import { toBridgeError } from "./errors";
+import { categoryStorage } from "../lib/categories";
+import { followVisibility, parseSyncError } from "./webPush";
+
+/**
+ * Bridge for the web shell: the core compiled to WebAssembly, running in the
+ * page with an in-memory store (architecture document, "P4: web shell
+ * foundation"). Settings show in a dialog of the page; the pages the web
+ * client cannot back are listed in `settings` ("P4: web parity: Settings,
+ * automatic replies, rules and the problem report").
+ */
+
+const ready = init();
+
+/** Accounts added by the browser sign-in; a sign-out removes these. */
+const oauthAccounts = new Set<number>();
+
+// The page owns the OAuth tokens; the core asks for one whenever it connects,
+// and names the token the server has just refused so that it is renewed.
+void ready.then(() => core.setTokenProvider((rejected) => oauth.accessToken(rejected ?? undefined)));
+
+// Push syncs less often while the tab is hidden ("P4: push in the web client").
+void ready.then(() => followVisibility(document, (visible) => core.setPageVisible(visible)));
+
+/** Calls an exported function and parses its JSON answer. A rejection is the
+ * core's user-facing text, or `{kind, message}` for an error with a kind; it
+ * becomes an Error (a `BridgeError` with the kind), as the UI expects. */
+async function call<T>(f: () => string | Promise<string>): Promise<T> {
+  await ready;
+  let text: string;
+  try {
+    text = await f();
+  } catch (e) {
+    throw toBridgeError(e);
+  }
+  return JSON.parse(text) as T;
+}
+
+const notYet = (what: string) => () =>
+  Promise.reject(new Error(`${what} is not available in the web client yet.`));
+
+/** Lets the user pick files and returns their names and contents. Called
+ * from a click handler: the picker opens only inside a user gesture, so
+ * nothing is awaited before it. Resolves with no files when the user cancels. */
+function pickFiles(): Promise<{ name: string; data: Uint8Array }[]> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.addEventListener("change", async () => {
+      try {
+        const files = Array.from(input.files ?? []);
+        resolve(
+          await Promise.all(
+            files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })),
+          ),
+        );
+      } catch (e) {
+        reject(e);
+      }
+    });
+    input.addEventListener("cancel", () => resolve([]));
+    input.click();
+  });
+}
+
+/** The viewer's IANA time zone, for events without one of their own. */
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+type Handlers<A extends unknown[] = []> = Set<(...args: A) => void>;
+const reminderChanged: Handlers = new Set();
+const reminderShow: Handlers = new Set();
+const reminderOpen: Handlers<[number, string | null, number | undefined]> = new Set();
+
+const webCategories = categoryStorage(() => localStorage);
+
+function fire(set: Handlers): void {
+  for (const h of set) h();
+}
+
+function subscribe<A extends unknown[]>(set: Handlers<A>, h: (...args: A) => void): Promise<() => void> {
+  set.add(h);
+  return Promise.resolve(() => void set.delete(h));
+}
+
+/**
+ * Hands bytes to the browser as a download. The file is never opened by the
+ * page: an `<a download>` on a blob address saves it, whatever its type, so
+ * an HTML attachment cannot run in the page's origin. The name has no
+ * directory part (the core strips it).
+ */
+function download(name: string, data: Uint8Array | string, type = "application/octet-stream"): string {
+  const url = URL.createObjectURL(new Blob([data as BlobPart], { type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.rel = "noopener";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return name;
+}
+
+// ---- files in and out (card p4-20) -----------------------------------------------
+
+/** Message files open in the viewer, by token. The page keeps the bytes; nothing is stored. */
+const emlFiles = new Map<string, { name: string; data: Uint8Array }>();
+let emlCount = 0;
+
+/** The largest message file opened, as on the desktop. */
+const MAX_EML_BYTES = 50 * 1024 * 1024;
+
+async function openEmlBytes(name: string, data: Uint8Array): Promise<EmlFile> {
+  if (!/\.eml$/i.test(name)) throw new Error("nomailer opens message files with the extension .eml.");
+  if (data.length > MAX_EML_BYTES) {
+    throw new Error("This file is larger than 50 MB, which is more than nomailer opens as a message.");
+  }
+  const message = await call<Message>(() => core.renderRaw(data));
+  // A file with no header block is not a message (the desktop checks the same).
+  if (message.from.length === 0 && message.to.length === 0 && message.subject === null && message.date === null) {
+    throw new Error("This file does not look like an email message.");
+  }
+  const token = `eml-${++emlCount}`;
+  emlFiles.set(token, { name, data });
+  return { token, name, size: data.length, message };
+}
+
+function openedEml(token: string): { name: string; data: Uint8Array } {
+  const file = emlFiles.get(token);
+  if (!file) throw new Error("This message file is no longer open. Open it again.");
+  return file;
+}
+
+/** Lets the user pick one message file. Like `pickFiles`: nothing is awaited before the picker. */
+function pickEml(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".eml,message/rfc822";
+    input.addEventListener("change", () => resolve(input.files?.[0] ?? null));
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
+const exportHandlers: Handlers<[ExportProgress]> = new Set();
+let exportCancelled = false;
+let exportRunning = false;
+
+/** Whether a drag carries files (not text or a message row of the list). */
+const carriesFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+/** The file name of a saved problem report, as on the desktop. */
+export const REPORT_FILE = "nomailer-problem-report.txt";
+
+export const bridge: CoreBridge = {
+  coreVersion: async () => {
+    await ready;
+    return core.coreVersion();
+  },
+  listAccounts: () => call(() => core.listAccounts()),
+  discoverServer: (email) => call(() => core.discoverServer(email)),
+  addAccount: (server, username, password) =>
+    call(() => core.addAccount(server, username, password)),
+  offersImap: false,
+  addImapAccount: () =>
+    Promise.reject(
+      new Error(
+        "IMAP accounts are not available in the web client: browsers cannot connect to IMAP servers.",
+      ),
+    ),
+  addPop3Account: () =>
+    Promise.reject(
+      new Error(
+        "POP3 accounts are not available in the web client: browsers cannot connect to POP3 servers.",
+      ),
+    ),
+  removeAccount: (accountId) => call(() => core.removeAccount(accountId)),
+  getNotifications: () => Promise.resolve(false),
+  setNotifications: notYet("Notifications"),
+  renameAccount: notYet("Renaming an account"),
+  setAccountColour: (accountId, colour) => call(() => core.setAccountColour(accountId, colour ?? 0)),
+  setAccountOrder: (accountIds) => call(() => core.setAccountOrder(new Float64Array(accountIds))),
+  updatePassword: (accountId, password) => call(() => core.updatePassword(accountId, password)),
+  // Changing an account's settings is desktop only (D51); the page hides it.
+  accountSettings: notYet("Changing account settings"),
+  testAccountSettings: notYet("Changing account settings"),
+  changeAccountSettings: notYet("Changing account settings"),
+  setDefaultAccount: notYet("The default account"),
+  // The web client asks per message and keeps no trust list (D52).
+  getPrivacy: () => Promise.resolve({ remoteImages: "ask", allowedSenders: [], allowedDomains: [] }),
+  setRemoteImages: notYet("Remote-image settings"),
+  allowImagesFrom: notYet("Remote-image settings"),
+  removeAllowedSender: notYet("Remote-image settings"),
+  allowImagesFromDomain: notYet("Remote-image settings"),
+  removeAllowedDomain: notYet("Remote-image settings"),
+  getNotifySettings: () => Promise.resolve({ dockBadge: false, accounts: [] }),
+  setNotifyFolders: notYet("Notifications"),
+  setDockBadge: notYet("Notifications"),
+  previewProblemReport: () => call(() => core.previewProblemReport()),
+  // The core redacts the text the user saw once more; the browser saves it
+  // as a download, without asking where.
+  saveProblemReport: async (text) => {
+    const final = await call<string>(() => core.finalProblemReport(text));
+    return download(REPORT_FILE, final, "text/plain;charset=utf-8");
+  },
+  listMailboxes: (accountId) => call(() => core.listMailboxes(accountId)),
+  listEmails: (mailboxId, offset, limit, sort) =>
+    call(() => core.listEmails(mailboxId, offset, limit, sort ? JSON.stringify(sort) : undefined)),
+  listConversations: (mailboxId, offset, limit) =>
+    call(() => core.listConversations(mailboxId, offset, limit)),
+  // The web client stores only the open folder (D49), so it offers no unified views.
+  unifiedViews: false,
+  listViewEmails: () => Promise.reject(new Error("All Inboxes, Unread and Flagged are available in the desktop app.")),
+  listViewConversations: () => Promise.reject(new Error("All Inboxes is available in the desktop app.")),
+  listConversation: (emailId) => call(() => core.listConversation(emailId)),
+  syncAccount: (accountId) => call(() => core.syncAccount(accountId)),
+  loadMessage: (emailId, showImages) => call(() => core.loadMessage(emailId, showImages)),
+  listIdentities: (accountId) => call(() => core.listIdentities(accountId)),
+  createDraft: (accountId) => call(() => core.createDraft(accountId)),
+  createReply: (emailId, mode) => call(() => core.createReply(emailId, mode)),
+  loadDraft: (draftId) => call(() => core.loadDraft(draftId)),
+  saveDraft: (draftId, fields) => call(() => core.saveDraft(draftId, JSON.stringify(fields))),
+  sendDraft: (draftId, fields, sendAt) => call(() => core.sendDraft(draftId, JSON.stringify(fields), sendAt ?? undefined)),
+  unscheduleDraft: (draftId) => call(() => core.unscheduleDraft(draftId)),
+  delayedSendLimit: (accountId) => call(() => core.delayedSendLimit(accountId)),
+  receiptState: (emailId, policy, outsideDomain) => call(() => core.receiptState(emailId, policy, outsideDomain)),
+  answerReceipt: (emailId, send) => call(() => core.answerReceipt(emailId, send)),
+  reportSummary: (emailId) => call(() => core.reportSummary(emailId)),
+  deliveryReceipts: (accountId) => call(() => core.deliveryReceipts(accountId)),
+  setCategory: (emailId, name, on) => call(() => core.setCategory(emailId, name, on)),
+  setFollowUp: (emailId, target, context) =>
+    call(() => core.setFollowUp(emailId, JSON.stringify(target), JSON.stringify(context))),
+  // The master list is a preference of the device (D43): the browser keeps it.
+  getCategoryList: (accountId) => Promise.resolve(webCategories.get(accountId)),
+  setCategoryList: (accountId, list) => {
+    try {
+      webCategories.set(accountId, list);
+      return Promise.resolve();
+    } catch (e) {
+      return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  },
+  accountQuota: (accountId) => call(() => core.accountQuota(accountId)),
+  moveDraft: (draftId, accountId, fields) => call(() => core.moveDraft(draftId, accountId, JSON.stringify(fields))),
+  discardDraft: (draftId) => call(() => core.discardDraft(draftId)),
+  reopenDraft: (draftId) => call(() => core.reopenDraft(draftId)),
+  retryDraft: (draftId) => call(() => core.retryDraft(draftId)),
+  draftForEmail: (emailId) => call(() => core.draftForEmail(emailId)),
+  listOutbox: (accountId) => call(() => core.listOutbox(accountId)),
+  setRead: (emailId, read) => call(() => core.setRead(emailId, read)),
+  setFlagged: (emailId, flagged) => call(() => core.setFlagged(emailId, flagged)),
+  moveEmail: (emailId, fromMailboxId, toMailboxId) =>
+    call(() => core.moveEmail(emailId, fromMailboxId ?? undefined, toMailboxId)),
+  deleteEmail: (emailId) => call(() => core.deleteEmail(emailId)),
+  moveConversation: (emailId, fromMailboxId, toMailboxId) =>
+    call(() => core.moveConversation(emailId, fromMailboxId, toMailboxId)),
+  deleteConversation: (emailId, mailboxId) =>
+    call(() => core.deleteConversation(emailId, mailboxId)),
+  setConversationFlagged: (emailId, mailboxId, flagged) =>
+    call(() => core.setConversationFlagged(emailId, mailboxId, flagged)),
+  destroyEmail: (emailId) => call(() => core.destroyEmail(emailId)),
+  listFailedChanges: (accountId) => call(() => core.listFailedChanges(accountId)),
+  dismissChange: (accountId, operationId) =>
+    call(() => core.dismissChange(accountId, operationId)),
+  retryChange: (accountId, operationId) => call(() => core.retryChange(accountId, operationId)),
+  // No text is indexed in the browser: the core finds only what the filters
+  // (and the operators typed in the text) select among the stored mail; the
+  // UI adds the server's results for the text.
+  searchLocal: (accountId, text, filters) =>
+    call(() => core.searchLocal(accountId, text, filters ? JSON.stringify(filters) : undefined)),
+  searchServer: (accountId, text, filters) =>
+    call(() => core.searchServer(accountId, text, filters ? JSON.stringify(filters) : undefined)),
+  createMailbox: (accountId, name, parentId) =>
+    call(() => core.createMailbox(accountId, name, parentId ?? undefined)),
+  renameMailbox: (mailboxId, name) => call(() => core.renameMailbox(mailboxId, name)),
+  moveMailbox: (mailboxId, parentId) => call(() => core.moveMailbox(mailboxId, parentId ?? undefined)),
+  folderDeletion: (mailboxId) => call(() => core.folderDeletion(mailboxId)),
+  deleteMailbox: (mailboxId) => call(() => core.deleteMailbox(mailboxId)),
+  markMailboxRead: (mailboxId) => call(() => core.markMailboxRead(mailboxId)),
+  emptyMailbox: (mailboxId) => call(() => core.emptyMailbox(mailboxId)),
+  markJunk: (emailId, fromMailboxId, junk) => call(() => core.markJunk(emailId, fromMailboxId ?? undefined, junk)),
+  blockSender: (accountId, address) => call(() => core.blockSender(accountId, address)),
+  unblockSender: (accountId, address) => call(() => core.unblockSender(accountId, address)),
+  loadOlder: (mailboxId) => call(() => core.loadOlder(mailboxId)),
+  getAutoReplies: (accountId) => call(() => core.getAutoReplies(accountId)),
+  setAutoReplies: (accountId, fields) => call(() => core.setAutoReplies(accountId, JSON.stringify(fields))),
+  dismissAutoRepliesFailure: (accountId) => call(() => core.dismissAutoRepliesFailure(accountId)),
+  getSignatureState: (accountId) => call(() => core.getSignatureState(accountId)),
+  setSignature: (accountId, identityId, html, reply) =>
+    call(() => core.setSignature(accountId, identityId, html, reply ? JSON.stringify(reply) : undefined)),
+  dismissSignatureFailure: (accountId) => call(() => core.dismissSignatureFailure(accountId)),
+  getRules: (accountId) => call(() => core.getRules(accountId)),
+  setRules: (accountId, rules, replaceForeign) =>
+    call(() => core.setRules(accountId, JSON.stringify(rules), replaceForeign)),
+  dismissRulesFailure: (accountId) => call(() => core.dismissRulesFailure(accountId)),
+  countRuleMatches: (mailboxId, rule) => call(() => core.countRuleMatches(mailboxId, JSON.stringify(rule))),
+  runRuleNow: (mailboxId, rule) => call(() => core.runRuleNow(mailboxId, JSON.stringify(rule))),
+  // Push and its fallback sync by themselves (card p4-11).
+  onSyncError: async (handler) => {
+    await ready;
+    core.setSyncErrorHandler((text) => {
+      const event = parseSyncError(text);
+      if (event) handler(event);
+    });
+    return () => core.setSyncErrorHandler(null);
+  },
+  // A web sync always covers mail, calendars and contacts, so push is
+  // announced through onMailChanged (see onPimChanged in types.ts).
+  onPimChanged: () => Promise.resolve(() => {}),
+  // The web client downloads nothing in the background (D49, slice 5): the
+  // open folder is listed one page at a time through loadOlder as the list
+  // is scrolled.
+  focusMailbox: () => Promise.resolve(),
+  onMailCoverage: () => Promise.resolve(() => {}),
+  onMailChanged: async (handler) => {
+    await ready;
+    core.setMailChangedHandler(handler);
+    return () => core.setMailChangedHandler(null);
+  },
+  saveAttachment: async (emailId, index) => {
+    await ready;
+    let file;
+    try {
+      file = await core.fetchAttachment(emailId, index);
+    } catch (e) {
+      throw new Error(typeof e === "string" ? e : String(e));
+    }
+    return download(file.name, file.data);
+  },
+  attachmentData: async (emailId, index) => {
+    await ready;
+    try {
+      return (await core.fetchAttachment(emailId, index)).data;
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  eventAttachmentData: async (eventId, key) => {
+    await ready;
+    try {
+      return await core.eventAttachmentData(eventId, key);
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  saveEventAttachment: async (eventId, key, name) => {
+    await ready;
+    let data;
+    try {
+      data = await core.eventAttachmentData(eventId, key);
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+    return download(name, data);
+  },
+  muteConversation: (emailId, muted) => call(() => core.muteConversation(emailId, muted)),
+  contactPhotos: (addresses) => call(() => core.contactPhotos(JSON.stringify(addresses))),
+  printPage: async () => {
+    window.print();
+  },
+  saveEml: async (emailId) => {
+    await ready;
+    try {
+      const file = await core.fetchRaw(emailId);
+      return download(file.name, file.data, "message/rfc822");
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  // A page cannot start a drag of files out of the browser; Save as does the job.
+  canDragOut: false,
+  backfillOnScroll: true,
+  dragMessages: () => Promise.reject(new Error("Dragging messages out is available in the desktop app.")),
+  dragAttachment: () => Promise.reject(new Error("Dragging attachments out is available in the desktop app.")),
+  openEmlFile: async () => {
+    const file = await pickEml();
+    if (!file) return null;
+    await ready;
+    return openEmlBytes(file.name, new Uint8Array(await file.arrayBuffer()));
+  },
+  onFileDrop: (handler) => {
+    // Depth of nested dragenter/dragleave pairs, so the overlay does not flicker.
+    let depth = 0;
+    const over = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      if (e.type === "dragenter" && depth++ === 0) handler({ type: "over" });
+    };
+    const leave = (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      if (--depth <= 0) {
+        depth = 0;
+        handler({ type: "leave" });
+      }
+    };
+    const drop = async (e: DragEvent) => {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      handler({ type: "leave" });
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      const file = files.find((f) => /\.eml$/i.test(f.name));
+      if (!file) {
+        if (files.length > 0) {
+          handler({ type: "error", message: "nomailer opens message files with the extension .eml." });
+        }
+        return;
+      }
+      try {
+        await ready;
+        handler({ type: "opened", file: await openEmlBytes(file.name, new Uint8Array(await file.arrayBuffer())) });
+      } catch (err) {
+        handler({ type: "error", message: toBridgeError(err).message });
+      }
+    };
+    window.addEventListener("dragenter", over);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return Promise.resolve(() => {
+      window.removeEventListener("dragenter", over);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    });
+  },
+  renderEml: async (token, showImages) => {
+    const file = openedEml(token);
+    return call<Message>(() => core.renderRaw(file.data, showImages));
+  },
+  saveEmlAttachment: async (token, index) => {
+    const file = openedEml(token);
+    await ready;
+    try {
+      const out = core.rawAttachment(file.data, index);
+      return download(out.name, out.data);
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  saveEmlCopy: async (token) => {
+    const file = openedEml(token);
+    return download(file.name, file.data, "message/rfc822");
+  },
+  closeEml: async (token) => {
+    emlFiles.delete(token);
+  },
+  importEml: async (token, mailboxId) => {
+    const file = openedEml(token);
+    const outcome = await call<"imported" | "exists">(() => core.importMessage(mailboxId, file.data));
+    return { outcome, message: null };
+  },
+  exportContacts: async (accountId, addressBookId, contactIds) => {
+    await ready;
+    try {
+      const out = core.exportContacts(accountId, addressBookId ?? undefined, contactIds ?? undefined);
+      download(out.name, out.text, "text/vcard;charset=utf-8");
+      return { name: out.name, count: out.count };
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  exportCalendar: async (accountId, calendarId) => {
+    await ready;
+    try {
+      const out = core.exportCalendar(accountId, calendarId ?? undefined);
+      download(out.name, out.data, "text/calendar;charset=utf-8");
+      return { name: out.name, count: out.count };
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  exportMailbox: async (mailboxId) => {
+    await ready;
+    if (exportRunning) throw new Error("Another export is running. Wait for it to finish.");
+    const { name, total } = core.mboxInfo(mailboxId);
+    exportRunning = true;
+    exportCancelled = false;
+    const send = (p: Partial<ExportProgress> & Pick<ExportProgress, "state" | "done" | "skipped">) => {
+      for (const h of exportHandlers) h({ mailboxId, total, name: null, error: null, ...p });
+    };
+    // The file is built in memory as the messages arrive; the dialog warns beyond 200 MB.
+    void (async () => {
+      const parts: Uint8Array[] = [];
+      let done = 0;
+      let skipped = 0;
+      try {
+        send({ state: "running", done, skipped });
+        for (let offset = 0; ; ) {
+          const page = await call<EmailRow[]>(() => core.listEmails(mailboxId, offset, 200, undefined));
+          if (page.length === 0) break;
+          offset += page.length;
+          for (const row of page) {
+            if (exportCancelled) {
+              send({ state: "cancelled", done, skipped });
+              return;
+            }
+            const entry = await core.mboxEntry(row.id, row.from[0]?.email ?? "", row.receivedAt ?? 0);
+            if (entry) {
+              parts.push(entry);
+              done++;
+            } else {
+              skipped++;
+            }
+            if ((done + skipped) % 10 === 0) send({ state: "running", done, skipped });
+          }
+        }
+        download(name, new Blob(parts as BlobPart[]) as unknown as Uint8Array, "application/mbox");
+        send({ state: "done", done, skipped, name });
+      } catch (e) {
+        send({ state: "failed", done, skipped, error: toBridgeError(e).message });
+      } finally {
+        exportRunning = false;
+      }
+    })();
+    return name;
+  },
+  cancelExport: async () => {
+    exportCancelled = true;
+  },
+  onExportProgress: (handler) => subscribe(exportHandlers, handler),
+  // A second tab has no access to this tab's store, so there is no window of
+  // its own: the reading pane is the viewer.
+  hasMessageWindow: false,
+  openMessageWindow: () => Promise.reject(new Error("The web client shows a message in the reading pane.")),
+  closeMessageWindow: async () => {},
+  listDraftAttachments: (draftId) => call(() => core.listDraftAttachments(draftId)),
+  attachFiles: async (draftId) => {
+    // The picker must open before anything is awaited (see pickFiles).
+    const files = await pickFiles();
+    await ready;
+    let list: DraftAttachment[] = await call(() => core.listDraftAttachments(draftId));
+    // The core refuses a file the account's server would refuse and says
+    // which limit applies (card p4-20).
+    for (const file of files) {
+      list = await call(() => core.addAttachment(draftId, file.name, file.data));
+    }
+    return list;
+  },
+  attachImage: async (draftId, name, data) => {
+    await ready;
+    return call(() => core.addAttachment(draftId, name, data));
+  },
+  oauth: {
+    signIn: () => oauth.begin(),
+    resume: async () => {
+      const name = await oauth.resume();
+      if (name === null) return null;
+      // The server is the one that serves this page.
+      const account = await call<Account>(() => core.addAccountOauth(window.location.origin, name));
+      oauthAccounts.add(account.id);
+      return account;
+    },
+    hasAccount: () => oauthAccounts.size > 0,
+    signedIn: () => oauth.signedIn(),
+    signOut: async () => {
+      // The tokens go first, so nothing can be renewed while the accounts are removed.
+      await oauth.signOut();
+      for (const id of oauthAccounts) await call(() => core.removeAccount(id));
+      oauthAccounts.clear();
+    },
+  },
+  hasComposerWindow: false,
+  openComposer: notYet("The composer window"),
+  closeComposer: notYet("The composer window"),
+  onComposerCloseRequested: () => Promise.resolve(() => {}),
+  onComposerClosed: () => Promise.resolve(() => {}),
+  removeAttachment: (draftId, attachmentId) =>
+    call(() => core.removeAttachment(draftId, attachmentId)),
+  // PST import is desktop only (architecture document, "P2: PST import").
+  importPickPst: notYet("Importing from Outlook"),
+  importStart: notYet("Importing from Outlook"),
+  importJobs: () => Promise.resolve([]),
+  importStop: notYet("Importing from Outlook"),
+  importResume: notYet("Importing from Outlook"),
+  importDiscard: notYet("Importing from Outlook"),
+  importReport: notYet("Importing from Outlook"),
+  importPimPick: notYet("Importing calendars and contacts from files"),
+  importPimPreview: notYet("Importing calendars and contacts from files"),
+  importPimRun: notYet("Importing calendars and contacts from files"),
+  onImportProgress: () => Promise.resolve(() => {}),
+  // Settings are a dialog of the page (D28); the main view mounts it and
+  // hears its changes directly, so these have nothing to reach.
+  settings: {
+    window: false,
+    hiddenPages: ["general", "notifications", "privacy", "import"],
+    hidden: ["rename-account", "default-account", "updates", "licences", "account-settings"],
+    passwordsKept: "memory",
+  },
+  openSettings: () => Promise.resolve(),
+  onSettingsPage: () => Promise.resolve(() => {}),
+  settingsChanged: () => Promise.resolve(),
+  onSettingsChanged: () => Promise.resolve(() => {}),
+  // The browser has no menu bar of ours.
+  onMenuCommand: () => Promise.resolve(() => {}),
+  setMenuState: () => Promise.resolve(),
+  openLicences: notYet("The licence notices"),
+  openDevtools: notYet("Opening the developer tools"),
+  getUpdateState: () =>
+    Promise.resolve({ version: "web", channel: "stable", channels: ["stable"], configured: false }),
+  setUpdateChannel: notYet("Updates"),
+  checkForUpdate: notYet("Updates"),
+  installUpdate: notYet("Updates"),
+  onUpdateProgress: () => Promise.resolve(() => {}),
+  calendar: {
+    available: true,
+    listCalendars: (accountId) => call(() => core.listCalendars(accountId)),
+    setCalendarColor: (calendarId, color) => call(() => core.setCalendarColor(calendarId, color)),
+    // Reminders show in the page while the tab is open; there is no window
+    // and nothing runs when the tab is closed ("P4: reminders in the web
+    // client" in docs/02-architecture.md).
+    reminders: {
+      inPage: true,
+      list: () => call(() => core.listReminders(browserZone())),
+      dismiss: async (items) => {
+        await call(() => core.dismissReminders(JSON.stringify(items)));
+        fire(reminderChanged);
+      },
+      snooze: async (items) => {
+        await call(() => core.snoozeReminders(JSON.stringify(items)));
+        fire(reminderChanged);
+      },
+      openItem: (item) => {
+        for (const h of reminderOpen) h(item.eventId, item.recurrenceId, item.emailId);
+        return Promise.resolve();
+      },
+      show: async () => {
+        const due = await call<unknown[]>(() => core.listReminders(browserZone()));
+        if (due.length > 0) fire(reminderShow);
+        return due.length;
+      },
+      onChanged: (h) => subscribe(reminderChanged, h),
+      onOpenItem: (h) => subscribe(reminderOpen, h),
+      onShow: (h) => subscribe(reminderShow, h),
+    },
+    listOccurrences: (accountId, from, until, zone) =>
+      call(() => core.listOccurrences(accountId, from, until, zone)),
+    loadEvent: (eventId, recurrenceId) => call(() => core.loadEvent(eventId, recurrenceId ?? undefined)),
+    createEvent: (accountId, calendarId, fields, notify) =>
+      call(() => core.createEvent(accountId, calendarId, JSON.stringify(fields), notify ?? undefined)),
+    updateEvent: (eventId, recurrenceId, scope, fields, calendarId, notify) =>
+      call(() =>
+        core.updateEvent(
+          eventId,
+          recurrenceId ?? undefined,
+          scope,
+          JSON.stringify(fields),
+          calendarId ?? undefined,
+          notify ?? undefined,
+        ),
+      ),
+    moveEvent: (eventId, recurrenceId, deltaSeconds, notify) =>
+      call(() => core.moveEvent(eventId, recurrenceId ?? undefined, deltaSeconds, notify ?? undefined)),
+    deleteEvent: (eventId, recurrenceId, scope, notify) =>
+      call(() => core.deleteEvent(eventId, recurrenceId ?? undefined, scope, notify ?? undefined)),
+    loadInvitation: (emailId, zone) => call(() => core.loadInvitation(emailId, zone)),
+    respondInvitation: (emailId, response) => call(() => core.respondInvitation(emailId, response)),
+    // Replies, proposals, invitations and free/busy are the core's, as on the
+    // desktop; whether a server sends invitations is the calendar's
+    // `canSchedule` (the capability, not the protocol).
+    scheduling: true,
+    proposeTime: async (emailId, start, end) => {
+      await call(() => core.proposeTime(emailId, start, end));
+    },
+    lookupAvailability: (accountId, addresses, from, until, zone, excludeEventId) =>
+      call(() =>
+        core.lookupAvailability(
+          accountId,
+          JSON.stringify(addresses),
+          from,
+          until,
+          zone,
+          excludeEventId ?? undefined,
+        ),
+      ),
+  },
+  folderShares: (mailboxId) => call(() => core.folderShares(mailboxId)),
+  collectionShares: (collectionId) => call(() => core.collectionShares(collectionId)),
+  shareFolder: (mailboxId, principalId, preset) =>
+    call(() => core.shareFolder(mailboxId, principalId, preset ?? undefined)),
+  shareCollection: (collectionId, principalId, preset) =>
+    call(() => core.shareCollection(collectionId, principalId, preset ?? undefined)),
+  searchPrincipals: (accountId, text) => call(() => core.searchPrincipals(accountId, text)),
+  directoryList: (accountId) => call(() => core.directoryList(accountId)),
+  refreshDirectory: (accountId) => call(() => core.refreshDirectory(accountId)),
+  sharedWithMe: (accountId) => call(() => core.sharedWithMe(accountId)),
+  listAddressBooks: (accountId) => call(() => core.listAddressBooks(accountId)),
+  listContacts: (accountId, bookId, query) => call(() => core.listContacts(accountId, bookId, query)),
+  getContact: (contactId) => call(() => core.getContact(contactId)),
+  findContact: (accountId, email) => call(() => core.findContact(accountId, email)),
+  createContact: (accountId, bookId, input) =>
+    call(() => core.createContact(accountId, bookId, JSON.stringify(input))),
+  updateContact: (contactId, input) => call(() => core.updateContact(contactId, JSON.stringify(input))),
+  deleteContact: (contactId) => call(() => core.deleteContact(contactId)),
+  createGroup: (accountId, bookId, name) => call(() => core.createGroup(accountId, bookId, name)),
+  renameGroup: (groupId, name) => call(() => core.renameGroup(groupId, name)),
+  setGroupMembers: (groupId, memberIds) => call(() => core.setGroupMembers(groupId, new Float64Array(memberIds))),
+  suggestRecipients: (accountId, query) => call(() => core.suggestRecipients(accountId, query)),
+  contactRecentMail: (contactId, limit) => call(() => core.contactRecentMail(contactId, limit)),
+  contactUpcomingEvents: (contactId, zone, limit) => call(() => core.contactUpcomingEvents(contactId, zone, limit)),
+  searchPim: (accountId, query, zone) => call(() => core.searchPim(accountId, query, zone)),
+};

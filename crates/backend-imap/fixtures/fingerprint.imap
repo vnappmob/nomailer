@@ -1,0 +1,14 @@
+# The same-mailbox check of card ux-41 (D51): the fingerprint is the
+# UIDVALIDITY of INBOX, read with one SELECT; a second read while INBOX is
+# selected sends nothing.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed

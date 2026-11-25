@@ -1,0 +1,21 @@
+event: ping
+data: {"interval": 30}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"CalendarEvent":"sa2q"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"ContactCard":"sa3a"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"CalendarEvent":"sa3q"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"ContactCard":"sa4a"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Calendar":"sa4q"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Email":"sa5a","EmailDelivery":"sa5a","Mailbox":"sa5a"}}}
+

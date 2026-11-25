@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    Entitlements for the hardened runtime (bundle.macOS.entitlements in
+    tauri.conf.json; the release workflow signs with them).
+
+    None are needed, and that is deliberate: the app is not sandboxed, so it
+    reaches the network and the Keychain without any; the web view is a
+    WKWebView, whose content runs in Apple's own process, so the app needs no
+    JIT or unsigned-memory exception; and every library is statically linked
+    or a system library, so library validation can stay on.
+
+    Add a key only when a feature needs it and say why here. Do not add
+    com.apple.security.cs.disable-library-validation or the allow-jit and
+    allow-unsigned-executable-memory keys as a precaution: each weakens the
+    runtime protections that notarization is meant to show.
+  -->
+</dict>
+</plist>

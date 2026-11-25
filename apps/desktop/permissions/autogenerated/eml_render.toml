@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-eml-render"
+description = "Enables the eml_render command without any pre-configured scope."
+commands.allow = ["eml_render"]
+
+[[permission]]
+identifier = "deny-eml-render"
+description = "Denies the eml_render command without any pre-configured scope."
+commands.deny = ["eml_render"]

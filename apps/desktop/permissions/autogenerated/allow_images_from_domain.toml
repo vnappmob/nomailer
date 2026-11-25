@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-allow-images-from-domain"
+description = "Enables the allow_images_from_domain command without any pre-configured scope."
+commands.allow = ["allow_images_from_domain"]
+
+[[permission]]
+identifier = "deny-allow-images-from-domain"
+description = "Denies the allow_images_from_domain command without any pre-configured scope."
+commands.deny = ["allow_images_from_domain"]

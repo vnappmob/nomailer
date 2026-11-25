@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-event-attachment"
+description = "Enables the save_event_attachment command without any pre-configured scope."
+commands.allow = ["save_event_attachment"]
+
+[[permission]]
+identifier = "deny-save-event-attachment"
+description = "Denies the save_event_attachment command without any pre-configured scope."
+commands.deny = ["save_event_attachment"]

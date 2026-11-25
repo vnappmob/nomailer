@@ -1,0 +1,664 @@
+/**
+ * Stub bridge for the UI end-to-end tests (card qa-01; "Test automation"
+ * in docs/02-architecture.md). It is bundled only by `vite --mode e2e`.
+ *
+ * Every call is recorded in `window.__nomailerStub.calls` and answered from
+ * the synthetic data below. A test changes an answer before the page loads
+ * by defining `window.__nomailerStubOverrides` in an init script, keyed by
+ * method name (`"calendar.listCalendars"` for the calendar bridge); a value
+ * that is a function is called with the method's arguments. Subscriptions
+ * (`on…` methods) keep their handlers; `window.__nomailerStub.emit(name,
+ * payload)` calls them.
+ *
+ * All data is synthetic: `example.test` addresses, invented subjects.
+ */
+import type { CalendarInfo, Occurrence } from "./calendar";
+import { toBridgeError } from "./errors";
+import type {
+  Account,
+  AccountSettingsForm,
+  ConnectionSettings,
+  ServerCheck,
+  SettingsTestReport,
+  CategoryDef,
+  DateContext,
+  FollowUpTarget,
+  AddressBook,
+  Contact,
+  ContactRow,
+  CoreBridge,
+  Draft,
+  EmailRow,
+  Identity,
+  Mailbox,
+  Message,
+} from "./types";
+
+interface Call {
+  method: string;
+  args: unknown[];
+}
+
+interface StubState {
+  calls: Call[];
+  emit(method: string, payload?: unknown): void;
+}
+
+type Answer = unknown;
+
+declare global {
+  interface Window {
+    __nomailerStub?: StubState;
+    __nomailerStubOverrides?: Record<string, Answer>;
+    /** Values of properties of the bridge by their path (`"calendar.scheduling"`), set before the page loads. */
+    __nomailerStubProps?: Record<string, unknown>;
+    /**
+     * A synthetic conversation of `size` messages (ids from 9001, oldest
+     * first; `unread` lists indexes) shown as the first Inbox row; bodies of
+     * different lengths. For the conversation view's tests (ux-03).
+     */
+    __nomailerStubConversation?: { size: number; unread?: number[] };
+  }
+}
+
+const HOUR = 3600;
+const now = Math.floor(Date.now() / 1000);
+const today = Math.floor(new Date(new Date().setHours(0, 0, 0, 0)).getTime() / 1000);
+
+const accounts: Account[] = [
+  { id: 1, name: "Test account", username: "pilot@example.test", isDefault: true, calendar: true, contacts: true },
+];
+
+const mailboxes: Mailbox[] = [
+  { id: 1, name: "Inbox", role: "inbox", parentId: null, total: 3, unread: 1, listComplete: true },
+  { id: 2, name: "Drafts", role: "drafts", parentId: null, total: 1, unread: 0, listComplete: true },
+  { id: 3, name: "Sent", role: "sent", parentId: null, total: 2, unread: 0, listComplete: true },
+  { id: 4, name: "Archive", role: "archive", parentId: null, total: 0, unread: 0, listComplete: true },
+  { id: 5, name: "Trash", role: "trash", parentId: null, total: 0, unread: 0, listComplete: true },
+  { id: 6, name: "Projects", role: null, parentId: null, total: 0, unread: 0, listComplete: true },
+];
+
+const inbox: EmailRow[] = [
+  {
+    id: 11,
+    subject: "Quarterly planning notes",
+    from: [{ name: "Avery Example", email: "avery@example.test" }],
+    receivedAt: now - HOUR,
+    unread: true,
+    flagged: false,
+    preview: "The agenda for next week is attached.",
+    hasAttachment: true,
+  },
+  {
+    id: 12,
+    subject: "Lunch on Friday",
+    from: [{ name: "Blake Example", email: "blake@example.test" }],
+    receivedAt: now - 5 * HOUR,
+    unread: false,
+    flagged: true,
+    preview: "Shall we meet at noon?",
+  },
+  {
+    id: 13,
+    subject: "Build report",
+    from: [{ name: null, email: "builds@example.test" }],
+    receivedAt: now - 30 * HOUR,
+    unread: false,
+    flagged: false,
+    preview: "All checks passed.",
+  },
+];
+
+const pilot = { name: "Pilot", email: "pilot@example.test" };
+
+/** Sent Items and Drafts (cards ux-15, ux-18): rows name their recipients. */
+const sent: EmailRow[] = [
+  {
+    id: 31,
+    subject: "Warehouse move: budget",
+    from: [pilot],
+    to: [
+      { name: "Avery Example", email: "avery@example.test" },
+      { name: "Blake Example", email: "blake@example.test" },
+      { name: null, email: "casey@example.test" },
+      { name: "Drew Sample", email: "drew@example.test" },
+    ],
+    receivedAt: now - 2 * HOUR,
+    unread: false,
+    flagged: false,
+    preview: "The budget sheet is attached.",
+    hasAttachment: true,
+    inSentOrDrafts: true,
+  },
+  {
+    id: 32,
+    subject: "Re: Lunch on Friday",
+    from: [pilot],
+    to: [{ name: "Blake Example", email: "blake@example.test" }],
+    receivedAt: now - 4 * HOUR,
+    unread: false,
+    flagged: false,
+    preview: "Noon works for me.",
+    inSentOrDrafts: true,
+  },
+];
+
+const draftRows: EmailRow[] = [
+  {
+    id: 41,
+    subject: "Holiday schedule",
+    from: [pilot],
+    to: [{ name: null, email: "team@example.test" }],
+    receivedAt: now - 3 * HOUR,
+    unread: false,
+    flagged: false,
+    preview: "Draft of the holiday rota.",
+    inSentOrDrafts: true,
+    draft: true,
+  },
+];
+
+/** The rows of a stub folder. */
+function folderRows(mailboxId: unknown): EmailRow[] {
+  return mailboxId === 1 ? inbox : mailboxId === 2 ? draftRows : mailboxId === 3 ? sent : [];
+}
+
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+/**
+ * A copy of the core's frame styles and document (`FRAME_STYLE`,
+ * `QUOTE_FRAME_STYLE` and `html_document` in crates/core/src/message.rs), so the reading pane and the
+ * quote look here as they do in the app. Keep the two in step.
+ */
+const frameStyle = (margin: string) =>
+  `:where(body){margin:${margin};` +
+  'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;' +
+  "font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}" +
+  ":where(pre){white-space:pre-wrap}";
+const FRAME_STYLE = frameStyle("24px 28px");
+/** `QUOTE_FRAME_STYLE`, used by `quote_document`. */
+const QUOTE_FRAME_STYLE = frameStyle("12px 16px");
+function htmlDocument(body: string, style = FRAME_STYLE): string {
+  return (
+    `<!doctype html><html><head><meta charset="utf-8">` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'">` +
+    `<style>${style}</style></head><body>${body}</body></html>`
+  );
+}
+
+const CONVERSATION_FIRST = 9001;
+
+function conversationRows(): EmailRow[] {
+  const c = typeof window !== "undefined" ? window.__nomailerStubConversation : undefined;
+  if (!c) return [];
+  const names = ["Avery Example", "Blake Example", "Casey Sample"];
+  return Array.from({ length: c.size }, (_, i) => ({
+    id: CONVERSATION_FIRST + i,
+    subject: "Re: Warehouse move timeline",
+    from: [{ name: names[i % 3] ?? null, email: `sender${i % 3}@example.test` }],
+    receivedAt: now - (c.size - i) * HOUR,
+    unread: c.unread?.includes(i) ?? false,
+    flagged: false,
+    preview: `Message ${i + 1} about the warehouse move.`,
+  }));
+}
+
+function conversationMessage(id: number): Message | null {
+  const row = conversationRows().find((r) => r.id === id);
+  if (!row) return null;
+  const i = id - CONVERSATION_FIRST;
+  // Lengths differ, so each frame has a height of its own.
+  const paragraphs = "<p>A paragraph of the reply, long enough to wrap across the width of the reading pane.</p>".repeat(1 + (i % 4) * 4);
+  return {
+    subject: row.subject,
+    from: row.from,
+    to: [{ name: "Pilot", email: "pilot@example.test" }],
+    cc: [],
+    date: row.receivedAt,
+    text: row.preview,
+    html: htmlDocument(`<p class="marker">Message ${i + 1}.</p>${paragraphs}`),
+    blockedRemote: 0,
+    remotePolicy: "ask",
+    attachments: [],
+  };
+}
+
+function message(id: number): Message {
+  const synthetic = conversationMessage(id);
+  if (synthetic) return synthetic;
+  const row = [...inbox, ...sent, ...draftRows].find((r) => r.id === id) ?? inbox[0]!;
+  return {
+    subject: row.subject,
+    from: row.from,
+    to: row.to ?? [pilot],
+    cc: [],
+    date: row.receivedAt,
+    text: row.preview,
+    html: htmlDocument(
+      `<p>${row.preview ?? ""}</p>` +
+        `<p><a href="https://example.test/agenda">Agenda</a></p>` +
+        `<p><img alt="chart" src="${PIXEL}" width="40" height="40"></p>` +
+        `<div style="height:2000px">Long body</div>`,
+    ),
+    blockedRemote: 0,
+    remotePolicy: "ask",
+    attachments: [],
+  };
+}
+
+const identities: Identity[] = [
+  { id: 1, name: "Pilot", email: "pilot@example.test", htmlSignature: "", replySignature: null },
+];
+
+let nextDraft = 100;
+const drafts = new Map<number, Draft>();
+function newDraft(fields: Partial<Draft> = {}): Draft {
+  const draft: Draft = {
+    id: nextDraft++,
+    accountId: 1,
+    identityId: 1,
+    to: "",
+    cc: "",
+    bcc: "",
+    subject: "",
+    bodyHtml: "",
+    quote: null,
+    sending: false,
+    ...fields,
+  };
+  drafts.set(draft.id, draft);
+  return draft;
+}
+
+const calendars: CalendarInfo[] = [
+  {
+    id: 1,
+    name: "Calendar",
+    isDefault: true,
+    isVisible: true,
+    mayWrite: true,
+    mayDelete: true,
+    color: null,
+    colorPending: false,
+    canSchedule: true,
+  },
+];
+
+const occurrences: Occurrence[] = [
+  {
+    eventId: 21,
+    recurrenceId: null,
+    // Occurrence times are milliseconds, unlike the mail rows' seconds.
+    start: (today + 10 * HOUR) * 1000,
+    end: (today + 11 * HOUR) * 1000,
+    allDay: false,
+    title: "Team meeting",
+    location: "Room 1",
+    calendarIds: [1],
+    recurring: false,
+    myStatus: null,
+    status: null,
+    pending: false,
+  },
+];
+
+const addressBooks: AddressBook[] = [
+  {
+    id: 1,
+    name: "Contacts",
+    isDefault: true,
+    mayWrite: true,
+    contacts: 4,
+    groups: [{ id: 40, name: "Project team", members: 2 }],
+  },
+];
+
+function contact(id: number, given: string, surname: string, title: string, organization: string, email: string, phone: string): Contact {
+  return {
+    id,
+    accountId: 1,
+    isGroup: false,
+    displayName: `${given} ${surname}`.trim(),
+    given,
+    surname,
+    title,
+    organization,
+    emails: email ? [{ key: `e${id}`, label: "work", value: email }] : [],
+    phones: phone ? [{ key: `p${id}`, label: "mobile", value: phone }] : [],
+    addresses: [],
+    birthday: null,
+    notes: "",
+    members: [],
+    bookIds: [1],
+    mayWrite: true,
+    pending: false,
+  };
+}
+
+const contactCards: Contact[] = [
+  contact(31, "Avery", "Example", "Planning lead", "Example Works", "avery@example.test", "+1 555 0100"),
+  contact(32, "Blake", "Example", "", "", "blake@example.test", ""),
+  contact(33, "Casey", "Sample", "Engineer", "Sample Labs", "casey@example.test", "+1 555 0102"),
+  contact(34, "Dana", "Test", "", "Test Co", "", "+1 555 0103"),
+];
+
+function contactRow(c: Contact): ContactRow {
+  const role = [c.title, c.organization].filter((x) => x !== "").join(" · ");
+  return { id: c.id, name: c.displayName, given: c.given, surname: c.surname, subtitle: role || (c.emails[0]?.value ?? "") };
+}
+
+const groupCard: Contact = {
+  ...contact(40, "", "", "", "", "", ""),
+  isGroup: true,
+  displayName: "Project team",
+  members: [contactRow(contactCards[0]!), contactRow(contactCards[2]!)],
+};
+
+/** The master list of categories (card p4-23); kept for the page's life. */
+let categoryList: CategoryDef[] = [
+  { name: "Project X", colour: 2 },
+  { name: "Customers", colour: 4 },
+];
+
+/** The due date a quick follow-up choice sets, as the core computes it (`followup.rs`). */
+function stubDue(target: FollowUpTarget, today: string): string | null {
+  const d = new Date(`${today}T12:00:00`);
+  const fromMonday = (d.getDay() + 6) % 7;
+  const add = (n: number) => {
+    const x = new Date(d);
+    x.setDate(x.getDate() + n);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+  };
+  switch (target.kind) {
+    case "today":
+      return add(0);
+    case "tomorrow":
+      return add(1);
+    case "thisWeek":
+      return add(Math.max(0, 4 - fromMonday));
+    case "nextWeek":
+      return add(7 - fromMonday);
+    case "custom":
+      return target.due;
+    default:
+      return null;
+  }
+}
+
+/** Answers of the mail bridge; anything not listed falls back to {@link fallback}. */
+/** The stored settings of account 1: IMAP and SMTP (card ux-41). */
+const accountForm: AccountSettingsForm = {
+  settings: {
+    kind: "imap",
+    server: "",
+    username: "pilot@example.test",
+    email: "pilot@example.test",
+    incoming: { host: "imap.example.test", port: 993, security: "tls" },
+    outgoing: { host: "smtp.example.test", port: 465, security: "tls" },
+    leaveOnServer: false,
+    leaveDays: 0,
+  },
+  kinds: ["jmap", "imap"],
+};
+
+/** A passed test of `settings`: every server signed in, the same mailbox. */
+function passedTest(settings: ConnectionSettings): SettingsTestReport {
+  const signedIn = { signedIn: true, kind: null, message: null };
+  const servers: ServerCheck[] =
+    settings.kind === "jmap"
+      ? [{ role: "server", protocol: "JMAP", host: new URL(settings.server).hostname, port: 443, security: "https", ...signedIn }]
+      : [
+          { role: "incoming", protocol: settings.kind === "pop3" ? "POP3" : "IMAP", ...settings.incoming!, ...signedIn },
+          { role: "outgoing", protocol: "SMTP", ...settings.outgoing!, ...signedIn },
+        ];
+  return { servers, verdict: "same", movedBecause: null, gained: [], lost: [], passed: true };
+}
+
+const answers: Record<string, Answer> = {
+  coreVersion: "0.0.0-e2e",
+  accountSettings: accountForm,
+  testAccountSettings: (_id: unknown, settings: unknown) => passedTest(settings as ConnectionSettings),
+  changeAccountSettings: (_id: unknown, settings: unknown) => ({ saved: true, report: passedTest(settings as ConnectionSettings) }),
+  listAccounts: accounts,
+  listMailboxes: mailboxes,
+  listEmails: (mailboxId: unknown, offset: unknown) => (offset === 0 ? folderRows(mailboxId) : []),
+  listConversations: (mailboxId: unknown, offset: unknown) => {
+    if (offset !== 0) return [];
+    const rows = folderRows(mailboxId).map((r) => ({ ...r, count: 1, unreadCount: r.unread ? 1 : 0 }));
+    if (mailboxId !== 1) return rows;
+    const convo = conversationRows();
+    const newest = convo[convo.length - 1];
+    return newest ? [{ ...newest, count: convo.length, unreadCount: convo.filter((r) => r.unread).length }, ...rows] : rows;
+  },
+  listConversation: (emailId: unknown) => {
+    const convo = conversationRows();
+    return convo.some((r) => r.id === emailId) ? convo : inbox.filter((r) => r.id === emailId);
+  },
+  syncAccount: { full: false, stored: 0, removed: 0 },
+  loadMessage: (emailId: unknown) => message(Number(emailId)),
+  listIdentities: identities,
+  createDraft: () => newDraft(),
+  createReply: (emailId: unknown) => {
+    const row = inbox.find((r) => r.id === emailId);
+    const sender = row?.from[0];
+    const who = sender?.name ? `${sender.name} <${sender.email}>` : (sender?.email ?? "");
+    // Shaped like the core's quote (`compose.rs`): the intro line, then the original in a cite block.
+    const quote = htmlDocument(
+      `<p>On Fri, 20 Nov 2026 09:00:00 +0000, ${who.replace(/</g, "&lt;")} wrote:</p>` +
+        `<blockquote type="cite" style="margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex">` +
+        `<p>${row?.preview ?? ""}</p></blockquote>`,
+      QUOTE_FRAME_STYLE,
+    );
+    return newDraft({ to: sender?.email ?? "", subject: `Re: ${row?.subject ?? ""}`, quote });
+  },
+  loadDraft: (draftId: unknown) => drafts.get(Number(draftId)) ?? newDraft(),
+  // As the core does: a new draft on the other account replaces the old one.
+  moveDraft: (draftId: unknown, accountId: unknown, fields: unknown) => {
+    const old = drafts.get(Number(draftId));
+    drafts.delete(Number(draftId));
+    const { id: _old, ...kept } = old ?? newDraft();
+    return newDraft({ ...kept, ...(fields as Partial<Draft>), accountId: Number(accountId) });
+  },
+  draftForEmail: null,
+  receiptState: { state: "none", to: [], elsewhere: false },
+  reportSummary: null,
+  deliveryReceipts: true,
+  getCategoryList: () => categoryList,
+  setCategoryList: (_account: unknown, list: unknown) => {
+    categoryList = structuredClone(list) as CategoryDef[];
+    return undefined;
+  },
+  // Kept on the row, as the store keeps the keyword, so the list shows it after the refresh.
+  setCategory: (emailId: unknown, name: unknown, on: unknown) => {
+    const row = inbox.find((r) => r.id === emailId);
+    if (!row) return undefined;
+    const key = String(name).trim().toLowerCase();
+    const rest = (row.categories ?? []).filter((c) => c !== key);
+    row.categories = on ? [...rest, key].sort() : rest;
+    return undefined;
+  },
+  setFollowUp: (emailId: unknown, target: unknown, context: unknown) => {
+    const row = inbox.find((r) => r.id === emailId);
+    if (!row) return undefined;
+    const t = target as FollowUpTarget;
+    row.flagged = t.kind !== "clear" && t.kind !== "complete";
+    row.complete = t.kind === "complete";
+    row.due = row.flagged ? stubDue(t, (context as DateContext).today) : null;
+    return undefined;
+  },
+  getNotifications: false,
+  getPrivacy: { remoteImages: "ask", allowedSenders: [], allowedDomains: [] },
+  getNotifySettings: { dockBadge: false, accounts: [] },
+  previewProblemReport: "Synthetic report",
+  getAutoReplies: {
+    supported: true,
+    hasHtml: false,
+    pending: false,
+    error: null,
+    enabled: false,
+    from: null,
+    until: null,
+    subject: "",
+    message: "",
+  },
+  getSignatureState: { pending: [], error: null },
+  // Kept, so a composer opened later in the same page gets the saved signature.
+  setSignature: (_account: unknown, identityId: unknown, html: unknown, reply: unknown) => {
+    const identity = identities.find((i) => i.id === identityId);
+    if (!identity) return undefined;
+    identity.htmlSignature = String(html);
+    if (reply) identity.replySignature = structuredClone(reply) as Identity["replySignature"];
+    return undefined;
+  },
+  getRules: { supported: true, rules: [], foreign: null, folders: [], blocked: [], pending: false, error: null },
+  folderDeletion: "deletedItems",
+  deleteMailbox: "deletedItems",
+  loadOlder: { stored: 0, complete: true },
+  getUpdateState: { version: "0.0.0", channel: "stable", channels: ["stable"], configured: false },
+  checkForUpdate: null,
+  findContact: null,
+  listAddressBooks: addressBooks,
+  folderShares: [],
+  collectionShares: [],
+  shareFolder: undefined,
+  shareCollection: undefined,
+  searchPrincipals: (_account: unknown, text: unknown) =>
+    [
+      { id: "p2", name: "Robin Example", email: "robin@example.test", kind: "individual" },
+      { id: "p3", name: "Sam Example", email: "sam@example.test", kind: "individual" },
+    ].filter((p) => `${p.name} ${p.email}`.toLowerCase().includes(String(text).toLowerCase())),
+  sharedWithMe: [],
+  // The organization's directory (card p4-21): not read yet unless a test says otherwise.
+  directoryList: { state: "unknown", refreshedAt: null, entries: [] },
+  refreshDirectory: { state: "unknown", refreshedAt: null, entries: [] },
+  listContacts: (_account: unknown, _book: unknown, query: unknown) => {
+    const words = String(query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    return contactCards
+      .filter((c) => words.every((w) => `${c.displayName} ${c.emails.map((e) => e.value).join(" ")}`.toLowerCase().includes(w)))
+      .map(contactRow);
+  },
+  getContact: (id: unknown) => (Number(id) === groupCard.id ? groupCard : contactCards.find((c) => c.id === Number(id)) ?? contactCards[0]),
+  contactRecentMail: (id: unknown) => {
+    const card = contactCards.find((c) => c.id === Number(id));
+    const mine = new Set((card?.emails ?? []).map((e) => e.value.toLowerCase()));
+    return inbox.filter((r) => r.from.some((a) => mine.has(a.email.toLowerCase())));
+  },
+  contactUpcomingEvents: (id: unknown) =>
+    Number(id) === 31
+      ? [
+          {
+            eventId: 501,
+            recurrenceId: null,
+            start: (now + 26 * HOUR) * 1000,
+            end: (now + 27 * HOUR) * 1000,
+            allDay: false,
+            title: "Planning review",
+            location: "Room A",
+            calendarIds: [1],
+            outsideWindow: false,
+          },
+        ]
+      : [],
+  searchPim: { events: [], eventTotal: 0, contacts: [], contactTotal: 0 },
+  attachImage: [],
+  attachFiles: [],
+  // Card p4-22: no contact photos unless a test says otherwise; attachment
+  // bytes are a short text file.
+  contactPhotos: {},
+  attachmentData: () => new TextEncoder().encode("Synthetic attachment text.\nSecond line."),
+  eventAttachmentData: () => new TextEncoder().encode("Synthetic event attachment."),
+  saveEventAttachment: (_e: unknown, _k: unknown, name: unknown) => String(name),
+  removeAttachment: [],
+  "calendar.listCalendars": calendars,
+  "calendar.listOccurrences": occurrences,
+  "calendar.loadInvitation": null,
+};
+
+/**
+ * Values that are properties, not methods, by their path. The desktop's
+ * answers are the defaults; a test that wants the web client's sets
+ * `window.__nomailerStubProps` before the page loads (`hasComposerWindow`
+ * false, `calendar.reminders.inPage` true, and so on).
+ */
+const properties: Record<string, unknown> = {
+  offersImap: true,
+  // Files in and out (card p4-20): a message window, no native drag.
+  hasMessageWindow: true,
+  canDragOut: false,
+  backfillOnScroll: false,
+  unifiedViews: true,
+  oauth: null,
+  "calendar.scheduling": true,
+  "calendar.reminders.inPage": false,
+  "settings.window": true,
+  "settings.hiddenPages": [],
+  "settings.hidden": [],
+  "settings.passwordsKept": "keychain",
+};
+
+const listeners = new Map<string, Set<(payload: unknown) => void>>();
+
+const state: StubState = {
+  calls: [],
+  emit(method, payload) {
+    for (const handler of listeners.get(method) ?? []) handler(payload);
+  },
+};
+if (typeof window !== "undefined") window.__nomailerStub = state;
+
+/** The answer of a method nobody listed: lists are empty, writes succeed. */
+function fallback(name: string): Answer {
+  return /^(list|search|import(Jobs)?$|suggest)/.test(name) ? [] : undefined;
+}
+
+function answer(method: string, args: unknown[]): Promise<unknown> {
+  state.calls.push({ method, args });
+  const overrides = typeof window !== "undefined" ? (window.__nomailerStubOverrides ?? {}) : {};
+  const name = method.slice(method.lastIndexOf(".") + 1);
+  if (/^on[A-Z]/.test(name) && typeof args[0] === "function") {
+    const handler = args[0] as (payload: unknown) => void;
+    const set = listeners.get(method) ?? new Set();
+    set.add(handler);
+    listeners.set(method, set);
+    return Promise.resolve(() => set.delete(handler));
+  }
+  const given = method in overrides ? overrides[method] : method in answers ? answers[method] : fallback(name);
+  try {
+    const value = typeof given === "function" ? (given as (...a: unknown[]) => unknown)(...args) : given;
+    // A fresh copy, so the UI cannot change the stub's data. An override may
+    // answer with a promise, to hold an answer back (loading states).
+    return Promise.resolve(value).then(
+      (v) => (v === undefined ? undefined : structuredClone(v)),
+      (e: unknown) => Promise.reject(toBridgeError(e)),
+    );
+  } catch (error) {
+    // An override throws `{kind, message}` for an error with a kind.
+    return Promise.reject(toBridgeError(error));
+  }
+}
+
+/**
+ * A member at `path`: callable (a method, answered by {@link answer}) and
+ * with members of its own (`calendar.reminders.onOpenItem`). Its target is a
+ * function, so Svelte's `$state` does not wrap it in a proxy of its own.
+ */
+function member(path: string): unknown {
+  return new Proxy(() => undefined, {
+    get(_, key) {
+      // Not a thenable: the bridge is resolved through a promise.
+      if (typeof key !== "string" || key === "then") return undefined;
+      const full = path === "" ? key : `${path}.${key}`;
+      const given = typeof window !== "undefined" ? (window.__nomailerStubProps ?? {}) : {};
+      if (full in given) return given[full];
+      if (full in properties) return properties[full];
+      return member(full);
+    },
+    apply(_, __, args: unknown[]) {
+      return answer(path, args);
+    },
+  });
+}
+
+/** The bridge the e2e build uses in place of the desktop or web one. */
+export const bridge = member("") as CoreBridge;

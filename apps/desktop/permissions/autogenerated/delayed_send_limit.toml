@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delayed-send-limit"
+description = "Enables the delayed_send_limit command without any pre-configured scope."
+commands.allow = ["delayed_send_limit"]
+
+[[permission]]
+identifier = "deny-delayed-send-limit"
+description = "Denies the delayed_send_limit command without any pre-configured scope."
+commands.deny = ["delayed_send_limit"]

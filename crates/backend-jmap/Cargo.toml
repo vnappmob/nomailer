@@ -1,0 +1,18 @@
+[package]
+name = "nomailer-backend-jmap"
+description = "Thin JMAP layer and the JMAP mail backend of nomailer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomailer-core.workspace = true
+# Basic authentication header.
+base64 = "0.23.1"
+# JMAP request and response bodies are JSON (RFC 8620).
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

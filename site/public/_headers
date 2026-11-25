@@ -1,0 +1,20 @@
+# Security and cache headers for Cloudflare Workers static assets.
+# The policy allows code and styles from this site only. 'unsafe-inline' is needed by the small
+# scripts and styles Starlight writes into each page and by the search box (Pagefind), which also
+# needs 'wasm-unsafe-eval' for its WebAssembly index. Astro's hash-based policy
+# (security.csp) was tried and blocks Pagefind's styles and search. connect-src allows the
+# GitHub API, which the download buttons read (public/app.js).
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Cross-Origin-Opener-Policy: same-origin
+
+/*.png
+  Cache-Control: public, max-age=604800
+/*.svg
+  Cache-Control: public, max-age=604800
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable

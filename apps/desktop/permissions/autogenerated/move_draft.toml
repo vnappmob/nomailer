@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-move-draft"
+description = "Enables the move_draft command without any pre-configured scope."
+commands.allow = ["move_draft"]
+
+[[permission]]
+identifier = "deny-move-draft"
+description = "Denies the move_draft command without any pre-configured scope."
+commands.deny = ["move_draft"]

@@ -1,0 +1,2434 @@
+<script lang="ts">
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { isLinked, presetLabel, summaryText } from "../lib/sharing";
+  import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
+  import {
+    getBridge,
+    type Account,
+    type AutoReplies as AutoRepliesState,
+    type AutoReplyFields,
+    type CoreBridge,
+    type Identity,
+    type NotifySettings,
+    type Privacy,
+    type LinkedSummary,
+    type Quota,
+    type RemoteImagesPolicy,
+    type Rule,
+    type Rules as RulesState,
+    type SettingsPage,
+    type SettingsTopic,
+    type SignatureState,
+    type UpdateChannel,
+    type UpdateOffer,
+    type UpdateProgress,
+    type UpdateState,
+  } from "../bridge";
+  import AddAccount from "../lib/AddAccount.svelte";
+  import AccountColourMenu from "./AccountColourMenu.svelte";
+  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
+  import AutoReplies from "../lib/AutoReplies.svelte";
+  import Icon, { type IconName } from "../lib/Icon.svelte";
+  import ImportPst from "../lib/ImportPst.svelte";
+  import ImportFile from "../lib/ImportFile.svelte";
+  import ProblemReport from "../lib/ProblemReport.svelte";
+  import TimeField from "../lib/TimeField.svelte";
+  import Rules from "../lib/Rules.svelte";
+  import Segmented from "../lib/Segmented.svelte";
+  import Signatures from "../lib/Signatures.svelte";
+  import Switch from "../lib/Switch.svelte";
+  import { loadPlacement } from "../lib/signature";
+  import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
+  import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
+  import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";
+  import { IS_MAC } from "../lib/shortcuts";
+  import { setWeekStart } from "../calendar/dates";
+  import CategoryList from "../lib/CategoryList.svelte";
+  import type { CategoryDef } from "../bridge";
+  import { fileSize } from "../lib/format";
+  import { quotaAdvice } from "../lib/quota";
+  import { longDate } from "../lib/format";
+  import {
+    DEFAULT_WORK_HOURS,
+    loadCalendarPrefs,
+    WEEK_STARTS,
+    minutesToTime,
+    saveCalendarPrefs,
+    timeToMinutes,
+    toggleWorkDay,
+    workHoursProblem,
+    type CalendarPrefs,
+  } from "../calendar/prefs";
+  import { loadContactSort, saveContactSort, type ContactSort } from "../lib/contactPrefs";
+  import { ruleSummary } from "./summary";
+  import { CHANNELS, channelNote, progressText } from "./updates";
+  import { searchSettings } from "./search";
+  import { rovingToolbar } from "../lib/roving";
+  import { accountPageTarget, passwordFailure, passwordTarget, serverTarget } from "../lib/syncStatus";
+  import ChangeAccountSettings from "./ChangeAccountSettings.svelte";
+
+  /** How often the mail pages read the state of a save from the store; a local query. */
+  const POLL_MS = 3000;
+  /** localStorage key: the account the mail pages show. A convenience only. */
+  const ACCOUNT_KEY = "settingsAccount";
+
+  type Page = SettingsPage | "general";
+
+  let {
+    embedded = false,
+    initial = undefined,
+    onclose = undefined,
+    onchanged = undefined,
+  }: {
+    /** Shown in a dialog of the main view (the web client) instead of a window of its own. */
+    embedded?: boolean;
+    /** The page to show; in a dialog, a new value switches to it. */
+    initial?: SettingsPage;
+    /** Closes the dialog. */
+    onclose?: () => void;
+    /** In a dialog, a change the main view must know about (in place of `settingsChanged`). */
+    onchanged?: (topic: SettingsTopic) => void;
+  } = $props();
+
+  const NAV: { group: string | null; items: { page: Page; label: string; icon: IconName }[] }[] = [
+    {
+      group: null,
+      items: [
+        { page: "accounts", label: "Accounts", icon: "user" },
+        { page: "general", label: "General", icon: "sliders" },
+        { page: "appearance", label: "Appearance", icon: "palette" },
+      ],
+    },
+    {
+      group: "Calendar and contacts",
+      items: [
+        { page: "calendar", label: "Calendar", icon: "calendar" },
+        { page: "contacts", label: "Contacts", icon: "contacts" },
+      ],
+    },
+    {
+      group: "Mail",
+      items: [
+        { page: "signatures", label: "Signatures", icon: "signature" },
+        { page: "auto-replies", label: "Automatic replies", icon: "clock" },
+        { page: "rules", label: "Rules", icon: "rules" },
+        { page: "categories", label: "Categories", icon: "tag" },
+      ],
+    },
+    {
+      group: "More",
+      items: [
+        { page: "notifications", label: "Notifications", icon: "bell" },
+        { page: "privacy", label: "Privacy", icon: "shield" },
+        { page: "import", label: "Import from Outlook", icon: "import" },
+        { page: "diagnostics", label: "Diagnostics", icon: "pulse" },
+        { page: "about", label: "About nomailer", icon: "info" },
+      ],
+    },
+  ];
+  const PAGES = new Set<string>(NAV.flatMap((g) => g.items.map((i) => i.page)));
+
+  function pageFromHash(): Page {
+    const hash = window.location.hash.slice(1);
+    if (passwordTarget(hash) !== null || serverTarget(hash) !== null || accountPageTarget(hash) !== null) return hash as Page;
+    return PAGES.has(hash) ? (hash as Page) : "accounts";
+  }
+
+  let bridge = $state<CoreBridge | null>(null);
+  let startError = $state<string | null>(null);
+  let page = $state<Page>(untrack(() => (embedded ? (initial ?? "accounts") : pageFromHash())));
+  let accounts = $state<Account[]>([]);
+  /** The mailbox quota of each account the server reports one for (card p4-15). */
+  let quotas = $state<Record<number, Quota>>({});
+  /** What others share with the user, by the account it comes through. */
+  let shared = $state<Record<number, LinkedSummary[]>>({});
+  let accountId = $state<number | null>(null);
+  let error = $state<string | null>(null);
+  let version = $state("");
+
+  let prefs = $state<Prefs>(refreshAppearance());
+  let notifications = $state(true);
+
+  // ---- calendar and contacts: per installation, in localStorage ---------------
+  const initialCalendar = loadCalendarPrefs(() => localStorage);
+  let calendarPrefs = $state<CalendarPrefs>(initialCalendar);
+  let contactSort = $state<ContactSort>(loadContactSort(() => localStorage));
+  /** The work-day times as typed, so a half-typed or backwards range does not overwrite the stored hours. */
+  let workStart = $state(minutesToTime(initialCalendar.workHours.start));
+  let workEnd = $state(minutesToTime(initialCalendar.workHours.end));
+  const workHoursError = $derived.by(() => {
+    const start = timeToMinutes(workStart);
+    const end = timeToMinutes(workEnd);
+    if (start === null || end === null) return "Enter the start and the end of the work day as times.";
+    return workHoursProblem({ ...calendarPrefs.workHours, start, end });
+  });
+  /** Monday first, as the calendar's week starts; `day` is `Date.getDay()`. */
+  const WEEKDAYS: { day: number; short: string; long: string }[] = [
+    { day: 1, short: "Mon", long: "Monday" },
+    { day: 2, short: "Tue", long: "Tuesday" },
+    { day: 3, short: "Wed", long: "Wednesday" },
+    { day: 4, short: "Thu", long: "Thursday" },
+    { day: 5, short: "Fri", long: "Friday" },
+    { day: 6, short: "Sat", long: "Saturday" },
+    { day: 0, short: "Sun", long: "Sunday" },
+  ];
+
+  function saveCalendar(next: CalendarPrefs) {
+    calendarPrefs = next;
+    saveCalendarPrefs(() => localStorage, next);
+    void notifyChanged("calendar");
+  }
+  function setWorkTimes() {
+    const start = timeToMinutes(workStart);
+    const end = timeToMinutes(workEnd);
+    if (start === null || end === null || workHoursProblem({ ...calendarPrefs.workHours, start, end })) return;
+    saveCalendar({ ...calendarPrefs, workHours: { ...calendarPrefs.workHours, start, end } });
+  }
+  function toggleDay(day: number) {
+    const days = toggleWorkDay(calendarPrefs.workHours.days, day);
+    saveCalendar({ ...calendarPrefs, workHours: { ...calendarPrefs.workHours, days } });
+  }
+  function resetWorkHours() {
+    workStart = minutesToTime(DEFAULT_WORK_HOURS.start);
+    workEnd = minutesToTime(DEFAULT_WORK_HOURS.end);
+    saveCalendar({ ...calendarPrefs, workHours: { ...DEFAULT_WORK_HOURS, days: [...DEFAULT_WORK_HOURS.days] } });
+  }
+  function setContactSort(sort: ContactSort) {
+    contactSort = sort;
+    saveContactSort(() => localStorage, sort);
+    void notifyChanged("contacts");
+  }
+  /** The old "new messages only" setting, for identities whose reply choice was never saved. */
+  const legacyNewOnly = loadPlacement() === "new";
+
+  function signatureSummary(identity: Identity): string {
+    const own = identity.htmlSignature.trim() === "" ? "No signature" : "Signature set";
+    const reply = { same: "same for replies", none: "none for replies", own: "own signature for replies" }[
+      replyModeOf(identity, legacyNewOnly)
+    ];
+    return `${own}; ${reply}`;
+  }
+
+  let query = $state("");
+  const hits = $derived(searchSettings(query));
+  let privacy = $state<Privacy>({ remoteImages: "ask", allowedSenders: [], allowedDomains: [] });
+  let notify = $state<NotifySettings>({ dockBadge: true, accounts: [] });
+  /** The account being renamed and the name typed so far. */
+  let renaming = $state<number | null>(null);
+  let nameDraft = $state("");
+
+  /** The account whose password field is open, what was typed, and how the update went (ux-05). */
+  let passwordFor = $state<number | null>(null);
+  let passwordDraft = $state("");
+  let passwordBusy = $state(false);
+  let passwordError = $state<string | null>(null);
+  let passwordNote = $state<string | null>(null);
+
+  /** The account whose "Change account settings" sheet is open (card ux-41, D51). */
+  let changingSettings = $state<number | null>(null);
+  let settingsNote = $state<string | null>(null);
+
+  let adding = $state(false);
+  let removing = $state<Account | null>(null);
+  let removingOutbox = $state(0);
+  let removeCancel = $state<HTMLButtonElement | null>(null);
+
+  let identities = $state<Identity[]>([]);
+  let signatureState = $state<SignatureState>({ pending: [], error: null });
+  let autoReplies = $state<AutoRepliesState | null>(null);
+  let rulesState = $state<RulesState | null>(null);
+  let editingSignatures = $state(false);
+  let editingAutoReplies = $state(false);
+  let editingRules = $state(false);
+  let reporting = $state(false);
+  let importing = $state(false);
+  let importingFile = $state(false);
+  let licenceNote = $state<string | null>(null);
+  let updateState = $state<UpdateState | null>(null);
+  let updateOffer = $state<UpdateOffer | null>(null);
+  let updateBusy = $state<"checking" | "installing" | null>(null);
+  let updateProgress = $state<UpdateProgress | null>(null);
+  let updateNote = $state<string | null>(null);
+
+  const account = $derived(accounts.find((a) => a.id === accountId) ?? null);
+  /** Pages and controls this shell cannot back (the web client, card p4-08). */
+  const hiddenPages = $derived(new Set<Page>(bridge?.settings.hiddenPages ?? []));
+  const hiddenControls = $derived(new Set(bridge?.settings.hidden ?? []));
+  const nav = $derived(
+    NAV.map((g) => ({ ...g, items: g.items.filter((i) => !hiddenPages.has(i.page)) })).filter((g) => g.items.length > 0),
+  );
+  const shownHits = $derived(hits.filter((h) => !hiddenPages.has(h.page)));
+  const mailPage = $derived(page === "signatures" || page === "auto-replies" || page === "rules" || page === "categories");
+  /** The chosen account's master list of categories (card p4-23). */
+  let categoryList = $state<CategoryDef[]>([]);
+
+  async function saveCategories(list: CategoryDef[]) {
+    if (!bridge || accountId === null) return;
+    await bridge.setCategoryList(accountId, list);
+    categoryList = list;
+    await notifyChanged("mail");
+  }
+
+  let poll: ReturnType<typeof setInterval> | undefined;
+  const stops: (() => void)[] = [];
+
+  let dialogEl = $state<HTMLElement | null>(null);
+  /** What had the focus before the dialog opened; it gets it back. */
+  let opener: HTMLElement | null = null;
+
+  /** An inner dialog or field that Escape closes first. */
+  const innerOpen = $derived(
+    adding || removing !== null || renaming !== null || passwordFor !== null || changingSettings !== null || editingSignatures || editingAutoReplies ||
+      editingRules || reporting || importing || importingFile,
+  );
+
+  /** Escape closes the dialog unless something inside takes it; Tab stays inside. */
+  function dialogKey(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      if (e.defaultPrevented || innerOpen) return;
+      e.preventDefault();
+      onclose?.();
+    } else if (e.key === "Tab" && dialogEl) {
+      const items = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialogEl)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  /** Focuses and selects a field when it appears. */
+  function focusOnMount(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
+  function errorText(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+  }
+
+  /** Tells the main view (and other windows) that something it shows has changed. */
+  async function notifyChanged(topic: SettingsTopic) {
+    if (embedded) onchanged?.(topic);
+    else await bridge?.settingsChanged(topic);
+  }
+
+  async function act(work: () => Promise<void>) {
+    error = null;
+    try {
+      await work();
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+
+  onMount(async () => {
+    if (embedded) {
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialogEl?.focus();
+    }
+    try {
+      const b = await getBridge();
+      bridge = b;
+      version = await b.coreVersion();
+      notifications = await b.getNotifications();
+      await loadAccounts();
+      await loadPrivacy();
+      await loadNotify();
+      updateState = await b.getUpdateState();
+      stops.push(await b.onUpdateProgress((p) => (updateProgress = p)));
+      stops.push(await b.onSettingsPage((p) => void show(p)));
+      stops.push(await b.onSettingsChanged((topic) => void changed(topic)));
+      poll = setInterval(() => void loadMail(), POLL_MS);
+      await show(page);
+      if (embedded) {
+        await tick();
+        dialogEl?.querySelector<HTMLElement>(".nav button.active")?.focus();
+      }
+    } catch (e) {
+      startError = errorText(e);
+    }
+  });
+
+  // In a dialog, the main view asks for another page by changing `initial`.
+  let shownInitial = untrack(() => initial);
+  $effect(() => {
+    const next = initial;
+    if (!embedded || next === undefined || next === shownInitial) return;
+    shownInitial = next;
+    if (untrack(() => bridge) !== null) void show(next);
+  });
+
+  onDestroy(() => {
+    if (embedded && opener?.isConnected) opener.focus();
+    clearInterval(poll);
+    for (const stop of stops) stop();
+  });
+
+  async function show(next: Page) {
+    // "password-<id>": the Accounts page with that account's password field open (the sign-in banner).
+    const target = passwordTarget(next);
+    if (target !== null) {
+      next = "accounts";
+      openPassword(target);
+    }
+    // "server-<id>": the Accounts page with that account's "Change account settings" open (ux-41).
+    const server = serverTarget(next);
+    if (server !== null) {
+      next = "accounts";
+      if (!hiddenControls.has("account-settings")) openServerSettings(server);
+    }
+    // "rules-<id>", "auto-replies-<id>": the page for the main window's selected folder's account (D50).
+    const mail = accountPageTarget(next);
+    if (mail !== null) {
+      next = mail.page;
+      if (accounts.some((a) => a.id === mail.accountId) && accountId !== mail.accountId) chooseAccount(mail.accountId);
+    }
+    if (hiddenPages.has(next)) next = "accounts";
+    page = next;
+    error = null;
+    licenceNote = null;
+    // A dialog leaves the page's address alone.
+    if (!embedded) history.replaceState(null, "", `#${next}`);
+    if (next === "import" && bridge) {
+      // An unfinished import opens its dialog at once.
+      const jobs = await bridge.importJobs();
+      if (jobs.some((j) => j.state !== "done")) importing = true;
+    }
+    await loadMail();
+  }
+
+  async function changed(topic: SettingsTopic) {
+    if (topic === "accounts") await loadAccounts();
+    else if (topic === "appearance") prefs = refreshAppearance();
+    else if (topic === "notifications" && bridge) {
+      notifications = await bridge.getNotifications();
+      await loadNotify();
+    } else if (topic === "privacy") await loadPrivacy();
+  }
+
+  async function loadPrivacy() {
+    if (bridge) privacy = await bridge.getPrivacy();
+  }
+
+  async function loadNotify() {
+    if (bridge) notify = await bridge.getNotifySettings();
+  }
+
+  function openHit(target: Page) {
+    query = "";
+    void show(target);
+  }
+
+  async function setPolicy(policy: RemoteImagesPolicy) {
+    await act(async () => {
+      await bridge!.setRemoteImages(policy);
+      await loadPrivacy();
+    });
+  }
+
+  async function removeSender(email: string) {
+    await act(async () => {
+      await bridge!.removeAllowedSender(email);
+      await loadPrivacy();
+    });
+  }
+
+  async function removeDomain(domain: string) {
+    await act(async () => {
+      await bridge!.removeAllowedDomain(domain);
+      await loadPrivacy();
+    });
+  }
+
+  async function toggleFolder(accountId: number, folderId: number, on: boolean) {
+    const folders = notify.accounts.find((a) => a.accountId === accountId)?.folders ?? [];
+    const ids = folders.filter((f) => (f.id === folderId ? on : f.notify)).map((f) => f.id);
+    await act(async () => {
+      await bridge!.setNotifyFolders(accountId, ids);
+      await loadNotify();
+    });
+  }
+
+  async function setDockBadge(on: boolean) {
+    await act(async () => {
+      await bridge!.setDockBadge(on);
+      await loadNotify();
+    });
+  }
+
+  /** Keyboard: after a rename, a removal or adding an account is dismissed,
+   * the focus returns to the button that started it, not to the page (ux-03). */
+  async function focusAfter(selector: string) {
+    await tick();
+    document.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  function endRename(id: number) {
+    renaming = null;
+    void focusAfter(`[data-account-menu="${id}"]`);
+  }
+
+  function cancelRemove() {
+    const id = removing?.id;
+    removing = null;
+    if (id !== undefined) void focusAfter(`[data-account-menu="${id}"]`);
+  }
+
+  function openPassword(id: number) {
+    passwordFor = id;
+    passwordDraft = "";
+    passwordError = null;
+    passwordNote = null;
+  }
+
+  function openServerSettings(id: number) {
+    settingsNote = null;
+    changingSettings = id;
+  }
+
+  function closeServerSettings() {
+    const id = changingSettings;
+    changingSettings = null;
+    if (id !== null) void focusAfter(`[data-server-settings="${id}"]`);
+  }
+
+  /** New settings were saved; the account reconnects and the list is read again. */
+  async function serverSettingsSaved(a: Account) {
+    settingsNote = `The server settings of ${a.name} were saved. nomailer is reconnecting; nothing is downloaded again.`;
+    closeServerSettings();
+    await loadAccounts();
+    if (embedded) onchanged?.("accounts");
+  }
+
+  function cancelPassword() {
+    const id = passwordFor;
+    passwordFor = null;
+    passwordDraft = "";
+    passwordError = null;
+    if (id !== null) void focusAfter(`[data-account-menu="${id}"]`);
+  }
+
+  /** Signs in with the new password; the shell stores it only when the server accepts it. */
+  async function savePassword(a: Account) {
+    if (!bridge || passwordBusy || passwordDraft === "") return;
+    passwordBusy = true;
+    passwordError = null;
+    try {
+      await bridge.updatePassword(a.id, passwordDraft);
+      passwordFor = null;
+      passwordNote = `The password for ${a.username} was updated.`;
+      if (embedded) onchanged?.("accounts");
+      void focusAfter(`[data-account-menu="${a.id}"]`);
+    } catch (e) {
+      passwordError = passwordFailure(e);
+    } finally {
+      // The typed password is not kept once it was used.
+      passwordDraft = passwordError === null ? "" : passwordDraft;
+      passwordBusy = false;
+    }
+  }
+
+  function focusButton(node: HTMLButtonElement) {
+    node.focus();
+  }
+
+  /** Leaves the page for the server's sign-in; the page comes back signed in. */
+  async function signInAgain() {
+    if (!bridge?.oauth || passwordBusy) return;
+    passwordBusy = true;
+    passwordError = null;
+    try {
+      await bridge.oauth.signIn();
+    } catch (e) {
+      passwordError = errorText(e);
+      passwordBusy = false;
+    }
+  }
+
+  function cancelAdd() {
+    adding = false;
+    void focusAfter("[data-add-account]");
+  }
+
+  function startRename(a: Account) {
+    renaming = a.id;
+    nameDraft = a.name;
+  }
+
+  async function saveName(a: Account) {
+    const name = nameDraft.trim();
+    if (name === a.name) {
+      endRename(a.id);
+      return;
+    }
+    await act(async () => {
+      await bridge!.renameAccount(a.id, name);
+      endRename(a.id);
+      await loadAccounts();
+    });
+  }
+
+  async function chooseDefault(id: number) {
+    await act(async () => {
+      await bridge!.setDefaultAccount(id);
+      await loadAccounts();
+    });
+  }
+
+  /** Moves or drags an account (D50): a local preference of this device, stored at once and read back. */
+  async function orderAccounts(ids: number[]) {
+    await act(async () => {
+      await bridge!.setAccountOrder(ids);
+      await loadAccounts();
+    });
+  }
+  async function chooseColour(id: number, colour: number) {
+    await act(async () => {
+      await bridge!.setAccountColour(id, colour);
+      await loadAccounts();
+    });
+  }
+  /** Moves an account one place among the own accounts (Alt+Up or Alt+Down on its
+   * handle, or Move up and Move down in its "More actions" menu) and says where it went. */
+  async function moveBy(a: Account, by: -1 | 1, refocus: string) {
+    const ids = accounts.map((x) => x.id);
+    const next = moveAccount(ids, a.id, by);
+    if (next.every((id, i) => id === ids[i])) return;
+    await orderAccounts(next);
+    const place = accounts.findIndex((x) => x.id === a.id);
+    if (place >= 0) orderNote = movedText(a.name, place, accounts.length);
+    // The row was moved in the page, which takes the focus off its controls.
+    void focusAfter(`[${refocus}="${a.id}"]`);
+  }
+  function gripKey(e: KeyboardEvent, a: Account) {
+    if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    void moveBy(a, e.key === "ArrowUp" ? -1 : 1, "data-grip");
+  }
+  /** What the screen reader hears after a move; read from a live region. */
+  let orderNote = $state("");
+  /** The account whose colour popover is open, with the dot it opens from. */
+  let colourFor = $state<{ id: number; anchor: DOMRect } | null>(null);
+  /** The account whose "More actions" menu is open, and where. */
+  let menuFor = $state<{ id: number; x: number; y: number } | null>(null);
+  function openAccountMenu(e: MouseEvent, id: number) {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    // Under the button, its right edge on the button's (the menu is 13rem wide).
+    menuFor = { id, x: Math.max(4, box.right - 13 * 16), y: box.bottom + 4 };
+  }
+  function accountMenu(a: Account, place: number): MenuItem[] {
+    const run = (work: () => void) => () => {
+      menuFor = null;
+      work();
+    };
+    const items: MenuItem[] = [];
+    if (!hiddenControls.has("rename-account")) items.push({ label: "Rename…", onselect: run(() => startRename(a)) });
+    items.push({
+      label: a.signIn === "server" ? "Sign in again…" : "Update password…",
+      disabled: passwordFor === a.id,
+      onselect: run(() => openPassword(a.id)),
+    });
+    if (accounts.length > 1) {
+      if (!hiddenControls.has("default-account")) {
+        items.push({ label: "Set as default", disabled: a.isDefault, onselect: run(() => void chooseDefault(a.id)) });
+      }
+      items.push(
+        { label: "Move up", separator: true, disabled: place === 0, onselect: run(() => void moveBy(a, -1, "data-account-menu")) },
+        { label: "Move down", disabled: place === accounts.length - 1, onselect: run(() => void moveBy(a, 1, "data-account-menu")) },
+      );
+    }
+    items.push({ label: "Remove…", separator: true, danger: true, onselect: run(() => void askRemove(a)) });
+    return items;
+  }
+  let draggingAccount = $state<number | null>(null);
+  let dropAccountBefore = $state<number | null | undefined>(undefined);
+  function accountDragOver(e: DragEvent, id: number) {
+    if (draggingAccount === null) return;
+    e.preventDefault();
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const i = accounts.findIndex((a) => a.id === id);
+    dropAccountBefore = e.clientY > box.top + box.height / 2 ? (accounts[i + 1]?.id ?? null) : id;
+  }
+  function accountDrop(e: DragEvent) {
+    e.preventDefault();
+    const moved = draggingAccount;
+    const before = dropAccountBefore;
+    draggingAccount = null;
+    dropAccountBefore = undefined;
+    if (moved === null || before === undefined) return;
+    const ids = accounts.map((a) => a.id);
+    const next = reordered(ids, moved, before);
+    if (next.some((id, i) => id !== ids[i])) void orderAccounts(next);
+  }
+
+  async function loadAccounts() {
+    if (!bridge) return;
+    // Settings are about the user's own accounts; what others share is
+    // listed under the account it comes through (cards p4-16, p4-17).
+    accounts = (await bridge.listAccounts()).filter((a) => !isLinked(a));
+    const read: Record<number, Quota> = {};
+    const sharedRead: Record<number, LinkedSummary[]> = {};
+    for (const a of accounts) {
+      const q = await bridge.accountQuota(a.id).catch(() => null);
+      if (q) read[a.id] = q;
+      const list = await bridge.sharedWithMe(a.id).catch(() => []);
+      if (list.length > 0) sharedRead[a.id] = list;
+    }
+    quotas = read;
+    shared = sharedRead;
+    if (accountId === null || !accounts.some((a) => a.id === accountId)) {
+      let remembered: number | null = null;
+      try {
+        remembered = Number(localStorage.getItem(ACCOUNT_KEY)) || null;
+      } catch {
+        // The first account is shown.
+      }
+      accountId = accounts.find((a) => a.id === remembered)?.id ?? accounts[0]?.id ?? null;
+    }
+  }
+
+  function chooseAccount(id: number) {
+    accountId = id;
+    identities = [];
+    autoReplies = null;
+    rulesState = null;
+    try {
+      localStorage.setItem(ACCOUNT_KEY, String(id));
+    } catch {
+      // The choice then lasts until the window closes.
+    }
+    void loadMail();
+  }
+
+  /** Reads the chosen account's signatures, automatic replies and rules from the store. */
+  async function loadMail() {
+    if (!bridge || accountId === null || !mailPage) return;
+    const id = accountId;
+    try {
+      const [ids, sigs, replies, rules, categories] = await Promise.all([
+        bridge.listIdentities(id),
+        bridge.getSignatureState(id),
+        bridge.getAutoReplies(id),
+        bridge.getRules(id),
+        bridge.getCategoryList(id),
+      ]);
+      if (accountId !== id) return;
+      categoryList = categories;
+      identities = ids;
+      signatureState = sigs;
+      autoReplies = replies;
+      // The dialog edits its own copy; do not swap rules under it.
+      if (!editingRules) rulesState = rules;
+    } catch {
+      // The next poll tries again.
+    }
+  }
+
+  async function mailSaved() {
+    await loadMail();
+    await notifyChanged("mail");
+  }
+
+  // ---- appearance -----------------------------------------------------------
+
+  function setPref<K extends keyof Prefs>(key: K, value: Prefs[K]) {
+    savePref(() => localStorage, key, value);
+    prefs = refreshAppearance();
+    void notifyChanged("appearance");
+  }
+
+  async function setNotifications(on: boolean) {
+    await act(async () => {
+      await bridge!.setNotifications(on);
+      notifications = on;
+      await notifyChanged("notifications");
+    });
+  }
+
+  // ---- accounts -------------------------------------------------------------
+
+  async function askRemove(a: Account) {
+    if (!bridge) return;
+    removing = a;
+    removingOutbox = 0;
+    try {
+      removingOutbox = (await bridge.listOutbox(a.id)).length;
+    } catch {
+      // The warning is left out; removing still asks.
+    }
+    await tick();
+    removeCancel?.focus();
+  }
+
+  async function remove() {
+    const gone = removing;
+    if (!bridge || !gone) return;
+    await act(async () => {
+      await bridge!.removeAccount(gone.id);
+      removing = null;
+      await loadAccounts();
+      if (embedded) onchanged?.("accounts");
+    });
+  }
+
+  async function added() {
+    adding = false;
+    await loadAccounts();
+    // The desktop shell tells its windows itself; a dialog tells the main view.
+    if (embedded) onchanged?.("accounts");
+  }
+
+  // ---- mail settings ----------------------------------------------------------
+
+  async function saveSignatures(changes: Map<number, SignatureChange>) {
+    if (!bridge || accountId === null) return;
+    for (const [identityId, change] of changes) {
+      await bridge.setSignature(accountId, identityId, change.html, change.reply);
+    }
+    editingSignatures = false;
+    await mailSaved();
+  }
+
+  async function saveAutoReplies(fields: AutoReplyFields) {
+    if (!bridge || accountId === null) return;
+    await bridge.setAutoReplies(accountId, fields);
+    editingAutoReplies = false;
+    await mailSaved();
+  }
+
+  let unblockError = $state<string | null>(null);
+
+  /** Removes a blocked sender (card p4-19); saved through the rules like any rule change. */
+  async function unblock(address: string) {
+    if (!bridge || accountId === null) return;
+    unblockError = null;
+    try {
+      await bridge.unblockSender(accountId, address);
+      await mailSaved();
+    } catch (e) {
+      unblockError = errorText(e);
+    }
+  }
+
+  async function saveRules(rules: Rule[], replaceForeign: boolean) {
+    if (!bridge || accountId === null) return;
+    await bridge.setRules(accountId, rules, replaceForeign);
+    editingRules = false;
+    await mailSaved();
+  }
+
+  function replyWindow(r: AutoRepliesState): string {
+    if (r.from === null && r.until === null) return "Until you turn them off";
+    const from = r.from === null ? null : longDate(r.from / 1000);
+    const until = r.until === null ? null : longDate(r.until / 1000);
+    if (from && until) return `From ${from} until ${until}`;
+    return from ? `From ${from}` : `Until ${until}`;
+  }
+
+  async function chooseChannel(channel: UpdateChannel) {
+    updateNote = null;
+    updateOffer = null;
+    try {
+      await bridge!.setUpdateChannel(channel);
+      updateState = await bridge!.getUpdateState();
+    } catch (e) {
+      updateNote = errorText(e);
+    }
+  }
+
+  async function checkForUpdate() {
+    updateNote = null;
+    updateOffer = null;
+    updateBusy = "checking";
+    try {
+      updateOffer = await bridge!.checkForUpdate();
+      if (!updateOffer) updateNote = "nomailer is up to date.";
+    } catch (e) {
+      updateNote = errorText(e);
+    } finally {
+      updateBusy = null;
+    }
+  }
+
+  async function installUpdate() {
+    updateNote = null;
+    updateProgress = null;
+    updateBusy = "installing";
+    try {
+      // On success the app restarts, so this call does not return.
+      await bridge!.installUpdate();
+    } catch (e) {
+      updateNote = errorText(e);
+      updateOffer = null;
+      updateBusy = null;
+    }
+  }
+
+  async function openLicences() {
+    licenceNote = null;
+    try {
+      await bridge?.openLicences();
+    } catch (e) {
+      licenceNote = errorText(e);
+    }
+  }
+</script>
+
+{#snippet accountPicker()}
+  {#if accounts.length > 1}
+    <label class="picker">
+      Account
+      <select value={accountId} onchange={(e) => chooseAccount(Number(e.currentTarget.value))}>
+        {#each accounts as a (a.id)}
+          <option value={a.id}>{a.name} ({a.username})</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+{/snippet}
+
+{#snippet titlebar()}
+  {#if embedded}
+    <header class="titlebar embedded-bar">
+      <span id="settings-dialog-title">Settings</span>
+      <button class="icon-button close" aria-label="Close Settings" onclick={() => onclose?.()}><Icon name="close" /></button>
+    </header>
+  {:else}
+    <header class="titlebar" data-tauri-drag-region>Settings</header>
+  {/if}
+{/snippet}
+
+{#if embedded}
+  <div class="settings-scrim" role="presentation">
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape closes and Tab stays inside, as in a modal dialog) -->
+    <div
+      class="settings-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-dialog-title"
+      tabindex="-1"
+      bind:this={dialogEl}
+      onkeydown={dialogKey}
+    >
+      {@render body()}
+    </div>
+  </div>
+{:else}
+  {@render body()}
+{/if}
+
+{#snippet body()}
+<div class="window" class:embedded>
+  {@render titlebar()}
+  {#if startError}
+    <p role="alert" class="error pad">Could not reach the core: {startError}</p>
+  {:else}
+    <nav class="nav" aria-label="Settings">
+      <div class="search">
+        <Icon name="search" size={14} />
+        <input
+          type="search"
+          placeholder="Search settings"
+          aria-label="Search settings"
+          bind:value={query}
+          onkeydown={(e) => {
+            if (e.key === "Escape") {
+              // A dialog closes on the next Escape, not on this one.
+              if (query !== "") e.preventDefault();
+              query = "";
+            }
+            else if (e.key === "Enter" && shownHits[0]) openHit(shownHits[0].page);
+          }}
+        />
+      </div>
+      {#if query.trim() !== ""}
+        <ul class="hits" aria-label="Search results">
+          {#each shownHits as hit (hit.page + hit.title)}
+            <li>
+              <button onclick={() => openHit(hit.page)}>
+                <span class="hit-title">{hit.title}</span>
+                {#if hit.within}<span class="hit-within">{hit.within}</span>{/if}
+              </button>
+            </li>
+          {:else}
+            <li class="none" role="status">No settings match “{query.trim()}”.</li>
+          {/each}
+        </ul>
+      {:else}
+      <div class="nav-pages" use:rovingToolbar={"vertical"}>
+      {#each nav as group, g (g)}
+        {#if group.group}<p class="group">{group.group}</p>{/if}
+        <ul>
+          {#each group.items as item (item.page)}
+            <li>
+              <button
+                class:active={page === item.page}
+                aria-current={page === item.page ? "page" : undefined}
+                onclick={() => void show(item.page)}><Icon name={item.icon} />{item.label}</button
+              >
+            </li>
+          {/each}
+        </ul>
+      {/each}
+      </div>
+      {/if}
+    </nav>
+
+    <main class="page">
+      {#if error}
+        <p role="alert" class="error">{error}</p>
+      {/if}
+
+      {#if page === "accounts"}
+        <div class="head">
+          <div>
+            <h1>Accounts</h1>
+            <p class="lead">
+              {bridge?.settings.passwordsKept === "memory"
+                ? "The mail accounts in this browser tab. Passwords stay in the tab's memory only and are gone when it closes."
+                : "The mail accounts on this computer. Passwords are kept in the system keychain."}
+            </p>
+          </div>
+          {#if !adding}
+            <button class="primary" data-add-account onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
+          {/if}
+        </div>
+        {#if adding && bridge}
+          <!-- svelte-ignore a11y_no_static_element_interactions (Escape cancels, as the Cancel button) -->
+          <section
+            class="section add"
+            onkeydown={(e) => {
+              if (e.key === "Escape" && !e.defaultPrevented) {
+                e.preventDefault();
+                cancelAdd();
+              }
+            }}
+          >
+            <AddAccount {bridge} onadded={() => void added()} oncancel={cancelAdd} />
+          </section>
+        {/if}
+        <section class="section accounts" class:several={accounts.length > 1}>
+          {#each accounts as a, place (a.id)}
+            {@const q = quotas[a.id]}
+            {@const several = accounts.length > 1}
+            {@const colour = accountColour(accounts, a.id)}
+            <!-- svelte-ignore a11y_no_static_element_interactions (the handle takes Alt+Up and Alt+Down, and the More actions menu has Move up and Move down) -->
+            <div
+              class="row account"
+              class:dragging={draggingAccount === a.id}
+              class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
+              data-account-row={a.id}
+              ondragover={(e) => accountDragOver(e, a.id)}
+              ondrop={accountDrop}
+            >
+              {#if several}
+                <button
+                  type="button"
+                  class="grip"
+                  draggable="true"
+                  data-grip={a.id}
+                  aria-label="Reorder {a.name}"
+                  aria-describedby="grip-hint"
+                  title="Drag to reorder, or press Alt+Up or Alt+Down"
+                  disabled={removing !== null}
+                  onkeydown={(e) => gripKey(e, a)}
+                  ondragstart={(e) => {
+                    draggingAccount = a.id;
+                    e.dataTransfer?.setData("text/plain", String(a.id));
+                    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                  }}
+                  ondragend={() => {
+                    draggingAccount = null;
+                    dropAccountBefore = undefined;
+                  }}
+                  ><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"
+                    >{#each [3, 8, 13] as y (y)}<circle cx="3" cy={y} r="1.3" /><circle cx="7" cy={y} r="1.3" />{/each}</svg
+                  ></button
+                >
+              {/if}
+              <span class="initial" class:coloured={colour !== null} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"
+                >{accountInitials(a)}</span
+              >
+              <div class="text">
+                {#if renaming === a.id}
+                  <input
+                    class="name"
+                    aria-label="Account name"
+                    maxlength="80"
+                    bind:value={nameDraft}
+                    use:focusOnMount
+                    onkeydown={(e) => {
+                      if (e.key === "Enter") void saveName(a);
+                      else if (e.key === "Escape") endRename(a.id);
+                    }}
+                  />
+                {:else}
+                  <span class="label name-line"
+                    ><span class="truncate" title={a.name}>{a.name}</span>{#if a.isDefault && several}<span class="badge">Default</span>{/if}</span
+                  >
+                {/if}
+                <span class="desc truncate" title={a.username}>{a.username}</span>
+                {#if q}
+                  <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
+                    Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
+                  </span>
+                {/if}
+              </div>
+              {#if renaming === a.id}
+                <span class="actions">
+                  <button onclick={() => endRename(a.id)}>Cancel</button>
+                  <button class="primary" disabled={nameDraft.trim() === ""} onclick={() => void saveName(a)}>Save</button>
+                </span>
+              {:else}
+                <span class="actions">
+                  {#if colour !== null}
+                    <button
+                      type="button"
+                      class="colour-dot"
+                      data-colour-button={a.id}
+                      style="--c: var(--cal-{colour});"
+                      aria-label="Colour of {a.name}: {COLOUR_NAMES[colour - 1]}"
+                      aria-haspopup="dialog"
+                      aria-expanded={colourFor?.id === a.id}
+                      title="Colour: {COLOUR_NAMES[colour - 1]}"
+                      disabled={removing !== null}
+                      onclick={(e) => (colourFor = { id: a.id, anchor: e.currentTarget.getBoundingClientRect() })}
+                    ></button>
+                  {/if}
+                  {#if !hiddenControls.has("account-settings")}
+                    <button
+                      data-server-settings={a.id}
+                      title="Change account settings…"
+                      onclick={() => openServerSettings(a.id)}
+                      disabled={removing !== null}>Change settings…</button
+                    >
+                  {/if}
+                  <button
+                    type="button"
+                    class="quiet more"
+                    data-account-menu={a.id}
+                    aria-label="More actions for {a.name}"
+                    aria-haspopup="menu"
+                    aria-expanded={menuFor?.id === a.id}
+                    title="More actions"
+                    disabled={removing !== null}
+                    onclick={(e) => openAccountMenu(e, a.id)}><Icon name="more" /></button
+                  >
+                </span>
+              {/if}
+            </div>
+            {#if menuFor?.id === a.id}
+              <ContextMenu x={menuFor.x} y={menuFor.y} label="Actions for {a.name}" items={accountMenu(a, place)} onclose={() => (menuFor = null)} />
+            {/if}
+            {#if colourFor?.id === a.id}
+              <AccountColourMenu
+                name={a.name}
+                current={colour}
+                anchor={colourFor.anchor}
+                onpick={(c) => {
+                  colourFor = null;
+                  void chooseColour(a.id, c);
+                }}
+                onclose={() => (colourFor = null)}
+              />
+            {/if}
+            {#if passwordFor === a.id && a.signIn === "server"}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
+              <div
+                class="row password sub"
+                role="group"
+                aria-label="Sign in again as {a.username}"
+                onkeydown={(e) => {
+                  if (e.key === "Escape" && !passwordBusy) {
+                    e.preventDefault();
+                    cancelPassword();
+                  }
+                }}
+              >
+                <div class="text">
+                  <span class="label">Sign in again as {a.username}</span>
+                  <span class="desc" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}>
+                    {passwordError ??
+                      "This account signs in with the server, not with a password here. nomailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}
+                  </span>
+                </div>
+                <button type="button" onclick={cancelPassword} disabled={passwordBusy}>Cancel</button>
+                <button type="button" class="primary" use:focusButton disabled={passwordBusy} onclick={() => void signInAgain()}
+                  >{passwordBusy ? "Opening…" : "Sign in"}</button
+                >
+              </div>
+            {:else if passwordFor === a.id}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
+              <form
+                class="row password sub"
+                aria-label="Update password for {a.username}"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  void savePassword(a);
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Escape" && !passwordBusy) {
+                    e.preventDefault();
+                    cancelPassword();
+                  }
+                }}
+              >
+                <div class="text">
+                  <label class="label" for="password-{a.id}">New password for {a.username}</label>
+                  <input
+                    id="password-{a.id}"
+                    type="password"
+                    autocomplete="current-password"
+                    spellcheck="false"
+                    bind:value={passwordDraft}
+                    disabled={passwordBusy}
+                    aria-invalid={passwordError !== null}
+                    aria-describedby="password-{a.id}-note"
+                    use:focusOnMount
+                  />
+                  <span class="desc" id="password-{a.id}-note" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}>
+                    {passwordError ?? "nomailer signs in with it first and keeps it only if the server accepts it. Your mail and the Outbox are kept."}
+                  </span>
+                </div>
+                <button type="button" onclick={cancelPassword} disabled={passwordBusy}>Cancel</button>
+                <button type="submit" class="primary" disabled={passwordBusy || passwordDraft === ""}>{passwordBusy ? "Checking…" : "Save password"}</button>
+              </form>
+            {/if}
+            {#if shared[a.id]}
+              <div class="row shared sub" data-shared-with-me={a.id}>
+                <div class="text">
+                  <span class="label">Shared with you</span>
+                  {#each shared[a.id] ?? [] as s (s.accountId)}
+                    <span class="desc">
+                      <strong>{s.name}</strong>{s.ownerEmail && s.ownerEmail !== s.name ? ` (${s.ownerEmail})` : ""}: {summaryText(s)}
+                    </span>
+                    {#each [...s.folders.map((f) => ["Folder", f] as const), ...s.calendars.map((f) => ["Calendar", f] as const), ...s.addressBooks.map((f) => ["Address book", f] as const)] as [what, item], i (i)}
+                      <span class="desc shared-item">{what} “{item.name}”: {presetLabel(item.preset)}</span>
+                    {/each}
+                  {/each}
+                  <span class="desc">The owner manages access; it appears in the folder pane under this account.</span>
+                </div>
+              </div>
+            {/if}
+            {#if removing?.id === a.id}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
+              <div
+                class="row confirm notice sub"
+                role="alertdialog"
+                aria-label="Remove account"
+                tabindex="-1"
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelRemove();
+                  }
+                }}
+              >
+                <div class="text">
+                  <span class="label">Remove {a.name}?</span>
+                  <span class="desc">
+                    Its mail stored on this computer and its saved password are deleted. Mail on the server is
+                    not touched.{#if removingOutbox > 0}
+                      {" "}{removingOutbox === 1 ? "One message" : `${removingOutbox} messages`} in the Outbox
+                      will not be sent.{/if}
+                  </span>
+                </div>
+                <button bind:this={removeCancel} onclick={cancelRemove}>Cancel</button>
+                <button class="primary danger" onclick={() => void remove()}>Remove</button>
+              </div>
+            {/if}
+          {:else}
+            <p class="row desc">No accounts yet.</p>
+          {/each}
+        </section>
+        {#if accounts.length > 1}
+          <p class="sr-only" id="grip-hint">Press Alt+Up or Alt+Down to move the account.</p>
+          <p class="sr-only" role="status" data-order-note>{orderNote}</p>
+        {/if}
+        {#if passwordNote}
+          <p class="desc password-note" role="status">{passwordNote}</p>
+        {/if}
+        {#if settingsNote}
+          <p class="desc password-note" role="status" data-settings-note>{settingsNote}</p>
+        {/if}
+        {#if changingSettings !== null && bridge}
+          {@const target = accounts.find((x) => x.id === changingSettings)}
+          {#if target}
+            <ChangeAccountSettings
+              {bridge}
+              account={target}
+              colour={accountColour(accounts, target.id)}
+              onsaved={() => void serverSettingsSaved(target)}
+              oncancel={closeServerSettings}
+            />
+          {/if}
+        {/if}
+        {#if accounts.length > 1 && !hiddenControls.has("default-account")}
+          <label class="picker">
+            Send new messages from
+            <select value={accounts.find((a) => a.isDefault)?.id} onchange={(e) => void chooseDefault(Number(e.currentTarget.value))}>
+              {#each accounts as a (a.id)}
+                <option value={a.id}>{a.name} ({a.username})</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+      {:else if page === "general"}
+        <h1>General</h1>
+        <p class="lead">Changes apply right away.</p>
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Notify about new mail</span>
+              <span class="desc">A system notification when new mail arrives in an Inbox.</span>
+            </div>
+            <Switch label="Notify about new mail" checked={notifications} onchange={(on) => void setNotifications(on)} />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Undo send</span>
+              <span class="desc">Hold each message for a moment after you press Send, so you can take it back. Off sends at once.</span>
+            </div>
+            <select
+              aria-label="Undo send"
+              value={String(prefs.undoSend)}
+              onchange={(e) => setPref("undoSend", Number(e.currentTarget.value))}
+            >
+              {#each UNDO_SEND_CHOICES as n (n)}
+                <option value={String(n)}>{n === 0 ? "Off" : `${n} seconds`}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Spell-check language</span>
+              <span class="desc">The language the composer checks your spelling in. System default lets the system choose.</span>
+            </div>
+            <select
+              aria-label="Spell-check language"
+              value={prefs.spellLanguage}
+              onchange={(e) => setPref("spellLanguage", e.currentTarget.value)}
+            >
+              {#each SPELL_LANGUAGES as l (l.tag)}
+                <option value={l.tag}>{l.label}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Read receipts</span>
+              <span class="desc">What to do when a sender asks to be told that you read a message.</span>
+            </div>
+            <select
+              aria-label="Read receipts"
+              value={prefs.readReceipts}
+              onchange={(e) => setPref("readReceipts", e.currentTarget.value as Prefs["readReceipts"])}
+            >
+              <option value="ask">Always ask</option>
+              <option value="never">Never send</option>
+              <option value="always">Always send</option>
+            </select>
+          </div>
+          {#if prefs.readReceipts === "always"}
+            <div class="row">
+              <div class="text">
+                <span class="label">Also for senders outside my organization</span>
+                <span class="desc">Otherwise only senders in your own domain get one without asking.</span>
+              </div>
+              <Switch
+                label="Also for senders outside my organization"
+                checked={prefs.receiptsOutside}
+                onchange={(on) => setPref("receiptsOutside", on)}
+              />
+            </div>
+          {/if}
+          <div class="row">
+            <div class="text">
+              <span class="label">Follow-up reminders</span>
+              <span class="desc">Today, Tomorrow, This week and Next week also remind you at 9:00 on the due date.</span>
+            </div>
+            <Switch label="Follow-up reminders" checked={prefs.followUpReminders} onchange={(on) => setPref("followUpReminders", on)} />
+          </div>
+        </section>
+      {:else if page === "appearance"}
+        <h1>Appearance</h1>
+        <p class="lead">How nomailer looks. Changes apply right away.</p>
+        <section class="section">
+          <h2>Theme</h2>
+          <div class="themes" role="radiogroup" aria-label="Theme">
+            {#each [{ v: "system", l: "System" }, { v: "light", l: "Light" }, { v: "dark", l: "Dark" }] as const as t (t.v)}
+              <button
+                type="button"
+                role="radio"
+                class="theme"
+                aria-checked={prefs.theme === t.v}
+                onclick={() => setPref("theme", t.v)}
+              >
+                <span class="preview {t.v}" aria-hidden="true"></span>
+                <span class="radio" aria-hidden="true"></span>{t.l}
+              </button>
+            {/each}
+          </div>
+        </section>
+        <section class="section">
+          <h2>Layout</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Text size</span>
+              <span class="desc">The size of the text of messages you read and write. {IS_MAC ? "⌘" : "Ctrl"} + and {IS_MAC ? "⌘" : "Ctrl"} − change it too; {IS_MAC ? "⌘" : "Ctrl"} 0 resets it.</span>
+            </div>
+            <select aria-label="Text size" value={String(prefs.textZoom)} onchange={(e) => setPref("textZoom", Number(e.currentTarget.value))}>
+              {#each ZOOM_STEPS as z (z)}
+                <option value={String(z)}>{zoomLabel(z)}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Density</span>
+              <span class="desc">Comfortable adds a preview line to each message.</span>
+            </div>
+            <Segmented
+              label="Density"
+              value={prefs.density}
+              options={[{ value: "compact", label: "Compact" }, { value: "comfortable", label: "Comfortable" }]}
+              onchange={(v) => setPref("density", v)}
+            />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Reading pane</span>
+              <span class="desc">Off shows one pane at a time, with a Back button.</span>
+            </div>
+            <Segmented
+              label="Reading pane"
+              value={prefs.readingPane}
+              options={[{ value: "right", label: "Right" }, { value: "bottom", label: "Bottom" }, { value: "off", label: "Off" }]}
+              onchange={(v) => setPref("readingPane", v)}
+            />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Mark as read</span>
+              <span class="desc">When a message you open is marked as read.</span>
+            </div>
+            <select
+              aria-label="Mark as read"
+              value={String(prefs.markReadAfter)}
+              onchange={(e) => setPref("markReadAfter", Number(e.currentTarget.value))}
+            >
+              {#each MARK_READ_CHOICES as n (n)}
+                <option value={String(n)}>{n === 0 ? "Immediately" : n < 0 ? "Never" : n === 1 ? "After 1 second" : `After ${n} seconds`}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Ribbon</span>
+              <span class="desc">Simplified shows one row of smaller buttons.</span>
+            </div>
+            <Segmented
+              label="Ribbon"
+              value={prefs.commandBar}
+              options={[{ value: "ribbon", label: "Classic ribbon" }, { value: "simplified", label: "Simplified" }]}
+              onchange={(v) => setPref("commandBar", v)}
+            />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Show messages as conversations</span>
+              <span class="desc">Group replies with the message they answer.</span>
+            </div>
+            <Switch label="Show messages as conversations" checked={prefs.conversations} onchange={(on) => setPref("conversations", on)} />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Show sender images in the message list</span>
+              <span class="desc">The sender's initials in a coloured circle.</span>
+            </div>
+            <Switch label="Show sender images in the message list" checked={prefs.senderImages} onchange={(on) => setPref("senderImages", on)} />
+          </div>
+        </section>
+      {:else if page === "calendar"}
+        <h1>Calendar</h1>
+        <p class="lead">What the calendar shows. Changes apply right away, on this computer.</p>
+        <section class="section">
+          <h2>Work week</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Work days</span>
+              <span class="desc">Other days are shaded in the day, week and month views.</span>
+            </div>
+            <div class="weekdays" role="group" aria-label="Work days">
+              {#each WEEKDAYS as d (d.day)}
+                <button
+                  type="button"
+                  class="weekday"
+                  aria-pressed={calendarPrefs.workHours.days.includes(d.day)}
+                  aria-label={d.long}
+                  title={d.long}
+                  onclick={() => toggleDay(d.day)}>{d.short}</button
+                >
+              {/each}
+            </div>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Work hours</span>
+              <span class="desc">Hours outside them are shaded in the time grids.</span>
+            </div>
+            <div class="worktimes">
+              <TimeField label="Work day starts" bind:value={workStart} onchange={setWorkTimes} />
+              <span aria-hidden="true">to</span>
+              <TimeField label="Work day ends" bind:value={workEnd} onchange={setWorkTimes} />
+            </div>
+          </div>
+          {#if workHoursError}
+            <p role="alert" class="error">{workHoursError}</p>
+          {/if}
+          <div class="row">
+            <div class="text">
+              <span class="label">Default work week</span>
+              <span class="desc">Monday to Friday, 08:00 to 17:00.</span>
+            </div>
+            <button type="button" onclick={resetWorkHours}>Restore</button>
+          </div>
+        </section>
+        <section class="section">
+          <h2>View</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">First day of the week</span>
+              <span class="desc">Used by the calendar views and the date pickers.</span>
+            </div>
+            <select
+              aria-label="First day of the week"
+              value={String(calendarPrefs.weekStart)}
+              onchange={(e) => {
+                const day = WEEK_STARTS.find((w) => String(w.day) === e.currentTarget.value)?.day ?? 1;
+                setWeekStart(day);
+                saveCalendar({ ...calendarPrefs, weekStart: day });
+              }}
+            >
+              {#each WEEK_STARTS as w (w.day)}
+                <option value={String(w.day)}>{w.label}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Show week numbers</span>
+              <span class="desc">ISO 8601 numbers in the month view and the small calendar: the week that holds each row's Thursday.</span>
+            </div>
+            <Switch
+              label="Show week numbers"
+              checked={calendarPrefs.weekNumbers}
+              onchange={(on) => saveCalendar({ ...calendarPrefs, weekNumbers: on })}
+            />
+          </div>
+        </section>
+      {:else if page === "contacts"}
+        <h1>Contacts</h1>
+        <p class="lead">How the contact list is ordered. Changes apply right away, on this computer.</p>
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Sort contacts by</span>
+              <span class="desc">The A to Z index follows the order. A card without a last name is placed by its name.</span>
+            </div>
+            <Segmented
+              label="Sort contacts by"
+              value={contactSort}
+              options={[{ value: "first", label: "First name" }, { value: "last", label: "Last name" }]}
+              onchange={(v) => setContactSort(v)}
+            />
+          </div>
+        </section>
+      {:else if page === "signatures"}
+        <div class="head">
+          <div>
+            <h1>Signatures</h1>
+            <p class="lead">Each address has a signature for new messages, saved on the server, and one for replies and forwards.</p>
+          </div>
+          <button class="primary" disabled={!account} onclick={() => (editingSignatures = true)}>Edit signatures…</button>
+        </div>
+        {@render accountPicker()}
+        {#if signatureState.error}
+          <p class="notice note">Not saved: {signatureState.error}</p>
+        {:else if signatureState.pending.length > 0}
+          <p class="notice note">Saving to the server…</p>
+        {/if}
+        <section class="section">
+          {#each identities as identity (identity.id)}
+            <div class="row">
+              <div class="text">
+                <span class="label">{identity.name ?? identity.email}</span>
+                <span class="desc">{identity.email}</span>
+              </div>
+              <span class="desc">{signatureSummary(identity)}</span>
+            </div>
+          {:else}
+            <p class="row desc">{account ? "Loading…" : "Add an account first."}</p>
+          {/each}
+        </section>
+      {:else if page === "auto-replies"}
+        <div class="head">
+          <div>
+            <h1>Automatic replies</h1>
+            <p class="lead">Replies the server sends while you are away, even when nomailer is closed.</p>
+          </div>
+          <button class="primary" disabled={!autoReplies?.supported} onclick={() => (editingAutoReplies = true)}>Change…</button>
+        </div>
+        {@render accountPicker()}
+        {#if autoReplies === null}
+          <p class="desc">{account ? "Loading…" : "Add an account first."}</p>
+        {:else if !autoReplies.supported}
+          <section class="section"><p class="row desc">This server does not support automatic replies.</p></section>
+        {:else}
+          {#if autoReplies.error}
+            <p class="notice note">Not saved: {autoReplies.error}</p>
+          {:else if autoReplies.pending}
+            <p class="notice note">Saving to the server…</p>
+          {/if}
+          <section class="section">
+            <div class="row">
+              <div class="text">
+                <span class="label">{autoReplies.enabled ? "On" : "Off"}</span>
+                {#if autoReplies.enabled}<span class="desc">{replyWindow(autoReplies)}</span>{/if}
+              </div>
+            </div>
+            {#if autoReplies.enabled && autoReplies.subject}
+              <div class="row">
+                <div class="text">
+                  <span class="label">Subject</span>
+                  <span class="desc">{autoReplies.subject}</span>
+                </div>
+              </div>
+            {/if}
+          </section>
+        {/if}
+      {:else if page === "categories"}
+        <h1>Categories</h1>
+        <p class="lead">Categories are kept on the messages, so they show on every device. The names and colours of this list are kept on this device.</p>
+        {@render accountPicker()}
+        {#if account}
+          <CategoryList list={categoryList} onsave={saveCategories} />
+        {:else}
+          <p class="desc">Add an account first.</p>
+        {/if}
+      {:else if page === "rules"}
+        <div class="head">
+          <div>
+            <h1>Rules</h1>
+            <p class="lead">Rules run on the server, so they apply on every device, even when nomailer is closed.</p>
+          </div>
+          <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
+            {rulesState && rulesState.rules.length > 0 ? "Edit rules…" : "New rule…"}
+          </button>
+        </div>
+        {@render accountPicker()}
+        {#if rulesState === null}
+          <p class="desc">{account ? "Loading…" : "Add an account first."}</p>
+        {:else if !rulesState.supported}
+          <section class="section"><p class="row desc">This server doesn't support rules.</p></section>
+        {:else}
+          {#if rulesState.error}
+            <p class="notice note">Not saved: {rulesState.error}</p>
+          {:else if rulesState.pending}
+            <p class="notice note">Saving to the server…</p>
+          {/if}
+          {#if rulesState.foreign}
+            <p class="notice note">Another program's rules ("{rulesState.foreign.name}") are active on the server. Saving rules here asks before replacing them.</p>
+          {/if}
+          <section class="section">
+            {#each rulesState.rules as rule, i (i)}
+              <div class="row">
+                <div class="text">
+                  <span class="label">{rule.name || "Untitled rule"}{rule.enabled ? "" : " (off)"}</span>
+                  <span class="desc">{ruleSummary(rule)}</span>
+                </div>
+              </div>
+            {:else}
+              <p class="row desc">No rules yet.</p>
+            {/each}
+          </section>
+          <p class="desc hint"><Icon name="info" size={14} />Rules run from top to bottom.</p>
+          <section class="section" aria-labelledby="blocked-title">
+            <h2 id="blocked-title">Blocked senders</h2>
+            {#each rulesState.blocked as address (address)}
+              <div class="row">
+                <div class="text"><span class="label">{address}</span></div>
+                <button onclick={() => void unblock(address)} disabled={rulesState.pending}>Unblock</button>
+              </div>
+            {:else}
+              <p class="row desc">No blocked senders. Right-click a message and choose Block sender; their mail then goes to Junk.</p>
+            {/each}
+            {#if unblockError}<p class="notice note" role="alert">{unblockError}</p>{/if}
+          </section>
+        {/if}
+      {:else if page === "notifications"}
+        <h1>Notifications</h1>
+        <p class="lead">What nomailer tells you about while you work in other apps.</p>
+        <p class="notice note">The system decides whether notifications appear. If you do not see them, allow nomailer in the system's notification settings.</p>
+        <section class="section">
+          <h2>New mail</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Show a notification for new mail</span>
+              <span class="desc">Choose the folders below; the Inbox is the default.</span>
+            </div>
+            <Switch label="Show a notification for new mail" checked={notifications} onchange={(on) => void setNotifications(on)} />
+          </div>
+          {#each notify.accounts as na (na.accountId)}
+            {@const acct = accounts.find((a) => a.id === na.accountId)}
+            <div class="row folders" role="group" aria-label="Folders that notify for {acct?.name ?? 'account'}">
+              <div class="text">
+                <span class="label">{acct?.name ?? "Account"}</span>
+                <span class="desc">{acct?.username ?? ""}</span>
+                <ul class="folder-list">
+                  {#each na.folders as f (f.id)}
+                    <li>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={f.notify}
+                          disabled={!notifications}
+                          onchange={(e) => void toggleFolder(na.accountId, f.id, e.currentTarget.checked)}
+                        />{f.name}
+                      </label>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            </div>
+          {:else}
+            <p class="row desc">No accounts yet.</p>
+          {/each}
+        </section>
+        <section class="section">
+          <h2>Dock</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Show the unread count on the Dock icon</span>
+              <span class="desc">Counts unread messages in every Inbox.</span>
+            </div>
+            <Switch label="Show the unread count on the Dock icon" checked={notify.dockBadge} onchange={(on) => void setDockBadge(on)} />
+          </div>
+        </section>
+      {:else if page === "privacy"}
+        <h1>Privacy</h1>
+        <p class="lead">nomailer never tells senders when you open their messages.</p>
+        <section class="section">
+          <h2>Pictures</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Remote pictures in messages</span>
+              <span class="desc"
+                >Pictures loaded from the internet can tell the sender that you opened the message. They are loaded over HTTPS only, and never in
+                Junk Email.</span
+              >
+            </div>
+            <Segmented
+              label="Remote pictures in messages"
+              value={privacy.remoteImages}
+              options={[{ value: "ask", label: "Ask" }, { value: "always", label: "Always show" }, { value: "block", label: "Never load" }]}
+              onchange={(v) => void setPolicy(v)}
+            />
+          </div>
+        </section>
+        <section class="section">
+          <h2>Trusted for pictures <span class="badge">{privacy.allowedSenders.length + privacy.allowedDomains.length}</span></h2>
+          {#if privacy.remoteImages !== "ask"}
+            <p class="row desc">
+              {privacy.remoteImages === "block"
+                ? "Pictures are never loaded, so this list is not used. Choose Ask to use it."
+                : "Pictures are shown for every sender, so this list is not used."}
+            </p>
+          {/if}
+          {#each privacy.allowedDomains as domain (domain)}
+            <div class="row">
+              <div class="text"><span class="label">@{domain}</span><span class="desc">Everyone at this domain</span></div>
+              <button onclick={() => void removeDomain(domain)} aria-label="Remove @{domain}">Remove</button>
+            </div>
+          {/each}
+          {#each privacy.allowedSenders as email (email)}
+            <div class="row">
+              <div class="text"><span class="label">{email}</span></div>
+              <button onclick={() => void removeSender(email)} aria-label="Remove {email}">Remove</button>
+            </div>
+          {/each}
+          {#if privacy.allowedSenders.length + privacy.allowedDomains.length === 0}
+            <p class="row desc">Nobody yet. “Always from …” on a message adds its sender or domain.</p>
+          {/if}
+        </section>
+      {:else if page === "import"}
+        <div class="head">
+          <div>
+            <h1>Import from Outlook</h1>
+            <p class="lead">
+              Copy mail, calendar items and contacts from an Outlook data file (.pst) into an account. The import runs in the background,
+              can be stopped and resumes where it stopped.
+            </p>
+          </div>
+          <button class="primary" disabled={accounts.length === 0} onclick={() => (importing = true)}><Icon name="import" />Import a .pst file…</button>
+        </div>
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Calendar or contacts from a file</span>
+              <span class="desc">Add events from an .ics file, or contacts from a .vcf file or an Outlook CSV export.</span>
+            </div>
+            <button disabled={accounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
+          </div>
+        </section>
+      {:else if page === "diagnostics"}
+        <h1>Diagnostics</h1>
+        <p class="lead">Information that helps the maintainers find a problem.</p>
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Problem report</span>
+              <span class="desc">A text file with versions, settings and recent log lines. You see it before it is saved; it holds no mail, addresses or passwords.</span>
+            </div>
+            <button onclick={() => (reporting = true)}>Save problem report…</button>
+          </div>
+        </section>
+      {:else if page === "about"}
+        <h1>About nomailer</h1>
+        <p class="lead">An open-source client for mail, calendar and contacts, licensed under Apache-2.0.</p>
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Core version</span>
+              <span class="desc">{version}</span>
+            </div>
+          </div>
+          {#if !hiddenControls.has("updates")}
+          <div class="row">
+            <div class="text">
+              <span class="label">Updates</span>
+              <span class="desc">
+                {#if !updateState}
+                  …
+                {:else if !updateState.configured}
+                  This build does not update itself. Download a new version from the project's release page.
+                {:else if updateBusy === "installing"}
+                  {progressText(updateProgress)} nomailer restarts when it is done.
+                {:else if updateOffer}
+                  Version {updateOffer.version} is available.
+                {:else}
+                  You have version {updateState.version}.
+                {/if}
+              </span>
+            </div>
+            {#if updateState?.configured}
+              {#if updateOffer && updateBusy !== "installing"}
+                <button class="primary" onclick={() => void installUpdate()}>Install and restart</button>
+              {:else}
+                <button disabled={updateBusy !== null} onclick={() => void checkForUpdate()}>
+                  {updateBusy === "checking" ? "Checking…" : "Check for updates"}
+                </button>
+              {/if}
+            {/if}
+          </div>
+          {#if updateOffer?.notes && updateBusy !== "installing"}
+            <p class="row desc" aria-label="Release notes">{updateOffer.notes}</p>
+          {/if}
+          {#if updateNote}<p class="row desc" role="status">{updateNote}</p>{/if}
+          {#if updateState?.configured && updateState.channels.length > 1}
+            <div class="row">
+              <div class="text">
+                <span class="label">Update channel</span>
+                <span class="desc">{channelNote(updateState.channel)}</span>
+              </div>
+              <Segmented
+                label="Update channel"
+                value={updateState.channel}
+                options={CHANNELS.filter((c) => updateState!.channels.includes(c.value))}
+                onchange={(v) => void chooseChannel(v)}
+              />
+            </div>
+          {/if}
+          {/if}
+          {#if !hiddenControls.has("licences")}
+          <div class="row">
+            <div class="text">
+              <span class="label">Open-source Licences</span>
+              <span class="desc">The licences of the third-party software nomailer includes.</span>
+            </div>
+            <button onclick={() => void openLicences()}>Open-source Licences</button>
+          </div>
+          {#if licenceNote}<p class="row desc" role="status">{licenceNote}</p>{/if}
+          {/if}
+        </section>
+      {/if}
+    </main>
+  {/if}
+</div>
+
+{#if editingSignatures}
+  <Signatures
+    {identities}
+    progress={signatureState}
+    {legacyNewOnly}
+    onsave={saveSignatures}
+    oncancel={() => (editingSignatures = false)}
+    ondismiss={() => void act(async () => { await bridge!.dismissSignatureFailure(accountId!); await loadMail(); })}
+  />
+{/if}
+{#if editingAutoReplies && autoReplies?.supported}
+  <AutoReplies
+    current={autoReplies}
+    onsave={saveAutoReplies}
+    oncancel={() => (editingAutoReplies = false)}
+    ondismiss={() => void act(async () => { await bridge!.dismissAutoRepliesFailure(accountId!); await loadMail(); })}
+  />
+{/if}
+{#if editingRules && rulesState?.supported}
+  <Rules
+    current={rulesState}
+    onsave={saveRules}
+    oncancel={() => (editingRules = false)}
+    ondismiss={() => void act(async () => { await bridge!.dismissRulesFailure(accountId!); await loadMail(); })}
+  />
+{/if}
+{#if reporting}
+  <ProblemReport onclose={() => (reporting = false)} />
+{/if}
+{#if importing}
+  <ImportPst {accounts} {accountId} onclose={() => (importing = false)} />
+{/if}
+{#if importingFile}
+  <ImportFile {accounts} {accountId} onclose={() => (importingFile = false)} />
+{/if}
+{/snippet}
+
+<style>
+  .window {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-rows: var(--titlebar-h) minmax(0, 1fr);
+    height: 100vh;
+    background: var(--canvas);
+  }
+  /* The web client: the same pages in a modal dialog over the main view (card p4-08). */
+  .settings-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    padding: var(--space-6);
+    background: var(--backdrop);
+  }
+  .settings-dialog {
+    width: min(1040px, 100%);
+    height: min(760px, 100%);
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-2);
+    outline: none;
+  }
+  .window.embedded {
+    height: 100%;
+  }
+  .embedded-bar {
+    position: relative;
+  }
+  .embedded-bar .close {
+    position: absolute;
+    top: 50%;
+    right: var(--space-3);
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+  }
+  .embedded-bar .close:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  @media (max-width: 720px) {
+    .settings-scrim {
+      padding: 0;
+    }
+    .settings-dialog {
+      width: 100%;
+      height: 100%;
+      border: none;
+      border-radius: 0;
+    }
+    .window.embedded {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: var(--titlebar-h) auto minmax(0, 1fr);
+    }
+    .window.embedded .nav {
+      max-height: 40vh;
+      border-right: none;
+      border-bottom: 1px solid var(--line);
+    }
+  }
+  .titlebar {
+    grid-column: 1 / -1;
+    display: grid;
+    place-items: center;
+    background: var(--rail);
+    border-bottom: 1px solid var(--line);
+    color: var(--text-secondary);
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .nav {
+    overflow: auto;
+    padding: var(--space-4) var(--space-3);
+    background: var(--pane-folders);
+    border-right: 1px solid var(--line);
+  }
+  .nav ul {
+    list-style: none;
+    margin: 0 0 var(--space-3);
+    padding: 0;
+  }
+  .group {
+    margin: var(--space-4) var(--space-3) var(--space-2);
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .nav button {
+    justify-content: flex-start;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: var(--nav-row-h);
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+  .nav button:hover {
+    background: var(--surface-hover);
+  }
+  .nav button.active {
+    background: var(--surface-selected);
+    color: var(--text);
+    font-weight: var(--weight-strong);
+  }
+  .nav button.active :global(.icon) {
+    color: var(--accent);
+  }
+  /* One centred column of at most 760 px: at the default 1040 px it fills
+     the page as in the mockup; a wider window adds space on both sides, not
+     only on the right (F26). */
+  .page {
+    overflow: auto;
+    padding: var(--space-7) max(var(--space-7), calc((100% - 760px) / 2));
+  }
+  .page > :global(*) {
+    max-width: 760px;
+  }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-5);
+  }
+  h1 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-2xl);
+    font-weight: var(--weight-strong);
+  }
+  .lead {
+    margin: 0 0 var(--space-5);
+    color: var(--text-tertiary);
+    font-size: var(--text-md);
+  }
+  .section {
+    margin-bottom: var(--space-5);
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-1);
+  }
+  .section h2 {
+    margin: 0;
+    padding: var(--space-4) var(--space-5);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-base);
+    font-weight: var(--weight-strong);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    margin: 0;
+    min-height: 44px;
+    padding: var(--space-3) var(--space-5);
+    font-size: var(--text-md);
+  }
+  .row + .row {
+    border-top: 1px solid var(--line);
+  }
+  .text {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: var(--space-1);
+  }
+  .label {
+    color: var(--text);
+  }
+  .desc {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  /* The form sits in the card at the page's left edge, not centred in it,
+     with a section-sized title (ux-02). */
+  .add :global(.add-account) {
+    max-width: 30rem;
+    margin: 0;
+    padding: var(--space-5) var(--space-6) var(--space-6);
+    box-shadow: none;
+    border: 0;
+  }
+  .add :global(.add-account h1) {
+    font-size: var(--text-lg);
+  }
+  .password {
+    align-items: flex-end;
+  }
+  .password input {
+    max-width: 320px;
+    margin: var(--space-1) 0;
+  }
+  .password .error {
+    color: var(--danger);
+  }
+  .password-note {
+    margin: var(--space-3) var(--space-1) 0;
+  }
+  .confirm {
+    border-radius: 0;
+    border-width: 1px 0 0;
+  }
+  .confirm .label,
+  .confirm .desc {
+    color: var(--sun-text);
+  }
+  .initial.coloured {
+    background: var(--acct);
+    color: var(--accent-text);
+  }
+  /* Settings, Accounts (D50, D51): one row per own account, at most one
+     visible button besides the colour dot and "More actions", so that the
+     row fits the window's minimum width; long names and addresses end in an
+     ellipsis with the full text in a tooltip. */
+  .account .text {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .truncate {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .name-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .name-line .badge {
+    flex: none;
+  }
+  .actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .grip {
+    flex: none;
+    width: 20px;
+    min-width: 20px;
+    height: 28px;
+    min-height: 28px;
+    margin: 0 calc(-1 * var(--space-2));
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    cursor: grab;
+  }
+  .grip:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+  }
+  .grip svg {
+    fill: currentColor;
+  }
+  .colour-dot {
+    width: var(--control-h);
+    min-width: var(--control-h);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .colour-dot::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    border-radius: var(--radius-full);
+    background: var(--c);
+  }
+  .colour-dot:disabled::before {
+    opacity: 0.5;
+  }
+  .more {
+    width: var(--control-h);
+    min-width: var(--control-h);
+    padding: 0;
+  }
+  .row.dragging {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-2);
+  }
+  .row.drop-before {
+    box-shadow: 0 -2px 0 0 var(--accent);
+  }
+  /* Rows under an account (shared with you, password, removal) start at the
+     account's name: the handle (20 px less 2 × 4 px margin) and the avatar,
+     each followed by the row gap. */
+  .accounts .sub {
+    padding-left: calc(var(--space-5) + var(--avatar) + var(--space-4));
+  }
+  .accounts.several .sub {
+    padding-left: calc(var(--space-5) + 12px + var(--space-4) + var(--avatar) + var(--space-4));
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .initial {
+    display: grid;
+    place-items: center;
+    width: var(--avatar);
+    height: var(--avatar);
+    border-radius: var(--radius-full);
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-weight: var(--weight-strong);
+    flex-shrink: 0;
+  }
+  .picker {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+    font-size: var(--text-md);
+    white-space: nowrap;
+  }
+  /* A native select is as wide as its longest option; a long account name
+     and address would push the page sideways at the window's minimum width. */
+  .picker select {
+    flex: 1;
+    min-width: 0;
+  }
+  .note {
+    margin: 0 0 var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--text-md);
+  }
+  .hint {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .weekdays {
+    display: flex;
+    gap: var(--space-1);
+  }
+  .weekday {
+    min-width: 2.75rem;
+    padding-inline: var(--space-2);
+  }
+  .weekday[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  .worktimes {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--text-secondary);
+  }
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-5);
+  }
+  .theme {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    justify-items: start;
+    gap: var(--space-3) var(--space-3);
+    min-height: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    box-shadow: none;
+  }
+  .theme[aria-checked="true"],
+  .theme[aria-checked="true"]:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .preview {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    width: 100%;
+    height: 64px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+  }
+  /* Previews show both themes whatever the current one is. */
+  .preview.light {
+    background: linear-gradient(90deg, var(--swatch-light-pane) 33%, var(--swatch-light-surface) 33%);
+  }
+  .preview.dark {
+    background: linear-gradient(90deg, var(--swatch-dark-pane) 33%, var(--swatch-dark-surface) 33%);
+  }
+  .preview.system {
+    background: linear-gradient(
+      90deg,
+      var(--swatch-light-pane) 17%,
+      var(--swatch-light-surface) 17% 50%,
+      var(--swatch-dark-pane) 50% 67%,
+      var(--swatch-dark-surface) 67%
+    );
+  }
+  .radio {
+    width: 14px;
+    height: 14px;
+    box-sizing: border-box;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-full);
+    background: var(--surface);
+  }
+  .theme[aria-checked="true"] .radio {
+    border: 4px solid var(--accent);
+  }
+  .pad {
+    padding: var(--space-7);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+    padding: 0 var(--space-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text-tertiary);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    padding: var(--space-2) 0;
+    color: var(--text);
+  }
+  .search:focus-within {
+    border-color: var(--accent);
+  }
+  .hits {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .hits button {
+    display: grid;
+    gap: 0;
+    justify-items: start;
+    padding: var(--space-2) var(--space-3);
+  }
+  .hit-within {
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+  }
+  .none {
+    padding: var(--space-3);
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .badge {
+    display: inline-block;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-full);
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    vertical-align: middle;
+  }
+  .name {
+    max-width: 320px;
+  }
+  .folders .folder-list {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-5);
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    color: var(--text);
+    font-size: var(--text-md);
+  }
+  .folder-list label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+</style>

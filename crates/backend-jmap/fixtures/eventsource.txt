@@ -1,0 +1,15 @@
+event: ping
+data: {"interval": 30}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Email":"s3ina"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Mailbox":"srinq","Email":"srinq"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Mailbox":"srqnq","Email":"srqnq","Thread":"srqnq","EmailDelivery":"srqnq"}}}
+
+event: state
+data: {"@type":"StateChange","changed":{"c":{"Mailbox":"srunq","Email":"srunq"}}}
+

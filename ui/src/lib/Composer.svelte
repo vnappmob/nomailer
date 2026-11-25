@@ -1,0 +1,1415 @@
+<script lang="ts">
+  import { safeImageSrc } from "./safeImage";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { Editor, type JSONContent } from "@tiptap/core";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields } from "../bridge";
+  import { fileSize } from "./format";
+  import {
+    failPending,
+    finishPending,
+    imageFiles,
+    imageName,
+    isSupportedImage,
+    replyHeading,
+    startPending,
+    type Pending,
+  } from "./composerWindow";
+  import ColourPicker from "./ColourPicker.svelte";
+  import Icon from "./Icon.svelte";
+  import RecipientField from "./RecipientField.svelte";
+  import { bodyPictureProblem, FONT_FAMILIES, fontLabel, HIGHLIGHT_COLOURS, type Alignment } from "./composerFormat";
+  import { IS_MAC, shortcutFor } from "./shortcuts";
+  import { rovingToolbar } from "./roving";
+  import {
+    applyTextStyle,
+    editorExtensions,
+    findRun,
+    isBlank,
+    signatureNodes,
+    type SignaturePlacement,
+  } from "./signature";
+  import { dataUrl, FONT_SIZES, signatureFor, TEXT_COLOURS } from "./signatureContent";
+  import {
+    accountOf,
+    allIdentities,
+    allOnBehalf,
+    chooseFrom,
+    fromKey,
+    fromLabel,
+    groupLabel,
+    initialIdentity,
+    onBehalfNote,
+    showGroups,
+    type FromGroup,
+  } from "./fromAccounts";
+
+  import SendLater from "./SendLater.svelte";
+  import { undoReleaseTime } from "./sendLater";
+  import { loadPrefs } from "./prefs";
+  import { shouldWarn } from "./attachReminder";
+  import { withZoom } from "./textZoom";
+
+  /** Saves this long after the last change. */
+  const AUTOSAVE_MS = 5000;
+
+  let {
+    bridge,
+    draft,
+    from,
+    signaturePlacement,
+    onclose,
+    onpopout,
+    onmoved,
+    windowed = false,
+    idPrefix = "compose",
+    onsubject,
+    zoom,
+    escapeCloses = false,
+  }: {
+    /** Text zoom of the quoted original, in percent (card p4-22); read from the preferences when absent. */
+    zoom?: number;
+    bridge: CoreBridge;
+    draft: Draft;
+    /** The identities of every account, grouped by account (card ux-10). */
+    from: FromGroup[];
+    /** The old per-installation setting; decides replies for identities whose reply choice was never saved. */
+    signaturePlacement: SignaturePlacement;
+    /** `sent` when the message was queued for sending. */
+    onclose: (reason: "sent" | "closed" | "discarded") => void;
+    /** Inline composers only: saves, then moves the draft to a window of its own. */
+    onpopout?: (draftId: number) => void;
+    /** The draft moved to another account and has a new id (card ux-10). */
+    onmoved?: (draft: Draft) => void;
+    /** True in a composer window of its own (card p2-21). */
+    windowed?: boolean;
+    /** Prefix of the field ids; panels open together need different ones. */
+    idPrefix?: string;
+    /** Called with the subject as it is typed, for a window title. */
+    onsubject?: (subject: string) => void;
+    /**
+     * Escape closes the composer, keeping the draft (card ux-24): the inline
+     * composer and the composer window. A floating panel minimises instead.
+     */
+    escapeCloses?: boolean;
+  } = $props();
+
+  $effect(() => onsubject?.(subject));
+
+  // Fixed when the composer opens: what the draft replies to or forwards.
+  // svelte-ignore state_referenced_locally
+  const heading = windowed ? null : replyHeading(draft.subject, draft.quote !== null);
+
+  // The composer edits its own copy of the draft's fields.
+  // svelte-ignore state_referenced_locally
+  let identityId = $state<number | null>(initialIdentity(from, draft.accountId, draft.identityId));
+  // The draft this composer edits: choosing From on another account moves
+  // it, and the store gives it a new id there.
+  // svelte-ignore state_referenced_locally
+  let draftId = $state(draft.id);
+  // svelte-ignore state_referenced_locally
+  let accountId = $state(draft.accountId);
+  /** The identity before the last change of From, to go back to if a move fails. */
+  // svelte-ignore state_referenced_locally
+  let committedIdentity: number | null = initialIdentity(from, draft.accountId, draft.identityId);
+  // Sending on behalf of a linked account's owner (card p4-16).
+  // svelte-ignore state_referenced_locally
+  let onBehalfOf = $state<Address | null>(draft.onBehalfOf ?? null);
+  let committedBehalf: Address | null = null;
+  // svelte-ignore state_referenced_locally
+  committedBehalf = onBehalfOf;
+  const behalfChoices = $derived(allOnBehalf(from));
+  const selectedKey = $derived(fromKey(identityId, onBehalfOf, from));
+  let moving = $state(false);
+  const identities = $derived(allIdentities(from));
+  // svelte-ignore state_referenced_locally
+  let to = $state(draft.to);
+  // svelte-ignore state_referenced_locally
+  let cc = $state(draft.cc);
+  // svelte-ignore state_referenced_locally
+  let bcc = $state(draft.bcc);
+  // svelte-ignore state_referenced_locally
+  let subject = $state(draft.subject);
+  // svelte-ignore state_referenced_locally
+  let showCopies = $state(draft.cc !== "" || draft.bcc !== "");
+  /** The receipts the message asks for (card p4-14), in the Options area. */
+  // svelte-ignore state_referenced_locally
+  let receipts = $state({ read: draft.receipts?.read ?? false, delivery: draft.receipts?.delivery ?? false });
+  let optionsOpen = $state(false);
+  /** The account's server returns delivery receipts. */
+  let deliveryOffered = $state(false);
+  $effect(() => {
+    const a = accountId;
+    bridge
+      .deliveryReceipts(a)
+      .then((v) => (deliveryOffered = v === true))
+      .catch(() => (deliveryOffered = false));
+  });
+
+  let editorElement: HTMLDivElement | undefined = $state();
+  /** The spell-check language and text zoom of the preferences (card p4-22). */
+  const composePrefs = (() => {
+    try {
+      return loadPrefs(() => localStorage);
+    } catch {
+      return null;
+    }
+  })();
+  const spellLanguage = composePrefs?.spellLanguage ?? "";
+  const quoteZoom = $derived(zoom ?? composePrefs?.textZoom ?? 100);
+  /** Asking "Did you mean to attach a file?" (card p4-22): the send it holds back. */
+  let attachQuestion = $state<{ sendAt: number | undefined } | null>(null);
+  let attachQuestionAnchor: HTMLButtonElement | undefined = $state();
+  let editor: Editor | null = null;
+  /** Bumped on every editor transaction, so toolbar states re-render. */
+  let editorVersion = $state(0);
+  let linkInput = $state<string | null>(null);
+
+  let dirty = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let saving: Promise<void> | null = null;
+  let status = $state<string | null>(null);
+  let error = $state<string | null>(null);
+  let busy = $state(false);
+  let attachments = $state<DraftAttachment[]>([]);
+  /** Images on their way into the store, one chip each with a progress bar. */
+  let pending = $state<Pending[]>([]);
+  let pendingKey = 0;
+  /** Small previews of the images added in this session, by attachment name (data: URLs; the CSP allows no blob:). */
+  let thumbs = $state<Record<string, string>>({});
+  let imageInput = $state<HTMLInputElement | null>(null);
+  let dropping = $state(false);
+
+  /** Reads an image for its preview; a failure only means no preview. */
+  function preview(file: File): Promise<string | null> {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /**
+   * Places pasted, dropped or inserted pictures in the body at `at` (the
+   * selection when absent) as `data:` pictures; the core sends them as inline
+   * `cid:` parts (card p4-18). A picture over the body's limits is added as
+   * an attachment instead, through the draft-attachment path, and says so.
+   */
+  async function insertPictures(files: File[], at?: number) {
+    error = null;
+    for (const file of files) {
+      const problem = bodyPictureProblem(editor?.getHTML() ?? "", file.type, file.size);
+      if (problem !== null) {
+        if (isSupportedImage(file.type)) {
+          await addImageAttachment(file);
+          status = `${file.name || "The picture"} is too large to place in the message, so it was attached instead.`;
+        } else {
+          error = problem;
+        }
+        continue;
+      }
+      try {
+        const src = dataUrl(file.type, new Uint8Array(await file.arrayBuffer()));
+        if (!editor) return;
+        const node = { type: "image", attrs: { src, alt: null } };
+        const chain = editor.chain().focus();
+        if (at === undefined) chain.insertContent(node).run();
+        else chain.insertContentAt(at, node).run();
+        at = undefined;
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    }
+  }
+
+  /** Adds one picture as an attachment of the draft, with a chip and its preview. */
+  async function addImageAttachment(file: File) {
+    const name = imageName(file.type, file.name, [...attachments.map((a) => a.name), ...pending.map((p) => p.name)]);
+    if (name === null) return;
+    const key = ++pendingKey;
+    pending = startPending(pending, key, name, file.size);
+    try {
+      const [bytes, thumb] = await Promise.all([file.arrayBuffer(), preview(file)]);
+      attachments = await bridge.attachImage(draftId, name, new Uint8Array(bytes));
+      if (thumb) thumbs[name] = thumb;
+      pending = finishPending(pending, key);
+    } catch (e) {
+      pending = failPending(pending, key, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function pasted(event: ClipboardEvent) {
+    const files = imageFiles(Array.from(event.clipboardData?.items ?? []));
+    if (files.length === 0) return;
+    event.preventDefault();
+    void insertPictures(files);
+  }
+
+  function dropped(event: DragEvent) {
+    dropping = false;
+    const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => isSupportedImage(f.type));
+    if (files.length === 0) return;
+    event.preventDefault();
+    const at = editor?.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+    void insertPictures(files, at);
+  }
+
+  function dragged(event: DragEvent) {
+    const files = Array.from(event.dataTransfer?.items ?? []);
+    if (files.some((i) => i.kind === "file" && isSupportedImage(i.type))) {
+      event.preventDefault();
+      dropping = true;
+    }
+  }
+
+  async function popOut() {
+    if (busy || !onpopout) return;
+    busy = true;
+    const ok = await save();
+    busy = false;
+    if (ok) onpopout(draftId);
+    else error = "The draft could not be saved, so it was not moved to a window. Fix the fields above, or discard the draft.";
+  }
+
+  /** Closes the composer as the Close button does; a composer window calls this when the user closes it. */
+  export function requestClose(): Promise<void> {
+    return close();
+  }
+
+  async function attach() {
+    error = null;
+    try {
+      attachments = await bridge.attachFiles(draftId);
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function detach(id: number) {
+    error = null;
+    try {
+      const name = attachments.find((a) => a.id === id)?.name;
+      attachments = await bridge.removeAttachment(draftId, id);
+      if (name) delete thumbs[name];
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  onMount(() => {
+    bridge
+      .listDraftAttachments(draftId)
+      .then((list) => (attachments = list))
+      .catch(() => {});
+    if (!editorElement) return;
+    editor = new Editor({
+      element: editorElement,
+      // The application's CSP allows no inline <style>; the styles are below.
+      injectCSS: false,
+      extensions: editorExtensions(),
+      content: draft.bodyHtml,
+      // The webview's spell checker, in the language chosen in Settings (card p4-22).
+      editorProps: {
+        attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
+      },
+      onUpdate: () => changed(),
+      onTransaction: () => {
+        editorVersion += 1;
+      },
+    });
+    placeSignature(draft.bodyHtml === "");
+    if (draft.to === "") (document.getElementById("compose-to") as HTMLInputElement | null)?.focus();
+    else editor.commands.focus("start");
+  });
+
+  onDestroy(() => {
+    clearTimeout(timer);
+    // Leaving the composer any way (another message, Reply, New message)
+    // keeps what was typed: the last changes are saved without waiting.
+    if (dirty) {
+      dirty = false;
+      void bridge.saveDraft(draftId, fields()).catch(() => {});
+    }
+    editor?.destroy();
+  });
+
+  // ---- signature --------------------------------------------------------
+
+  /**
+   * The signature this composer put into the editor, as the editor's own
+   * nodes. It may be swapped when From changes only while the editor still
+   * holds exactly these nodes.
+   */
+  let inserted: JSONContent[] | null = null;
+
+  /**
+   * The signature this draft gets from an identity: the one for new messages,
+   * or for a reply or forward the identity's reply choice (card p2-sig-01).
+   */
+  function signatureOf(id: number | null): JSONContent[] {
+    const identity = identities.find((i) => i.id === id);
+    return signatureNodes(signatureFor(identity, draft.quote !== null, signaturePlacement === "new"));
+  }
+
+  function setNodes(nodes: JSONContent[]) {
+    editor?.commands.setContent({ type: "doc", content: nodes }, { emitUpdate: false });
+  }
+
+  /**
+   * Opens a fresh draft with an empty line and the signature below it, so the
+   * cursor is above the signature (and above the quote of a reply). For a
+   * draft that was saved before, only notes a signature that is already there
+   * and still equals the identity's, so that it can be swapped.
+   */
+  function placeSignature(fresh: boolean) {
+    if (!editor) return;
+    const nodes = signatureOf(identityId);
+    if (fresh) {
+      if (nodes.length > 0) {
+        setNodes([{ type: "paragraph" }, ...nodes]);
+        inserted = nodes;
+      }
+    } else if (findRun(editor.getJSON().content ?? [], nodes) >= 0) {
+      inserted = nodes;
+    }
+  }
+
+  /**
+   * From changed: swap the signature; an identity of another account moves
+   * the draft there (card ux-10).
+   */
+  function fromPicked(key: string) {
+    const picked = chooseFrom(key, from, identityId);
+    identityId = picked.identityId;
+    onBehalfOf = picked.onBehalfOf;
+    fromChanged();
+  }
+
+  function fromChanged() {
+    swapSignature();
+    const target = accountOf(from, identityId);
+    if (target !== null && target !== accountId) {
+      void moveTo(target);
+      return;
+    }
+    committedIdentity = identityId;
+    committedBehalf = onBehalfOf;
+    changed();
+  }
+
+  /**
+   * Moves the draft with the composer's current fields, so nothing typed is
+   * lost. Saves, sends and other moves wait for it. If it fails, From and
+   * the signature go back.
+   */
+  async function moveTo(target: number) {
+    clearTimeout(timer);
+    if (saving) await saving;
+    moving = true;
+    busy = true;
+    error = null;
+    const run = bridge
+      .moveDraft(draftId, target, fields())
+      .then((moved) => {
+        draftId = moved.id;
+        accountId = moved.accountId;
+        committedIdentity = identityId;
+        committedBehalf = onBehalfOf;
+        dirty = false;
+        status = `Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+        onmoved?.(moved);
+      })
+      .catch((e: unknown) => {
+        identityId = committedIdentity;
+        onBehalfOf = committedBehalf;
+        swapSignature();
+        error = `The message was not moved to that account: ${e instanceof Error ? e.message : String(e)}`;
+      });
+    saving = run;
+    await run;
+    saving = null;
+    moving = false;
+    busy = false;
+  }
+
+  /** Swaps an untouched signature for the current identity's, or adds one to a still empty message. */
+  function swapSignature() {
+    if (!editor) return;
+    const next = signatureOf(identityId);
+    const content = editor.getJSON().content ?? [];
+    if (inserted) {
+      const at = findRun(content, inserted);
+      if (at < 0) {
+        // The user edited the signature: it is theirs now.
+        inserted = null;
+        return;
+      }
+      setNodes([...content.slice(0, at), ...next, ...content.slice(at + inserted.length)]);
+      inserted = next.length > 0 ? next : null;
+    } else if (isBlank(content) && next.length > 0) {
+      setNodes([{ type: "paragraph" }, ...next]);
+      inserted = next;
+    }
+  }
+
+  function fields(): DraftFields {
+    return {
+      identityId,
+      to,
+      cc,
+      bcc,
+      subject,
+      bodyHtml: editor?.getHTML() ?? "",
+      receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
+      onBehalfOf,
+    };
+  }
+
+  function changed() {
+    dirty = true;
+    status = null;
+    clearTimeout(timer);
+    timer = setTimeout(() => void save(), AUTOSAVE_MS);
+  }
+
+  /** Saves if something changed. A half-typed address is not an error yet. */
+  async function save(): Promise<boolean> {
+    clearTimeout(timer);
+    if (saving) await saving;
+    if (!dirty) return true;
+    dirty = false;
+    let ok = true;
+    saving = bridge
+      .saveDraft(draftId, fields())
+      .then(() => {
+        status = `Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      })
+      .catch((e: unknown) => {
+        dirty = true;
+        ok = false;
+        status = `Not saved: ${e instanceof Error ? e.message : String(e)}`;
+      });
+    await saving;
+    saving = null;
+    return ok;
+  }
+
+  /** The Send menu (card p4-13): the arrow beside Send. */
+  let sendMenu = $state(false);
+  let sendLater = $state(false);
+  /** The longest the account's server holds a message, in seconds; null when it cannot. */
+  let holdLimit = $state<number | null>(null);
+  $effect(() => {
+    const a = accountId;
+    bridge
+      .delayedSendLimit(a)
+      .then((v) => (holdLimit = typeof v === "number" ? v : null))
+      .catch(() => (holdLimit = null));
+  });
+
+  /**
+   * Sends now, after the undo delay of the settings, or at `sendAt` (seconds
+   * since the epoch). Asks first when the text mentions an attachment and
+   * none is attached, unless `checked` (card p4-22).
+   */
+  async function send(sendAt?: number, checked = false) {
+    if (busy) return;
+    if (
+      !checked &&
+      shouldWarn({
+        body: editor?.getText({ blockSeparator: "\n" }) ?? "",
+        subject,
+        isReply: draft.quote != null,
+        attachments: attachments.length + pending.length,
+      })
+    ) {
+      sendMenu = false;
+      sendLater = false;
+      attachQuestion = { sendAt };
+      void tick().then(() => attachQuestionAnchor?.focus());
+      return;
+    }
+    attachQuestion = null;
+    busy = true;
+    sendMenu = false;
+    sendLater = false;
+    error = null;
+    clearTimeout(timer);
+    if (saving) await saving;
+    try {
+      let undo = 0;
+      try {
+        undo = loadPrefs(() => localStorage).undoSend;
+      } catch {
+        // Storage is a convenience; without it Send is immediate.
+      }
+      const release = sendAt ?? undoReleaseTime(undo, Date.now());
+      await bridge.sendDraft(draftId, fields(), release);
+      dirty = false;
+      onclose("sent");
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function close() {
+    if (busy) return;
+    busy = true;
+    const ok = await save();
+    busy = false;
+    if (ok) onclose("closed");
+    else error = "The draft could not be saved. Fix the fields above, or discard the draft.";
+  }
+
+  async function discard() {
+    if (busy) return;
+    busy = true;
+    clearTimeout(timer);
+    if (saving) await saving;
+    try {
+      await bridge.discardDraft(draftId);
+      dirty = false;
+      onclose("discarded");
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      busy = false;
+    }
+  }
+
+  /** Cmd/Ctrl+S (card ux-24): saves now and says so, also when nothing was left to save. */
+  async function saveNow() {
+    if (busy) return;
+    if (await save()) status = `Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  }
+
+  const inEditor = (t: EventTarget | null) => t instanceof Element && t.closest(".ProseMirror") !== null;
+
+  function keydown(event: KeyboardEvent) {
+    const action = shortcutFor(event, IS_MAC);
+    if (action === "send") {
+      event.preventDefault();
+      void send();
+    } else if (action === "saveDraft") {
+      event.preventDefault();
+      void saveNow();
+    } else if (action === "closeComposer" && escapeCloses && (!event.defaultPrevented || inEditor(event.target))) {
+      // Escape closes what is open inside first (the suggestions, the link
+      // field and the Send menu prevent or stop it themselves), then the
+      // composer. The editor's own Escape (ProseMirror's "select the parent
+      // node") marks every Escape handled, so it does not count.
+      event.preventDefault();
+      if (sendMenu) sendMenu = false;
+      else if (attachQuestion) attachQuestion = null;
+      else void close();
+    }
+  }
+
+  function active(name: string): boolean {
+    void editorVersion;
+    return editor?.isActive(name) ?? false;
+  }
+
+  function startLink() {
+    const current = editor?.getAttributes("link")["href"];
+    linkInput = typeof current === "string" ? current : "https://";
+  }
+
+  function applyLink() {
+    if (!editor || linkInput === null) return;
+    const href = linkInput.trim();
+    const chain = editor.chain().focus().extendMarkRange("link");
+    if (href === "" || href === "https://") {
+      chain.unsetLink().run();
+    } else if (/^(https?:|mailto:)/i.test(href)) {
+      chain.setLink({ href }).run();
+    } else {
+      error = "A link must start with https://, http:// or mailto:.";
+      return;
+    }
+    error = null;
+    linkInput = null;
+  }
+
+  /** A style of the text at the cursor. */
+  function styleValue(key: "color" | "fontSize" | "fontFamily" | "backgroundColor"): string | null {
+    void editorVersion;
+    const value = editor?.getAttributes("textStyle")[key];
+    return typeof value === "string" && value !== "" ? value : null;
+  }
+
+  function setStyle(change: Parameters<typeof applyTextStyle>[1]) {
+    if (editor) applyTextStyle(editor, change);
+  }
+
+  function aligned(align: Alignment): boolean {
+    void editorVersion;
+    if (!editor) return false;
+    const current = editor.getAttributes("paragraph")["textAlign"] ?? editor.getAttributes("heading")["textAlign"] ?? null;
+    return current === align || (align === "left" && current === null);
+  }
+
+  function inTable(): boolean {
+    void editorVersion;
+    return editor?.isActive("table") ?? false;
+  }
+
+  const MOD = IS_MAC ? "Cmd" : "Ctrl";
+  const ALIGNMENTS: ReadonlyArray<{ value: Alignment; label: string; icon: "alignLeft" | "alignCenter" | "alignRight" | "alignJustify"; key: string }> = [
+    { value: "left", label: "Align left", icon: "alignLeft", key: "L" },
+    { value: "center", label: "Center", icon: "alignCenter", key: "E" },
+    { value: "right", label: "Align right", icon: "alignRight", key: "R" },
+    { value: "justify", label: "Justify", icon: "alignJustify", key: "J" },
+  ];
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section class="composer" aria-label="New message" onkeydown={keydown}>
+  {#if heading}
+    <p class="heading">
+      <Icon name={heading.verb === "Forwarding" ? "forward" : "reply"} />
+      <span class="verb">{heading.verb}</span>
+      <span class="original" title={heading.subject}>{heading.subject}</span>
+    </p>
+  {/if}
+  {#if error}<p role="alert" class="error">{error}</p>{/if}
+  {#if attachQuestion}
+    {@const held = attachQuestion}
+    <div class="attach-question notice" role="alertdialog" aria-labelledby="{idPrefix}-attach-q" aria-describedby="{idPrefix}-attach-d">
+      <Icon name="attach" />
+      <span class="text">
+        <strong id="{idPrefix}-attach-q">Did you mean to attach a file?</strong>
+        <span id="{idPrefix}-attach-d">Your message mentions an attachment, but nothing is attached.</span>
+      </span>
+      <button
+        class="primary"
+        bind:this={attachQuestionAnchor}
+        onclick={() => {
+          attachQuestion = null;
+          void attach();
+        }}>Attach file</button
+      >
+      <button onclick={() => void send(held.sendAt, true)}>Send anyway</button>
+      <button class="quiet" onclick={() => (attachQuestion = null)}>Cancel</button>
+    </div>
+  {/if}
+
+  <div class="fields">
+    <label for="{idPrefix}-from">From</label>
+    {#if identities.length > 0}
+      <select
+        id="{idPrefix}-from"
+        value={selectedKey}
+        onchange={(e) => fromPicked(e.currentTarget.value)}
+        disabled={moving}
+      >
+        {#if showGroups(from) || behalfChoices.length > 0}
+          {#each from as group (group.accountId)}
+            <optgroup label={groupLabel(group)}>
+              {#each group.identities as identity (identity.id)}
+                <option value="i:{identity.id}">{fromLabel(identity)}</option>
+              {/each}
+            </optgroup>
+          {/each}
+          {#if behalfChoices.length > 0}
+            <optgroup label="On behalf of">
+              {#each behalfChoices as b (b.choice.linkedAccountId)}
+                <option value="b:{b.choice.linkedAccountId}">{fromLabel(b.choice.owner)}</option>
+              {/each}
+            </optgroup>
+          {/if}
+        {:else}
+          {#each identities as identity (identity.id)}
+            <option value="i:{identity.id}">{fromLabel(identity)}</option>
+          {/each}
+        {/if}
+      </select>
+      {#if onBehalfOf}
+        <span aria-hidden="true"></span>
+        <p class="behalf-note">{onBehalfNote(identities.find((i) => i.id === identityId), onBehalfOf)}</p>
+      {/if}
+    {:else}
+      <span class="muted">No sending address yet; sync the account.</span>
+    {/if}
+
+    <label for="{idPrefix}-to">To</label>
+    <div class="with-toggle">
+      <RecipientField {bridge} {accountId} id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} />
+      {#if !showCopies}
+        <button class="link" onclick={() => (showCopies = true)}>Cc/Bcc</button>
+      {/if}
+    </div>
+    {#if showCopies}
+      <label for="{idPrefix}-cc">Cc</label>
+      <RecipientField {bridge} {accountId} id="{idPrefix}-cc" label="Cc" bind:value={cc} onchange={changed} />
+      <label for="{idPrefix}-bcc">Bcc</label>
+      <RecipientField {bridge} {accountId} id="{idPrefix}-bcc" label="Bcc" bind:value={bcc} onchange={changed} />
+    {/if}
+    <label for="{idPrefix}-subject">Subject</label>
+    <input id="{idPrefix}-subject" bind:value={subject} oninput={changed} spellcheck="true" lang={spellLanguage || undefined} />
+  </div>
+
+  <details class="options" bind:open={optionsOpen}>
+    <summary
+      >Options{#if !optionsOpen && (receipts.read || (receipts.delivery && deliveryOffered))}<span class="requested"
+          >Receipts requested</span
+        >{/if}</summary
+    >
+    <div class="option">
+      <label
+        ><input
+          type="checkbox"
+          checked={receipts.delivery && deliveryOffered}
+          disabled={!deliveryOffered}
+          onchange={(e) => {
+            receipts.delivery = e.currentTarget.checked;
+            changed();
+          }}
+        />Request a delivery receipt</label
+      >
+      {#if !deliveryOffered}<span class="reason">Your mail server does not offer delivery receipts.</span>{/if}
+    </div>
+    <div class="option">
+      <label
+        ><input
+          type="checkbox"
+          checked={receipts.read}
+          onchange={(e) => {
+            receipts.read = e.currentTarget.checked;
+            changed();
+          }}
+        />Request a read receipt</label
+      >
+      <span class="reason">Recipients can choose not to send one.</span>
+    </div>
+  </details>
+
+  <!-- Buttons keep the editor's focus and selection; the link field may take it. -->
+  <div
+    class="toolbar"
+    role="toolbar"
+    aria-label="Formatting"
+    tabindex="-1"
+    use:rovingToolbar
+    onmousedown={(e) => {
+      if (e.target instanceof HTMLElement && e.target.closest("button")) e.preventDefault();
+    }}
+  >
+    <select class="font" aria-label="Font" title="Font" value={fontLabel(styleValue("fontFamily")) ?? ""} onchange={(e) => setStyle({ fontFamily: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
+      {#each FONT_FAMILIES as font (font.label)}
+        <option value={font.value ?? ""}>{font.label}</option>
+      {/each}
+    </select>
+    <select class="size" aria-label="Font size" title="Font size" value={styleValue("fontSize") ?? ""} onchange={(e) => setStyle({ fontSize: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
+      {#each FONT_SIZES as size (size.label)}
+        <option value={size.value ?? ""}>{size.label}</option>
+      {/each}
+    </select>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button class:on={active("bold")} aria-pressed={active("bold")} title="Bold ({MOD}+B)" aria-label="Bold" onclick={() => editor?.chain().focus().toggleBold().run()}><b>B</b></button>
+    <button class:on={active("italic")} aria-pressed={active("italic")} title="Italic ({MOD}+I)" aria-label="Italic" onclick={() => editor?.chain().focus().toggleItalic().run()}><i>I</i></button>
+    <button class:on={active("underline")} aria-pressed={active("underline")} title="Underline ({MOD}+U)" aria-label="Underline" onclick={() => editor?.chain().focus().toggleUnderline().run()}><u>U</u></button>
+    <ColourPicker label="Text colour" noneLabel="Automatic" colours={TEXT_COLOURS} value={styleValue("color")} onpick={(v) => setStyle({ color: v })} />
+    <ColourPicker label="Highlight" noneLabel="No highlight" icon="highlight" colours={HIGHLIGHT_COLOURS} value={styleValue("backgroundColor")} onpick={(v) => setStyle({ backgroundColor: v })} />
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button class:on={active("bulletList")} aria-pressed={active("bulletList")} title="Bulleted list" aria-label="Bulleted list" onclick={() => editor?.chain().focus().toggleBulletList().run()}><Icon name="bulletList" /></button>
+    <button class:on={active("orderedList")} aria-pressed={active("orderedList")} title="Numbered list" aria-label="Numbered list" onclick={() => editor?.chain().focus().toggleOrderedList().run()}><Icon name="numberedList" /></button>
+    <button title="Decrease indent ({MOD}+[)" aria-label="Decrease indent" onclick={() => editor?.chain().focus().outdent().run()}><Icon name="outdent" /></button>
+    <button title="Increase indent ({MOD}+])" aria-label="Increase indent" onclick={() => editor?.chain().focus().indent().run()}><Icon name="indent" /></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    {#each ALIGNMENTS as a (a.value)}
+      <button class:on={aligned(a.value)} aria-pressed={aligned(a.value)} title="{a.label} ({MOD}+Shift+{a.key})" aria-label={a.label} onclick={() => editor?.chain().focus().setAlignment(a.value === "left" ? null : a.value).run()}><Icon name={a.icon} /></button>
+    {/each}
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button class:on={active("link")} aria-pressed={active("link")} title="Link" aria-label="Link" onclick={startLink}><Icon name="link" /></button>
+    {#if linkInput !== null}
+      <input
+        class="link-input"
+        aria-label="Link address"
+        bind:value={linkInput}
+        onkeydown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            applyLink();
+          } else if (e.key === "Escape") {
+            e.stopPropagation();
+            linkInput = null;
+          }
+        }}
+      />
+      <button onclick={applyLink}>Apply</button>
+    {/if}
+    <button title="Insert a picture" aria-label="Insert a picture" onclick={() => imageInput?.click()} disabled={busy || draft.sending}><Icon name="image" /></button>
+    <input
+      bind:this={imageInput}
+      class="hidden"
+      type="file"
+      accept="image/png,image/jpeg,image/gif,image/webp"
+      multiple
+      tabindex="-1"
+      aria-hidden="true"
+      onchange={(e) => {
+        const files = Array.from(e.currentTarget.files ?? []);
+        e.currentTarget.value = "";
+        void insertPictures(files);
+      }}
+    />
+    <button title="Insert a table" aria-label="Insert a table" onclick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} disabled={inTable()}><Icon name="table" /></button>
+    {#if inTable()}
+      <span class="tool-sep" aria-hidden="true"></span>
+      <button title="Add a row below" aria-label="Add row" onclick={() => editor?.chain().focus().addRowAfter().run()}>Add row</button>
+      <button title="Add a column to the right" aria-label="Add column" onclick={() => editor?.chain().focus().addColumnAfter().run()}>Add column</button>
+      <button title="Delete this row" aria-label="Delete row" onclick={() => editor?.chain().focus().deleteRow().run()}>Delete row</button>
+      <button title="Delete this column" aria-label="Delete column" onclick={() => editor?.chain().focus().deleteColumn().run()}>Delete column</button>
+      <button title="Delete the table" aria-label="Delete table" onclick={() => editor?.chain().focus().deleteTable().run()}>Delete table</button>
+    {/if}
+  </div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="editor"
+    class:dropping
+    bind:this={editorElement}
+    onpastecapture={pasted}
+    ondragover={dragged}
+    ondragleave={() => (dropping = false)}
+    ondrop={dropped}
+  ></div>
+
+  {#if draft.quote}
+    <p class="quote-label">
+      <span>Sent below your message</span>
+      <span class="read-only" title="The original can't be edited"><Icon name="lock" size={12} />Read-only</span>
+    </p>
+    <!-- Sanitized in the core and never put into the editor (invariant 7). -->
+    <iframe class="quote" title="Quoted message" sandbox="" referrerpolicy="no-referrer" srcdoc={withZoom(draft.quote, quoteZoom)}></iframe>
+  {/if}
+
+  {#if attachments.length > 0 || pending.length > 0}
+    <ul class="attached" aria-label="Attachments">
+      {#each attachments as file (file.id)}
+        <li>
+          {#if thumbs[file.name]}
+            <img class="thumb" src={safeImageSrc(thumbs[file.name])} alt="" />
+          {:else}
+            <span class="badge" aria-hidden="true">{(file.name.split(".").pop() ?? "").slice(0, 4).toUpperCase()}</span>
+          {/if}
+          <span class="meta">
+            <span class="file-name">{file.name}</span>
+            <span class="muted">{fileSize(file.size)} · sent with the message</span>
+          </span>
+          <button class="icon" aria-label="Remove {file.name}" title="Remove" onclick={() => void detach(file.id)} disabled={busy}><Icon name="close" /></button>
+        </li>
+      {/each}
+      {#each pending as file (file.key)}
+        <li class:failed={file.state === "failed"}>
+          <span class="badge" aria-hidden="true">{(file.name.split(".").pop() ?? "").slice(0, 4).toUpperCase()}</span>
+          <span class="meta">
+            <span class="file-name">{file.name}</span>
+            {#if file.state === "adding"}
+              <span class="muted">Adding · {fileSize(file.size)}</span>
+              <span class="bar" role="progressbar" aria-label="Adding {file.name}"><span class="fill"></span></span>
+            {:else}
+              <span class="error-text">{file.error}</span>
+            {/if}
+          </span>
+          {#if file.state === "failed"}
+            <button class="icon" aria-label="Dismiss" title="Dismiss" onclick={() => (pending = finishPending(pending, file.key))}><Icon name="close" /></button>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  <div class="actions">
+    <span class="split">
+      <button class="primary" onclick={() => void send()} disabled={busy}><Icon name="send" />Send <kbd>{IS_MAC ? "⌘↵" : "Ctrl+↵"}</kbd></button>
+      <button
+        class="primary caret"
+        aria-label="More ways to send"
+        aria-haspopup="menu"
+        aria-expanded={sendMenu}
+        onclick={() => (sendMenu = !sendMenu)}
+        onkeydown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            sendMenu = false;
+          }
+        }}
+        disabled={busy}
+      ><Icon name="chevronDown" /></button>
+      {#if sendMenu}
+        <ul class="send-menu" role="menu" aria-label="Send">
+          <li role="none">
+            <button role="menuitem" onclick={() => { sendMenu = false; sendLater = true; }} onkeydown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            sendMenu = false;
+          }
+        }}><Icon name="clock" />Send later…</button>
+          </li>
+        </ul>
+      {/if}
+    </span>
+    <button onclick={attach} disabled={busy || draft.sending} title="Attach files"><Icon name="attach" />Attach</button>
+    <button class="quiet danger" onclick={discard} disabled={busy}><Icon name="trash" />Discard</button>
+    {#if onpopout}
+      <button class="quiet" onclick={() => void popOut()} disabled={busy} title="Open in a window of its own"><Icon name="popout" />Pop out</button>
+    {/if}
+    {#if !windowed}
+      <button class="quiet" onclick={close} disabled={busy}>Close</button>
+    {/if}
+    {#if status}<span class="muted status">{status}</span>{/if}
+  </div>
+</section>
+
+{#if sendLater}
+  <SendLater limit={holdLimit} onschedule={(at) => void send(at)} oncancel={() => (sendLater = false)} />
+{/if}
+
+<style>
+  .split {
+    position: relative;
+    display: inline-flex;
+  }
+  .split > .primary:first-child {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .split > .caret {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    padding: 0 var(--space-2);
+    min-width: 0;
+  }
+  .send-menu {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    z-index: 5;
+    margin: 0 0 var(--space-2);
+    padding: 4px;
+    list-style: none;
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-2);
+    min-width: 10rem;
+  }
+  .send-menu button {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    justify-content: flex-start;
+    background: transparent;
+    border: 0;
+    white-space: nowrap;
+  }
+  .composer {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    background: var(--surface);
+  }
+  .actions {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    padding: var(--space-3) var(--space-5);
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .actions .status {
+    margin-left: auto;
+  }
+  .actions kbd {
+    margin-left: var(--space-2);
+    padding: 0 var(--space-2);
+    border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: var(--text-sm);
+    color: inherit;
+    opacity: 0.85;
+  }
+  .actions .danger {
+    color: var(--danger);
+  }
+  .behalf-note {
+    display: flex;
+    align-items: center;
+    margin: 0;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  /* Header fields read as lines of a letter, not as a form. */
+  .fields {
+    display: grid;
+    grid-template-columns: 4.5rem 1fr;
+    align-items: center;
+    padding: 0 var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .fields > * {
+    min-height: 36px;
+    border-bottom: 1px solid var(--line);
+  }
+  .fields > :nth-last-child(-n + 2) {
+    border-bottom: 0;
+  }
+  .fields label {
+    display: flex;
+    align-items: center;
+    color: var(--text-tertiary);
+    font-size: var(--text-md);
+  }
+  .fields input,
+  .fields select {
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+    font-size: var(--text-base);
+  }
+  /* The rule under From runs under the field as well as its label. */
+  .fields select {
+    border-bottom: 1px solid var(--line);
+  }
+  .fields input:focus-visible,
+  .fields select:focus-visible {
+    outline: 0;
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .fields > span {
+    display: flex;
+    align-items: center;
+  }
+  #compose-subject {
+    font-weight: var(--weight-medium);
+  }
+  /* The Options disclosure (card p4-14). */
+  .options {
+    padding: 0 var(--space-5);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-md);
+  }
+  .options summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 32px;
+    color: var(--text-tertiary);
+    cursor: default;
+  }
+  .requested {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+  .option label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .reason {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .with-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .fields > :global(.field) {
+    border-bottom: 1px solid var(--line);
+  }
+  .with-toggle > :global(.field) {
+    flex: 1;
+    min-width: 0;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-sunken);
+    flex-wrap: wrap;
+  }
+  .toolbar button {
+    min-height: 28px;
+    min-width: 28px;
+    padding: 0 var(--space-3);
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+  .toolbar button:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .toolbar button.on {
+    background: var(--surface-selected);
+    color: var(--text);
+  }
+  .toolbar button:active:not(:disabled) {
+    background: var(--surface-pressed);
+  }
+  .tool-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 var(--space-2);
+    background: var(--line-strong);
+  }
+  .attached {
+    list-style: none;
+    margin: 0;
+    padding: var(--space-3) var(--space-5);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    font-size: var(--text-md);
+    border-top: 1px solid var(--line);
+  }
+  .attached li {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    min-width: 12rem;
+    max-width: 20rem;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  .attached li.failed {
+    border-color: var(--danger);
+  }
+  .badge,
+  .thumb {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+  }
+  .badge {
+    display: grid;
+    place-items: center;
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-size: 10px;
+    font-weight: var(--weight-strong);
+  }
+  .thumb {
+    object-fit: cover;
+    background: var(--surface-sunken);
+  }
+  .meta {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .meta .file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .attached .icon {
+    min-height: 24px;
+    min-width: 24px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+  /* Indeterminate: the shell stores the image in one step, so there is no fraction to show. */
+  .bar {
+    display: block;
+    height: 4px;
+    margin-top: var(--space-1);
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--surface-sunken);
+  }
+  .fill {
+    display: block;
+    width: 40%;
+    height: 100%;
+    background: var(--accent);
+    animation: slide 1.1s ease-in-out infinite;
+  }
+  @keyframes slide {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fill {
+      animation: none;
+      width: 100%;
+    }
+  }
+  .error-text {
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+  .hidden {
+    display: none;
+  }
+  .editor.dropping {
+    outline: 2px dashed var(--accent);
+    outline-offset: -4px;
+  }
+  .file-name {
+    font-weight: var(--weight-medium);
+  }
+  .link-input {
+    min-width: 14rem;
+    min-height: 28px;
+  }
+  .editor {
+    flex: 1 0 10rem;
+    padding: var(--space-4) var(--space-5);
+    cursor: text;
+    /* Text zoom (card p4-22) scales the text, not the box; CSS zoom on an editable area misplaces the caret in some engines. */
+    font-size: calc(var(--text-base) * var(--text-zoom, 1));
+    line-height: 1.55;
+  }
+  .attach-question {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin: var(--space-3) var(--space-5) 0;
+  }
+  .attach-question .text {
+    flex: 1 1 16rem;
+  }
+  /* ProseMirror's own required styles (TipTap's injected CSS is off). */
+  .editor :global(.ProseMirror) {
+    min-height: 9rem;
+    outline: none;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  .editor :global(.ProseMirror p) {
+    margin: 0 0 0.6em;
+  }
+  .editor :global(.ProseMirror img) {
+    max-width: 100%;
+    height: auto;
+  }
+  .editor :global(.ProseMirror img.ProseMirror-selectednode) {
+    outline: 2px solid var(--accent);
+  }
+  .editor :global(.ProseMirror table) {
+    border-collapse: collapse;
+    margin: 0 0 0.6em;
+  }
+  .editor :global(.ProseMirror th),
+  .editor :global(.ProseMirror td) {
+    border: 1px solid var(--line-strong);
+    padding: var(--space-2) var(--space-3);
+    min-width: 3rem;
+    vertical-align: top;
+  }
+  .editor :global(.ProseMirror th) {
+    background: var(--surface-sunken);
+    text-align: left;
+  }
+  .editor :global(.ProseMirror th p),
+  .editor :global(.ProseMirror td p) {
+    margin: 0;
+  }
+  .editor :global(.ProseMirror .selectedCell) {
+    background: var(--accent-soft);
+  }
+  .toolbar select {
+    min-height: 28px;
+    font: inherit;
+    font-size: var(--text-sm);
+  }
+  .toolbar .font {
+    width: 9rem;
+  }
+  .toolbar .size {
+    width: 6.5rem;
+  }
+  .editor :global(.ProseMirror-hideselection *::selection) {
+    background: transparent;
+  }
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin: 0;
+    padding: var(--space-4) var(--space-5) var(--space-2);
+    color: var(--text-secondary);
+    font-size: var(--text-md);
+    min-width: 0;
+  }
+  .heading .original {
+    color: var(--text);
+    font-weight: var(--weight-strong);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .quote-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin: 0;
+    padding: var(--space-3) var(--space-5) var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--line);
+  }
+  .read-only {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-3);
+    height: 20px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-full);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+  }
+  .quote {
+    flex: 0 0 13rem;
+    margin: 0 var(--space-5) var(--space-5);
+    width: auto;
+    border: 0;
+    border-radius: var(--radius-md);
+    box-shadow: var(--paper-edge);
+    background: #ffffff;
+  }
+  .muted {
+    font-size: var(--text-sm);
+  }
+  .error {
+    margin: 0;
+    padding: var(--space-3) var(--space-5);
+  }
+</style>

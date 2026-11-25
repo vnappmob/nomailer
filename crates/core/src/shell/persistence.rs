@@ -1,0 +1,843 @@
+//! Persistence supplied by the shell.
+//!
+//! The store is SQLite on desktop and in memory on the web, initially (see
+//! the architecture document, "Store" and "Mail MVP slice 1"). The trait is
+//! synchronous: SQLite calls are local and short, and an in-memory store
+//! needs no I/O.
+
+use std::fmt;
+
+use crate::backend::mail::{
+    EmailAddress, EmailChange, EmailSummary, MailboxChange, RemoteEmailId, RemoteMailbox,
+    RemoteMailboxId,
+};
+use crate::backend::submit::{RemoteIdentity, WriteCheckpoint};
+use crate::backend::vacation::AutoReplySettings;
+use crate::model::{
+    Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
+    DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
+    LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
+    PendingReport, QuotaUsage, ReplySignature, RulesScript, RulesState, SearchFilters, UnifiedView,
+    ViewEmail,
+};
+use crate::rules::{Candidate, RuleSet};
+
+/// Why a store operation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreError(pub String);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "local store error: {}", self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// What local threading needs of one stored email (see
+/// [`crate::thread`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadingRow {
+    pub email: EmailId,
+    pub message_id: Option<String>,
+    /// The stored parent chain ([`EmailSummary::references`]).
+    pub references: Vec<String>,
+    pub subject: Option<String>,
+    pub received_at: Option<i64>,
+    pub thread_id: Option<String>,
+}
+
+/// Emails of one base subject received in a time range, both ends
+/// included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectWindow {
+    /// As returned by [`crate::thread::base_subject`].
+    pub base: String,
+    pub from: i64,
+    pub to: i64,
+}
+
+/// Which stored emails [`Store::threading_rows`] returns: the union of
+/// every part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadingLookup {
+    /// Up to this many emails without a thread id, newest first.
+    pub unthreaded: u32,
+    /// Emails whose message id is one of these, or whose references hold
+    /// one of these.
+    pub ids: Vec<String>,
+    /// Emails with one of these thread ids.
+    pub thread_ids: Vec<String>,
+    /// Emails whose base subject and date fall in one of these windows.
+    pub subjects: Vec<SubjectWindow>,
+}
+
+/// Durable storage for the data model. The UI reads only from it.
+///
+/// Implementations must not store secrets (invariant 8).
+pub trait Store {
+    /// Creates an account and returns its local id.
+    fn create_account(&self, account: &NewAccount) -> Result<AccountId, StoreError>;
+
+    /// Replaces the linked accounts of `parent` (cards p4-16, p4-17) with
+    /// `linked`, matched by `remote_account`, in one transaction: new ones
+    /// are created, matching ones get the new name and owner address, and
+    /// ones not in `linked` are deleted with everything stored for them.
+    /// Returns the ids of the accounts created. Changes nothing when
+    /// `parent` does not exist or is itself linked.
+    fn replace_linked_accounts(
+        &self,
+        parent: AccountId,
+        linked: &[crate::model::LinkedAccount],
+    ) -> Result<Vec<AccountId>, StoreError>;
+
+    /// Adds or updates principals the server reported for `account`.
+    fn upsert_principals(
+        &self,
+        account: AccountId,
+        principals: &[crate::share::Principal],
+    ) -> Result<(), StoreError>;
+
+    /// The principals stored for `account`, by name.
+    fn principals(&self, account: AccountId) -> Result<Vec<crate::share::Principal>, StoreError>;
+
+    /// Stores the directory listing of `account` (card p4-21): every
+    /// principal in `listed` is added or updated and marked as listed. When
+    /// `complete`, principals not in `listed` are marked as not listed;
+    /// they are kept, since shares may name them.
+    fn replace_directory(
+        &self,
+        account: AccountId,
+        listed: &[crate::share::Principal],
+        complete: bool,
+    ) -> Result<(), StoreError>;
+
+    /// The listed principals of `account`, by name.
+    fn directory(&self, account: AccountId) -> Result<Vec<crate::share::Principal>, StoreError>;
+
+    /// Records what the last directory listing of `account` found, and when.
+    fn set_directory_state(
+        &self,
+        account: AccountId,
+        state: crate::directory::DirectoryState,
+        at: i64,
+    ) -> Result<(), StoreError>;
+
+    /// The recorded directory state of `account`, if any.
+    fn directory_state(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<crate::directory::DirectoryInfo>, StoreError>;
+
+    /// Removes an account and everything stored for it.
+    fn delete_account(&self, account: AccountId) -> Result<(), StoreError>;
+
+    /// Every account, oldest first.
+    fn accounts(&self) -> Result<Vec<Account>, StoreError>;
+
+    /// The ids of every account in the order the user chose (card ux-38,
+    /// D50): the accounts given to `set_account_order` in that order, then
+    /// the others oldest first. A local preference of this device; never
+    /// sent to a server.
+    fn account_order(&self) -> Result<Vec<AccountId>, StoreError>;
+
+    /// Records the order of the given accounts. Accounts left out (linked
+    /// accounts, which follow their parent, or accounts added later) come
+    /// after them, oldest first. Unknown ids are ignored.
+    fn set_account_order(&self, order: &[AccountId]) -> Result<(), StoreError>;
+
+    /// Sets the account's colour, 1 to 8 (an index into the palette; card
+    /// ux-38, D50), or `None` to give it the colour a new account would get.
+    /// A local preference of this device; never sent to a server. Unknown
+    /// accounts are ignored; a colour outside 1 to 8 is an error.
+    fn set_account_colour(&self, account: AccountId, colour: Option<u8>) -> Result<(), StoreError>;
+
+    /// Changes the account's display name. Unknown accounts are ignored.
+    fn rename_account(&self, account: AccountId, name: &str) -> Result<(), StoreError>;
+
+    /// One account, or `None` if it does not exist.
+    fn account(&self, account: AccountId) -> Result<Option<Account>, StoreError>;
+
+    /// Records the mail sync token. `None` forces an initial sync next time.
+    fn set_mail_state(&self, account: AccountId, state: Option<&str>) -> Result<(), StoreError>;
+
+    // Changing an account's settings (card ux-41, D51).
+
+    /// The opaque server fingerprint the backend reported after the
+    /// account's last successful sync, or `None` when none was reported.
+    fn server_fingerprint(&self, account: AccountId) -> Result<Option<String>, StoreError>;
+
+    /// Records the server fingerprint. Unknown accounts are ignored.
+    fn set_server_fingerprint(
+        &self,
+        account: AccountId,
+        fingerprint: Option<&str>,
+    ) -> Result<(), StoreError>;
+
+    /// Replaces the account's connection settings (the server address and
+    /// the user name) for the same mailbox, and sets or clears the mark
+    /// that a new password waits in the secret store's staging item.
+    /// Everything else the account holds is kept. Unknown accounts are
+    /// ignored.
+    fn change_connection(
+        &self,
+        account: AccountId,
+        session_url: &str,
+        username: &str,
+        pending_secret: bool,
+    ) -> Result<(), StoreError>;
+
+    /// Whether a new password waits in the staging item (D51, "Saving").
+    fn pending_secret(&self, account: AccountId) -> Result<bool, StoreError>;
+
+    /// Clears the staging mark once the password was moved into place.
+    fn clear_pending_secret(&self, account: AccountId) -> Result<(), StoreError>;
+
+    /// Up to `limit` of a mailbox's emails, newest first, with the fields
+    /// the same-mailbox check compares.
+    fn email_samples(
+        &self,
+        mailbox: MailboxId,
+        limit: u32,
+    ) -> Result<Vec<crate::model::SampleEmail>, StoreError>;
+
+    /// Replaces the account's mailboxes with `mailboxes`, matched by server
+    /// id. Local ids of mailboxes that remain are kept; mailboxes that are
+    /// gone are removed with their memberships.
+    fn replace_mailboxes(
+        &self,
+        account: AccountId,
+        mailboxes: &[RemoteMailbox],
+    ) -> Result<(), StoreError>;
+
+    /// The account's mailboxes.
+    fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>, StoreError>;
+
+    /// Inserts or updates emails, matched by server id, and replaces their
+    /// mailbox memberships. Memberships in mailboxes the store does not know
+    /// are skipped.
+    fn upsert_emails(&self, account: AccountId, emails: &[EmailSummary]) -> Result<(), StoreError>;
+
+    /// Removes emails by server id, with their bodies. Unknown ids are
+    /// ignored. Returns how many stored emails were removed.
+    fn remove_emails(&self, account: AccountId, ids: &[RemoteEmailId])
+    -> Result<usize, StoreError>;
+
+    /// Removes every email of the account, with their bodies, and forgets
+    /// how far each mailbox was listed or backfilled and each mailbox's
+    /// sync token.
+    fn clear_emails(&self, account: AccountId) -> Result<(), StoreError>;
+
+    /// A page of a mailbox's emails in the order of `sort` (card p4-19).
+    fn emails_in_mailbox(
+        &self,
+        mailbox: MailboxId,
+        sort: ListSort,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError>;
+
+    /// A page of a unified view over `accounts` in the order of `sort`
+    /// (card ux-38, D50): every email that the view's folder role or
+    /// keyword selects in those accounts, once each, with its account.
+    /// Accounts not given are left out; none given lists nothing.
+    fn emails_in_view(
+        &self,
+        view: UnifiedView,
+        accounts: &[AccountId],
+        sort: ListSort,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ViewEmail>, StoreError>;
+
+    /// The `limit` newest emails of a mailbox with the fields a rule looks at
+    /// (card p2-23), newest first.
+    fn rule_candidates(&self, mailbox: MailboxId, limit: u32)
+    -> Result<Vec<Candidate>, StoreError>;
+
+    /// A page of a mailbox's conversations, newest first. A conversation is
+    /// listed when at least one of its emails is in the mailbox (invariant
+    /// 6); its row is the newest of those, and the counts cover those only.
+    /// Emails without a conversation id are conversations of one.
+    fn conversations_in_mailbox(
+        &self,
+        mailbox: MailboxId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, StoreError>;
+
+    /// Every stored email of the conversation `email` belongs to, in any
+    /// mailbox, oldest first; just `email` if it has no conversation id.
+    fn conversation_of(&self, email: EmailId) -> Result<Vec<EmailListItem>, StoreError>;
+
+    /// Server ids of up to `limit` stored emails that have no conversation
+    /// id, newest first: rows stored before schema version 5.
+    fn emails_without_thread(
+        &self,
+        account: AccountId,
+        limit: u32,
+    ) -> Result<Vec<RemoteEmailId>, StoreError>;
+
+    /// The threading inputs of the account's emails that `lookup` selects,
+    /// each email once, in no particular order.
+    fn threading_rows(
+        &self,
+        account: AccountId,
+        lookup: &ThreadingLookup,
+    ) -> Result<Vec<ThreadingRow>, StoreError>;
+
+    /// Sets the thread ids computed by local threading. Emails of other
+    /// accounts and unknown emails are ignored.
+    fn set_thread_ids(
+        &self,
+        account: AccountId,
+        threads: &[(EmailId, String)],
+    ) -> Result<(), StoreError>;
+
+    /// One email's list fields, or `None` if it does not exist.
+    fn email(&self, email: EmailId) -> Result<Option<EmailListItem>, StoreError>;
+
+    /// Where an email lives on the server, or `None` if it does not exist.
+    fn email_locator(&self, email: EmailId) -> Result<Option<EmailLocator>, StoreError>;
+
+    /// Sets every mailbox's total and unread counts of the account from the
+    /// stored emails, for a backend that cannot report counts (POP3).
+    fn recount_mailboxes(&self, account: AccountId) -> Result<(), StoreError>;
+
+    /// The local id of the email with this server id, or `None`.
+    fn email_by_remote(
+        &self,
+        account: AccountId,
+        remote: &RemoteEmailId,
+    ) -> Result<Option<EmailId>, StoreError>;
+
+    /// The stored raw message, or `None` if it has not been fetched.
+    fn raw_body(&self, email: EmailId) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Whether the reader chose "Show images" for this email. A local
+    /// preference: it is never sent to the server.
+    fn images_shown(&self, email: EmailId) -> Result<bool, StoreError>;
+
+    /// Remembers that the reader chose "Show images" for this email, so it
+    /// opens with its remote images from now on (where the policy allows
+    /// asking). It goes when the email is removed.
+    fn show_images(&self, email: EmailId) -> Result<(), StoreError>;
+
+    /// Stores the raw message of an email.
+    fn set_raw_body(&self, email: EmailId, raw: &[u8]) -> Result<(), StoreError>;
+
+    /// Records whether an email has a file attached, for backends whose
+    /// summaries cannot tell and whose sync downloads the whole message
+    /// (POP3, card ux-18). An unknown email is ignored.
+    fn set_has_attachment(&self, email: EmailId, value: bool) -> Result<(), StoreError>;
+
+    /// Among the `newest` newest emails of a mailbox, those whose raw
+    /// message is not stored and whose size from the server is at most
+    /// `max_size` octets, newest first, with that size. For body prefetch
+    /// (card p5-06).
+    fn emails_without_body(
+        &self,
+        mailbox: MailboxId,
+        newest: u32,
+        max_size: u64,
+    ) -> Result<Vec<(EmailId, u64)>, StoreError>;
+
+    // Identities, drafts and the operation queue (slice 2). Every method
+    // that changes a draft and the queue together does so in one
+    // transaction, so a crash never leaves one without the other.
+
+    /// Replaces the account's identities, matched by server id. Local ids of
+    /// identities that remain are kept.
+    fn replace_identities(
+        &self,
+        account: AccountId,
+        identities: &[RemoteIdentity],
+    ) -> Result<(), StoreError>;
+
+    /// The account's identities, in server order, with their signatures.
+    fn identities(&self, account: AccountId) -> Result<Vec<Identity>, StoreError>;
+
+    /// Stores new signatures for an identity and queues sending them, due
+    /// at `now`, in one transaction. A waiting or failed earlier save of the
+    /// same identity is dropped. Returns false, changing nothing, if the
+    /// identity does not exist. `replace_identities` keeps the stored
+    /// signatures of an identity whose save is waiting.
+    fn queue_signature(
+        &self,
+        identity: IdentityId,
+        text: &str,
+        html: &str,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    /// Stores or, with `None`, removes the identity's local copy of a
+    /// signature with pictures. `identities` returns its `html` and `text`
+    /// in place of the stored signature while that is still `server_html`.
+    /// Returns false, changing nothing, if the identity does not exist.
+    fn set_local_signature(
+        &self,
+        identity: IdentityId,
+        local: Option<&LocalSignature>,
+    ) -> Result<bool, StoreError>;
+
+    /// Stores the identity's choice of signature for replies and forwards.
+    /// It is local: nothing is queued and `replace_identities` keeps it.
+    /// Returns false, changing nothing, if the identity does not exist.
+    fn set_reply_signature(
+        &self,
+        identity: IdentityId,
+        reply: &ReplySignature,
+    ) -> Result<bool, StoreError>;
+
+    /// Creates a draft without queueing anything; it reaches the server on
+    /// its first save.
+    fn create_draft(&self, draft: &NewDraft) -> Result<DraftId, StoreError>;
+
+    /// One draft, or `None` if it does not exist.
+    fn draft(&self, draft: DraftId) -> Result<Option<Draft>, StoreError>;
+
+    /// The account's drafts, oldest first.
+    fn drafts(&self, account: AccountId) -> Result<Vec<Draft>, StoreError>;
+
+    /// The local draft whose `Message-ID` matches a stored email's.
+    fn draft_for_email(&self, email: EmailId) -> Result<Option<DraftId>, StoreError>;
+
+    /// Replaces an editable draft's content and makes sure one save is
+    /// queued, due at `now`. Returns false, changing nothing, if the draft
+    /// is gone or no longer editable.
+    fn save_draft(
+        &self,
+        draft: DraftId,
+        content: &DraftContent,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    /// Replaces an editable draft's content, freezes it, drops its queued
+    /// saves and queues the send, due at `now`. `send_at` is the release
+    /// time in seconds, kept on the draft; the send operation does not send
+    /// before it. Returns false, changing nothing, if the draft is gone or
+    /// no longer editable.
+    fn queue_send(
+        &self,
+        draft: DraftId,
+        content: &DraftContent,
+        now: i64,
+        send_at: Option<i64>,
+    ) -> Result<bool, StoreError>;
+
+    /// Records that the server accepted the send of `draft` and holds it
+    /// until its release time as submission `submission`; the send
+    /// operation is finished by the caller. The draft stays, frozen, until
+    /// [`Self::purge_released`] or [`Self::reopen_held`].
+    fn record_send_held(&self, draft: DraftId, submission: &str) -> Result<(), StoreError>;
+
+    /// Makes a draft whose send the server held editable again after the
+    /// submission was cancelled: its server copy is `remote_id`, and the
+    /// release time and the hold are cleared. Drops its queued
+    /// `CancelScheduled` operation. Returns false if the draft is gone.
+    fn reopen_held(&self, draft: DraftId, remote_id: &RemoteEmailId) -> Result<bool, StoreError>;
+
+    /// Deletes the drafts held on the server whose release time, in
+    /// seconds, is before `before`, and returns how many.
+    fn purge_released(&self, before: i64) -> Result<usize, StoreError>;
+
+    /// Queues the cancellation of a send held on the server, due at `now`.
+    /// Returns false if the draft is not held.
+    fn queue_cancel_scheduled(&self, draft: DraftId, now: i64) -> Result<bool, StoreError>;
+
+    /// The mailbox quota last read from the account's server, or `None`.
+    fn quota(&self, account: AccountId) -> Result<Option<QuotaUsage>, StoreError>;
+
+    /// Replaces the account's stored quota; `None` removes it.
+    fn set_quota(&self, account: AccountId, quota: Option<QuotaUsage>) -> Result<(), StoreError>;
+
+    /// Makes a draft whose send failed or is still waiting editable again
+    /// and drops that send. A send that is in flight cannot be taken back.
+    /// Returns false if the draft is gone or its send is not failed or
+    /// waiting.
+    fn reopen_draft(&self, draft: DraftId) -> Result<bool, StoreError>;
+
+    /// Deletes a draft with its queued operations and, if it may have
+    /// copies on the server, queues their removal, due at `now`.
+    fn queue_discard(&self, draft: DraftId, now: i64) -> Result<(), StoreError>;
+
+    /// Moves an editable draft to another account in one transaction (card
+    /// ux-10): creates `new` with copies of the old draft's attachments and
+    /// queues its save, then deletes the old draft as `queue_discard` does,
+    /// queueing the removal of copies it may have on its account's server.
+    /// All due at `new.now`. Returns the new draft, or `None`, changing
+    /// nothing, if the old draft is gone or no longer editable.
+    fn move_draft(&self, draft: DraftId, new: &NewDraft) -> Result<Option<DraftId>, StoreError>;
+
+    /// Queues the removal of draft copies of `message_id` whose local draft
+    /// is already gone, due at `now`.
+    fn queue_discard_copies(
+        &self,
+        account: AccountId,
+        message_id: &str,
+        remote_id: Option<&RemoteEmailId>,
+        unconfirmed_since: Option<&WriteCheckpoint>,
+        now: i64,
+    ) -> Result<(), StoreError>;
+
+    /// Records the checkpoint before an attempt on a draft and whether an
+    /// attempt after it is unconfirmed.
+    fn set_draft_checkpoint(
+        &self,
+        draft: DraftId,
+        checkpoint: Option<&WriteCheckpoint>,
+        unconfirmed: bool,
+    ) -> Result<(), StoreError>;
+
+    /// Records a confirmed save: the new copy and the checkpoint after it.
+    /// Returns false if the draft no longer exists.
+    fn record_draft_saved(
+        &self,
+        draft: DraftId,
+        remote_id: &RemoteEmailId,
+        checkpoint: &WriteCheckpoint,
+    ) -> Result<bool, StoreError>;
+
+    /// Attaches a file to an editable draft and makes sure one save is
+    /// queued, due at `now`. Returns `None`, changing nothing, if the draft
+    /// is gone or no longer editable.
+    fn add_draft_attachment(
+        &self,
+        draft: DraftId,
+        name: &str,
+        content_type: &str,
+        data: &[u8],
+        now: i64,
+    ) -> Result<Option<AttachmentId>, StoreError>;
+
+    /// Removes a file from an editable draft and makes sure one save is
+    /// queued. Returns false if the draft is gone or no longer editable.
+    fn remove_draft_attachment(
+        &self,
+        draft: DraftId,
+        attachment: AttachmentId,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    /// The files attached to a draft, oldest first, without content.
+    fn draft_attachments(&self, draft: DraftId) -> Result<Vec<DraftAttachment>, StoreError>;
+
+    /// The content of an attached file.
+    fn draft_attachment_data(
+        &self,
+        attachment: AttachmentId,
+    ) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Deletes a draft that was sent, with its operations.
+    fn delete_draft(&self, draft: DraftId) -> Result<(), StoreError>;
+
+    /// Pending operations due at `now`, oldest first, across accounts.
+    fn due_operations(&self, now: i64) -> Result<Vec<Operation>, StoreError>;
+
+    /// When the next pending operation is due, if any.
+    fn next_due(&self) -> Result<Option<i64>, StoreError>;
+
+    /// The account's operations in every state, oldest first.
+    fn operations(&self, account: AccountId) -> Result<Vec<Operation>, StoreError>;
+
+    /// Marks an operation in flight and counts the attempt. Returns false if
+    /// it is gone or no longer pending (dropped or superseded meanwhile).
+    fn begin_attempt(&self, op: OperationId) -> Result<bool, StoreError>;
+
+    /// Deletes a finished operation.
+    fn finish_operation(&self, op: OperationId) -> Result<(), StoreError>;
+
+    /// Puts an operation back to pending, due at `next_attempt_at`.
+    fn defer_operation(
+        &self,
+        op: OperationId,
+        next_attempt_at: i64,
+        error: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Marks an operation failed; it waits for the user.
+    fn fail_operation(&self, op: OperationId, error: &str) -> Result<(), StoreError>;
+
+    /// Makes a draft's failed operations pending and due at `now`.
+    fn retry_draft_operations(&self, draft: DraftId, now: i64) -> Result<(), StoreError>;
+
+    /// Makes the account's pending operations due at `now` at the latest.
+    fn wake_operations(&self, account: AccountId, now: i64) -> Result<(), StoreError>;
+
+    /// Puts operations left in flight by a crash back to pending. Called once
+    /// on start, before the queue runs.
+    fn reset_in_flight(&self) -> Result<(), StoreError>;
+
+    // Email changes, older pages and search (slice 3).
+
+    /// One mailbox, or `None` if it does not exist.
+    fn mailbox(&self, mailbox: MailboxId) -> Result<Option<Mailbox>, StoreError>;
+
+    /// The server ids of the mailboxes a stored email is in.
+    fn email_mailboxes(&self, email: EmailId) -> Result<Vec<RemoteMailboxId>, StoreError>;
+
+    /// Applies a change to a stored email: its keywords, its memberships
+    /// and the stored counts of the mailboxes involved; a destroy removes
+    /// it. Memberships in mailboxes the store does not know are skipped.
+    /// Returns false, changing nothing, if the email is not stored.
+    fn apply_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+    ) -> Result<bool, StoreError>;
+
+    /// Applies a change as [`Store::apply_email_change`] does and queues it,
+    /// due at `now`, in one transaction. A keyword change drops a waiting
+    /// change of the same keyword on the same email. Returns false, changing
+    /// nothing, if the email is not stored.
+    fn queue_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    // Folder changes (card p4-19).
+
+    /// Applies a folder change to the store (see "P4: folder and list
+    /// housekeeping" in the architecture document): an update renames or
+    /// moves the folder; a destroy removes the folders with the emails that
+    /// are only in them; marking read sets `$seen` on the folder's emails
+    /// received before the bound; emptying removes the folder's emails
+    /// received before the bound (or only their membership, for emails also
+    /// in another folder) and the children. Counts are adjusted as for
+    /// email changes. Folders the store does not know are skipped; applying
+    /// a change twice has no further effect.
+    fn apply_mailbox_change(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+    ) -> Result<(), StoreError>;
+
+    /// Applies a change as [`Store::apply_mailbox_change`] does and queues
+    /// it, due at `now`, in one transaction. An update drops a waiting
+    /// update of the same folder; marking read drops a waiting mark of the
+    /// same folder.
+    fn queue_mailbox_change(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+        now: i64,
+    ) -> Result<(), StoreError>;
+
+    // Folder creation (card p2-22).
+
+    /// Stores a placeholder folder named `name` under `parent` and queues
+    /// creating it, due at `now`, in one transaction. The placeholder's
+    /// remote id starts with `local:` until the server's id replaces it.
+    /// Returns `None`, changing nothing, if the account or the parent does
+    /// not exist.
+    fn queue_create_mailbox(
+        &self,
+        account: AccountId,
+        name: &str,
+        parent: Option<MailboxId>,
+        now: i64,
+    ) -> Result<Option<Mailbox>, StoreError>;
+
+    /// Gives the placeholder `temp` the identity of the folder the server
+    /// created: the stored folder, its children, its emails and the waiting
+    /// operations that name it all move to the server's id. If a sync has
+    /// already stored the folder, the placeholder is merged into it.
+    fn complete_mailbox_creation(
+        &self,
+        account: AccountId,
+        temp: &RemoteMailboxId,
+        created: &RemoteMailbox,
+    ) -> Result<(), StoreError>;
+
+    /// Removes a placeholder folder the server refused to create, with its
+    /// children.
+    fn discard_placeholder_mailbox(
+        &self,
+        account: AccountId,
+        temp: &RemoteMailboxId,
+    ) -> Result<(), StoreError>;
+
+    // Automatic replies (card p2-08).
+
+    /// What the store holds about the account's automatic replies, or
+    /// `None` if no sync has looked at them yet.
+    fn auto_replies(&self, account: AccountId) -> Result<Option<AutoRepliesState>, StoreError>;
+
+    /// Records whether the account offers automatic replies, keeping any
+    /// stored settings.
+    fn set_auto_replies_support(
+        &self,
+        account: AccountId,
+        supported: bool,
+    ) -> Result<(), StoreError>;
+
+    /// Stores the settings the server holds and marks the account as
+    /// supporting them.
+    fn replace_auto_replies(
+        &self,
+        account: AccountId,
+        settings: &AutoReplySettings,
+    ) -> Result<(), StoreError>;
+
+    /// Stores new settings and queues sending them, due at `now`, in one
+    /// transaction. A waiting or failed earlier save is dropped. Returns
+    /// false, changing nothing, if the account does not exist.
+    fn queue_auto_replies(
+        &self,
+        account: AccountId,
+        settings: &AutoReplySettings,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    // Rules as Sieve (card p2-03).
+
+    /// What the store holds about the account's rules, or `None` if no sync
+    /// has looked at them yet.
+    fn rules(&self, account: AccountId) -> Result<Option<RulesState>, StoreError>;
+
+    /// Stores what the server holds: whether it offers Sieve, its
+    /// extensions and the script in effect.
+    fn replace_rules(
+        &self,
+        account: AccountId,
+        supported: bool,
+        extensions: &[String],
+        script: &RulesScript,
+    ) -> Result<(), StoreError>;
+
+    /// Stores the rules as the script in effect and queues sending them,
+    /// due at `now`, in one transaction. A waiting or failed earlier save is
+    /// dropped. Returns false, changing nothing, if the account does not
+    /// exist.
+    fn queue_rules(
+        &self,
+        account: AccountId,
+        rules: &RuleSet,
+        replace_foreign: bool,
+        now: i64,
+    ) -> Result<bool, StoreError>;
+
+    /// The mailbox's own sync token, for backends that keep sync state per
+    /// mailbox (D21); `None` before its first complete listing.
+    fn mailbox_sync_state(&self, mailbox: MailboxId) -> Result<Option<String>, StoreError>;
+
+    /// Records the mailbox's sync token. `None` makes the next sync list
+    /// the mailbox from scratch.
+    fn set_mailbox_sync_state(
+        &self,
+        mailbox: MailboxId,
+        state: Option<&str>,
+    ) -> Result<(), StoreError>;
+
+    /// Server ids of every stored email in the mailbox.
+    fn remote_ids_in_mailbox(&self, mailbox: MailboxId) -> Result<Vec<RemoteEmailId>, StoreError>;
+
+    /// Records how far a mailbox's listing has gone.
+    fn set_mailbox_listing(
+        &self,
+        mailbox: MailboxId,
+        before: Option<i64>,
+        complete: bool,
+    ) -> Result<(), StoreError>;
+
+    /// Records how far a mailbox's header backfill has gone (D49): the
+    /// backend's cursor for the next page, and whether it reached the
+    /// oldest email.
+    fn set_mailbox_backfill(
+        &self,
+        mailbox: MailboxId,
+        cursor: Option<&str>,
+        done: bool,
+    ) -> Result<(), StoreError>;
+
+    /// The ids of `ids` that the account has no stored email for, in the
+    /// order given (the backfill's lacking-ids query, D49).
+    fn missing_remote_ids(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<RemoteEmailId>, StoreError>;
+
+    /// How many stored emails each of the account's mailboxes holds, for
+    /// the backfill's progress (D49). Mailboxes without emails may be left
+    /// out.
+    fn mailbox_stored_counts(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(MailboxId, u32)>, StoreError>;
+
+    /// Stores the searchable plain text of an email's body.
+    fn set_body_text(&self, email: EmailId, text: &str) -> Result<(), StoreError>;
+
+    /// The account's emails that match `query` and `filters`, newest first.
+    /// `query` is an FTS5 expression built by the core from quoted strings
+    /// only; without one, the filters alone select the emails.
+    fn search_emails(
+        &self,
+        account: AccountId,
+        query: Option<&str>,
+        filters: &SearchFilters,
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError>;
+
+    /// The senders of the account's `scan` newest stored emails, newest
+    /// first, each address once (compared without regard to case). For
+    /// recipient suggestions; reads only the store.
+    fn recent_senders(
+        &self,
+        account: AccountId,
+        scan: u32,
+    ) -> Result<Vec<EmailAddress>, StoreError>;
+
+    /// The account's emails sent from or to any of `addresses` (lower
+    /// case), newest first, at most `limit`. Answered from an index on the
+    /// address, not by scanning the mailbox. Only the From and To fields are
+    /// known to the store; Cc and Bcc are not matched.
+    fn emails_with_addresses(
+        &self,
+        account: AccountId,
+        addresses: &[String],
+        limit: u32,
+    ) -> Result<Vec<EmailListItem>, StoreError>;
+
+    /// Stored emails by server id, in the order given; unknown ids are
+    /// skipped.
+    fn emails_by_remote(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<EmailListItem>, StoreError>;
+
+    // Receipts and follow-up flags (cards p4-14 and p4-23).
+
+    /// The account's emails with a keyword that starts with `prefix` (lower
+    /// case), newest first; for example the follow-up reminders.
+    fn emails_with_keyword_prefix(
+        &self,
+        account: AccountId,
+        prefix: &str,
+    ) -> Result<Vec<EmailListItem>, StoreError>;
+
+    /// Queues a read receipt as [`crate::model::OperationKind::SendReport`],
+    /// due at `now`.
+    fn queue_report(
+        &self,
+        account: AccountId,
+        report: &PendingReport,
+        now: i64,
+    ) -> Result<(), StoreError>;
+
+    /// Records the checkpoint of a queued report and whether an attempt
+    /// after it has an unknown outcome, as [`Store::set_draft_checkpoint`]
+    /// does for a draft. An operation that is gone is skipped.
+    fn set_report_checkpoint(
+        &self,
+        op: OperationId,
+        checkpoint: Option<&WriteCheckpoint>,
+        unconfirmed: bool,
+    ) -> Result<(), StoreError>;
+}

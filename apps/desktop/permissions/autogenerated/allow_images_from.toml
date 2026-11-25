@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-allow-images-from"
+description = "Enables the allow_images_from command without any pre-configured scope."
+commands.allow = ["allow_images_from"]
+
+[[permission]]
+identifier = "deny-allow-images-from"
+description = "Denies the allow_images_from command without any pre-configured scope."
+commands.deny = ["allow_images_from"]

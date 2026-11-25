@@ -1,0 +1,35 @@
+---
+title: Getting started
+description: Install nomailer and add your first account.
+sidebar:
+  order: 1
+---
+
+nomailer is an open-source client for mail, calendar and contacts. It is built on JMAP, reaches IMAP and POP3 servers too, and is laid out the way people coming from Outlook expect: folders on the left, the message list, the reading pane on the right.
+
+## 1. Install
+
+Download the installer for your system from the [home page](/) or the [latest release](https://github.com/vnappmob/nomailer/releases/latest).
+
+| System | File | Notes |
+| --- | --- | --- |
+| macOS | `.dmg` | Signed and notarized by Apple, so it opens without warnings. Drag nomailer to Applications. |
+| Windows (preview) | `-setup.exe` or `.msi` | Not code-signed: if SmartScreen appears, click **More info → Run anyway** ([why](/docs/code-signing/)). |
+| Linux (preview) | `.AppImage` | Make it executable first: `chmod +x nomailer_*.AppImage`, then run it. |
+
+macOS is the platform nomailer is built and tested on every day. The Windows and Linux builds are previews: they are made from the same code, but have had far less use. Please [report problems](https://github.com/vnappmob/nomailer/issues) you find on them.
+
+## 2. Add an account
+
+The first time you open the app, it asks for an account. Type your email address and password: nomailer looks for your server and shows what it found before it sends the password anywhere. If it can't find the server, enter the settings by hand. Details: [Adding accounts](/docs/accounts/).
+
+## 3. Use it
+
+- Mail, Calendar and Contacts are on the rail at the left (<kbd>Cmd</kbd>+<kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> on macOS; <kbd>Ctrl</kbd> elsewhere).
+- Everything you see is read from a copy on your computer, so the app opens fast and keeps working without a connection. Changes you make offline are sent when you're back online.
+- The keyboard shortcuts follow Outlook's: [Keyboard shortcuts](/docs/shortcuts/).
+- Coming from Outlook with old mail in PST files? See [Moving from Outlook](/docs/moving-from-outlook/).
+
+## Updates
+
+Settings → About nomailer has **Check for updates**. Updates are signed; the app refuses one that isn't ([Code signing](/docs/code-signing/)).

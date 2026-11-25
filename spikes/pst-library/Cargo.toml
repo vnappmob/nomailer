@@ -1,0 +1,16 @@
+[package]
+name = "pst-library-spike"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Throwaway spike for Q1 (board card p2-12). It has its own workspace so that
+# it stays out of the main workspace, `scripts/ci.sh` and the licence check.
+[workspace]
+
+[dependencies]
+outlook-pst = { path = "../../vendor/outlook-pst" }
+compressed-rtf = { path = "../../vendor/compressed-rtf" }
+codepage = "0.1.3"
+encoding_rs = "0.8.44"

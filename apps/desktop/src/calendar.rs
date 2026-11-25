@@ -1,0 +1,1427 @@
+//! Calendar commands for the UI (P3). Each is listed in `build.rs` and
+//! granted in `capabilities/main.json`. Queries read only the local store
+//! (invariant 1). Changes are written to the store and queued by the core
+//! (invariant 2), then the runner is woken. The one read from the server is
+//! the free/busy lookup, on a user action, like server search. See the
+//! architecture document, "P3: calendar UI" and "P3: sending invitations and
+//! free/busy".
+
+use nomailer_core::backend::pim::PimKind;
+use nomailer_core::backend::pim::{Availability, BusyPeriod};
+use nomailer_core::model::{AccountId, EmailId};
+use nomailer_core::pim::attach;
+use nomailer_core::pim::edit::{self, Choice, EventChanges, EventFields, Repeat};
+use nomailer_core::pim::event::{self, ParticipationStatus, ViewerZone};
+use nomailer_core::pim::ops::{self, PimError};
+use nomailer_core::pim::schedule::{self, AttendeeInput};
+use nomailer_core::pim::{
+    Collection, CollectionId, ObjectId, PimStore, StoredObject, invite, itip,
+};
+use nomailer_core::shell::Store;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tauri::State;
+
+use crate::commands::block_on;
+use crate::mail::{App, store_error};
+use crate::platform::{OsRandom, SystemClock};
+
+type AppState<'a> = State<'a, std::sync::Arc<App>>;
+
+/// Earliest and latest instants a query may ask for, in seconds; the core
+/// walks zone data up to the year of the end.
+const EARLIEST: i64 = -2_208_988_800; // 1900
+const LATEST: i64 = 7_258_118_400; // 2200
+
+fn pim_error(e: &PimError) -> String {
+    match e {
+        PimError::Store(e) => store_error(e),
+        PimError::NotFound => {
+            "The event no longer exists. It may have been deleted on another device.".into()
+        }
+        PimError::ReadOnly => "This calendar cannot be changed. Choose another calendar.".into(),
+        PimError::Invalid(why) => format!("The event cannot be saved: {why}."),
+    }
+}
+
+fn edit_error(e: &edit::EditError) -> String {
+    format!("The event cannot be saved: {e}.")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDto {
+    id: i64,
+    name: String,
+    is_default: bool,
+    is_visible: bool,
+    may_write: bool,
+    may_delete: bool,
+    /// `#rrggbb`: the colour the user chose if the server has not confirmed
+    /// it yet, else the server's.
+    color: Option<String>,
+    /// The colour is waiting to be sent to the server.
+    color_pending: bool,
+    /// The account's server sends meeting invitations for calendar writes.
+    can_schedule: bool,
+    /// The user may share the calendar (cards p4-16, p4-17).
+    can_share: bool,
+}
+
+impl From<Collection> for CalendarDto {
+    fn from(c: Collection) -> Self {
+        Self {
+            color: c.effective_color().map(str::to_owned),
+            color_pending: c.pending_color.is_some(),
+            id: c.id.0,
+            name: c.name,
+            is_default: c.is_default,
+            is_visible: c.is_visible,
+            may_write: c.may_write,
+            may_delete: c.may_delete,
+            can_schedule: false,
+            can_share: c.may_share,
+        }
+    }
+}
+
+/// The account's calendars, by sort order and name.
+#[tauri::command]
+pub fn list_calendars(app: AppState<'_>, account_id: i64) -> Result<Vec<CalendarDto>, String> {
+    let account = AccountId(account_id);
+    let list = app
+        .store
+        .collections(account, PimKind::Calendar)
+        .map_err(|e| store_error(&e))?;
+    let can_schedule = crate::mail::can_schedule(&app, account);
+    Ok(list
+        .into_iter()
+        .map(|c| CalendarDto {
+            can_schedule,
+            ..c.into()
+        })
+        .collect())
+}
+
+/// Sets a calendar's colour, `#rrggbb`. It shows at once and is sent to the
+/// server through the operation queue.
+#[tauri::command]
+pub fn set_calendar_color(
+    app: AppState<'_>,
+    calendar_id: i64,
+    color: String,
+) -> Result<(), String> {
+    ops::set_collection_color(&app.store, &SystemClock, CollectionId(calendar_id), &color)
+        .map_err(|e| match e {
+            PimError::Invalid(why) => format!("The colour cannot be used: {why}."),
+            PimError::ReadOnly => "This calendar cannot be changed.".into(),
+            other => pim_error(&other),
+        })?;
+    app.wake_queue();
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceDto {
+    event_id: i64,
+    /// `None` for an event that does not repeat.
+    recurrence_id: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    start: i64,
+    end: i64,
+    all_day: bool,
+    title: String,
+    location: Option<String>,
+    calendar_ids: Vec<i64>,
+    recurring: bool,
+    /// The user's own participation status, when the user is a participant.
+    my_status: Option<String>,
+    /// `confirmed`, `tentative` or `cancelled`.
+    status: Option<String>,
+    /// Waiting to be sent to the server.
+    pending: bool,
+    /// Category names, sorted (card p4-23).
+    categories: Vec<String>,
+    /// `free`, `tentative` or `busy` (card p4-21).
+    show_as: &'static str,
+    /// `privacy` is private or secret (card p4-21).
+    private: bool,
+    /// Shown as "Private appointment": a private event in another user's
+    /// shared calendar (card p4-21).
+    masked: bool,
+}
+
+/// True when the account is another user's shared account, whose private
+/// events are masked (card p4-21).
+pub(crate) fn masks_private(app: &App, account: AccountId) -> bool {
+    matches!(app.store.account(account), Ok(Some(a)) if a.parent.is_some())
+}
+
+fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
+    let mut list: Vec<String> = app
+        .store
+        .identities(account)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.email)
+        .collect();
+    if let Ok(Some(a)) = app.store.account(account) {
+        list.push(a.username);
+    }
+    list
+}
+
+fn my_status(view: &event::EventView, me: &[String]) -> Option<String> {
+    view.participants
+        .iter()
+        .find(|p| {
+            p.email
+                .as_deref()
+                .is_some_and(|e| me.iter().any(|m| m.eq_ignore_ascii_case(e)))
+        })
+        .map(|p| p.status.as_str().to_owned())
+}
+
+/// The occurrences that overlap `[from, until)` (seconds since the Unix
+/// epoch), with floating and all-day events placed on `zone`, an IANA name.
+#[tauri::command]
+pub fn list_occurrences(
+    app: AppState<'_>,
+    account_id: i64,
+    from: i64,
+    until: i64,
+    zone: String,
+) -> Result<Vec<OccurrenceDto>, String> {
+    let account = AccountId(account_id);
+    let (from, until) = (from.clamp(EARLIEST, LATEST), until.clamp(EARLIEST, LATEST));
+    let viewer = ViewerZone::named(&zone, event::year_of(until).saturating_add(1));
+    let me = my_addresses(&app, account);
+    let mask = masks_private(&app, account);
+    let objects = app
+        .store
+        .events_in_range(account, from, until)
+        .map_err(|e| store_error(&e))?;
+    let mut out = Vec::new();
+    for object in objects {
+        let body = object.effective();
+        // An event the core cannot read is skipped, as in `pim::occurrences`.
+        let Ok(list) = event::occurrences_of(object.id, &body, from, until, &viewer) else {
+            continue;
+        };
+        for mut o in list {
+            let private = o.view.is_private();
+            let masked = mask && private;
+            if masked {
+                o.view = event::masked(o.view);
+            }
+            out.push(OccurrenceDto {
+                show_as: o.view.show_as().as_str(),
+                private,
+                masked,
+                event_id: object.id.0,
+                recurring: o.instance.recurrence_id.is_some(),
+                recurrence_id: o.instance.recurrence_id,
+                start: o.instance.start.saturating_mul(1000),
+                end: o.instance.end.saturating_mul(1000),
+                all_day: o.instance.all_day,
+                my_status: my_status(&o.view, &me),
+                title: o.view.title,
+                location: o.view.locations.into_iter().next(),
+                calendar_ids: object.collections.iter().map(|c| c.0).collect(),
+                status: o.view.status,
+                categories: o.view.categories,
+                pending: !object.patch.is_empty() || object.remote_id.is_none(),
+            });
+        }
+    }
+    out.sort_by_key(|o| (o.start, o.end, o.event_id));
+    Ok(out)
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RepeatDto {
+    frequency: String,
+    interval: u32,
+    by_day: Vec<String>,
+    until: Option<String>,
+    count: Option<u32>,
+}
+
+impl From<Repeat> for RepeatDto {
+    fn from(r: Repeat) -> Self {
+        Self {
+            frequency: r.frequency,
+            interval: r.interval,
+            by_day: r.by_day,
+            until: r.until,
+            count: r.count,
+        }
+    }
+}
+
+impl From<RepeatDto> for Repeat {
+    fn from(r: RepeatDto) -> Self {
+        Self {
+            frequency: r.frequency,
+            interval: r.interval.max(1),
+            by_day: r.by_day,
+            until: r.until,
+            count: r.count,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantDto {
+    name: Option<String>,
+    email: Option<String>,
+    roles: Vec<String>,
+    status: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeDto {
+    email: String,
+    name: Option<String>,
+    status: String,
+    /// `optional` when the attendee's role says so, else `required`.
+    role: String,
+    /// `individual`, or `location` and `resource` for a room or resource
+    /// (card p4-21).
+    kind: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDto {
+    event_id: i64,
+    recurrence_id: Option<String>,
+    calendar_ids: Vec<i64>,
+    title: String,
+    description: Option<String>,
+    location: Option<String>,
+    start: String,
+    end: String,
+    time_zone: Option<String>,
+    all_day: bool,
+    /// The series repeats; `recurrence_id` names the occurrence opened.
+    recurring: bool,
+    repeat: Option<RepeatDto>,
+    repeat_custom: bool,
+    reminder_minutes: Option<i64>,
+    /// Category names (card p4-23).
+    categories: Vec<String>,
+    participants: Vec<ParticipantDto>,
+    organizer: Option<String>,
+    my_status: Option<String>,
+    may_write: bool,
+    may_delete: bool,
+    /// The attendees the editor shows (not the organizer, not resources).
+    attendees: Vec<AttendeeDto>,
+    /// The user organizes the event (or it has no other participant).
+    is_organizer: bool,
+    /// Saving may send invitations, updates and cancellations: the user
+    /// organizes it and the server sends scheduling messages.
+    can_notify: bool,
+    /// `free`, `tentative` or `busy` (card p4-21).
+    show_as: &'static str,
+    /// `privacy` is private or secret (card p4-21).
+    private: bool,
+    /// A private event in another user's shared calendar: only its time is
+    /// shown, read-only (card p4-21).
+    masked: bool,
+    /// Files attached to the series (card p4-22).
+    attachments: Vec<EventAttachmentDto>,
+    /// The account can hold event attachments.
+    can_attach: bool,
+    /// The largest file the editor attaches, in bytes.
+    max_attachment: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventAttachmentDto {
+    key: String,
+    name: String,
+    content_type: String,
+    size: Option<u64>,
+    /// Waits for upload.
+    pending: bool,
+}
+
+impl From<attach::EventAttachment> for EventAttachmentDto {
+    fn from(a: attach::EventAttachment) -> Self {
+        Self {
+            pending: a.local.is_some(),
+            key: a.key,
+            name: a.name,
+            content_type: a.content_type,
+            size: a.size,
+        }
+    }
+}
+
+/// The largest attachment for an account: the core's limit, or the
+/// server's upload limit when it is lower (card p4-22).
+fn attachment_limit(app: &App, account: AccountId) -> u64 {
+    crate::mail::max_upload(app, account).map_or(attach::MAX_ATTACHMENT_BYTES, |m| {
+        m.min(attach::MAX_ATTACHMENT_BYTES)
+    })
+}
+
+fn live(app: &App, id: i64) -> Result<StoredObject, String> {
+    match app
+        .store
+        .object(ObjectId(id))
+        .map_err(|e| store_error(&e))?
+    {
+        Some(o) if !o.deleted && o.kind == PimKind::Calendar => Ok(o),
+        _ => Err(pim_error(&PimError::NotFound)),
+    }
+}
+
+fn permissions(app: &App, object: &StoredObject) -> (bool, bool) {
+    let known = app
+        .store
+        .collections(object.account, PimKind::Calendar)
+        .unwrap_or_default();
+    let mine: Vec<&Collection> = known
+        .iter()
+        .filter(|c| object.collections.contains(&c.id))
+        .collect();
+    (
+        mine.iter().all(|c| c.may_write),
+        mine.iter().all(|c| c.may_delete),
+    )
+}
+
+/// An event for the popover and the editor: the series, or the occurrence
+/// `recurrence_id` with its override applied.
+#[tauri::command]
+pub fn load_event(
+    app: AppState<'_>,
+    event_id: i64,
+    recurrence_id: Option<String>,
+) -> Result<EventDto, String> {
+    let object = live(&app, event_id)?;
+    let series = object.effective();
+    let recurring = event::is_recurring(&series);
+    let body = match (&recurrence_id, recurring) {
+        (Some(id), true) => event::occurrence_body(&series, id),
+        _ => series.clone(),
+    };
+    let EventFields {
+        title,
+        description,
+        location,
+        start,
+        end,
+        time_zone,
+        all_day,
+        repeat: _,
+        repeat_custom: _,
+        reminder_minutes,
+        categories,
+        show_as,
+        private,
+    } = edit::fields(&body);
+    // The repeat pattern is the series'.
+    let series_fields = edit::fields(&series);
+    let view = event::view(&body);
+    let me = my_addresses(&app, object.account);
+    let (may_write, may_delete) = permissions(&app, &object);
+    let is_organizer = schedule::is_organizer(&series, &me);
+    let attendees = schedule::attendees(&series)
+        .into_iter()
+        .filter_map(|p| {
+            Some(AttendeeDto {
+                kind: p.kind.clone().unwrap_or_else(|| "individual".into()),
+                role: if p.roles.iter().any(|r| r == "optional") {
+                    "optional".into()
+                } else {
+                    "required".into()
+                },
+                status: p.status.as_str().to_owned(),
+                name: p.name,
+                email: p.email?,
+            })
+        })
+        .collect();
+    let masked = private && masks_private(&app, object.account);
+    let dto = EventDto {
+        attachments: attach::list(&series).into_iter().map(Into::into).collect(),
+        can_attach: may_write,
+        max_attachment: attachment_limit(&app, object.account),
+        show_as: show_as.as_str(),
+        private,
+        masked,
+        attendees,
+        is_organizer,
+        can_notify: is_organizer && may_write && crate::mail::can_schedule(&app, object.account),
+        event_id,
+        recurrence_id: recurrence_id.filter(|_| recurring),
+        calendar_ids: object.collections.iter().map(|c| c.0).collect(),
+        title,
+        description,
+        location,
+        start,
+        end,
+        time_zone,
+        all_day,
+        recurring,
+        repeat: series_fields.repeat.map(Into::into),
+        repeat_custom: series_fields.repeat_custom,
+        reminder_minutes,
+        categories,
+        my_status: my_status(&view, &me),
+        participants: view
+            .participants
+            .into_iter()
+            .map(|p| ParticipantDto {
+                status: p.status.as_str().to_owned(),
+                name: p.name,
+                email: p.email,
+                roles: p.roles,
+            })
+            .collect(),
+        organizer: view.organizer,
+        may_write,
+        may_delete,
+    };
+    Ok(if masked { masked_event(dto) } else { dto })
+}
+
+/// `dto` as another user's shared calendar shows a private event: its
+/// time only, read-only (card p4-21).
+fn masked_event(dto: EventDto) -> EventDto {
+    EventDto {
+        title: event::PRIVATE_TITLE.to_owned(),
+        description: None,
+        location: None,
+        categories: Vec::new(),
+        participants: Vec::new(),
+        attendees: Vec::new(),
+        organizer: None,
+        reminder_minutes: None,
+        may_write: false,
+        may_delete: false,
+        can_notify: false,
+        is_organizer: false,
+        attachments: Vec::new(),
+        can_attach: false,
+        ..dto
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventInput {
+    title: String,
+    description: Option<String>,
+    location: Option<String>,
+    start: String,
+    end: String,
+    time_zone: Option<String>,
+    all_day: bool,
+    /// When false, the series keeps its repeat pattern.
+    repeat_changed: bool,
+    repeat: Option<RepeatDto>,
+    /// When false, the event keeps its reminders.
+    reminder_changed: bool,
+    reminder_minutes: Option<i64>,
+    /// The attendees other than the organizer; `None` keeps them.
+    #[serde(default)]
+    attendees: Option<Vec<AttendeeInputDto>>,
+    /// The category names; `None` keeps them (card p4-23).
+    #[serde(default)]
+    categories: Option<Vec<String>>,
+    /// `free`, `tentative` or `busy`; `None` keeps it (card p4-21).
+    #[serde(default)]
+    show_as: Option<String>,
+    /// `None` keeps it (card p4-21).
+    #[serde(default)]
+    private: Option<bool>,
+    /// The attachments; `None` keeps them (card p4-22).
+    #[serde(default)]
+    attachments: Option<AttachmentsInputDto>,
+}
+
+/// The editor's attachments: the keys of those kept and the new files.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentsInputDto {
+    #[serde(default)]
+    keep: Vec<String>,
+    #[serde(default)]
+    add: Vec<NewFileDto>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewFileDto {
+    name: String,
+    content_type: String,
+    /// The file's bytes in base64, which crosses the bridge more compactly
+    /// than a list of numbers.
+    data_base64: String,
+}
+
+/// Keeps the editor's new files in the store, for the queue to upload.
+/// Returns the attachments to write, or `None` when the editor did not
+/// change them.
+fn store_files(
+    app: &App,
+    account: AccountId,
+    input: Option<AttachmentsInputDto>,
+) -> Result<Option<attach::StoredFiles>, String> {
+    use nomailer_core::shell::Clock;
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let add = input
+        .add
+        .into_iter()
+        .map(|f| {
+            nomailer_core::mime::base64_decode(&f.data_base64)
+                .map(|data| attach::NewFile {
+                    name: f.name,
+                    content_type: f.content_type,
+                    data,
+                })
+                .ok_or_else(|| "A file could not be read. Attach it again.".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    attach::store_files(
+        &app.store,
+        account,
+        attachment_limit(app, account),
+        attach::FilesInput {
+            keep: input.keep,
+            add,
+        },
+        SystemClock.now_unix_millis(),
+    )
+    .map(Some)
+}
+
+/// Removes stored files of an edit that was refused.
+fn drop_files(app: &App, files: Option<&attach::StoredFiles>) {
+    if let Some(f) = files {
+        attach::drop_files(&app.store, f);
+    }
+}
+
+fn with_files(body: Map<String, Value>, files: Option<&attach::StoredFiles>) -> Map<String, Value> {
+    attach::with_files(body, files)
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendeeInputDto {
+    email: String,
+    name: Option<String>,
+    /// `location` or `resource` for a room or resource (card p4-21).
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+impl From<AttendeeInputDto> for AttendeeInput {
+    fn from(a: AttendeeInputDto) -> Self {
+        Self {
+            email: a.email,
+            name: a.name,
+            kind: a.kind,
+        }
+    }
+}
+
+impl EventInput {
+    /// The editor's fields, its attendee list and its attachments, apart.
+    fn split(
+        mut self,
+    ) -> (
+        EventChanges,
+        Option<Vec<AttendeeInput>>,
+        Option<AttachmentsInputDto>,
+    ) {
+        let attendees = self
+            .attendees
+            .take()
+            .map(|list| list.into_iter().map(Into::into).collect());
+        let files = self.attachments.take();
+        (self.into(), attendees, files)
+    }
+}
+
+impl From<EventInput> for EventChanges {
+    fn from(i: EventInput) -> Self {
+        Self {
+            title: i.title,
+            description: i.description,
+            location: i.location,
+            start: i.start,
+            end: i.end,
+            time_zone: i.time_zone,
+            all_day: i.all_day,
+            repeat: if i.repeat_changed {
+                Choice::Set(i.repeat.map(Into::into))
+            } else {
+                Choice::Keep
+            },
+            reminder_minutes: if i.reminder_changed {
+                Choice::Set(i.reminder_minutes)
+            } else {
+                Choice::Keep
+            },
+            categories: i.categories,
+            show_as: i.show_as.as_deref().map(event::ShowAs::parse),
+            private: i.private,
+        }
+    }
+}
+
+/// Which events of a series a change applies to.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    /// The whole series, or a single event.
+    Series,
+    /// Only the occurrence named by its recurrence id.
+    Occurrence,
+    /// The occurrence and every later one.
+    Following,
+}
+
+fn done(app: &App, result: Result<(), PimError>) -> Result<(), String> {
+    result.map_err(|e| pim_error(&e))?;
+    app.wake_queue();
+    Ok(())
+}
+
+/// The user as the organizer of a new meeting: the default sending
+/// identity, else the account name.
+fn organizer_me(app: &App, account: AccountId) -> Result<AttendeeInput, String> {
+    if let Some(i) = app
+        .store
+        .identities(account)
+        .map_err(|e| store_error(&e))?
+        .into_iter()
+        .next()
+    {
+        return Ok(AttendeeInput {
+            email: i.email,
+            name: i.name,
+            kind: None,
+        });
+    }
+    let a = app
+        .store
+        .account(account)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The account no longer exists.")?;
+    Ok(AttendeeInput {
+        email: a.username,
+        name: None,
+        kind: None,
+    })
+}
+
+/// `body` with the editor's attendees, when it changed them. Only the
+/// organizer may.
+fn with_attendees(
+    app: &App,
+    account: AccountId,
+    body: Map<String, Value>,
+    attendees: Option<&[AttendeeInput]>,
+) -> Result<Map<String, Value>, String> {
+    let Some(list) = attendees else {
+        return Ok(body);
+    };
+    if !schedule::is_organizer(&body, &my_addresses(app, account)) {
+        return Err("Only the organizer can change who is invited to this meeting.".into());
+    }
+    Ok(schedule::with_attendees(
+        &body,
+        list,
+        &organizer_me(app, account)?,
+    ))
+}
+
+/// Whether a write to `body` should notify its attendees: the user asked
+/// to, organizes the meeting, and the server sends scheduling messages.
+fn check_notify(
+    app: &App,
+    account: AccountId,
+    body: &Map<String, Value>,
+    asked: Option<bool>,
+) -> Result<bool, String> {
+    if asked != Some(true) {
+        return Ok(false);
+    }
+    if !schedule::is_organizer(body, &my_addresses(app, account)) {
+        return Err(
+            "Only the organizer can send updates for this meeting. Save it without sending.".into(),
+        );
+    }
+    if !crate::mail::can_schedule(app, account) {
+        return Err(
+            "This server does not send meeting invitations. Save the event without sending.".into(),
+        );
+    }
+    // The server sends nothing to an event without attendees; one whose
+    // last attendee was just removed still sends that attendee a
+    // cancellation.
+    Ok(true)
+}
+
+/// Creates an event in a calendar and queues it. With `notify`, the server
+/// sends the invitations when the queue creates it.
+#[tauri::command]
+pub fn create_event(
+    app: AppState<'_>,
+    account_id: i64,
+    calendar_id: i64,
+    fields: EventInput,
+    notify: Option<bool>,
+) -> Result<i64, String> {
+    let account = AccountId(account_id);
+    let (changes, attendees, files) = fields.split();
+    let body = edit::new_event(&changes).map_err(|e| edit_error(&e))?;
+    let body = with_attendees(&app, account, body, attendees.as_deref())?;
+    let notify = check_notify(&app, account, &body, notify)?;
+    let files = store_files(&app, account, files)?;
+    let body = with_files(body, files.as_ref());
+    let id = match ops::create_object_notify(
+        &app.store,
+        &OsRandom,
+        &SystemClock,
+        account,
+        PimKind::Calendar,
+        &[CollectionId(calendar_id)],
+        body,
+        notify,
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            drop_files(&app, files.as_ref());
+            return Err(pim_error(&e));
+        }
+    };
+    app.wake_queue();
+    Ok(id.0)
+}
+
+fn needs_occurrence(recurrence_id: Option<&String>) -> Result<&str, String> {
+    recurrence_id
+        .map(String::as_str)
+        .ok_or_else(|| "Choose the event in the calendar first, then try again.".to_owned())
+}
+
+/// Saves the editor's changes to the series, one occurrence, or the
+/// occurrence and the later ones, and to the calendar the event is in. A
+/// changed attendee list applies to the whole series (or, for "this and
+/// following", to the new series). With `notify`, the server sends the
+/// update (and cancellations to removed attendees).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn update_event(
+    app: AppState<'_>,
+    event_id: i64,
+    recurrence_id: Option<String>,
+    scope: Scope,
+    fields: EventInput,
+    calendar_id: Option<i64>,
+    notify: Option<bool>,
+) -> Result<(), String> {
+    let object = live(&app, event_id)?;
+    let (changes, attendees, files) = fields.split();
+    let files = store_files(&app, object.account, files)?;
+    let result = update_inner(
+        &app,
+        &object,
+        recurrence_id,
+        scope,
+        changes,
+        attendees,
+        files.as_ref(),
+        calendar_id,
+        notify,
+    );
+    if result.is_err() {
+        drop_files(&app, files.as_ref());
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_inner(
+    app: &App,
+    object: &StoredObject,
+    recurrence_id: Option<String>,
+    scope: Scope,
+    changes: EventChanges,
+    attendees: Option<Vec<AttendeeInput>>,
+    files: Option<&attach::StoredFiles>,
+    calendar_id: Option<i64>,
+    notify: Option<bool>,
+) -> Result<(), String> {
+    let series = object.effective();
+    let attendees = attendees.as_deref();
+    let account = object.account;
+    let scope = if event::is_recurring(&series) {
+        scope
+    } else {
+        Scope::Series
+    };
+    let clock = SystemClock;
+    let target = calendar_id.map(CollectionId);
+    match scope {
+        Scope::Series => {
+            let body = edit::apply_to_series(&series, &changes).map_err(|e| edit_error(&e))?;
+            let body = with_files(body, files);
+            let body = with_attendees(app, account, body, attendees)?;
+            let notify = check_notify(app, account, &body, notify)?;
+            ops::edit_object_notify(&app.store, &clock, object.id, body, notify)
+                .map_err(|e| pim_error(&e))?;
+            if let Some(c) = target.filter(|c| object.collections != [*c]) {
+                ops::set_collections(&app.store, &clock, object.id, &[c])
+                    .map_err(|e| pim_error(&e))?;
+            }
+        }
+        Scope::Occurrence => {
+            let id = needs_occurrence(recurrence_id.as_ref())?;
+            let body =
+                edit::apply_to_occurrence(&series, id, &changes).map_err(|e| edit_error(&e))?;
+            // Attachments belong to the series (card p4-22).
+            let body = with_files(body, files);
+            let body = with_attendees(app, account, body, attendees)?;
+            let notify = check_notify(app, account, &body, notify)?;
+            ops::edit_object_notify(&app.store, &clock, object.id, body, notify)
+                .map_err(|e| pim_error(&e))?;
+        }
+        Scope::Following => {
+            let id = needs_occurrence(recurrence_id.as_ref())?;
+            let (first, second) = edit::split(&series, id, &changes).map_err(|e| edit_error(&e))?;
+            let second = with_files(second, files);
+            let second = with_attendees(app, account, second, attendees)?;
+            let notify_second = check_notify(app, account, &second, notify)?;
+            let notify_first = check_notify(app, account, &series, notify)?;
+            let collections = target.map_or_else(|| object.collections.clone(), |c| vec![c]);
+            // The new series first: if it is refused, the old one is untouched.
+            ops::create_object_notify(
+                &app.store,
+                &OsRandom,
+                &clock,
+                object.account,
+                PimKind::Calendar,
+                &collections,
+                second,
+                notify_second,
+            )
+            .map_err(|e| pim_error(&e))?;
+            match first {
+                Some(body) => {
+                    ops::edit_object_notify(&app.store, &clock, object.id, body, notify_first)
+                }
+                None => ops::delete_object_notify(&app.store, &clock, object.id, notify_first),
+            }
+            .map_err(|e| pim_error(&e))?;
+        }
+    }
+    done(app, Ok(()))
+}
+
+/// Moves an event by `delta_seconds` (dragged in a view). An occurrence of
+/// a series moves alone, as when it is dragged in Outlook. With `notify`,
+/// the server sends the update to the attendees.
+#[tauri::command]
+pub fn move_event(
+    app: AppState<'_>,
+    event_id: i64,
+    recurrence_id: Option<String>,
+    delta_seconds: i64,
+    notify: Option<bool>,
+) -> Result<(), String> {
+    let object = live(&app, event_id)?;
+    let series = object.effective();
+    let body = match recurrence_id.filter(|_| event::is_recurring(&series)) {
+        Some(id) => {
+            let fields = edit::fields(&event::occurrence_body(&series, &id));
+            edit::apply_to_occurrence(&series, &id, &edit::moved(&fields, delta_seconds))
+                .map_err(|e| edit_error(&e))?
+        }
+        None => edit::shift(&series, delta_seconds),
+    };
+    let notify = check_notify(&app, object.account, &series, notify)?;
+    done(
+        &app,
+        ops::edit_object_notify(&app.store, &SystemClock, object.id, body, notify),
+    )
+}
+
+/// Deletes the series, one occurrence, or the occurrence and the later
+/// ones. With `notify` (Cancel meeting), the server sends the cancellation
+/// to the attendees.
+#[tauri::command]
+pub fn delete_event(
+    app: AppState<'_>,
+    event_id: i64,
+    recurrence_id: Option<String>,
+    scope: Scope,
+    notify: Option<bool>,
+) -> Result<(), String> {
+    let object = live(&app, event_id)?;
+    let series = object.effective();
+    let clock = SystemClock;
+    let notify = check_notify(&app, object.account, &series, notify)?;
+    let scope = if event::is_recurring(&series) {
+        scope
+    } else {
+        Scope::Series
+    };
+    let result = match scope {
+        Scope::Series => ops::delete_object_notify(&app.store, &clock, object.id, notify),
+        Scope::Occurrence => {
+            let id = needs_occurrence(recurrence_id.as_ref())?;
+            ops::edit_object_notify(
+                &app.store,
+                &clock,
+                object.id,
+                edit::exclude_occurrence(&series, id),
+                notify,
+            )
+        }
+        Scope::Following => {
+            let id = needs_occurrence(recurrence_id.as_ref())?;
+            match edit::end_before(&series, id).map_err(|e| edit_error(&e))? {
+                Some(body) => ops::edit_object_notify(&app.store, &clock, object.id, body, notify),
+                None => ops::delete_object_notify(&app.store, &clock, object.id, notify),
+            }
+        }
+    };
+    done(&app, result)
+}
+
+// ---- invitations --------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvitationDto {
+    /// `REQUEST`, `CANCEL`, …
+    method: String,
+    title: String,
+    /// Milliseconds since the Unix epoch, of the first occurrence.
+    start: Option<i64>,
+    end: Option<i64>,
+    all_day: bool,
+    recurring: bool,
+    location: Option<String>,
+    organizer: Option<String>,
+    attendees: usize,
+    /// The user is a participant and may answer.
+    can_respond: bool,
+    /// The stored event with the same uid, if any.
+    event_id: Option<i64>,
+    /// The user's status in the stored event, else in the invitation.
+    my_status: Option<String>,
+}
+
+fn stored_by_uid(app: &App, account: AccountId, uid: &str) -> Option<StoredObject> {
+    app.store
+        .objects_by_uid(account, PimKind::Calendar, &[uid.to_owned()])
+        .ok()?
+        .into_iter()
+        .find(|o| !o.deleted)
+}
+
+struct Received {
+    account: AccountId,
+    invitation: invite::Invitation,
+    me: Vec<String>,
+}
+
+/// The invitation in a stored message. Reads only the store: the body is
+/// there once the message has been opened.
+fn received(app: &App, email_id: i64) -> Result<Option<Received>, String> {
+    let email = EmailId(email_id);
+    let Some(raw) = app.store.raw_body(email).map_err(|e| store_error(&e))? else {
+        return Ok(None);
+    };
+    let Some(locator) = app
+        .store
+        .email_locator(email)
+        .map_err(|e| store_error(&e))?
+    else {
+        return Ok(None);
+    };
+    Ok(invite::find(&raw).map(|invitation| Received {
+        account: locator.account,
+        me: my_addresses(app, locator.account),
+        invitation,
+    }))
+}
+
+/// The meeting invitation in a message, or `None` when it has none. Nothing
+/// is written (invariant 7).
+#[tauri::command]
+pub fn load_invitation(
+    app: AppState<'_>,
+    email_id: i64,
+    zone: String,
+) -> Result<Option<InvitationDto>, String> {
+    let Some(r) = received(&app, email_id)? else {
+        return Ok(None);
+    };
+    let view = &r.invitation.view;
+    let viewer = ViewerZone::named(&zone, 2200);
+    let first = event::Series::read(&r.invitation.body, 2200)
+        .ok()
+        .and_then(|s| s.instances(EARLIEST, LATEST, &viewer).into_iter().next());
+    let stored = view
+        .uid
+        .as_deref()
+        .and_then(|uid| stored_by_uid(&app, r.account, uid));
+    let mine = edit::my_participant(&r.invitation.body, &r.me);
+    let writable = app
+        .store
+        .collections(r.account, PimKind::Calendar)
+        .unwrap_or_default()
+        .iter()
+        .any(|c| c.may_write);
+    let my_status = stored
+        .as_ref()
+        .and_then(|o| my_status(&event::view(&o.effective()), &r.me))
+        .or_else(|| my_status(view, &r.me));
+    Ok(Some(InvitationDto {
+        method: r.invitation.method.clone(),
+        title: view.title.clone(),
+        start: first.as_ref().map(|i| i.start.saturating_mul(1000)),
+        end: first.as_ref().map(|i| i.end.saturating_mul(1000)),
+        all_day: view.all_day,
+        recurring: view.recurring,
+        location: view.locations.first().cloned(),
+        organizer: view.organizer.clone(),
+        attendees: view.participants.iter().filter(|p| p.is_attendee()).count(),
+        can_respond: r.invitation.method == "REQUEST" && mine.is_some() && writable,
+        event_id: stored.map(|o| o.id.0),
+        my_status,
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondDto {
+    /// A reply to the organizer was queued (sent at once when online).
+    reply_queued: bool,
+}
+
+fn itip_error(e: &itip::ItipError) -> String {
+    match e {
+        itip::ItipError::Invalid(why) => format!("The answer cannot be sent: {why}."),
+        itip::ItipError::Queue(e) => crate::mail::queue_error(e),
+    }
+}
+
+/// The user's entry in the invitation, as the reply's attendee.
+fn me_in(r: &Received) -> Option<itip::Attendee> {
+    let key = edit::my_participant(&r.invitation.body, &r.me)?;
+    let p = r
+        .invitation
+        .view
+        .participants
+        .iter()
+        .find(|p| p.key == key)?;
+    Some(itip::Attendee {
+        email: p.email.clone()?,
+        name: p.name.clone(),
+    })
+}
+
+/// Queues the iMIP reply to the organizer when the invitation has one who
+/// is not the user. Returns whether one was queued.
+fn queue_reply(app: &App, r: &Received, answer: &itip::Answer) -> Result<bool, String> {
+    let Some(organizer) = r.invitation.view.organizer.as_deref() else {
+        return Ok(false);
+    };
+    if r.me.iter().any(|m| m.eq_ignore_ascii_case(organizer)) {
+        return Ok(false);
+    }
+    let me = me_in(r).ok_or("You are not on the list of people invited.")?;
+    itip::queue(
+        &app.store,
+        &OsRandom,
+        &SystemClock,
+        r.account,
+        &r.invitation.body,
+        &me,
+        answer,
+    )
+    .map_err(|e| itip_error(&e))?;
+    app.wake_queue();
+    Ok(true)
+}
+
+/// Answers an invitation: `accepted` or `tentative` stores the event (or
+/// updates the stored one) with the user's status; `declined` removes a
+/// stored copy; `remove` takes a cancelled meeting out of the calendar.
+/// Everything goes through the queue. For the first three, a reply is sent
+/// to the organizer through the mail queue (architecture document, "P3:
+/// sending invitations and free/busy").
+#[tauri::command]
+pub fn respond_invitation(
+    app: AppState<'_>,
+    email_id: i64,
+    response: String,
+) -> Result<RespondDto, String> {
+    let r = received(&app, email_id)?
+        .ok_or("This message has no invitation, or it is not downloaded yet.")?;
+    let uid = r
+        .invitation
+        .view
+        .uid
+        .clone()
+        .ok_or("The invitation has no identifier and cannot be added.")?;
+    let stored = stored_by_uid(&app, r.account, &uid);
+    if let Some(o) = &stored {
+        invite::may_change(&o.effective(), &r.invitation, &r.me)
+            .map_err(|why| format!("The meeting in your calendar was not changed: {why}."))?;
+    }
+    let clock = SystemClock;
+    let status = match response.as_str() {
+        "accepted" => ParticipationStatus::Accepted,
+        "tentative" => ParticipationStatus::Tentative,
+        "remove" => {
+            if r.invitation.method != "CANCEL" {
+                return Err("Only a cancelled meeting can be removed.".into());
+            }
+            if let Some(o) = stored {
+                done(&app, ops::delete_object(&app.store, &clock, o.id))?;
+            }
+            return Ok(RespondDto {
+                reply_queued: false,
+            });
+        }
+        "declined" => {
+            if r.invitation.method != "REQUEST" {
+                return Err("Only an invitation can be declined.".into());
+            }
+            if let Some(o) = stored {
+                done(&app, ops::delete_object(&app.store, &clock, o.id))?;
+            }
+            let reply_queued = queue_reply(
+                &app,
+                &r,
+                &itip::Answer::Reply(ParticipationStatus::Declined),
+            )?;
+            return Ok(RespondDto { reply_queued });
+        }
+        _ => return Err("Unknown response.".into()),
+    };
+    if r.invitation.method != "REQUEST" {
+        return Err("Only an invitation can be accepted.".into());
+    }
+    let key = edit::my_participant(&r.invitation.body, &r.me)
+        .ok_or("You are not on the list of people invited, so nomailer cannot answer for you.")?;
+    let body: Map<String, Value> = edit::with_participation(&r.invitation.body, &key, &status)
+        .ok_or("You are not on the list of people invited.")?;
+    let result = match stored {
+        Some(o) => ops::edit_object(&app.store, &clock, o.id, body),
+        None => {
+            let calendars = app
+                .store
+                .collections(r.account, PimKind::Calendar)
+                .map_err(|e| store_error(&e))?;
+            let target = calendars
+                .iter()
+                .find(|c| c.is_default && c.may_write)
+                .or_else(|| calendars.iter().find(|c| c.may_write))
+                .ok_or("This account has no calendar the invitation can be added to.")?;
+            ops::add_received_object(
+                &app.store,
+                &clock,
+                r.account,
+                PimKind::Calendar,
+                &[target.id],
+                body,
+            )
+            .map(|_| ())
+        }
+    };
+    done(&app, result)?;
+    let reply_queued = queue_reply(&app, &r, &itip::Answer::Reply(status))?;
+    Ok(RespondDto { reply_queued })
+}
+
+/// Proposes a new time for the meeting in a message (`COUNTER`), as
+/// instants in milliseconds since the Unix epoch. Sent to the organizer
+/// through the mail queue; nothing in the calendar changes.
+#[tauri::command]
+pub fn propose_time(app: AppState<'_>, email_id: i64, start: i64, end: i64) -> Result<(), String> {
+    let r = received(&app, email_id)?
+        .ok_or("This message has no invitation, or it is not downloaded yet.")?;
+    if r.invitation.method != "REQUEST" {
+        return Err("A new time can only be proposed for an invitation.".into());
+    }
+    if end <= start {
+        return Err("The proposed end must be after the start.".into());
+    }
+    let answer = itip::Answer::Counter {
+        start: start.div_euclid(1000),
+        end: end.div_euclid(1000),
+    };
+    if queue_reply(&app, &r, &answer)? {
+        Ok(())
+    } else {
+        Err("This invitation has no organizer to send a proposal to.".into())
+    }
+}
+
+// ---- free/busy ------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusyDto {
+    /// Milliseconds since the Unix epoch.
+    start: i64,
+    end: i64,
+    /// `confirmed`, `tentative` or `unavailable` (out of office).
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailabilityDto {
+    email: String,
+    /// False when the server cannot tell (unknown person, closed
+    /// directory, offline).
+    available: bool,
+    busy: Vec<BusyDto>,
+}
+
+fn busy_dto(list: Vec<BusyPeriod>) -> Vec<BusyDto> {
+    list.into_iter()
+        .map(|p| BusyDto {
+            start: p.start.saturating_mul(1000),
+            end: p.end.saturating_mul(1000),
+            status: p.status.as_str(),
+        })
+        .collect()
+}
+
+/// The longest range one lookup covers, in seconds.
+const MAX_LOOKUP: i64 = 7 * 86_400;
+
+/// Free/busy of `addresses` in `[from, until)` (seconds since the Unix
+/// epoch). The user's own addresses come from the local store (their
+/// calendars, unsent changes included); the others from the server, which
+/// is the one read on a user action besides server search. Nothing is
+/// stored. `exclude_event_id` is the event being edited, left out of the
+/// user's own row.
+#[tauri::command]
+pub async fn lookup_availability(
+    app: AppState<'_>,
+    account_id: i64,
+    addresses: Vec<String>,
+    from: i64,
+    until: i64,
+    zone: String,
+    exclude_event_id: Option<i64>,
+) -> Result<Vec<AvailabilityDto>, String> {
+    let app = std::sync::Arc::clone(&app);
+    let from = from.clamp(EARLIEST, LATEST);
+    let until = until.clamp(from, from.saturating_add(MAX_LOOKUP));
+    crate::commands::blocking(move || {
+        let account = AccountId(account_id);
+        let own = my_addresses(&app, account);
+        let mine = |a: &str| own.iter().any(|o| o.eq_ignore_ascii_case(a));
+        let others: Vec<String> = addresses.iter().filter(|a| !mine(a)).cloned().collect();
+        let remote = if others.is_empty() {
+            Vec::new()
+        } else {
+            crate::commands::block_on(crate::mail::availability(
+                &app, account, &others, &own, from, until,
+            ))
+        };
+        let skip = exclude_event_id.map(ObjectId);
+        let own_busy = schedule::own_busy(&app.store, account, &own, from, until, &zone, skip)
+            .map_err(|e| store_error(&e))?;
+        let mut remote = others.iter().zip(remote);
+        Ok(addresses
+            .iter()
+            .map(|a| {
+                let found = if mine(a) {
+                    Availability::Busy(own_busy.clone())
+                } else {
+                    remote
+                        .find(|(o, _)| o.eq_ignore_ascii_case(a))
+                        .map_or(Availability::NotAvailable, |(_, v)| v)
+                };
+                match found {
+                    Availability::Busy(list) => AvailabilityDto {
+                        email: a.clone(),
+                        available: true,
+                        busy: busy_dto(list),
+                    },
+                    Availability::NotAvailable => AvailabilityDto {
+                        email: a.clone(),
+                        available: false,
+                        busy: Vec::new(),
+                    },
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+fn find_attachment(
+    app: &App,
+    event_id: i64,
+    key: &str,
+) -> Result<(AccountId, attach::EventAttachment), String> {
+    let object = live(app, event_id)?;
+    let found = attach::list(&object.effective())
+        .into_iter()
+        .find(|a| a.key == key)
+        .ok_or("The attachment is no longer on this event.")?;
+    Ok((object.account, found))
+}
+
+/// The bytes of an event attachment, for the preview (card p4-22): from the
+/// store, or downloaded on this action.
+#[tauri::command]
+pub async fn event_attachment_data(
+    app: AppState<'_>,
+    event_id: i64,
+    key: String,
+) -> Result<tauri::ipc::Response, String> {
+    let app = std::sync::Arc::clone(&app);
+    crate::commands::blocking(move || {
+        let (account, found) = find_attachment(&app, event_id, &key)?;
+        let data = block_on(crate::mail::event_attachment(&app, account, &found))?;
+        Ok(tauri::ipc::Response::new(data))
+    })
+    .await
+}
+
+/// Saves an event attachment where the user chooses, or opens it with the
+/// system's default application, as `save_attachment` does for mail.
+#[tauri::command]
+pub async fn save_event_attachment(
+    app: AppState<'_>,
+    event_id: i64,
+    key: String,
+    open: bool,
+) -> Result<Option<String>, String> {
+    let app = std::sync::Arc::clone(&app);
+    crate::commands::blocking(move || {
+        let (account, found) = find_attachment(&app, event_id, &key)?;
+        let data = block_on(crate::mail::event_attachment(&app, account, &found))?;
+        crate::files::save_or_open_bytes(&found.name, &data, open, &format!("e{event_id}"))
+    })
+    .await
+}

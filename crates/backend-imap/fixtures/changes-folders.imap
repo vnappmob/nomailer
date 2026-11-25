@@ -1,0 +1,88 @@
+# Folder changes (card p4-19): rename, a repeated rename whose first
+# attempt went through, delete, mark a folder read and empty one with a
+# subfolder. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasChildren) "/" "Projects"
+S: * LIST (\HasNoChildren) "/" "Projects/Old"
+S: * LIST (\HasNoChildren \Trash) "/" "Trash"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 3 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Projects" (MESSAGES UNSEEN)
+S: * STATUS "Projects" (MESSAGES 1 UNSEEN 1)
+S: {tag} OK STATUS completed
+C: STATUS "Projects/Old" (MESSAGES UNSEEN)
+S: * STATUS "Projects/Old" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash" (MESSAGES UNSEEN)
+S: * STATUS "Trash" (MESSAGES 2 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: RENAME "Projects" "Trash/Kh&AOE-ch"
+S: {tag} OK RENAME completed
+# The answer was lost; the repeat finds the old name gone.
+C: LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren \Trash) "/" "Trash"
+S: * LIST (\HasChildren) "/" "Trash/Kh&AOE-ch"
+S: * LIST (\HasNoChildren) "/" "Trash/Kh&AOE-ch/Old"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 3 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash" (MESSAGES UNSEEN)
+S: * STATUS "Trash" (MESSAGES 2 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash/Kh&AOE-ch" (MESSAGES UNSEEN)
+S: * STATUS "Trash/Kh&AOE-ch" (MESSAGES 1 UNSEEN 1)
+S: {tag} OK STATUS completed
+C: STATUS "Trash/Kh&AOE-ch/Old" (MESSAGES UNSEEN)
+S: * STATUS "Trash/Kh&AOE-ch/Old" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+# Mark read: the whole folder, without answers.
+C: SELECT "Trash/Kh&AOE-ch"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000002] UIDs valid
+S: {tag} OK [READ-WRITE] SELECT completed
+C: STORE 1:* +FLAGS.SILENT (\Seen)
+S: {tag} OK STORE completed
+# Empty Trash: every message, then the folders under it, deepest first.
+C: SELECT "Trash"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000003] UIDs valid
+S: {tag} OK [READ-WRITE] SELECT completed
+C: STORE 1:* +FLAGS.SILENT (\Deleted)
+S: {tag} OK STORE completed
+C: EXPUNGE
+S: * 1 EXPUNGE
+S: * 1 EXPUNGE
+S: {tag} OK EXPUNGE completed
+C: LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasChildren \Trash) "/" "Trash"
+S: * LIST (\HasChildren) "/" "Trash/Kh&AOE-ch"
+S: * LIST (\HasNoChildren) "/" "Trash/Kh&AOE-ch/Old"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 3 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash" (MESSAGES UNSEEN)
+S: * STATUS "Trash" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash/Kh&AOE-ch" (MESSAGES UNSEEN)
+S: * STATUS "Trash/Kh&AOE-ch" (MESSAGES 1 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Trash/Kh&AOE-ch/Old" (MESSAGES UNSEEN)
+S: * STATUS "Trash/Kh&AOE-ch/Old" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: DELETE "Trash/Kh&AOE-ch/Old"
+S: {tag} OK DELETE completed
+C: DELETE "Trash/Kh&AOE-ch"
+S: {tag} OK DELETE completed

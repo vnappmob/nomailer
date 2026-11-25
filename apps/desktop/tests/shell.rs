@@ -1,0 +1,1855 @@
+//! Shell checks in a real WKWebView (card qa-01; architecture document,
+//! "Test automation").
+//!
+//! Starts a Tauri app with the shell's own navigation plugin and menu bar,
+//! hidden windows only and the activation policy "prohibited", so it never
+//! shows a window, a Dock icon or a menu bar and never takes focus. It then
+//! checks, in the system's WKWebView:
+//!
+//! - the menu bar the shell builds;
+//! - that the context-menu filter is installed on the webview's class, and
+//!   what it does to menus made of WebKit's real item identifiers;
+//! - the menus WebKit itself builds for a right-click on plain text, a text
+//!   field, selected text, a link, an image and a link in a sandboxed
+//!   `srcdoc` frame. The right-click is a synthetic `NSEvent` sent to the
+//!   view object, not to the screen, and AppKit's methods that would show a
+//!   menu are replaced in this process so that nothing is ever shown;
+//! - the navigation policy: links open outside (through a fake `open` on
+//!   `PATH`, so no browser starts), everything else is refused;
+//! - keys a browser uses for reload, zoom, history and the inspector;
+//! - with the built UI (`ui/dist`), its styles and its context-menu handling.
+//!
+//! AppKit needs the main thread, which the default test harness does not
+//! give, so this file has its own `main` (`harness = false`). The shell's
+//! `native.rs` and `menu.rs` are compiled in with `#[path]`; the few shell
+//! modules they call are replaced by the stubs below.
+//!
+//! macOS only; elsewhere it prints that it was skipped.
+
+// Objective-C messages to AppKit and WebKit objects need `unsafe`; each use
+// says why it is sound. Checks fail by panicking, as tests do.
+#![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used)]
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod logging {
+    pub fn info(_: &str, _: &str) {}
+    pub fn warn(_: &str, message: &str) {
+        crate::mac::WARNINGS
+            .lock()
+            .unwrap()
+            .push(message.to_owned());
+    }
+}
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod notices {
+    pub const MENU_ID: &str = "open-licences";
+    pub fn on_menu_event(_: &tauri::AppHandle, _: &str) {}
+}
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod windows {
+    pub async fn open_settings(_: tauri::AppHandle, _: Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+}
+#[cfg(target_os = "macos")]
+#[allow(unused_imports)]
+#[path = "../src/chrome.rs"]
+mod chrome;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/menu.rs"]
+mod menu;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/native.rs"]
+mod native;
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("shell checks: skipped (macOS only)");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main();
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::borrow::Cow;
+    use std::ffi::{CStr, c_char, c_void};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{Encode, Encoding, class, msg_send, sel};
+    use objc2_foundation::NSString;
+    use serde_json::Value;
+    use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
+    use tauri::{AppHandle, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+
+    use crate::{chrome, menu, native};
+
+    /// Warnings the shell logged.
+    pub static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    // ---- results ---------------------------------------------------------
+
+    static RESULTS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
+
+    fn record(name: &str, result: Result<(), String>) {
+        match &result {
+            Ok(()) => println!("  ok    {name}"),
+            Err(e) => println!("  FAIL  {name}: {e}"),
+        }
+        RESULTS.lock().unwrap().push((name.to_owned(), result));
+    }
+
+    fn verify(name: &str, ok: bool, detail: impl FnOnce() -> String) {
+        record(name, if ok { Ok(()) } else { Err(detail()) });
+    }
+
+    // ---- the pages -------------------------------------------------------
+
+    /// A synthetic page with one element per case, at fixed places.
+    const CHECK_PAGE: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>check</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  .at { position: absolute; left: 10px; width: 300px; height: 40px; margin: 0; }
+  #plain { top: 10px; } #words { top: 60px; } #field { top: 110px; height: 60px; }
+  #link { top: 190px; display: block; } #image { top: 240px; width: 40px; height: 40px; }
+  #frame { top: 300px; height: 80px; border: 0; }
+</style></head><body>
+<div id="plain" class="at">Plain text of the page</div>
+<p id="words" class="at">Selected words of the page</p>
+<textarea id="field" class="at" spellcheck="true">Thiss sentense has mispelled wordz</textarea>
+<a id="link" class="at" href="https://example.test/page">A link</a>
+<img id="image" class="at" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
+<iframe id="frame" class="at" sandbox="" referrerpolicy="no-referrer"
+  srcdoc="<body style='margin:0'><a href='https://example.test/frame' style='display:block;height:40px;font:16px sans-serif'>A link in the frame</a></body>"></iframe>
+<script>window.marker = String(Math.random());</script>
+</body></html>"#;
+
+    /// A conversation as `Thread.svelte` lays it out: a `.thread` scroller
+    /// with the UI's own styles (`app.css`, root marked `data-native`) and
+    /// message frames sandboxed and sized as `autoHeight.ts` does, each
+    /// holding a message document of the core (`html_document`, so with
+    /// `FRAME_STYLE`) taller than the window.
+    fn thread_page() -> String {
+        let paragraphs: String = (1..=60)
+            .map(|i| format!("<p>Paragraph {i} of a long synthetic message.</p>"))
+            .collect();
+        let doc = nomailer_core::message::html_document(&format!(
+            "<a href='https://example.test/'>A link</a>{paragraphs}"
+        ));
+        let srcdoc = doc
+            .replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;");
+        let frame = format!(
+            r#"<section class="card"><iframe class="body" sandbox="allow-same-origin" referrerpolicy="no-referrer" scrolling="no" srcdoc="{srcdoc}"></iframe></section>"#
+        );
+        format!(
+            r#"<!doctype html>
+<html data-native><head><meta charset="utf-8"><title>thread</title>
+<style>{css}
+body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
+.thread {{ flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 0 24px 24px; }}
+.head {{ flex: none; height: 60px; }}
+.card {{ flex: none; position: relative; overflow: hidden; overscroll-behavior: auto; }}
+.body {{ display: block; border: 0; width: 100%; height: 120px; }}
+</style></head><body>
+<div class="thread"><div class="head">Conversation</div>{frame}{frame}</div>
+<script>
+  for (const frame of document.querySelectorAll('iframe')) {{
+    frame.addEventListener('load', () => {{
+      const doc = frame.contentDocument;
+      doc.documentElement.style.overflowY = 'hidden';
+      const fit = () => {{ frame.style.height = Math.ceil(Math.max(doc.documentElement.offsetHeight, doc.body.scrollHeight)) + 'px'; }};
+      new ResizeObserver(fit).observe(doc.documentElement);
+      fit();
+    }});
+  }}
+  window.marker = 'thread';
+</script>
+</body></html>"#,
+            css = include_str!("../../../ui/src/app.css"),
+        )
+    }
+
+    /// Serves the check pages, and the built UI from `ui/dist` when present.
+    struct Pages {
+        dist: Option<PathBuf>,
+        thread: String,
+    }
+
+    impl tauri::Assets<Wry> for Pages {
+        fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+            let path = key.as_ref().trim_start_matches('/');
+            if path == "check.html" {
+                return Some(Cow::Borrowed(CHECK_PAGE.as_bytes()));
+            }
+            if path == "thread.html" {
+                return Some(Cow::Borrowed(self.thread.as_bytes()));
+            }
+            let dist = self.dist.as_ref()?;
+            if path.split('/').any(|part| part == "..") {
+                return None;
+            }
+            std::fs::read(dist.join(path)).ok().map(Cow::Owned)
+        }
+        fn iter(&self) -> Box<AssetsIter<'_>> {
+            Box::new(std::iter::empty())
+        }
+        fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+            Box::new(std::iter::empty())
+        }
+    }
+
+    fn ui_dist() -> Option<PathBuf> {
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist");
+        dist.join("index.html").is_file().then_some(dist)
+    }
+
+    // ---- start-up ----------------------------------------------------------
+
+    pub fn main() {
+        let started = Instant::now();
+        let opens = fake_open();
+        let dist = ui_dist();
+        let context = tauri::test::mock_context::<Wry, _>(Pages {
+            dist: dist.clone(),
+            thread: thread_page(),
+        });
+        let mut app = tauri::Builder::<Wry>::default()
+            .plugin(native::plugin())
+            .enable_macos_default_menu(false)
+            .activate_ignoring_other_apps(false)
+            .on_menu_event(|app, event| menu::on_menu_event(app, event.id().as_ref()))
+            .setup(move |app| {
+                if let Some(bar) = menu::menu(app.handle())? {
+                    app.set_menu(bar)?;
+                }
+                let check = hidden(app.handle(), "check", "check.html")?;
+                let thread = hidden(app.handle(), "thread", "thread.html")?;
+                let ui = match dist {
+                    Some(_) => Some(hidden(app.handle(), "ui", "index.html")?),
+                    None => None,
+                };
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(&handle, &check, &thread, ui.as_ref(), &opens);
+                    }));
+                    if outcome.is_err() {
+                        record("checks ran to the end", Err("a check panicked".into()));
+                    }
+                    finish(started, &opens);
+                });
+                Ok(())
+            })
+            .build(context)
+            .expect("the check app starts");
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        app.run(|_, _| {});
+    }
+
+    /// A window that is never shown and never focused.
+    fn hidden(handle: &AppHandle, label: &str, page: &str) -> tauri::Result<WebviewWindow> {
+        WebviewWindowBuilder::new(handle, label, WebviewUrl::App(page.into()))
+            .visible(false)
+            .focused(false)
+            .focusable(false)
+            .inner_size(800.0, 600.0)
+            .build()
+    }
+
+    fn finish(started: Instant, opens: &FakeOpen) {
+        let results = RESULTS.lock().unwrap();
+        let failed = results.iter().filter(|(_, r)| r.is_err()).count();
+        println!(
+            "\nshell checks: {} passed, {failed} failed, {:.1}s",
+            results.len() - failed,
+            started.elapsed().as_secs_f64()
+        );
+        let _ = std::fs::remove_dir_all(&opens.dir);
+        std::process::exit(i32::from(failed > 0));
+    }
+
+    // ---- a fake `open` -----------------------------------------------------
+
+    /// The shell opens links with `open`; a script of that name first on
+    /// `PATH` records the address instead, so no browser starts.
+    struct FakeOpen {
+        dir: PathBuf,
+        log: PathBuf,
+        /// Whether the shell's `Command::new("open")` reaches the fake one.
+        works: bool,
+    }
+
+    impl FakeOpen {
+        fn lines(&self) -> Vec<String> {
+            std::fs::read_to_string(&self.log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    fn fake_open() -> FakeOpen {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nomailer-shell-check-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("open.log");
+        let script = bin.join("open");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        // SAFETY: called at the start of `main`, before any other thread exists.
+        unsafe { std::env::set_var("PATH", format!("{}:{path}", bin.display())) };
+        let probe = std::process::Command::new("open")
+            .arg("probe:")
+            .status()
+            .is_ok_and(|s| s.success());
+        let fake = FakeOpen {
+            dir,
+            log,
+            works: false,
+        };
+        let works = probe && fake.lines() == ["probe:"];
+        let _ = std::fs::remove_file(&fake.log);
+        FakeOpen { works, ..fake }
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    /// Evaluates a script in the webview and returns its JSON result.
+    fn eval(window: &WebviewWindow, script: &str) -> Value {
+        let (tx, rx) = mpsc::channel();
+        window
+            .eval_with_callback(script, move |result| {
+                let _ = tx.send(result);
+            })
+            .unwrap();
+        let text = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    fn wait_for(window: &WebviewWindow, script: &str, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if eval(window, script) == Value::Bool(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Runs `f` on the main thread with the window's `WKWebView`.
+    fn with_view<T: Send + 'static>(
+        window: &WebviewWindow,
+        f: impl FnOnce(&AnyObject) -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = mpsc::channel();
+        window
+            .with_webview(move |platform| {
+                // SAFETY: Tauri passes its live `WKWebView` on the main thread
+                // for the duration of this closure.
+                let view: &AnyObject = unsafe { &*platform.inner().cast::<AnyObject>() };
+                let _ = tx.send(f(view));
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    fn on_main<T: Send + 'static>(handle: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        handle
+            .run_on_main_thread(move || {
+                let _ = tx.send(f());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    // ---- Objective-C -------------------------------------------------------
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    // SAFETY: `NSPoint` is `CGPoint`, a struct of two doubles, on 64-bit macOS.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    fn ns(s: &str) -> Retained<NSString> {
+        NSString::from_str(s)
+    }
+
+    /// One item of an `NSMenu`, as the checks see it.
+    #[derive(Clone, Debug)]
+    pub struct Item {
+        identifier: String,
+        tag: isize,
+        action: String,
+        title: String,
+        separator: bool,
+    }
+
+    fn items(menu: &AnyObject) -> Vec<Item> {
+        // SAFETY: `menu` is an `NSMenu` on the main thread; these are public
+        // AppKit methods with these return types.
+        unsafe {
+            let count: isize = msg_send![menu, numberOfItems];
+            (0..count)
+                .filter_map(|i| {
+                    let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                    let item = item.as_ref()?;
+                    let identifier: Option<Retained<NSString>> = msg_send![item, identifier];
+                    let title: Option<Retained<NSString>> = msg_send![item, title];
+                    let action: Option<Sel> = msg_send![item, action];
+                    let separator: bool = msg_send![item, isSeparatorItem];
+                    let tag: isize = msg_send![item, tag];
+                    Some(Item {
+                        tag,
+                        identifier: identifier.map(|s| s.to_string()).unwrap_or_default(),
+                        action: action
+                            .map(|a| a.name().to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        title: title.map(|s| s.to_string()).unwrap_or_default(),
+                        separator,
+                    })
+                })
+                .collect()
+        }
+    }
+
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// The value of one of WebKit's `_WKMenuItemIdentifier…` constants.
+    fn webkit_identifier(name: &CStr) -> Option<String> {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        // SAFETY: WebKit is loaded (wry links it); the symbol, when present,
+        // is an `NSString *const`, read on the main thread.
+        unsafe {
+            let symbol = dlsym(RTLD_DEFAULT, name.as_ptr()).cast::<*const NSString>();
+            let value = symbol.as_ref()?.as_ref()?;
+            Some(value.to_string())
+        }
+    }
+
+    /// Builds an `NSMenu` from (identifier, action, title) triples; an empty
+    /// title makes a separator.
+    fn build_menu(entries: &[(&str, &str, &str)]) -> Retained<AnyObject> {
+        // SAFETY: public AppKit API on the main thread; `NSMenu` and
+        // `NSMenuItem` are created and filled here and not shared.
+        unsafe {
+            let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+            for (identifier, action, title) in entries {
+                let item: Retained<AnyObject> = if title.is_empty() {
+                    msg_send![class!(NSMenuItem), separatorItem]
+                } else {
+                    let selector = if action.is_empty() {
+                        None
+                    } else {
+                        Some(Sel::register(&std::ffi::CString::new(*action).unwrap()))
+                    };
+                    let item: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+                    let _: () = msg_send![&*item, setTitle: &*ns(title)];
+                    let _: () = msg_send![&*item, setAction: selector];
+                    item
+                };
+                if !identifier.is_empty() {
+                    let _: () = msg_send![&*item, setIdentifier: &*ns(identifier)];
+                }
+                let _: () = msg_send![&*menu, addItem: &*item];
+            }
+            menu
+        }
+    }
+
+    // ---- capturing WebKit's own context menu --------------------------------
+
+    /// A menu WebKit tried to show: its items before and after the view's
+    /// `willOpenMenu:withEvent:`, and the AppKit method it used.
+    #[derive(Clone, Debug)]
+    pub struct Captured {
+        via: &'static str,
+        before: Vec<Item>,
+        after: Vec<Item>,
+    }
+
+    static CAPTURED: Mutex<Vec<Captured>> = Mutex::new(Vec::new());
+
+    /// As AppKit does for a context menu: the view hears about it first.
+    fn capture(
+        via: &'static str,
+        menu: *mut AnyObject,
+        event: *mut AnyObject,
+        view: *mut AnyObject,
+    ) {
+        // SAFETY: AppKit's signature: a menu, an event (may be nil) and a view
+        // (may be nil), on the main thread.
+        let Some(menu) = (unsafe { menu.as_ref() }) else {
+            return;
+        };
+        let before = items(menu);
+        if let Some(view) = unsafe { view.as_ref() } {
+            let responds: bool =
+                unsafe { msg_send![view, respondsToSelector: sel!(willOpenMenu:withEvent:)] };
+            if responds {
+                let _: () = unsafe { msg_send![view, willOpenMenu: menu, withEvent: event] };
+            }
+        }
+        let after = items(menu);
+        CAPTURED
+            .lock()
+            .unwrap()
+            .push(Captured { via, before, after });
+    }
+
+    unsafe extern "C-unwind" fn pop_up_context_menu(
+        _class: *mut AnyObject,
+        _cmd: Sel,
+        menu: *mut AnyObject,
+        event: *mut AnyObject,
+        view: *mut AnyObject,
+    ) {
+        capture("popUpContextMenu:withEvent:forView:", menu, event, view);
+    }
+
+    unsafe extern "C-unwind" fn pop_up_context_menu_font(
+        _class: *mut AnyObject,
+        _cmd: Sel,
+        menu: *mut AnyObject,
+        event: *mut AnyObject,
+        view: *mut AnyObject,
+        _font: *mut AnyObject,
+    ) {
+        capture(
+            "popUpContextMenu:withEvent:forView:withFont:",
+            menu,
+            event,
+            view,
+        );
+    }
+
+    unsafe extern "C-unwind" fn pop_up_positioning(
+        menu: *mut AnyObject,
+        _cmd: Sel,
+        _item: *mut AnyObject,
+        _location: Point,
+        view: *mut AnyObject,
+    ) -> Bool {
+        // Not a context menu for AppKit: the view is not told.
+        let Some(menu) = (unsafe { menu.as_ref() }) else {
+            return Bool::NO;
+        };
+        let _ = view;
+        let snapshot = items(menu);
+        CAPTURED.lock().unwrap().push(Captured {
+            via: "popUpMenuPositioningItem:atLocation:inView:",
+            before: snapshot.clone(),
+            after: snapshot,
+        });
+        Bool::NO
+    }
+
+    /// Replaces AppKit's methods that show a menu, in this process only, so
+    /// that a menu WebKit wants to show is recorded and never shown. Returns
+    /// false if any of them could not be replaced.
+    fn replace_menu_presentation() -> bool {
+        type Context4 = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut AnyObject,
+            *mut AnyObject,
+            *mut AnyObject,
+        );
+        type Context5 = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut AnyObject,
+            *mut AnyObject,
+            *mut AnyObject,
+            *mut AnyObject,
+        );
+        type Positioning = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            Sel,
+            *mut AnyObject,
+            Point,
+            *mut AnyObject,
+        ) -> Bool;
+        let class: &AnyClass = class!(NSMenu);
+        let (Some(a), Some(b), Some(c)) = (
+            class.class_method(sel!(popUpContextMenu:withEvent:forView:)),
+            class.class_method(sel!(popUpContextMenu:withEvent:forView:withFont:)),
+            class.instance_method(sel!(popUpMenuPositioningItem:atLocation:inView:)),
+        ) else {
+            return false;
+        };
+        // SAFETY: each replacement has the C signature of the method it
+        // replaces (AppKit's public declarations), and they are installed on
+        // the main thread before any menu is shown.
+        unsafe {
+            a.set_implementation(std::mem::transmute::<Context4, Imp>(pop_up_context_menu));
+            b.set_implementation(std::mem::transmute::<Context5, Imp>(
+                pop_up_context_menu_font,
+            ));
+            c.set_implementation(std::mem::transmute::<Positioning, Imp>(pop_up_positioning));
+        }
+        true
+    }
+
+    /// Sends a synthetic mouse event to the view object (not to the screen).
+    fn send_mouse(view: &AnyObject, css: (f64, f64), right: bool) {
+        let (down, up, down_sel, up_sel) = if right {
+            (3usize, 4usize, sel!(rightMouseDown:), sel!(rightMouseUp:))
+        } else {
+            (1, 2, sel!(mouseDown:), sel!(mouseUp:))
+        };
+        // SAFETY: public AppKit API on the main thread. The point is in the
+        // view's coordinates (WKWebView is flipped, so these are CSS pixels at
+        // zoom 1), converted to the window's.
+        unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            let number: isize = match window.as_ref() {
+                Some(w) => msg_send![w, windowNumber],
+                None => 0,
+            };
+            let location: Point = msg_send![view, convertPoint: Point { x: css.0, y: css.1 }, toView: std::ptr::null_mut::<AnyObject>()];
+            for (kind, selector) in [(down, down_sel), (up, up_sel)] {
+                let event: *mut AnyObject = msg_send![
+                    class!(NSEvent),
+                    mouseEventWithType: kind,
+                    location: location,
+                    modifierFlags: 0usize,
+                    timestamp: 0.0f64,
+                    windowNumber: number,
+                    context: std::ptr::null_mut::<AnyObject>(),
+                    eventNumber: 0isize,
+                    clickCount: 1isize,
+                    pressure: 1.0f32
+                ];
+                if let Some(event) = event.as_ref() {
+                    let _: () = msg_send![view, performSelector: selector, withObject: event];
+                }
+            }
+        }
+    }
+
+    /// Per window, what to add to a CSS point so that the synthetic event
+    /// lands there (the window's title bar and frame shift it).
+    static SHIFT: Mutex<Vec<(String, (f64, f64))>> = Mutex::new(Vec::new());
+
+    /// Finds the shift with one right-click whose `mousedown` the page records.
+    fn calibrate(window: &WebviewWindow, at: (f64, f64)) {
+        eval(
+            window,
+            "window.__seen = null; addEventListener('mousedown', (e) => { window.__seen = [e.clientX, e.clientY]; }, { capture: true, once: true })",
+        );
+        with_view(window, move |view| send_mouse(view, at, true));
+        let mut seen = Value::Null;
+        let until = Instant::now() + Duration::from_secs(3);
+        while seen.is_null() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = eval(window, "window.__seen");
+        }
+        let shift = match (seen[0].as_f64(), seen[1].as_f64()) {
+            (Some(x), Some(y)) => (at.0 - x, at.1 - y),
+            _ => (0.0, 0.0),
+        };
+        SHIFT
+            .lock()
+            .unwrap()
+            .push((window.label().to_owned(), shift));
+        CAPTURED.lock().unwrap().clear();
+    }
+
+    /// Clicks at a CSS point of the window's page.
+    fn click(window: &WebviewWindow, css: (f64, f64), right: bool) {
+        let shift = SHIFT
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(label, _)| label == window.label())
+            .map_or((0.0, 0.0), |(_, s)| *s);
+        let point = (css.0 + shift.0, css.1 + shift.1);
+        with_view(window, move |view| send_mouse(view, point, right));
+    }
+
+    const COMMAND: usize = 1 << 20;
+    const OPTION: usize = 1 << 19;
+
+    /// A synthetic key-down event for the window of `view`.
+    fn key_event(
+        view: &AnyObject,
+        characters: &str,
+        key_code: u16,
+        flags: usize,
+    ) -> Retained<AnyObject> {
+        // SAFETY: public AppKit API on the main thread.
+        unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            let number: isize = match window.as_ref() {
+                Some(w) => msg_send![w, windowNumber],
+                None => 0,
+            };
+            let event: Option<Retained<AnyObject>> = msg_send![
+                class!(NSEvent),
+                keyEventWithType: 10usize,
+                location: Point { x: 0.0, y: 0.0 },
+                modifierFlags: flags,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                characters: &*ns(characters),
+                charactersIgnoringModifiers: &*ns(characters),
+                isARepeat: false,
+                keyCode: key_code
+            ];
+            event.unwrap()
+        }
+    }
+
+    // ---- the checks --------------------------------------------------------
+
+    fn run(
+        handle: &AppHandle,
+        check: &WebviewWindow,
+        thread: &WebviewWindow,
+        ui: Option<&WebviewWindow>,
+        opens: &FakeOpen,
+    ) {
+        println!("shell checks (hidden windows, no focus)");
+        let loaded = wait_for(
+            check,
+            "document.readyState === 'complete' && !!window.marker",
+            Duration::from_secs(10),
+        );
+        verify("the check page loads in a hidden window", loaded, || {
+            "not loaded".into()
+        });
+        if !loaded {
+            return;
+        }
+        let marker = eval(check, "window.marker");
+
+        menu_bar(handle);
+        filter_installed(check);
+        filter_on_synthetic_menus(check);
+        let replaced = on_main(handle, replace_menu_presentation);
+        verify(
+            "AppKit's menu presentation is replaced in this process",
+            replaced,
+            || "a method was not found; right-click checks skipped".into(),
+        );
+        if replaced {
+            calibrate(check, (400.0, 500.0));
+            webkit_menus(check);
+        }
+        navigation(check, opens, &marker);
+        keys(handle, check, &marker);
+        thread_frames(thread);
+        window_buttons(handle);
+        if let Some(ui) = ui {
+            built_ui(ui);
+        } else {
+            println!("  skip  the built UI: ui/dist not found (run `npm --prefix ui run build`)");
+        }
+        let (active, visible) = on_main(handle, || {
+            // SAFETY: public AppKit API on the main thread.
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let active: bool = msg_send![&*app, isActive];
+                let windows: *mut AnyObject = msg_send![&*app, windows];
+                let count: usize = msg_send![&*windows, count];
+                let mut visible = 0;
+                for i in 0..count {
+                    let window: *mut AnyObject = msg_send![&*windows, objectAtIndex: i];
+                    let shown: bool = msg_send![&*window, isVisible];
+                    visible += usize::from(shown);
+                }
+                (active, visible)
+            }
+        });
+        verify(
+            "the check app never became active and showed no window",
+            !active && visible == 0,
+            || format!("active {active}, visible windows {visible}"),
+        );
+        let warnings = WARNINGS.lock().unwrap().clone();
+        verify("the shell logged no warnings", warnings.is_empty(), || {
+            format!("{warnings:?}")
+        });
+    }
+
+    /// The menu bar: the items of `menu.rs`, no Reload, no Cmd+R.
+    fn menu_bar(handle: &AppHandle) {
+        let bar = handle.menu().expect("a menu bar is set");
+        let mut titles = Vec::new();
+        let mut all = Vec::new();
+        for item in bar.items().unwrap() {
+            let Some(sub) = item.as_submenu() else {
+                continue;
+            };
+            titles.push(sub.text().unwrap());
+            for child in sub.items().unwrap() {
+                let text = match &child {
+                    tauri::menu::MenuItemKind::MenuItem(i) => i.text().unwrap(),
+                    tauri::menu::MenuItemKind::Predefined(i) => i.text().unwrap(),
+                    tauri::menu::MenuItemKind::Submenu(i) => i.text().unwrap(),
+                    _ => String::new(),
+                };
+                all.push(format!("{}/{}", sub.text().unwrap(), text));
+            }
+        }
+        verify(
+            "menu bar: app, File, Edit, View, Mail, Message, Window, Help",
+            titles.get(1..)
+                == Some(
+                    &["File", "Edit", "View", "Mail", "Message", "Window", "Help"]
+                        .map(String::from)[..],
+                ),
+            || format!("{titles:?}"),
+        );
+        verify(
+            "menu bar: Mail has New Message and Check Mail",
+            ["Mail/New Message", "Mail/Check Mail"]
+                .iter()
+                .all(|t| all.iter().any(|a| a == t)),
+            || format!("{all:?}"),
+        );
+        verify(
+            "menu bar: Message has Reply … Delete",
+            [
+                "Reply",
+                "Reply All",
+                "Forward",
+                "Mark as Read",
+                "Mark as Unread",
+                "Flag",
+                "Move to…",
+                "Delete",
+            ]
+            .iter()
+            .all(|t| all.iter().any(|a| *a == format!("Message/{t}"))),
+            || format!("{all:?}"),
+        );
+        let has = |needle: &str| all.iter().any(|t| t.ends_with(needle));
+        verify(
+            "menu bar: Settings… in the app menu",
+            all.iter().any(|t| t.ends_with("/Settings…")),
+            || format!("{all:?}"),
+        );
+        verify(
+            "menu bar: Edit has Undo, Redo, Cut, Copy, Paste, Select All",
+            ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"]
+                .iter()
+                .all(|t| all.iter().any(|a| a.starts_with("Edit/") && a.ends_with(t))),
+            || format!("{all:?}"),
+        );
+        verify(
+            "menu bar: no Reload, no history items",
+            // Message > Forward forwards mail; it is not a history item.
+            !all.iter().any(|t| {
+                t.contains("Reload")
+                    || t.contains("Back")
+                    || (t.contains("Forward") && t != "Message/Forward")
+            }),
+            || format!("{all:?}"),
+        );
+        verify(
+            "menu bar: Developer Tools only in debug builds",
+            has("View/Developer Tools") == cfg!(debug_assertions),
+            || format!("{all:?}"),
+        );
+        // The installed NSMenu: titles with their key equivalents.
+        let keys: Vec<(String, String, usize)> = on_main(handle, || {
+            // SAFETY: public AppKit API on the main thread.
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let main: *mut AnyObject = msg_send![&*app, mainMenu];
+                let mut out = Vec::new();
+                let mut stack: Vec<*mut AnyObject> = vec![main];
+                while let Some(menu) = stack.pop() {
+                    let Some(menu) = menu.as_ref() else { continue };
+                    let count: isize = msg_send![menu, numberOfItems];
+                    for i in 0..count {
+                        let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+                        let Some(item) = item.as_ref() else { continue };
+                        let key: Retained<NSString> = msg_send![item, keyEquivalent];
+                        let mask: usize = msg_send![item, keyEquivalentModifierMask];
+                        let title: Retained<NSString> = msg_send![item, title];
+                        if !key.to_string().is_empty() {
+                            out.push((title.to_string(), key.to_string(), mask));
+                        }
+                        let sub: *mut AnyObject = msg_send![item, submenu];
+                        stack.push(sub);
+                    }
+                }
+                out
+            }
+        });
+        let key_of = |title: &str| {
+            keys.iter()
+                .find(|(t, _, _)| t == title)
+                .map(|(_, k, m)| (k.clone(), *m))
+        };
+        const SHIFT: usize = 1 << 17;
+        verify(
+            "menu bar: the mail commands carry the keys of shortcuts.ts",
+            key_of("New Message") == Some(("n".into(), COMMAND))
+                && key_of("Reply") == Some(("r".into(), COMMAND))
+                && key_of("Reply All").is_some_and(|(k, m)| {
+                    k.eq_ignore_ascii_case("r") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
+                })
+                && key_of("Forward") == Some(("j".into(), COMMAND))
+                && key_of("Mark as Unread") == Some(("u".into(), COMMAND))
+                && key_of("Move to…").is_some_and(|(k, m)| {
+                    k.eq_ignore_ascii_case("v") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
+                })
+                && key_of("Check Mail").is_some_and(|(k, m)| k == "\u{F70C}" && m & COMMAND == 0)
+                && key_of("Flag").is_some_and(|(k, _)| k == "\u{F727}")
+                && key_of("Mark as Read").is_none()
+                && key_of("Delete").is_none(),
+            || format!("{keys:?}"),
+        );
+        verify(
+            "menu bar: only Reply and Reply All take R; nothing takes Cmd+= or Cmd+-",
+            keys.iter().all(|(t, k, _)| {
+                !matches!(k.as_str(), "=" | "+" | "-")
+                    && (!k.eq_ignore_ascii_case("r") || t == "Reply" || t == "Reply All")
+            }),
+            || format!("{keys:?}"),
+        );
+        let keys: Vec<(String, usize)> = keys.into_iter().map(|(_, k, m)| (k, m)).collect();
+        verify(
+            "menu bar: Cmd+, is Settings…",
+            keys.iter().any(|(k, _)| k == ","),
+            || format!("{keys:?}"),
+        );
+        menu_commands(handle);
+    }
+
+    /// The enabled state of a mail command, read back through Tauri.
+    fn command_enabled(handle: &AppHandle, title: &str) -> Option<bool> {
+        let bar = handle.menu()?;
+        for item in bar.items().ok()? {
+            let Some(sub) = item.as_submenu() else {
+                continue;
+            };
+            for child in sub.items().ok()? {
+                if let Some(i) = child.as_menuitem()
+                    && i.text().ok()?.as_str() == title
+                {
+                    return i.is_enabled().ok();
+                }
+            }
+        }
+        None
+    }
+
+    /// The mail commands (ux-06): disabled until the main window enables
+    /// them, and a key equivalent of an enabled item reaches the main window
+    /// as a `menu-command` event.
+    fn menu_commands(handle: &AppHandle) {
+        let titles = ["New Message", "Reply", "Delete", "Mark as Read"];
+        let at_start: Vec<_> = titles.iter().map(|t| command_enabled(handle, t)).collect();
+        verify(
+            "menu commands: disabled until the main window says which apply",
+            at_start.iter().all(|e| *e == Some(false)),
+            || format!("{at_start:?}"),
+        );
+        menu::set_menu_state(
+            handle.clone(),
+            vec!["new".into(), "reply".into(), "bogus".into()],
+        );
+        let now: Vec<_> = titles.iter().map(|t| command_enabled(handle, t)).collect();
+        verify(
+            "menu commands: set_menu_state enables the listed ones only",
+            now == [Some(true), Some(true), Some(false), Some(false)],
+            || format!("{now:?}"),
+        );
+        let (tx, rx) = mpsc::channel::<String>();
+        let id = handle.listen_any(menu::COMMAND_EVENT, move |event| {
+            let _ = tx.send(event.payload().to_owned());
+        });
+        let taken = on_main(handle, || {
+            // SAFETY: public AppKit API on the main thread; the event has no window.
+            unsafe {
+                let event: Option<Retained<AnyObject>> = msg_send![
+                    class!(NSEvent),
+                    keyEventWithType: 10usize,
+                    location: Point { x: 0.0, y: 0.0 },
+                    modifierFlags: COMMAND,
+                    timestamp: 0.0f64,
+                    windowNumber: 0isize,
+                    context: std::ptr::null_mut::<AnyObject>(),
+                    characters: &*ns("r"),
+                    charactersIgnoringModifiers: &*ns("r"),
+                    isARepeat: false,
+                    keyCode: 15u16
+                ];
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let main: *mut AnyObject = msg_send![&*app, mainMenu];
+                match (main.as_ref(), event) {
+                    (Some(m), Some(e)) => {
+                        let taken: bool = msg_send![m, performKeyEquivalent: &*e];
+                        taken
+                    }
+                    _ => false,
+                }
+            }
+        });
+        let got = rx.recv_timeout(Duration::from_secs(3)).ok();
+        handle.unlisten(id);
+        verify(
+            "menu commands: Cmd+R on an enabled Reply emits menu-command \"reply\"",
+            taken && got.as_deref() == Some("\"reply\""),
+            || format!("taken {taken}, event {got:?}"),
+        );
+        // Back to all disabled, so the key checks below see a menu that
+        // leaves Cmd+R to the page.
+        menu::set_menu_state(handle.clone(), Vec::new());
+    }
+
+    /// The filter is a method of the webview's own class (the class wry
+    /// defines), whatever class the instance reports at run time.
+    fn filter_installed(check: &WebviewWindow) {
+        let (classes, defines) = with_view(check, |view| {
+            let mut classes = Vec::new();
+            let mut defines = false;
+            let mut class = Some(view.class());
+            while let Some(c) = class {
+                let name = c.name().to_string_lossy().into_owned();
+                if c.superclass().map(AnyClass::name) == Some(c"WKWebView") {
+                    defines = c
+                        .instance_methods()
+                        .iter()
+                        .any(|m| m.name() == sel!(willOpenMenu:withEvent:));
+                }
+                classes.push(name);
+                class = c.superclass();
+            }
+            (classes, defines)
+        });
+        verify(
+            "context menu: the filter is a method of the webview's class",
+            defines,
+            || format!("not found; class chain {classes:?}"),
+        );
+    }
+
+    /// The decision the design states for each of WebKit's identifiers
+    /// (architecture document, "Native window behaviour").
+    fn expected(identifier: &str) -> &'static str {
+        match identifier {
+            "Copy"
+            | "Paste"
+            | "CopyLink"
+            | "CopyImage"
+            | "SpellingMenu"
+            | "ShowSpellingPanel"
+            | "CheckSpelling"
+            | "CheckSpellingWhileTyping"
+            | "CheckGrammarWithSpelling" => "keep",
+            "OpenLink" => "Open Link in Browser",
+            "DownloadImage" => "Save Image…",
+            _ => "remove",
+        }
+    }
+
+    /// WebKit's identifiers exported by the installed WebKit, without the
+    /// `_WKMenuItemIdentifier` prefix of their symbol names.
+    const WEBKIT_IDENTIFIERS: &[&str] = &[
+        "AddHighlightToCurrentQuickNote",
+        "AddHighlightToNewQuickNote",
+        "CheckGrammarWithSpelling",
+        "CheckSpelling",
+        "CheckSpellingWhileTyping",
+        "Copy",
+        "CopyImage",
+        "CopyLink",
+        "CopyLinkWithHighlight",
+        "CopyMediaLink",
+        "CopySubject",
+        "DownloadImage",
+        "DownloadLinkedFile",
+        "DownloadMedia",
+        "GoBack",
+        "GoForward",
+        "InspectElement",
+        "LookUp",
+        "OpenFrameInNewWindow",
+        "OpenImageInNewWindow",
+        "OpenLink",
+        "OpenLinkInNewWindow",
+        "OpenMediaInNewWindow",
+        "Paste",
+        "PauseAllAnimations",
+        "PauseAnimation",
+        "PlayAllAnimations",
+        "PlayAnimation",
+        "Proofread",
+        "Reload",
+        "RevealImage",
+        "Rewrite",
+        "SearchWeb",
+        "ShareMenu",
+        "ShowHideMediaControls",
+        "ShowHideMediaStats",
+        "ShowSpellingPanel",
+        "ShowSubstitutions",
+        "SmartCopyPaste",
+        "SmartDashes",
+        "SmartLinks",
+        "SmartQuotes",
+        "SpeechMenu",
+        "SpellingMenu",
+        "SubstitutionsMenu",
+        "Summarize",
+        "TextReplacement",
+        "ToggleFullScreen",
+        "TogglePictureInPicture",
+        "ToggleVideoViewer",
+        "Translate",
+        "WritingTools",
+    ];
+
+    /// A menu of every identifier WebKit exports, plus items with only an
+    /// action, run through the real class's `willOpenMenu:withEvent:`.
+    fn filter_on_synthetic_menus(check: &WebviewWindow) {
+        let outcome = with_view(check, |view| {
+            let mut missing = Vec::new();
+            let mut entries: Vec<(String, String, String)> = Vec::new();
+            for name in WEBKIT_IDENTIFIERS {
+                let symbol =
+                    std::ffi::CString::new(format!("_WKMenuItemIdentifier{name}")).unwrap();
+                match webkit_identifier(&symbol) {
+                    Some(value) => entries.push((value, String::new(), (*name).to_owned())),
+                    None => missing.push(*name),
+                }
+                entries.push((String::new(), String::new(), String::new())); // separator
+            }
+            for (action, title) in [
+                ("cut:", "act-cut"),
+                ("selectAll:", "act-selectAll"),
+                ("reload:", "act-reload"),
+            ] {
+                entries.push((String::new(), action.to_owned(), title.to_owned()));
+            }
+            let borrowed: Vec<(&str, &str, &str)> = entries
+                .iter()
+                .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+                .collect();
+            let menu = build_menu(&borrowed);
+            // SAFETY: the method the shell added, or NSView's, with a menu and
+            // a nil event, on the main thread, as AppKit calls it.
+            unsafe {
+                let _: () = msg_send![view, willOpenMenu: &*menu, withEvent: std::ptr::null_mut::<AnyObject>()];
+            }
+            (missing, entries, items(&menu))
+        });
+        let (missing, entries, after) = outcome;
+        verify(
+            "WebKit exports every identifier the checks know",
+            missing.is_empty(),
+            || format!("missing {missing:?}"),
+        );
+        let mut wrong = Vec::new();
+        for (value, _, name) in entries.iter().filter(|(v, _, _)| !v.is_empty()) {
+            let kept = after.iter().find(|i| &i.identifier == value);
+            let got = match kept {
+                None => "remove".to_owned(),
+                Some(i) if i.title == *name => "keep".to_owned(),
+                Some(i) => i.title.clone(),
+            };
+            if got != expected(name) {
+                wrong.push(format!(
+                    "{name} ({value}): {got}, expected {}",
+                    expected(name)
+                ));
+            }
+        }
+        verify(
+            "context menu: each WebKit identifier is kept, retitled or removed as designed",
+            wrong.is_empty(),
+            || wrong.join("; "),
+        );
+        let titles: Vec<&str> = after
+            .iter()
+            .filter(|i| i.title.starts_with("act-"))
+            .map(|i| i.title.as_str())
+            .collect();
+        verify(
+            "context menu: items with no identifier are kept by action (cut:, selectAll:)",
+            titles == ["act-cut", "act-selectAll"],
+            || format!("{titles:?}"),
+        );
+        let separators: Vec<bool> = after.iter().map(|i| i.separator).collect();
+        let tidy = separators.first() != Some(&true)
+            && separators.last() != Some(&true)
+            && !separators.windows(2).any(|w| w[0] && w[1]);
+        verify(
+            "context menu: no separator at either end or twice in a row",
+            tidy,
+            || format!("{separators:?}"),
+        );
+    }
+
+    /// Right-clicks with synthetic events and records the menus WebKit
+    /// builds, before and after the filter.
+    fn webkit_menus(check: &WebviewWindow) {
+        let center = |id: &str| -> (f64, f64) {
+            // The frame's link fills the top 40 pixels of the frame.
+            let v = eval(
+                check,
+                &format!(
+                    "(() => {{ const r = document.getElementById('{id}').getBoundingClientRect(); return [r.x + 20, '{id}' === 'frame' ? r.y + 15 : r.y + r.height / 2]; }})()"
+                ),
+            );
+            (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0))
+        };
+        let cases: [(&str, &str, &str); 6] = [
+            ("plain text", "plain", "getSelection().removeAllRanges()"),
+            (
+                "selected text",
+                "words",
+                "(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById('words')); getSelection().removeAllRanges(); getSelection().addRange(r); })()",
+            ),
+            (
+                "a text field (misspelt word)",
+                "field",
+                "getSelection().removeAllRanges(); document.getElementById('field').focus()",
+            ),
+            ("a link", "link", "getSelection().removeAllRanges()"),
+            ("an image", "image", "getSelection().removeAllRanges()"),
+            (
+                "a link in the sandboxed message frame",
+                "frame",
+                "getSelection().removeAllRanges()",
+            ),
+        ];
+        let mut report = Vec::new();
+        for (name, id, prepare) in cases {
+            eval(check, prepare);
+            let point = center(id);
+            CAPTURED.lock().unwrap().clear();
+            click(check, point, true);
+            let until = Instant::now() + Duration::from_secs(3);
+            while CAPTURED.lock().unwrap().is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let captured = CAPTURED.lock().unwrap().clone();
+            report.push((name, captured));
+        }
+        // Written out in full, so the report shows what WebKit really builds.
+        for (name, captured) in &report {
+            println!("        right-click on {name}:");
+            if captured.is_empty() {
+                println!("          no menu");
+            }
+            for c in captured {
+                println!("          via {}", c.via);
+                println!("          WebKit: {}", describe(&c.before));
+                println!("          shown:  {}", describe(&c.after));
+            }
+        }
+        let shown = |name: &str| -> Option<Vec<Item>> {
+            report
+                .iter()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, c)| c.first())
+                .map(|c| c.after.iter().filter(|i| !i.separator).cloned().collect())
+        };
+        let ids = |items: &[Item]| -> Vec<String> {
+            items
+                .iter()
+                .map(
+                    |i| match i.identifier.strip_prefix("WKMenuItemIdentifier") {
+                        Some(id) => id.to_owned(),
+                        None if i.action == "forwardContextMenuAction:" => format!("tag{}", i.tag),
+                        None => i.action.clone(),
+                    },
+                )
+                .collect()
+        };
+        let captured_any = report.iter().any(|(_, c)| !c.is_empty());
+        verify(
+            "context menu: WebKit builds a menu for a synthetic right-click",
+            captured_any,
+            || "no menu for any case; the checks below are inconclusive".into(),
+        );
+        if !captured_any {
+            return;
+        }
+        let via_context = report
+            .iter()
+            .flat_map(|(_, c)| c)
+            .all(|c| c.via.starts_with("popUpContextMenu"));
+        verify(
+            "context menu: WebKit shows it as a context menu (the view is told first)",
+            via_context,
+            || "WebKit used another AppKit method; willOpenMenu:withEvent: is not called".into(),
+        );
+        let forbidden = [
+            "Reload",
+            "Inspect",
+            "GoBack",
+            "GoForward",
+            "SearchWeb",
+            "LookUp",
+            "Translate",
+            "Share",
+            "Speech",
+            "Writing",
+            "NewWindow",
+        ];
+        let leaks: Vec<String> = report
+            .iter()
+            .flat_map(|(name, c)| c.iter().map(move |c| (name, c)))
+            .flat_map(|(name, c)| {
+                c.after
+                    .iter()
+                    .filter(|i| forbidden.iter().any(|f| i.identifier.contains(f)))
+                    .map(move |i| format!("{name}: {}", i.identifier))
+            })
+            .collect();
+        verify(
+            "context menu: no Reload, Inspect, history, search, share or writing items anywhere",
+            leaks.is_empty(),
+            || leaks.join("; "),
+        );
+        if let Some(items) = shown("plain text") {
+            verify(
+                "context menu: plain text shows nothing",
+                items.is_empty(),
+                || format!("{:?}", ids(&items)),
+            );
+        }
+        if let Some(items) = shown("selected text") {
+            let ids = ids(&items);
+            verify(
+                "context menu: selected text shows Copy only",
+                ids == ["Copy"],
+                || format!("{ids:?}"),
+            );
+        }
+        if let Some(items) = shown("a text field (misspelt word)") {
+            let ids = ids(&items);
+            // Tags: 13 Cut, 15 a spelling guess, 17 Ignore Spelling, 18 Learn Spelling.
+            let editing = ["tag13", "Copy", "Paste"]
+                .iter()
+                .all(|w| ids.iter().any(|i| i == w));
+            verify(
+                "context menu: a text field shows Cut, Copy and Paste",
+                editing,
+                || format!("{ids:?}"),
+            );
+            let spelling = ["tag15", "tag17", "tag18", "SpellingMenu"]
+                .iter()
+                .all(|w| ids.iter().any(|i| i == w));
+            verify(
+                "context menu: a misspelt word shows guesses, Ignore and Learn Spelling",
+                spelling,
+                || format!("{ids:?}"),
+            );
+            let allowed = [
+                "tag13",
+                "tag15",
+                "tag17",
+                "tag18",
+                "Copy",
+                "Paste",
+                "SpellingMenu",
+            ];
+            let other: Vec<&String> = ids
+                .iter()
+                .filter(|i| !allowed.contains(&i.as_str()))
+                .collect();
+            verify(
+                "context menu: a text field shows nothing else",
+                other.is_empty(),
+                || format!("{other:?}"),
+            );
+        }
+        if let Some(items) = shown("a link") {
+            let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+            verify(
+                "context menu: a link shows Open Link in Browser and Copy Link only",
+                titles
+                    == [
+                        "Open Link in Browser",
+                        titles.get(1).copied().unwrap_or_default(),
+                    ]
+                    && ids(&items) == ["OpenLink", "CopyLink"],
+                || format!("{:?}", ids(&items)),
+            );
+        }
+        if let Some(items) = shown("a link in the sandboxed message frame") {
+            verify(
+                "context menu: a link in the message frame shows Open Link in Browser and Copy Link only",
+                ids(&items) == ["OpenLink", "CopyLink"]
+                    && items
+                        .first()
+                        .is_some_and(|i| i.title == "Open Link in Browser"),
+                || format!("{:?}", ids(&items)),
+            );
+        }
+        if let Some(items) = shown("an image") {
+            let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+            verify(
+                "context menu: an image shows Save Image… and Copy Image only",
+                titles.first() == Some(&"Save Image…")
+                    && ids(&items) == ["DownloadImage", "CopyImage"],
+                || format!("{:?}", ids(&items)),
+            );
+        }
+    }
+
+    fn describe(items: &[Item]) -> String {
+        let parts: Vec<String> = items
+            .iter()
+            .map(|i| {
+                if i.separator {
+                    "|".to_owned()
+                } else if !i.identifier.starts_with("WKMenuItemIdentifier") {
+                    format!("[id {:?} action {} tag {}]", i.identifier, i.action, i.tag)
+                } else {
+                    i.identifier
+                        .trim_start_matches("WKMenuItemIdentifier")
+                        .to_owned()
+                }
+            })
+            .collect();
+        if parts.is_empty() {
+            "(empty)".into()
+        } else {
+            parts.join(" ")
+        }
+    }
+
+    fn stays(check: &WebviewWindow, marker: &Value) -> bool {
+        std::thread::sleep(Duration::from_millis(400));
+        eval(check, "window.marker") == *marker
+            && eval(check, "location.href") == "tauri://localhost/check.html"
+    }
+
+    /// The navigation policy, in the real webview.
+    fn navigation(check: &WebviewWindow, opens: &FakeOpen, marker: &Value) {
+        verify(
+            "navigation: the fake `open` is the one the shell runs",
+            opens.works,
+            || "not reached; link checks skipped so that no browser opens".into(),
+        );
+        let wait_open = |expected: &str| {
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                if opens.lines().iter().any(|l| l == expected) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        if opens.works {
+            eval(check, "document.getElementById('link').click()");
+            verify(
+                "navigation: a web link opens outside and the page stays",
+                wait_open("https://example.test/page") && stays(check, marker),
+                || format!("opened {:?}", opens.lines()),
+            );
+            eval(check, "location.href = 'mailto:someone@example.test'");
+            verify(
+                "navigation: a mailto link opens outside and the page stays",
+                wait_open("mailto:someone@example.test") && stays(check, marker),
+                || format!("opened {:?}", opens.lines()),
+            );
+            // A real click in the sandboxed frame, which has no script.
+            let v = eval(
+                check,
+                "(() => { const r = document.getElementById('frame').getBoundingClientRect(); return [r.x + 20, r.y + 20]; })()",
+            );
+            let point = (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0));
+            click(check, point, false);
+            verify(
+                "navigation: a link clicked in the sandboxed frame opens outside",
+                wait_open("https://example.test/frame") && stays(check, marker),
+                || format!("opened {:?}", opens.lines()),
+            );
+        }
+        let before = opens.lines().len();
+        for (name, script) in [
+            ("a file address", "location.href = 'file:///etc/hosts'"),
+            (
+                "a data address",
+                "location.href = 'data:text/html,<p>x</p>'",
+            ),
+            (
+                "another app scheme",
+                "location.href = 'tauri://example.org/'",
+            ),
+            ("an unknown scheme", "location.href = 'ftp://example.org/'"),
+        ] {
+            eval(check, script);
+            verify(
+                &format!("navigation: {name} is refused and the page stays"),
+                stays(check, marker),
+                || format!("now at {}", eval(check, "location.href")),
+            );
+        }
+        let after = opens.lines();
+        verify(
+            "navigation: refused addresses are not opened outside either",
+            after.len() == before,
+            || format!("{:?}", &after[before..]),
+        );
+    }
+
+    /// Keys a browser binds: none reloads, zooms, goes back or opens the
+    /// inspector. The events go to the view object and to the menu bar
+    /// directly; the window is not key, so this shows what WebKit and the
+    /// menu bar bind, not what a focused window would receive.
+    fn keys(handle: &AppHandle, check: &WebviewWindow, marker: &Value) {
+        let settings = with_view(check, |view| {
+            // SAFETY: public WKWebView properties, read on the main thread.
+            unsafe {
+                let magnify: bool = msg_send![view, allowsMagnification];
+                let swipe: bool = msg_send![view, allowsBackForwardNavigationGestures];
+                (magnify, swipe)
+            }
+        });
+        verify("keys: pinch zoom is off", !settings.0, || {
+            "allowsMagnification is on".into()
+        });
+        verify("keys: back and forward swipes are off", !settings.1, || {
+            "allowsBackForwardNavigationGestures is on".into()
+        });
+        eval(check, "history.pushState({}, '', '#second')");
+        let cases: [(&str, &str, u16, usize); 7] = [
+            ("Cmd+R", "r", 15, COMMAND),
+            ("Cmd+Shift+R", "R", 15, COMMAND | (1 << 17)),
+            ("Cmd+=", "=", 24, COMMAND),
+            ("Cmd+-", "-", 27, COMMAND),
+            ("Cmd+[", "[", 33, COMMAND),
+            ("Option+Cmd+I", "i", 34, COMMAND | OPTION),
+            ("F5", "\u{F708}", 96, 0),
+        ];
+        let (tx, rx) = mpsc::channel::<String>();
+        let listening = handle.listen_any(menu::COMMAND_EVENT, move |event| {
+            let _ = tx.send(event.payload().to_owned());
+        });
+        let mut handled = Vec::new();
+        for (name, chars, code, flags) in cases {
+            let chars = chars.to_owned();
+            let taken = with_view(check, move |view| {
+                let event = key_event(view, &chars, code, flags);
+                // SAFETY: public AppKit API on the main thread.
+                unsafe {
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let main: *mut AnyObject = msg_send![&*app, mainMenu];
+                    let by_menu: bool = match main.as_ref() {
+                        Some(m) => msg_send![m, performKeyEquivalent: &*event],
+                        None => false,
+                    };
+                    let _: bool = msg_send![view, performKeyEquivalent: &*event];
+                    let _: () = msg_send![view, keyDown: &*event];
+                    by_menu
+                }
+            });
+            if taken {
+                handled.push(name);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        handle.unlisten(listening);
+        let commands: Vec<String> = rx.try_iter().collect();
+        // Cmd+R and Cmd+Shift+R are Reply and Reply All (ux-06); disabled
+        // here, so AppKit may claim the key but no command runs.
+        verify(
+            "keys: the menu bar takes none of Cmd+=, Cmd+[, Option+Cmd+I, F5; Cmd+R only as a disabled Reply",
+            handled
+                .iter()
+                .all(|n| matches!(*n, "Cmd+R" | "Cmd+Shift+R"))
+                && commands.is_empty(),
+            || format!("taken {handled:?}, commands {commands:?}"),
+        );
+        let at = eval(check, "location.href");
+        verify(
+            "keys: no reload or history step (page and address unchanged)",
+            eval(check, "window.marker") == *marker && at == "tauri://localhost/check.html#second",
+            || format!("at {at}"),
+        );
+        let zoom = with_view(check, |view| {
+            // SAFETY: public WKWebView properties, read on the main thread.
+            unsafe {
+                let page: f64 = msg_send![view, pageZoom];
+                let magnification: f64 = msg_send![view, magnification];
+                (page, magnification)
+            }
+        });
+        verify("keys: no zoom", zoom == (1.0, 1.0), || format!("{zoom:?}"));
+        let window = check.clone();
+        let inspector = on_main(handle, move || window.is_devtools_open());
+        verify("keys: the inspector stays closed", !inspector, || {
+            "open".into()
+        });
+    }
+
+    /// A conversation scrolls as one pane (ux-04): the message frames,
+    /// sized to their documents, leave the wheel to the conversation. The
+    /// frame's document (the core's `FRAME_STYLE`) does not scroll
+    /// vertically and does not contain its overscroll, so WebKit passes a
+    /// wheel over a frame on to `.thread`. (A synthetic wheel event reaches no page in these hidden
+    /// windows, so this checks the styles WebKit computes, not the gesture.)
+    fn thread_frames(thread: &WebviewWindow) {
+        let ready = wait_for(
+            thread,
+            "window.marker === 'thread' && [...document.querySelectorAll('iframe')].every((f) => f.offsetHeight > 1000)",
+            Duration::from_secs(10),
+        );
+        verify("thread page: frames grow to their messages", ready, || {
+            format!(
+                "{}",
+                eval(
+                    thread,
+                    "[...document.querySelectorAll('iframe')].map((f) => f.offsetHeight)"
+                )
+            )
+        });
+        if !ready {
+            return;
+        }
+        let styles = eval(
+            thread,
+            r#"[...document.querySelectorAll('iframe')].map((f) => {
+                const root = f.contentDocument.documentElement;
+                const s = getComputedStyle(root);
+                return [s.overflowY, s.overscrollBehaviorY];
+              })"#,
+        );
+        let ok = styles.as_array().is_some_and(|frames| {
+            !frames.is_empty() && frames.iter().all(|f| f[0] == "hidden" && f[1] == "auto")
+        });
+        verify(
+            "thread page: a message frame passes the wheel on (no vertical scroll, overscroll not contained)",
+            ok,
+            || format!("[overflowY, overscroll-behavior-y] of each frame's root: {styles}"),
+        );
+    }
+
+    /// The built UI in WKWebView: the styles of "Native window behaviour"
+    /// and the UI's own context-menu decision.
+    /// A rectangle in AppKit's coordinates (origin at the bottom left).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct Rect {
+        origin: Point,
+        size: Point,
+    }
+
+    // SAFETY: `NSRect` is `CGRect`, a `CGPoint` and a `CGSize` (two doubles
+    // each), on 64-bit macOS; `Point` has the same layout as `CGSize`.
+    unsafe impl Encode for Rect {
+        const ENCODING: Encoding = Encoding::Struct(
+            "CGRect",
+            &[
+                Point::ENCODING,
+                Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]),
+            ],
+        );
+    }
+
+    /// The window buttons of a hidden window with the shell's overlay title
+    /// bar, as `(left, centre from the top, width, height)` in points, once
+    /// tao has placed them.
+    fn button_frames(handle: &AppHandle) -> Vec<(f64, f64, f64, f64)> {
+        let window = chrome::overlay(
+            WebviewWindowBuilder::new(handle, "chrome", WebviewUrl::App("check.html".into()))
+                .visible(false)
+                .focused(false)
+                .focusable(false)
+                .inner_size(1200.0, 780.0),
+        )
+        .build()
+        .unwrap();
+        let ns_window = window.ns_window().unwrap() as usize;
+        let frames = on_main(handle, move || {
+            // SAFETY: `ns_window` is the live `NSWindow` of a window this
+            // check still owns; public AppKit API on the main thread.
+            unsafe {
+                let ns_window = ns_window as *mut AnyObject;
+                // tao places the buttons when its view draws, as a shown
+                // window's does; draw it once, off screen.
+                let content: *mut AnyObject = msg_send![&*ns_window, contentView];
+                let _: () = msg_send![&*content, display];
+                let frame: Rect = msg_send![&*ns_window, frame];
+                (0usize..3)
+                    .map(|kind| {
+                        let button: *mut AnyObject =
+                            msg_send![&*ns_window, standardWindowButton: kind];
+                        let bounds: Rect = msg_send![&*button, bounds];
+                        let nil: *mut AnyObject = std::ptr::null_mut();
+                        let r: Rect = msg_send![&*button, convertRect: bounds, toView: nil];
+                        (
+                            r.origin.x,
+                            frame.size.y - (r.origin.y + r.size.y / 2.0),
+                            r.size.x,
+                            r.size.y,
+                        )
+                    })
+                    .collect()
+            }
+        });
+        window.destroy().unwrap();
+        frames
+    }
+
+    /// The window buttons line up with the UI's title bar row ("Window
+    /// chrome" in docs/06-design-system.md).
+    fn window_buttons(handle: &AppHandle) {
+        let frames = button_frames(handle);
+        let near = |a: f64, b: f64| (a - b).abs() <= 0.5;
+        verify(
+            "window buttons: centred on the title bar row",
+            frames.len() == 3 && frames.iter().all(|f| near(f.1, chrome::TITLE_BAR_CENTRE)),
+            || format!("{frames:?}, expected centre {}", chrome::TITLE_BAR_CENTRE),
+        );
+        verify(
+            "window buttons: the close button starts at the inset",
+            frames
+                .first()
+                .is_some_and(|f| near(f.0, chrome::TRAFFIC_LIGHT_X)),
+            || format!("{frames:?}, expected x {}", chrome::TRAFFIC_LIGHT_X),
+        );
+        verify(
+            "window buttons: as much room after the zoom button as before the close button",
+            frames.last().is_some_and(|f| {
+                near(
+                    f.0 + f.2 + chrome::TRAFFIC_LIGHT_X,
+                    chrome::TRAFFIC_LIGHT_INSET,
+                )
+            }),
+            || format!("{frames:?}, expected inset {}", chrome::TRAFFIC_LIGHT_INSET),
+        );
+    }
+
+    fn built_ui(ui: &WebviewWindow) {
+        let loaded = wait_for(
+            ui,
+            "document.readyState === 'complete' && document.documentElement.hasAttribute('data-native')",
+            Duration::from_secs(10),
+        );
+        verify(
+            "built UI: loads and marks the root data-native",
+            loaded,
+            || "not loaded".into(),
+        );
+        if !loaded {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let styles = eval(
+            ui,
+            r#"(() => {
+                const s = (e) => getComputedStyle(e);
+                const input = document.createElement('input');
+                const editor = document.createElement('div');
+                editor.contentEditable = 'true';
+                const selectable = document.createElement('span');
+                selectable.className = 'selectable';
+                const img = document.createElement('img');
+                const a = document.createElement('a');
+                a.href = '#';
+                document.body.append(input, editor, selectable, img, a);
+                const out = {
+                  htmlOverscroll: s(document.documentElement).overscrollBehaviorY,
+                  bodyOverscroll: s(document.body).overscrollBehaviorY,
+                  bodySelect: s(document.body).webkitUserSelect || s(document.body).userSelect,
+                  bodyCursor: s(document.body).cursor,
+                  inputSelect: s(input).webkitUserSelect || s(input).userSelect,
+                  editorSelect: s(editor).webkitUserSelect || s(editor).userSelect,
+                  selectableSelect: s(selectable).webkitUserSelect || s(selectable).userSelect,
+                  imgDrag: s(img).webkitUserDrag,
+                  linkDrag: s(a).webkitUserDrag,
+                };
+                input.remove(); editor.remove(); selectable.remove(); img.remove(); a.remove();
+                return out;
+              })()"#,
+        );
+        let get = |k: &str| styles[k].as_str().unwrap_or_default().to_owned();
+        verify(
+            "built UI: the page does not bounce (overscroll-behavior none)",
+            get("htmlOverscroll") == "none" && get("bodyOverscroll") == "none",
+            || format!("{styles}"),
+        );
+        verify(
+            "built UI: chrome text is not selectable, arrow cursor",
+            get("bodySelect") == "none" && get("bodyCursor") == "default",
+            || format!("{styles}"),
+        );
+        verify(
+            "built UI: fields, editors and .selectable text are selectable",
+            ["inputSelect", "editorSelect", "selectableSelect"]
+                .iter()
+                .all(|k| get(k) != "none"),
+            || format!("{styles}"),
+        );
+        verify(
+            "built UI: images and links cannot be dragged",
+            get("imgDrag") == "none" && get("linkDrag") == "none",
+            || format!("{styles}"),
+        );
+        let scrollers = eval(
+            ui,
+            r#"(() => { const bad = []; for (const e of document.querySelectorAll('*')) { const s = getComputedStyle(e); if (/(auto|scroll)/.test(s.overflowY) && s.overscrollBehaviorY === 'auto') bad.push(e.tagName + '.' + e.className); } return bad; })()"#,
+        );
+        verify(
+            "built UI: every scrolling element contains its overscroll",
+            scrollers.as_array().is_some_and(Vec::is_empty),
+            || format!("{scrollers}"),
+        );
+        // A right-click on chrome: the UI prevents it, so WebKit builds no menu.
+        calibrate(ui, (5.0, 590.0));
+        CAPTURED.lock().unwrap().clear();
+        click(ui, (5.0, 590.0), true);
+        std::thread::sleep(Duration::from_millis(800));
+        let captured = CAPTURED.lock().unwrap().clone();
+        verify(
+            "built UI: a right-click on chrome opens no menu",
+            captured.iter().all(|c| c.after.iter().all(|i| i.separator)),
+            || {
+                captured
+                    .iter()
+                    .map(|c| describe(&c.after))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            },
+        );
+    }
+}

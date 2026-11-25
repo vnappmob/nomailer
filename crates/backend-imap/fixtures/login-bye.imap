@@ -1,0 +1,4 @@
+# The server says BYE during LOGIN and closes the connection.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: * BYE Too many connections

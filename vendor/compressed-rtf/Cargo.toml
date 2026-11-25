@@ -1,0 +1,18 @@
+# Vendored from microsoft/outlook-pst-rs; see ../outlook-pst/VENDORED.md. The
+# upstream manifest inherited its fields from the upstream workspace; they are
+# written out here so the crate builds on its own. Dependencies are unchanged.
+[package]
+name = "compressed-rtf"
+description = "[MS-OXRTFCP]: Rich Text Format (RTF) Compression Algorithm"
+version = "1.0.1"
+authors = ["Microsoft"]
+edition = "2021"
+rust-version = "1.82"
+repository = "https://github.com/microsoft/outlook-pst-rs"
+license = "MIT"
+keywords = ["win32", "outlook", "mapi"]
+categories = ["os::windows-apis"]
+
+[dependencies]
+byteorder = "1"
+thiserror = "2"

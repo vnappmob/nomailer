@@ -1,0 +1,112 @@
+/**
+ * A plain drag of a message row onto a folder, tracked from pointer events.
+ *
+ * Why not HTML5 drag and drop: in the desktop app the shell registers its own
+ * drag-and-drop handler on every window (it opens `.eml` files dropped from
+ * the Finder), and on macOS that handler takes every drop in the window, so a
+ * `drop` event never reaches the page; the folder rows saw no `dragover`.
+ * Pointer events are not affected, work the same in a browser, and leave the
+ * native drag (Option held, the message as files, `drag_out.rs`) to the
+ * platform.
+ */
+
+/** Pixels the pointer must move before a press becomes a drag. */
+export const DRAG_THRESHOLD = 5;
+
+export interface RowDragHooks {
+  /** The text of the ghost that follows the pointer. */
+  label: () => string;
+  /** The drag began (the pointer moved past the threshold). */
+  begin: () => void;
+  /** The folder under the pointer, or null. Called when it changes. */
+  over: (folderId: number | null) => void;
+  /** The button was released; `folderId` is the folder under the pointer, if any. */
+  drop: (folderId: number | null) => void;
+  /** The drag ended, dropped or not. */
+  end: () => void;
+}
+
+/** The folder row under a point, by its `data-folder` attribute. */
+export function folderAt(doc: Document, x: number, y: number): number | null {
+  const el = doc.elementFromPoint(x, y)?.closest<HTMLElement>("[data-folder]");
+  if (!el) return null;
+  const id = Number(el.dataset.folder);
+  return Number.isFinite(id) ? id : null;
+}
+
+/** Whether the press may start a row drag: the main button, no Option or Alt (native drag), no Ctrl (context menu on macOS). */
+export function startsRowDrag(e: PointerEvent | MouseEvent): boolean {
+  return e.button === 0 && !e.altKey && !e.ctrlKey;
+}
+
+/**
+ * Follows the pointer from a press. Nothing happens until the pointer has
+ * moved {@link DRAG_THRESHOLD} pixels, so a click stays a click. Escape
+ * cancels. After a drag the click that follows the release is swallowed.
+ */
+export function trackRowDrag(press: PointerEvent | MouseEvent, hooks: RowDragHooks, doc: Document = document): void {
+  const startX = press.clientX;
+  const startY = press.clientY;
+  let dragging = false;
+  let ghost: HTMLElement | null = null;
+  let folder: number | null = null;
+
+  const place = (x: number, y: number) => {
+    if (ghost) ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
+  };
+
+  const move = (e: MouseEvent) => {
+    if (!dragging) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD) return;
+      dragging = true;
+      ghost = doc.createElement("div");
+      ghost.className = "drag-ghost";
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.textContent = hooks.label();
+      doc.body.append(ghost);
+      hooks.begin();
+    }
+    e.preventDefault();
+    place(e.clientX, e.clientY);
+    const now = folderAt(doc, e.clientX, e.clientY);
+    if (now !== folder) {
+      folder = now;
+      hooks.over(now);
+    }
+  };
+
+  const finish = (dropped: boolean, e?: MouseEvent) => {
+    doc.removeEventListener("pointermove", move, true);
+    doc.removeEventListener("pointerup", up, true);
+    doc.removeEventListener("pointercancel", cancel, true);
+    doc.removeEventListener("keydown", key, true);
+    if (!dragging) return;
+    ghost?.remove();
+    // The release ends in a click on a common ancestor of the press and the release;
+    // it must not select a row.
+    const swallow = (c: Event) => {
+      c.stopPropagation();
+      c.preventDefault();
+    };
+    doc.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => doc.removeEventListener("click", swallow, true), 0);
+    const target = dropped && e ? folderAt(doc, e.clientX, e.clientY) : null;
+    if (dropped) hooks.drop(target);
+    hooks.end();
+  };
+
+  const up = (e: MouseEvent) => finish(true, e);
+  const cancel = () => finish(false);
+  const key = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && dragging) {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    }
+  };
+
+  doc.addEventListener("pointermove", move, true);
+  doc.addEventListener("pointerup", up, true);
+  doc.addEventListener("pointercancel", cancel, true);
+  doc.addEventListener("keydown", key, true);
+}

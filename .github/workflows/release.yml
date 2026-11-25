@@ -1,0 +1,153 @@
+# Builds, signs and uploads the installers of a release (D54).
+#
+# Trigger: pushing a tag vX.Y.Z equal to the version in package.json, ui/package.json
+# and Cargo.toml (scripts/bump-version.sh sets all three). The maintainers create the
+# DRAFT release for the tag first (the organization does not let the workflow's token
+# create releases); this workflow uploads into it. A maintainer reviews the draft and
+# publishes it; installed apps only see published releases (latest.json).
+# The procedure is in CONTRIBUTING.md, "Releasing".
+#
+# Action versions are pinned to full commit SHAs; the tag is in the comment.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: "24"
+
+jobs:
+  verify:
+    name: tag matches the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag must match package.json, ui/package.json and Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          v=$(node -p "require('./package.json').version")
+          u=$(node -p "require('./ui/package.json').version")
+          c=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME differs from package.json v$v"; exit 1; }
+          [ "$v" = "$u" ] || { echo "::error::ui/package.json $u differs from package.json $v"; exit 1; }
+          [ "$v" = "$c" ] || { echo "::error::Cargo.toml $c differs from package.json $v"; exit 1; }
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS is the primary platform (D13): one universal build, signed with the
+          # Developer ID, notarized and stapled.
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+            dmg: target/universal-apple-darwin/release/bundle/dmg
+          # Preview builds (D54): Windows unsigned, Linux AppImage, deb and rpm.
+          - name: Windows
+            os: windows-latest
+            args: ""
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # WebKitGTK and its stack for the shell, D-Bus for the Secret Service
+      # (secrets.rs), OpenSSL for the platform TLS library.
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev pkg-config
+
+      # rust-toolchain.toml selects the channel; the universal macOS build needs both
+      # Apple targets.
+      - name: Install the Rust toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+
+      # The Tauri CLI (root) and the UI dependencies; the release configuration builds
+      # the UI and the third-party notices (apps/desktop/tauri.release.conf.json).
+      - name: Install npm dependencies
+        run: |
+          npm ci
+          npm --prefix ui ci
+
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # macOS signing and notarization. Without these secrets the macOS build is
+          # unsigned and Gatekeeper blocks it.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Signs the update archives (*.sig); latest.json lists them. The public key is
+          # in apps/desktop/tauri.conf.json (plugins.updater.pubkey).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: nomailer ${{ github.ref_name }}
+          releaseBody: See CHANGELOG.md for what is new. Download the installer for your system below.
+          releaseDraft: true
+          prerelease: false
+          args: --config apps/desktop/tauri.release.conf.json ${{ matrix.args }}
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+      # tauri-action notarizes the app but only signs the disk image. Notarize and
+      # staple the image too (Apple's guidance: notarize the outermost container),
+      # then replace the release asset.
+      - name: Notarize and staple the disk image (macOS)
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          DMG_DIR: ${{ matrix.dmg }}
+        run: |
+          set -euo pipefail
+          # Secrets cannot be tested in `if:`; skip when signing is not configured.
+          [ -n "$APPLE_ID" ] || { echo "No Apple secrets: the disk image is not notarized"; exit 0; }
+          dmg=$(ls "$DMG_DIR"/*.dmg)
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$dmg"
+          spctl -a -vvv -t open --context context:primary-signature "$dmg"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber --repo "$GITHUB_REPOSITORY"

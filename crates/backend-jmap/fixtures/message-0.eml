@@ -1,0 +1,41 @@
+From: Carol Jones <carol.jones@example.org>
+To: Alice Tester <alice@example.test>
+Date: Fri, 20 Nov 2026 09:38:55 +0000
+Message-ID: <179516795568.34323.13559057913048593349.seed0@example.test>
+Subject: Newsletter with remote images
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============4218326922426706859=="
+
+--===============4218326922426706859==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Plain-text alternative. Ad consectetur tempor magna minim ad veniam tempor do=
+lor labore ad dolore sit consectetur dolore incididunt tempor et veniam lorem=
+ et ipsum do minim ut aliqua aliqua incididunt enim consectetur consectetur d=
+olore elit lorem.
+
+Magna magna elit incididunt dolore tempor aliqua tempor labore sed ad magna u=
+t veniam lorem incididunt veniam dolore amet dolore.
+
+Ut ipsum et tempor aliqua magna adipiscing dolore ut et tempor ut tempor lore=
+m magna magna ut ut eiusmod labore ut.
+
+Elit enim consectetur magna aliqua consectetur dolor magna sed.
+
+--===============4218326922426706859==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><head><script>document.title=3D'pwned'</script><style>body{background:u=
+rl(https://tracker.example.net/bg.png)}</style></head><body><h1 style=3D"colo=
+r:#0645ad">Monthly newsletter</h1><p>Remote image below should be blocked.</p=
+><img src=3D"https://images.example.com/banner.png" alt=3D"banner" width=3D"3=
+00"><p onclick=3D"alert(1)">Click handler should be removed.</p><p><a href=3D=
+"https://www.example.org/read-more">Read more</a> <a href=3D"javascript:alert=
+(2)">Bad link</a></p><img src=3D"https://tracker.example.net/pixel.gif" width=
+=3D"1" height=3D"1"></body></html>
+
+--===============4218326922426706859==--

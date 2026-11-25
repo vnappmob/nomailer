@@ -1,0 +1,4 @@
+# LOGIN answered BAD.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} BAD Command not allowed in this state

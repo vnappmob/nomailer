@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-signature-state"
+description = "Enables the get_signature_state command without any pre-configured scope."
+commands.allow = ["get_signature_state"]
+
+[[permission]]
+identifier = "deny-get-signature-state"
+description = "Denies the get_signature_state command without any pre-configured scope."
+commands.deny = ["get_signature_state"]

@@ -1,0 +1,210 @@
+# Mirrors scripts/ci.sh, which stays the check to run before every commit. Runs
+# on every push to main and every pull request once the repository is published
+# (D18, D54). When you change a step in one place, change it in the other. The
+# Linux desktop build and the website build exist only here: scripts/ci.sh runs
+# on macOS.
+#
+# Action versions are pinned to full commit SHAs; the tag is in the comment.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# No job needs more than read access to the repository contents.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Unverified: scripts/ci.sh is run locally with Node 25. Vite 8 and svelte-check
+  # need a current Node; 24 is the current LTS line at the time of writing.
+  NODE_VERSION: "24"
+
+jobs:
+  # Core and wasm crates, native and wasm32, plus the UI and the invariant checks.
+  # Linux only: the desktop shell needs system webview libraries, so it is built
+  # in the desktop job below.
+  core:
+    name: core (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml selects the channel, components and the wasm32 target.
+      - name: Install the Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      - name: UI install, typecheck, test, build
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run check
+          npm --prefix ui test
+          npm --prefix ui run build
+          npm --prefix ui run build:e2e
+
+      - name: "Invariant 4: Tauri APIs only in ui/src/bridge"
+        run: |
+          if grep -rn --include='*.ts' --include='*.svelte' '@tauri-apps' ui/src | grep -v '^ui/src/bridge/'; then
+            echo "error: Tauri API referenced outside ui/src/bridge (invariant 4)" >&2
+            exit 1
+          fi
+
+      - name: clippy, native
+        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst --all-targets -- -D warnings
+
+      - name: clippy, wasm32
+        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
+
+      - name: build, native
+        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-store-mem -p nomailer-wasm
+
+      - name: build, wasm32
+        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown
+
+      - name: test, native
+        run: cargo test -p nomailer-core -p nomailer-backend-jmap -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst
+
+      - name: "Invariant 3: core dependencies"
+        run: |
+          if cargo tree -p nomailer-core -e normal --prefix none | grep -E '^(tokio|async-std|smol|mio|rand|rand_core|getrandom|fastrand|uuid) '; then
+            echo "error: nomailer-core depends on a runtime or randomness crate (invariant 3)" >&2
+            exit 1
+          fi
+
+  # Licence policy: deny.toml for Rust, scripts/check-npm-licences.mjs for npm.
+  licences:
+    name: licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Same version as in AGENTS.md. Not cached; a cache is an optimisation to add
+      # once the workflow has run.
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.21.0 --locked
+
+      - name: Licences, Rust dependencies
+        run: cargo deny --locked check licenses
+
+      - name: Licences, npm dependencies
+        run: node scripts/check-npm-licences.mjs
+
+      # Card p2-16: licence texts are read from ui/node_modules.
+      - name: Third-party notices
+        run: |
+          npm --prefix ui ci
+          node scripts/third-party-notices.mjs --check
+
+  # The desktop shell on macOS (primary platform, D13), Windows (R13) and Linux
+  # (preview builds, D54). The shell tests run on macOS and Windows; on Linux the
+  # shell is linted and built only, since its tests need a display and a Secret
+  # Service that the runner does not have.
+  desktop:
+    name: desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            test: true
+          - os: windows-latest
+            test: true
+          - os: ubuntu-22.04
+            test: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same libraries as the release workflow.
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev libssl-dev pkg-config
+
+      - name: Install the Rust toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # The shell serves ui/dist, so the UI is built first; the shell UI
+      # checks (tests/shell_ui.rs) load the build with the stub bridge.
+      - name: UI install and build
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+          npm --prefix ui run build:e2e
+
+      - name: clippy, desktop shell
+        run: cargo clippy -p nomailer-desktop --all-targets -- -D warnings
+
+      - name: build, desktop shell
+        run: cargo build -p nomailer-desktop --features custom-protocol
+
+      - name: test, desktop shell
+        if: matrix.test
+        run: cargo test -p nomailer-desktop
+
+  # The project website (site/, D54), when it is in the repository. Cloudflare
+  # deploys it; this only checks that it builds.
+  site:
+    name: site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build the website
+        run: |
+          if [ ! -f site/package.json ]; then
+            echo "No site/package.json: nothing to build"
+            exit 0
+          fi
+          npm --prefix site ci
+          npm --prefix site run build

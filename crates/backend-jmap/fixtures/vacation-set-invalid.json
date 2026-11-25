@@ -1,0 +1,1 @@
+{"methodResponses":[["VacationResponse/set",{"accountId":"c","oldState":"sae","newState":"sae","notUpdated":{"singleton":{"type":"invalidProperties","description":"Field could not be set.","properties":["isEnabled"]}}},"0"]],"sessionState":"51ee9c23"}

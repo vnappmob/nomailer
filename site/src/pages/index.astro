@@ -1,0 +1,203 @@
+---
+// Home page: one message (a familiar mail client on open standards), a screenshot of the app,
+// download, a few points and a short feature list. Detail lives in the docs (Starlight, /docs/).
+// Claim only what the app does today; the docs in /docs of the repository are the source.
+// The screenshots come from site/scripts/screenshots.mjs (synthetic data only).
+import Icon from "../components/Icon.astro";
+
+const site = "https://nomailer.vnappmob.com/";
+const repo = "https://github.com/vnappmob/nomailer";
+const ld = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "nomailer",
+  description:
+    "An open-source client for mail, calendar and contacts. JMAP first, with IMAP and POP3, and designed to feel familiar to people coming from Outlook.",
+  applicationCategory: "CommunicationApplication",
+  operatingSystem: "macOS, Windows, Linux",
+  url: site,
+  downloadUrl: `${repo}/releases/latest`,
+  license: "https://www.apache.org/licenses/LICENSE-2.0",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  author: { "@type": "Organization", name: "VNAppMob", url: "https://github.com/vnappmob" },
+};
+const shots = [
+  { id: "mail", alt: "The Mail module: folders, the message list and the reading pane" },
+  { id: "calendar", alt: "The Calendar module in the work week view" },
+  { id: "contacts", alt: "The Contacts module with a contact card open" },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>nomailer: mail, calendar and contacts that feel familiar</title>
+    <meta
+      name="description"
+      content="An open-source client for mail, calendar and contacts. JMAP first, with IMAP and POP3, offline-first, and designed to feel familiar to people coming from Outlook."
+    />
+    <link rel="canonical" href={site} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={site} />
+    <meta property="og:site_name" content="nomailer" />
+    <meta property="og:title" content="nomailer" />
+    <meta property="og:description" content="Mail, calendar and contacts that feel familiar. Open source, JMAP first." />
+    <meta property="og:image" content="https://nomailer.vnappmob.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="nomailer: the Mail module with a message open" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://nomailer.vnappmob.com/og.png" />
+    <meta name="twitter:title" content="nomailer" />
+    <meta name="twitter:description" content="Mail, calendar and contacts that feel familiar. Open source, JMAP first." />
+    <meta
+      name="keywords"
+      content="email client, JMAP client, IMAP client, POP3, Outlook alternative, PST import, calendar, contacts, Stalwart, macOS, Windows, Linux, open source"
+    />
+    <script type="application/ld+json" set:html={JSON.stringify(ld)} />
+    <meta name="theme-color" content="#0c1312" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f3f6f6" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="/favicon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script is:inline src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="nav">
+      <a class="brand" href="/"><img src="/icon.svg" alt="" width="30" height="30" />nomailer</a>
+      <nav>
+        <a href="/docs/">Docs</a>
+        <a href={repo} class="gh">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <a class="badge" id="ver-badge" href={`${repo}/blob/main/CHANGELOG.md`}><b>What's new</b></a>
+        <h1>Mail, calendar and contacts.<br /><span>Where you expect them.</span></h1>
+        <p class="lead">
+          An open-source desktop client that feels familiar to people coming from Outlook, built on open standards: JMAP
+          first, with IMAP and POP3 too.
+        </p>
+        <div class="cta">
+          <a id="dl-main" class="btn primary" href={`${repo}/releases/latest`}>
+            <span id="dl-label">Download</span>
+            <small id="dl-meta">for macOS, Windows (preview) and Linux (preview)</small>
+          </a>
+          <a class="btn" href="/docs/">Read the docs</a>
+        </div>
+        <p class="other" id="dl-other"></p>
+        <p class="trust">Free and open source (Apache-2.0) · no account, no tracking</p>
+
+        <figure class="shot">
+          <picture>
+            <source srcset="/screenshots/mail-dark.png" media="(prefers-color-scheme: dark)" />
+            <img
+              src="/screenshots/mail-light.png"
+              alt="The Mail module: folders, the message list and the reading pane"
+              width="1280"
+              height="800"
+            />
+          </picture>
+        </figure>
+      </section>
+
+      <section class="points">
+        <div>
+          <span class="emo"><Icon name="panes" /></span>
+          <h3>Nothing to relearn</h3>
+          <p>Three panes, a reading pane, a command bar and Outlook-style keyboard shortcuts.</p>
+        </div>
+        <div>
+          <span class="emo"><Icon name="sync" /></span>
+          <h3>Fast, and fine offline</h3>
+          <p>Everything you see comes from a copy on your computer. Changes made offline are sent when you're back.</p>
+        </div>
+        <div>
+          <span class="emo"><Icon name="import" /></span>
+          <h3>Bring your old mail</h3>
+          <p>Import Outlook PST files with their folders, then keep everything on your server.</p>
+        </div>
+      </section>
+
+      <section class="gallery" aria-labelledby="gallery-title">
+        <h2 id="gallery-title">One window for your day</h2>
+        <div class="shots">
+          {
+            shots.slice(1).map((s) => (
+              <figure class="shot small">
+                <picture>
+                  <source srcset={`/screenshots/${s.id}-dark.png`} media="(prefers-color-scheme: dark)" />
+                  <img src={`/screenshots/${s.id}-light.png`} alt={s.alt} width="1280" height="800" />
+                </picture>
+                <figcaption>{s.id === "calendar" ? "Calendar, with meeting invitations" : "Contacts, with groups"}</figcaption>
+              </figure>
+            ))
+          }
+        </div>
+      </section>
+
+      <section class="more" aria-labelledby="more-title">
+        <h2 id="more-title">And the rest of what you'd expect</h2>
+        <ul class="features">
+          <li>
+            <a href="/docs/accounts/"
+              ><i><Icon name="inboxes" /></i><b>Your server</b><span
+                >JMAP from your email address, or IMAP and POP3 with SMTP.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/moving-from-outlook/"
+              ><i><Icon name="move" /></i><b>Moving from Outlook</b><span
+                >PST import, plus calendars and contacts from .ics, .vcf and CSV.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/shortcuts/"
+              ><i><Icon name="keyboard" /></i><b>Keyboard first</b><span
+                >The shortcuts you know, F6 between panes, F9 to sync.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/privacy/"
+              ><i><Icon name="imageOff" /></i><b>Remote images held back</b><span
+                >Pictures that report when you open a message load only when you say so.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/"
+              ><i><Icon name="calendar" /></i><b>Meetings</b><span
+                >Send and answer invitations, propose a new time, check free/busy.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/privacy/"
+              ><i><Icon name="lock" /></i><b>Private by design</b><span
+                >Passwords in your system's keychain, no analytics, no accounts.</span
+              ></a
+            >
+          </li>
+        </ul>
+        <p class="more-link"><a href="/docs/">Read the docs →</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        <a href="/docs/">Docs</a>{" · "}<a href={repo}>GitHub</a>{" · "}<a href={`${repo}/releases`}>Releases</a>{" · "}<a
+          href={`${repo}/blob/main/CHANGELOG.md`}>Changelog</a
+        >{" · "}<a href="/docs/privacy/">Privacy</a>{" · "}<a href="/docs/code-signing/">Code signing</a>
+      </p>
+      <p class="muted">
+        Apache License 2.0 · Made by Kris Luu at <a href="https://github.com/vnappmob">VNAppMob</a> · Outlook is a trademark of
+        Microsoft Corporation; nomailer is not affiliated with or endorsed by Microsoft.
+      </p>
+    </footer>
+  </body>
+</html>

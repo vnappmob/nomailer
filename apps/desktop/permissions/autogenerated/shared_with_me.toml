@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-shared-with-me"
+description = "Enables the shared_with_me command without any pre-configured scope."
+commands.allow = ["shared_with_me"]
+
+[[permission]]
+identifier = "deny-shared-with-me"
+description = "Denies the shared_with_me command without any pre-configured scope."
+commands.deny = ["shared_with_me"]

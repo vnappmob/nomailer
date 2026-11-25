@@ -1,0 +1,30 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "message",
+  "description": "Commands a message window may invoke: read its message, change it (read state, flag, move, delete), start a reply, reply all or forward (which opens a composer window), save or print it, save, preview and drag out its attachments, show the sender's contact photo, show its remote pictures and trust their sender or domain, close itself; listening to events; dragging the window by its title bar. It does not list mail or touch other windows' data. Opening the developer tools (`open_devtools`), which only works in debug builds.",
+  "windows": [
+    "message-*"
+  ],
+  "permissions": [
+    "allow-load-message",
+    "allow-allow-images-from",
+    "allow-allow-images-from-domain",
+    "allow-set-read",
+    "allow-set-flagged",
+    "allow-delete-email",
+    "allow-create-reply",
+    "allow-open-composer",
+    "allow-save-attachment",
+    "allow-attachment-data",
+    "allow-contact-photos",
+    "allow-save-eml",
+    "allow-print-window",
+    "allow-drag-attachment",
+    "allow-close-message",
+    "allow-open-devtools",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

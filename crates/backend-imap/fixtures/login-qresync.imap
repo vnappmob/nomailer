@@ -1,0 +1,37 @@
+# A server with QRESYNC and SPECIAL-USE: login, enable, list mailboxes.
+S: * OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 ENABLE CONDSTORE QRESYNC SPECIAL-USE LIST-EXTENDED UIDPLUS
+S: {tag} OK CAPABILITY completed
+C: ENABLE QRESYNC
+S: * ENABLED QRESYNC
+S: {tag} OK ENABLE completed
+C: LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren \Sent) "/" "Sent Items"
+S: * LIST (\HasNoChildren \Drafts) "/" "Drafts"
+S: * LIST (\HasNoChildren \Trash) "/" "Deleted Items"
+S: * LIST (\HasNoChildren \Junk) "/" "Junk"
+S: * LIST (\Noselect \HasChildren) "/" "Projects"
+S: * LIST (\HasNoChildren) "/" "Projects/Alpha"
+S: {tag} OK LIST completed
+# Counts for every selectable mailbox; Junk refuses STATUS and shows none.
+C: STATUS "INBOX" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "INBOX" (MESSAGES 12 UNSEEN 3)
+S: {tag} OK STATUS completed
+C: STATUS "Sent Items" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "Sent Items" (MESSAGES 4 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Drafts" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "Drafts" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Deleted Items" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "Deleted Items" (MESSAGES 1 UNSEEN 1)
+S: {tag} OK STATUS completed
+C: STATUS "Junk" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: {tag} NO [NOPERM] Not allowed
+C: STATUS "Projects/Alpha" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "Projects/Alpha" (MESSAGES 2 UNSEEN 2)
+S: {tag} OK STATUS completed

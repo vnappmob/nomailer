@@ -1,0 +1,1 @@
+{"methodResponses":[["Email/get",{"accountId":"c","state":"s12mq","list":[{"messageId":["4d499ce7768e934a0f62082a7e248add@example.test"],"keywords":{"$hasnoattachment":true,"$seen":true},"id":"lxeaaac0za"},{"messageId":["4d499ce7768e934a0f62082a7e248add@example.test"],"keywords":{"$hasnoattachment":true},"id":"lxeaaac0zb"}],"notFound":[]},"0"]],"sessionState":"51ee9c23"}

@@ -1,0 +1,24 @@
+# A server that reports VANISHED far beyond the previous UIDNEXT (8): only
+# UIDs below it can have vanished since the previous state.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 ENABLE QRESYNC
+S: {tag} OK CAPABILITY completed
+C: ENABLE QRESYNC
+S: * ENABLED QRESYNC
+S: {tag} OK ENABLE completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: * OK [HIGHESTMODSEQ 130] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 8:*
+S: * SEARCH 8 9
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:7 (UID FLAGS) (CHANGEDSINCE 100 VANISHED)
+S: * VANISHED (EARLIER) 6:200000,2
+S: * 3 FETCH (UID 6 FLAGS (\Seen) MODSEQ (120))
+S: {tag} OK FETCH completed

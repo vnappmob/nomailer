@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-failed-changes"
+description = "Enables the list_failed_changes command without any pre-configured scope."
+commands.allow = ["list_failed_changes"]
+
+[[permission]]
+identifier = "deny-list-failed-changes"
+description = "Denies the list_failed_changes command without any pre-configured scope."
+commands.deny = ["list_failed_changes"]

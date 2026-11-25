@@ -1,0 +1,7 @@
+# A server with CONDSTORE but without QRESYNC.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 CONDSTORE
+S: {tag} OK CAPABILITY completed

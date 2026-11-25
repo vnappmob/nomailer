@@ -1,0 +1,7 @@
+# A server with no extensions beyond IMAP4rev1.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed

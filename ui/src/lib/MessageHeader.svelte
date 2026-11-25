@@ -1,0 +1,254 @@
+<script lang="ts">
+  /**
+   * The header of one message, the same in the single-message reader and in
+   * each expanded message of a conversation (card ux-46): the sender's
+   * initials or photo, the sender (a button that opens the contact card when
+   * the reader can show one), the address, To and Cc, the date, and the
+   * view's own buttons at the end. Every piece of text is selectable; see
+   * "Message header" in docs/06-design-system.md.
+   */
+  import type { Snippet } from "svelte";
+  import type { Address, CoreBridge } from "../bridge";
+  import { categoryStyle, type ShownCategory } from "./categories";
+  import { addressLabel, addressList, initials, longDate, readingDate, senderTint } from "./format";
+  import { safeImageSrc } from "./safeImage";
+  import SenderCard from "./SenderCard.svelte";
+
+  let {
+    bridge,
+    sender,
+    to = [],
+    cc = [],
+    date,
+    senderImages = true,
+    accountId = null,
+    oncompose,
+    oncontact,
+    onaddcontact,
+    tags = [],
+    actions,
+  }: {
+    bridge: CoreBridge;
+    sender: Address | null;
+    to?: Address[];
+    cc?: Address[];
+    /** Seconds since the epoch; none when unknown. */
+    date: number | null;
+    /** The sender's initials or photo beside the name. */
+    senderImages?: boolean;
+    /** The account whose address books the sender card reads; no card without one. */
+    accountId?: number | null;
+    oncompose?: (to: string) => void;
+    oncontact?: (contactId: number) => void;
+    onaddcontact?: (name: string | null, email: string) => void;
+    /** Category chips under the recipients. */
+    tags?: ShownCategory[];
+    /** The view's buttons after the date. */
+    actions?: Snippet;
+  } = $props();
+
+  let cardOpen = $state(false);
+  /** The sender's contact photo, as a `data:` URI (card p4-22). */
+  let photo = $state<string | null>(null);
+
+  // A new sender closes the card and drops the previous photo.
+  $effect(() => {
+    void sender?.email;
+    cardOpen = false;
+  });
+
+  // The sender's photo from the user's contacts; read from the store only.
+  $effect(() => {
+    const address = sender?.email ?? null;
+    photo = null;
+    if (!address || !senderImages || !bridge.contactPhotos) return;
+    bridge
+      .contactPhotos([address])
+      .then((photos) => {
+        if (sender?.email === address) photo = photos?.[address.toLowerCase()] ?? null;
+      })
+      .catch(() => undefined);
+  });
+</script>
+
+<div class="message-head" class:images={senderImages}>
+  {#if senderImages}
+    {#if photo}
+      <img class="avatar photo" src={safeImageSrc(photo)} alt="" aria-hidden="true" />
+    {:else}
+      <span class="avatar tint-{sender ? senderTint(sender) : 1}" aria-hidden="true">{sender ? initials(sender) : "?"}</span>
+    {/if}
+  {/if}
+  <div class="who">
+    <div class="from">
+      {#if sender && accountId !== null && oncompose && oncontact && onaddcontact}
+        <span class="card-anchor">
+          <button
+            class="name sender-button"
+            aria-haspopup="dialog"
+            aria-expanded={cardOpen}
+            title="Show contact card"
+            onclick={(e) => {
+              e.stopPropagation();
+              cardOpen = !cardOpen;
+            }}>{addressLabel(sender)}</button
+          >
+          {#if cardOpen}
+            <SenderCard {bridge} {accountId} {sender} {oncompose} {oncontact} {onaddcontact} onclose={() => (cardOpen = false)} />
+          {/if}
+        </span>
+      {:else if sender}<span class="name selectable">{addressLabel(sender)}</span>{:else}<span class="name">(unknown sender)</span>{/if}
+      {#if sender?.name}<span class="addr selectable">{sender.email}</span>{/if}
+    </div>
+    {#if to.length > 0 || cc.length > 0}
+      <div class="recipients selectable">
+        {#if to.length > 0}<span><span class="label">To</span> {addressList(to)}</span>{/if}
+        {#if cc.length > 0}<span><span class="label">Cc</span> {addressList(cc)}</span>{/if}
+      </div>
+    {/if}
+    {#if tags.length > 0}
+      <ul class="chips" aria-label="Categories">
+        {#each tags as t (t.name)}
+          <li class="chip-tag" style={categoryStyle(t.colour)}><span class="tag-dot" aria-hidden="true"></span>{t.name}</li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
+  <div class="when">
+    <span class="date selectable" title={longDate(date)}>{readingDate(date)}</span>
+    {@render actions?.()}
+  </div>
+</div>
+
+<style>
+  .message-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-2) var(--space-4);
+  }
+  .avatar {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-strong);
+  }
+  .avatar.photo {
+    object-fit: cover;
+  }
+  .tint-1 {
+    background: var(--cal-1-soft);
+    color: var(--cal-1-text);
+  }
+  .tint-2 {
+    background: var(--cal-2-soft);
+    color: var(--cal-2-text);
+  }
+  .tint-3 {
+    background: var(--cal-3-soft);
+    color: var(--cal-3-text);
+  }
+  .tint-4 {
+    background: var(--cal-4-soft);
+    color: var(--cal-4-text);
+  }
+  .who {
+    flex: 1 1 14rem;
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+    font-size: var(--text-md);
+  }
+  .from {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-3);
+  }
+  .name {
+    font-size: var(--text-base);
+    font-weight: var(--weight-strong);
+  }
+  .card-anchor {
+    position: relative;
+  }
+  .sender-button {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    /* The sender reads as a name, as in the mockup; hover shows it opens the card. */
+    color: var(--text);
+    font: inherit;
+    font-weight: var(--weight-strong);
+    text-align: left;
+  }
+  .sender-button:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .name,
+  .addr {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .addr {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .recipients {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+  .label {
+    color: var(--text-tertiary);
+  }
+  .when {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: var(--control-h);
+  }
+  .date {
+    margin-right: var(--space-3);
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .chip-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-full);
+    background: var(--c-soft);
+    color: var(--c-text);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+  .tag-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--radius-full);
+    background: var(--c);
+  }
+</style>

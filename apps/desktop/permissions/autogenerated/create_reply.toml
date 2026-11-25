@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-reply"
+description = "Enables the create_reply command without any pre-configured scope."
+commands.allow = ["create_reply"]
+
+[[permission]]
+identifier = "deny-create-reply"
+description = "Denies the create_reply command without any pre-configured scope."
+commands.deny = ["create_reply"]

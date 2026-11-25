@@ -1,0 +1,437 @@
+//! Removes what must never reach a log or a problem report.
+//!
+//! Invariant 8 and the repository rules forbid credentials, addresses and
+//! server host names in logs. Code that logs avoids them, but errors from
+//! libraries and servers carry them anyway, so every line goes through a
+//! [`Redactor`]. It works on text alone and needs no dependency.
+//!
+//! It removes: values that follow `password`, `token`, `secret`, `api key`
+//! and similar names, and the rest of an `Authorization` line; `Bearer`
+//! tokens; URLs; email addresses; IPv4 addresses; host names (any dotted
+//! name whose last part is letters); and every string it was taught with
+//! [`Redactor::learn`] (user names, domains), whatever its shape. Message
+//! subjects and bodies have no recognizable shape: they must never be
+//! passed to a log in the first place.
+//!
+//! Redaction errs on the side of removing too much (a file name such as
+//! `settings.json` also reads as a host name). It is idempotent.
+
+/// Shortest string worth learning; shorter ones would damage ordinary words.
+const MIN_KNOWN: usize = 3;
+
+/// Names after which the value is a secret.
+const SECRET_NAMES: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "token",
+    "api_key",
+    "api-key",
+    "apikey",
+    "api key",
+    "credential",
+];
+
+#[derive(Debug, Default, Clone)]
+pub struct Redactor {
+    /// Lower-case strings to remove wherever they appear, longest first.
+    known: Vec<String>,
+}
+
+impl Redactor {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Teaches the redactor a string that must not appear (a user name, the
+    /// local part or domain of an address). Case is ignored. Strings of
+    /// fewer than three characters are ignored.
+    pub fn learn(&mut self, text: &str) {
+        let text = text.trim().to_lowercase();
+        if text.chars().count() < MIN_KNOWN || self.known.contains(&text) {
+            return;
+        }
+        self.known.push(text);
+        self.known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    }
+
+    /// Teaches the pieces of an email address: the whole address, its local
+    /// part and its domain.
+    pub fn learn_address(&mut self, address: &str) {
+        self.learn(address);
+        if let Some((local, domain)) = address.rsplit_once('@') {
+            self.learn(local);
+            self.learn(domain);
+        }
+    }
+
+    /// Teaches the host name of a URL.
+    pub fn learn_url(&mut self, url: &str) {
+        let rest = url.split_once("://").map_or(url, |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let authority = authority.rsplit('@').next().unwrap_or("");
+        let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                h
+            } else {
+                authority
+            }
+        });
+        self.learn(host);
+    }
+
+    /// Returns `text` with everything described in the module documentation
+    /// replaced by a marker such as `<email>`.
+    #[must_use]
+    pub fn redact(&self, text: &str) -> String {
+        let text = secrets(text);
+        let text = urls(&text);
+        let text = emails(&text);
+        // Host names first, so a learned domain cannot leave its other
+        // labels behind (`mail.<redacted>`).
+        let text = hosts(&text);
+        self.known_strings(&text)
+    }
+
+    fn known_strings(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        for known in &self.known {
+            // ASCII lower-casing keeps byte offsets, so positions found in
+            // the copy are valid in the original. Non-ASCII letters match
+            // only in the same case.
+            let mut out = String::with_capacity(text.len());
+            let lower = text.to_ascii_lowercase();
+            let mut at = 0;
+            while let Some(found) = lower[at..].find(known.as_str()) {
+                let start = at + found;
+                out.push_str(&text[at..start]);
+                out.push_str("<redacted>");
+                at = start + known.len();
+            }
+            out.push_str(&text[at..]);
+            text = out;
+        }
+        text
+    }
+}
+
+fn is_value_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ',' | ';' | ')' | '<' | '>')
+}
+
+/// Replaces the value after a secret name, `Bearer` tokens and the rest of
+/// `Authorization` lines.
+fn secrets(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let Some((start, end, whole_line)) = next_secret_name(&lower, at) else {
+            break;
+        };
+        // After the name: optional quote or space, then `=` or `:`.
+        let rest = &text[end..];
+        let skipped = rest
+            .find(|c: char| !matches!(c, '"' | '\'' | ' '))
+            .unwrap_or(rest.len());
+        let after = &rest[skipped..];
+        let bearer = lower[start..end] == *"bearer";
+        let separated = after.starts_with(['=', ':']);
+        if !(separated || bearer && skipped > 0) {
+            // Not an assignment: keep the word and go on after it.
+            out.push_str(&text[at..end]);
+            at = end;
+            continue;
+        }
+        let after_sep = &after[usize::from(separated)..];
+        let gap = after_sep
+            .find(|c: char| !matches!(c, '"' | '\'' | ' '))
+            .unwrap_or(after_sep.len());
+        let value_start = end + skipped + usize::from(separated) + gap;
+        // A quoted value may hold spaces; it ends at the closing quote.
+        let quote = text[..value_start]
+            .chars()
+            .last()
+            .filter(|c| matches!(c, '"' | '\''));
+        let value_len = if whole_line {
+            text[value_start..]
+                .find('\n')
+                .unwrap_or(text.len() - value_start)
+        } else {
+            let stop = |c: char| quote.map_or_else(|| is_value_end(c), |q| c == q);
+            text[value_start..]
+                .find(stop)
+                .unwrap_or(text.len() - value_start)
+        };
+        out.push_str(&text[at..value_start]);
+        if value_len > 0 {
+            out.push_str("<secret>");
+        }
+        at = value_start + value_len;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Finds the next secret name at or after `from`: its start, its end, and
+/// whether the value runs to the end of the line.
+fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
+    let mut best: Option<(usize, usize, bool)> = None;
+    let names = SECRET_NAMES
+        .iter()
+        .map(|n| (*n, false))
+        .chain([("authorization", true), ("bearer", false)]);
+    for (name, whole_line) in names {
+        if let Some(found) = lower[from..].find(name) {
+            let start = from + found;
+            if best.is_none_or(|(b, _, _)| start < b) {
+                best = Some((start, start + name.len(), whole_line));
+            }
+        }
+    }
+    best
+}
+
+fn urls(text: &str) -> String {
+    const SCHEMES: &[&str] = &["https://", "http://", "wss://", "ws://"];
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let next = SCHEMES
+            .iter()
+            .filter_map(|s| lower[at..].find(s).map(|i| at + i))
+            .min();
+        let Some(start) = next else { break };
+        out.push_str(&text[at..start]);
+        out.push_str("<url>");
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+            .map_or(text.len(), |i| start + i);
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+fn is_local(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
+}
+
+fn is_domain(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '-')
+}
+
+fn emails(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '@' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        // Take back the local part already copied.
+        let mut local = 0;
+        while local < out.chars().count() {
+            let last = out.chars().rev().nth(local);
+            if last.is_some_and(is_local) {
+                local += 1;
+            } else {
+                break;
+            }
+        }
+        let mut end = i + 1;
+        while end < chars.len() && is_domain(chars[end]) {
+            end += 1;
+        }
+        let has_domain = end > i + 1;
+        if local == 0 && !has_domain {
+            out.push('@');
+            i += 1;
+            continue;
+        }
+        for _ in 0..local {
+            out.pop();
+        }
+        out.push_str("<email>");
+        // A trailing dot is punctuation, not part of the address.
+        while end > i + 1 && chars[end - 1] == '.' {
+            end -= 1;
+        }
+        i = end;
+    }
+    out
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
+}
+
+/// Replaces IPv4 addresses and host names.
+fn hosts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut token = String::new();
+    for c in text.chars() {
+        if is_name_char(c) {
+            token.push(c);
+        } else {
+            flush_token(&mut out, &mut token);
+            out.push(c);
+        }
+    }
+    flush_token(&mut out, &mut token);
+    out
+}
+
+fn flush_token(out: &mut String, token: &mut String) {
+    if token.is_empty() {
+        return;
+    }
+    let core_start = token.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(0);
+    let core_end = token
+        .rfind(|c: char| c.is_ascii_alphanumeric())
+        .map_or(0, |i| i + 1);
+    if core_start >= core_end {
+        out.push_str(token);
+        token.clear();
+        return;
+    }
+    let core = &token[core_start..core_end];
+    let labels: Vec<&str> = core.split('.').collect();
+    let marker = if labels.len() >= 2 && labels.iter().all(|l| !l.is_empty()) {
+        if labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())) {
+            Some("<ip>")
+        } else {
+            let last = labels[labels.len() - 1];
+            (last.len() >= 2 && last.chars().all(|c| c.is_ascii_alphabetic())).then_some("<host>")
+        }
+    } else {
+        None
+    };
+    match marker {
+        Some(marker) => {
+            out.push_str(&token[..core_start]);
+            out.push_str(marker);
+            out.push_str(&token[core_end..]);
+        }
+        None => out.push_str(token),
+    }
+    token.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r() -> Redactor {
+        let mut r = Redactor::new();
+        r.learn_address("alice@example.test");
+        r.learn_url("https://mail.example.test:8443/.well-known/jmap");
+        r
+    }
+
+    #[test]
+    fn email_addresses_go() {
+        let out = Redactor::new().redact("sent to bob.smith+x@sub.example.org, ok");
+        assert_eq!(out, "sent to <email>, ok");
+        assert_eq!(Redactor::new().redact("mail me@host."), "mail <email>.");
+    }
+
+    #[test]
+    fn a_lone_at_sign_stays() {
+        assert_eq!(Redactor::new().redact("a @ b"), "a @ b");
+    }
+
+    #[test]
+    fn urls_go_with_paths_and_queries() {
+        let out =
+            Redactor::new().redact("GET https://mail.example.test/jmap/session?x=1 failed (503)");
+        assert_eq!(out, "GET <url> failed (503)");
+        assert!(!Redactor::new().redact("ws://h/x").contains("h/x"));
+    }
+
+    #[test]
+    fn host_names_and_ips_go() {
+        let out = Redactor::new().redact("dns error for mail.example.test: 10.0.12.7 refused");
+        assert_eq!(out, "dns error for <host>: <ip> refused");
+        assert_eq!(
+            Redactor::new().redact("host mail.example.test."),
+            "host <host>."
+        );
+    }
+
+    #[test]
+    fn ordinary_text_is_kept() {
+        let text = "sync stored 12 messages in 1.5s (v0.1.3), e.g. full";
+        assert_eq!(Redactor::new().redact(text), text);
+    }
+
+    #[test]
+    fn values_after_secret_names_go() {
+        let rd = Redactor::new();
+        assert_eq!(rd.redact("password=hunter2 next"), "password=<secret> next");
+        assert_eq!(
+            rd.redact("Password: \"p w\" x"),
+            "Password: \"<secret>\" w\" x".replace("\"<secret>\" w\"", "\"<secret>\"")
+        );
+        assert_eq!(rd.redact("token=abc&x=1"), "token=<secret>&x=1");
+        assert_eq!(
+            rd.redact("Authorization: Basic YWxpY2U6cHc=\nnext"),
+            "Authorization: <secret>\nnext"
+        );
+        assert_eq!(rd.redact("sent Bearer abc.def"), "sent Bearer <secret>");
+    }
+
+    #[test]
+    fn secret_words_without_a_value_stay() {
+        let rd = Redactor::new();
+        assert_eq!(
+            rd.redact("the password was refused"),
+            "the password was refused"
+        );
+        assert_eq!(rd.redact("token expired"), "token expired");
+    }
+
+    #[test]
+    fn learned_strings_go_in_any_case() {
+        let out = r().redact("user Alice failed; ALICE again; example.test");
+        assert!(!out.to_lowercase().contains("alice"), "{out}");
+        assert!(!out.contains("example"), "{out}");
+    }
+
+    #[test]
+    fn learned_url_host_goes_even_in_odd_shapes() {
+        let out = r().redact("tls handshake with mail.example.test:8443 failed");
+        assert!(!out.contains("example"), "{out}");
+    }
+
+    #[test]
+    fn short_strings_are_not_learned() {
+        let mut rd = Redactor::new();
+        rd.learn("al");
+        assert_eq!(rd.redact("all fine, al"), "all fine, al");
+    }
+
+    #[test]
+    fn redaction_is_idempotent() {
+        let rd = r();
+        let once =
+            rd.redact("alice@example.test at https://mail.example.test/x password=abc 10.1.1.1");
+        assert_eq!(rd.redact(&once), once);
+    }
+
+    #[test]
+    fn a_library_error_is_cleaned() {
+        let error = "error sending request for url (https://mail.example.test/jmap/): \
+                     client error (Connect): dns error: failed to lookup address \
+                     information for mail.example.test: alice@example.test";
+        let out = r().redact(error);
+        for needle in ["example", "alice", "mail."] {
+            assert!(!out.contains(needle), "{needle} in {out}");
+        }
+    }
+}

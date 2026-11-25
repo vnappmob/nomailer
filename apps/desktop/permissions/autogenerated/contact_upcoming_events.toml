@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-contact-upcoming-events"
+description = "Enables the contact_upcoming_events command without any pre-configured scope."
+commands.allow = ["contact_upcoming_events"]
+
+[[permission]]
+identifier = "deny-contact-upcoming-events"
+description = "Denies the contact_upcoming_events command without any pre-configured scope."
+commands.deny = ["contact_upcoming_events"]

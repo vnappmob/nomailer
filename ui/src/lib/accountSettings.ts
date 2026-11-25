@@ -1,0 +1,306 @@
+/**
+ * "Change account settings…" (card ux-41, D51, slice 1): the form's labels,
+ * the "Was …" hints for changed fields, the defaults when the server type
+ * changes, whether Save may be offered, and the wording of a test's result.
+ * The shell splits and joins the stored address; nothing here parses it.
+ * See "Changing an account's settings" in the architecture document.
+ * Tested in `ui/tests/accountSettings.test.mjs`.
+ */
+import type {
+  ConnectionSecurity,
+  ConnectionSettings,
+  ServerCheck,
+  ServerFields,
+  ServerKind,
+  SettingsTestReport,
+} from "../bridge";
+
+/** The server type select's labels, as in the add-account form. */
+export const KIND_LABEL: Record<ServerKind, string> = {
+  jmap: "JMAP",
+  imap: "IMAP and SMTP",
+  pop3: "POP3 and SMTP",
+};
+
+/** Short names of the types, for sentences. */
+export const KIND_SHORT: Record<ServerKind, string> = {
+  jmap: "JMAP",
+  imap: "IMAP",
+  pop3: "POP3",
+};
+
+export const SECURITY_LABEL: Record<ConnectionSecurity | "https", string> = {
+  tls: "SSL/TLS",
+  starttls: "STARTTLS",
+  https: "HTTPS",
+};
+
+/** The usual ports of each server and security. */
+const PORTS: Record<
+  "imap" | "pop3" | "smtp",
+  Record<ConnectionSecurity, number>
+> = {
+  imap: { tls: 993, starttls: 143 },
+  pop3: { tls: 995, starttls: 110 },
+  smtp: { tls: 465, starttls: 587 },
+};
+
+/** The incoming server's protocol for a type with two servers. */
+export function incomingOf(kind: ServerKind): "imap" | "pop3" {
+  return kind === "pop3" ? "pop3" : "imap";
+}
+
+/**
+ * The port after the security changed: a usual port follows the choice, a
+ * port the user typed stays.
+ */
+export function portFor(
+  server: "imap" | "pop3" | "smtp",
+  security: ConnectionSecurity,
+  current: number,
+): number {
+  return Object.values(PORTS[server]).includes(current)
+    ? PORTS[server][security]
+    : current;
+}
+
+function emptyServer(server: "imap" | "pop3" | "smtp"): ServerFields {
+  return { host: "", port: PORTS[server].tls, security: "tls" };
+}
+
+/**
+ * The form after the server type changed: the fields of the new type, kept
+ * from the stored settings when they are of that type, else empty with the
+ * usual ports. The user name and the sending address carry over.
+ */
+export function withKind(
+  current: ConnectionSettings,
+  stored: ConnectionSettings,
+  kind: ServerKind,
+): ConnectionSettings {
+  if (kind === stored.kind)
+    return structuredClone({
+      ...stored,
+      username: current.username,
+      email: current.email || stored.email,
+    });
+  const address =
+    current.email || (current.username.includes("@") ? current.username : "");
+  if (kind === "jmap") {
+    return {
+      ...current,
+      kind,
+      server: "",
+      email: "",
+      incoming: null,
+      outgoing: null,
+      leaveOnServer: false,
+      leaveDays: 0,
+    };
+  }
+  return {
+    ...current,
+    kind,
+    server: "",
+    email: address,
+    incoming: emptyServer(incomingOf(kind)),
+    outgoing: current.outgoing ? { ...current.outgoing } : emptyServer("smtp"),
+    leaveOnServer: kind === "pop3",
+    leaveDays: 0,
+  };
+}
+
+function describe(s: ServerFields): string {
+  return `${s.host}:${s.port} · ${SECURITY_LABEL[s.security]}`;
+}
+
+/** "Was …" under a server's fields that changed: the old host alone when only it changed. */
+export function serverWas(
+  stored: ServerFields | null,
+  now: ServerFields | null,
+): string | null {
+  if (!stored || !now) return null;
+  const host =
+    stored.host.trim().toLowerCase() !== now.host.trim().toLowerCase();
+  const rest = stored.port !== now.port || stored.security !== now.security;
+  if (!host && !rest) return null;
+  return `Was ${host && !rest ? stored.host : describe(stored)}`;
+}
+
+/** "Was …" under a text field that changed. */
+export function textWas(stored: string, now: string): string | null {
+  return stored.trim() === now.trim() || stored.trim() === ""
+    ? null
+    : `Was ${stored}`;
+}
+
+/** Why the form cannot be tested yet, or null when it can. */
+export function problem(s: ConnectionSettings): string | null {
+  if (s.kind === "jmap") {
+    if (s.server.trim() === "") return "Enter the server address.";
+    if (!/^https?:\/\//i.test(s.server.trim()))
+      return "Enter an address that starts with https://.";
+    if (s.username.trim() === "") return "Enter the user name.";
+    return null;
+  }
+  const host = /^[A-Za-z0-9.-]+$|^\[[0-9A-Fa-f:.]+\]$/;
+  const incoming = KIND_SHORT[s.kind];
+  if (!s.incoming || !host.test(s.incoming.host.trim()))
+    return `Enter the ${incoming} server's host name.`;
+  if (!s.outgoing || !host.test(s.outgoing.host.trim()))
+    return "Enter the SMTP server's host name.";
+  for (const port of [s.incoming.port, s.outgoing.port]) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      return "Ports are numbers from 1 to 65535.";
+  }
+  if (!/^[^\s@]+@[^\s@]+$/.test(s.email.trim()))
+    return "Enter the sending address, for example name@example.test.";
+  if (
+    s.kind === "pop3" &&
+    s.leaveOnServer &&
+    (!Number.isInteger(s.leaveDays) || s.leaveDays < 0 || s.leaveDays > 3650)
+  ) {
+    return "Enter a number of days from 1 to 3650, or 0 to keep messages on the server.";
+  }
+  return null;
+}
+
+/**
+ * What a test was run with, to tell whether the form still holds it: Save
+ * is offered only for exactly the values that passed. Whitespace around
+ * text fields does not count.
+ */
+export function testedKey(s: ConnectionSettings, password: string): string {
+  const trim = (f: ServerFields | null) =>
+    f
+      ? {
+          host: f.host.trim().toLowerCase(),
+          port: Number(f.port),
+          security: f.security,
+        }
+      : null;
+  return JSON.stringify([
+    s.kind,
+    s.server.trim(),
+    s.username.trim(),
+    s.email.trim(),
+    trim(s.incoming),
+    trim(s.outgoing),
+    s.kind === "pop3" ? [s.leaveOnServer, Number(s.leaveDays)] : null,
+    password,
+  ]);
+}
+
+/** Whether nothing differs from the stored settings (Save would change nothing but the password). */
+export function unchanged(
+  stored: ConnectionSettings,
+  now: ConnectionSettings,
+): boolean {
+  return testedKey(stored, "") === testedKey(now, "");
+}
+
+/** The role's name in the result, with the protocol. */
+export function serverLabel(c: Pick<ServerCheck, "role" | "protocol">): string {
+  if (c.role === "server") return "Server (JMAP)";
+  return `${c.role === "incoming" ? "Incoming" : "Outgoing"} (${c.protocol})`;
+}
+
+/** The line of a server: host, port and security. */
+export function serverLine(c: ServerCheck): string {
+  return c.security === "https"
+    ? c.host + (c.port === 443 ? "" : `:${c.port}`)
+    : `${c.host}:${c.port} · ${SECURITY_LABEL[c.security]}`;
+}
+
+/** What a failed server's row says in its last column. */
+export function failureWord(c: ServerCheck): string {
+  switch (c.kind) {
+    case "auth":
+      return "Refused";
+    case "network":
+      return "Not reached";
+    case "tls":
+      return "Not secured";
+    default:
+      return "Failed";
+  }
+}
+
+/** The result box's title. */
+export function resultTitle(r: SettingsTestReport): string {
+  const failed = r.servers.filter((s) => !s.signedIn);
+  if (failed.length === 0)
+    return r.servers.length > 1
+      ? "Signed in to both servers"
+      : "Signed in to the server";
+  if (failed.length > 1) return "Couldn't sign in to either server";
+  return `Couldn't sign in to the ${failed[0]!.protocol} server`;
+}
+
+/** Which of the form's fields a failed server points at, to mark them. */
+export type FieldRef =
+  | `${"incoming" | "outgoing"}.${"host" | "port" | "security"}`
+  | "server"
+  | "username"
+  | "password";
+
+export function fieldsAt(c: ServerCheck): FieldRef[] {
+  if (c.signedIn) return [];
+  const side = c.role === "outgoing" ? "outgoing" : "incoming";
+  switch (c.kind) {
+    case "auth":
+      return ["password"];
+    case "network":
+      return c.role === "server"
+        ? ["server"]
+        : [`${side}.host`, `${side}.port`];
+    case "tls":
+      return [`${side}.security`, `${side}.port`];
+    default:
+      return c.role === "server" ? ["server"] : [];
+  }
+}
+
+/** The verdict under a passed sign-in, or null while there is none. */
+export function verdictText(
+  r: SettingsTestReport,
+  from: ServerKind,
+  to: ServerKind,
+): { title: string; text: string } | null {
+  switch (r.verdict) {
+    case "same":
+      return {
+        title: "Same mailbox.",
+        text: "nomailer reconnects; nothing is downloaded again.",
+      };
+    case "moved":
+      return {
+        title: "This is a different mailbox.",
+        text:
+          r.movedBecause === "nothing"
+            ? "There is nothing on this computer to compare it with. Switching to it is not available yet."
+            : "Switching to it is not available yet. Your account keeps its current settings.",
+      };
+    case "protocol":
+      return {
+        title: `Changing from ${KIND_SHORT[from]} to ${KIND_SHORT[to]} is not available yet.`,
+        text: "It downloads this account's mail again from the new server. Your account keeps its current settings.",
+      };
+    default:
+      return null;
+  }
+}
+
+/** What the account gains or loses with the new server, in sentences. */
+export function capabilityLines(r: SettingsTestReport): string[] {
+  const list = (names: string[]) =>
+    names.length <= 1
+      ? (names[0] ?? "")
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const out: string[] = [];
+  if (r.gained.length > 0)
+    out.push(`The new server also offers ${list(r.gained)}.`);
+  if (r.lost.length > 0)
+    out.push(`The new server doesn't offer ${list(r.lost)}.`);
+  return out;
+}

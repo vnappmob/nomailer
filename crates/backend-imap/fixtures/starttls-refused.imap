@@ -1,0 +1,6 @@
+# The server does not offer STARTTLS; no credential may be sent.
+S: * OK Test server ready
+C: STARTTLS
+S: {tag} BAD Unknown command
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in

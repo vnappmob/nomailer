@@ -1,0 +1,1191 @@
+//! Turns a raw message into what the reading pane shows.
+//!
+//! HTML is sanitized here, in the core, before it reaches the UI
+//! (architecture invariant 7). The UI renders the result in a sandboxed
+//! frame; the document produced here also carries its own Content Security
+//! Policy, so remote content stays blocked even if a sanitizer rule is
+//! missed.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mail_parser::{AddressList, MessageParser, PartKind};
+
+use crate::attachment::AttachmentInfo;
+use crate::backend::mail::EmailAddress;
+
+/// Content Security Policy of the document handed to the reading pane:
+/// nothing may be fetched, scripts never run, inline styles and `data:`
+/// images are allowed.
+pub const MESSAGE_CSP: &str = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'";
+
+/// The policy of a document whose remote images the reader has allowed
+/// (privacy settings, or the "Show images" button): the same, except that
+/// images may be fetched over HTTPS. Styles, fonts and everything else stay
+/// blocked.
+pub const MESSAGE_CSP_IMAGES: &str = "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:; form-action 'none'";
+
+/// CSS that can load a resource. The frame's own style must contain none.
+#[cfg(test)]
+const REMOTE_CSS: &[&str] = &[
+    "url(",
+    "@import",
+    "image(",
+    "image-set(",
+    "src(",
+    "cross-fade(",
+    "element(",
+    "paint(",
+];
+
+/// Largest picture embedded in a message body, decoded: the most a `cid:`
+/// picture of received mail may have to be shown, and the most a picture
+/// placed in the composer's body may have (card p4-18).
+pub const MAX_BODY_PICTURE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Largest total of the pictures shown in, or placed in, one body.
+pub const MAX_BODY_PICTURES_TOTAL: usize = 20 * 1024 * 1024;
+
+/// A message ready for the reading pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedMessage {
+    pub subject: Option<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    /// The `Date` header, in seconds since the Unix epoch.
+    pub date: Option<i64>,
+    /// Plain-text body. Converted from HTML when the message has only HTML.
+    pub text: Option<String>,
+    /// A complete, sanitized HTML document for a sandboxed frame, or `None`
+    /// when the message has no HTML part.
+    pub html: Option<String>,
+    /// Number of remote images and style references that were removed.
+    pub blocked_remote: usize,
+    /// The attachments, for the list under the header.
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+/// Parses and sanitizes a raw RFC 5322 message. A message that cannot be
+/// parsed at all yields an empty result rather than an error, so the reading
+/// pane can still show the stored summary.
+#[must_use]
+pub fn render(raw: &[u8]) -> RenderedMessage {
+    render_with(raw, false)
+}
+
+/// The identity of a raw message as a mailbox keeps it: its `Message-ID`
+/// without angle brackets and its `Date` as seconds since the Unix epoch,
+/// when it has them (card p4-20: importing a message file).
+#[must_use]
+pub fn identity(raw: &[u8]) -> (Option<String>, Option<i64>) {
+    MessageParser::default()
+        .parse(raw)
+        .map_or((None, None), |m| {
+            (
+                m.message_id()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
+                m.date().map(|d| d.to_timestamp()),
+            )
+        })
+}
+
+/// Like [`render`]; with `allow_images` the HTTPS images of the message are
+/// kept and the document's policy lets the frame fetch them. Remote content
+/// is blocked by default: every caller that does not hold an explicit
+/// decision of the user passes `false`.
+#[must_use]
+pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
+    let Some(message) = MessageParser::default().parse(raw) else {
+        return RenderedMessage {
+            subject: None,
+            from: Vec::new(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            date: None,
+            text: None,
+            html: None,
+            blocked_remote: 0,
+            attachments: Vec::new(),
+        };
+    };
+    let has_html = message
+        .html_body()
+        .next()
+        .is_some_and(|part| matches!(part.kind(), PartKind::Html));
+    let mut shown = Vec::new();
+    let (html, blocked_remote) = if has_html {
+        match message.body_html(0) {
+            Some(html) => {
+                let parts = if contains_ignore_case(&html, "cid:") {
+                    inline_parts(&message)
+                } else {
+                    Vec::new()
+                };
+                let clean = sanitize_message(&html, allow_images, parts);
+                shown = clean.shown_parts;
+                (
+                    Some(html_document_with(&clean.html, allow_images)),
+                    clean.blocked,
+                )
+            }
+            None => (None, 0),
+        }
+    } else {
+        (None, 0)
+    };
+    let mut attachments = crate::attachment::list(raw);
+    for attachment in &mut attachments {
+        attachment.shown_in_body = shown.contains(&attachment.index);
+    }
+    RenderedMessage {
+        subject: message.subject().map(str::to_owned),
+        from: addresses(message.from()),
+        to: addresses(message.to()),
+        cc: addresses(message.cc()),
+        date: message.date().map(|d| d.to_timestamp()),
+        text: message.body_text(0).map(|t| t.into_owned()),
+        html,
+        blocked_remote,
+        attachments,
+    }
+}
+
+/// A part of the message that a `cid:` reference in its body may show: a
+/// picture of an accepted type and size, its type read from its bytes.
+struct InlinePart {
+    content_id: String,
+    /// Position among the message's attachments ([`crate::attachment`]).
+    index: usize,
+    data_url: String,
+    size: usize,
+}
+
+/// The parts with a `Content-ID` that may be shown as pictures.
+fn inline_parts(message: &mail_parser::Message<'_>) -> Vec<InlinePart> {
+    message
+        .attachments()
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let content_id = part.content_id()?.trim();
+            let content_id = content_id
+                .strip_prefix('<')
+                .and_then(|c| c.strip_suffix('>'))
+                .unwrap_or(content_id)
+                .trim();
+            let data = part.decoded();
+            let data = data.as_ref();
+            if content_id.is_empty() || data.is_empty() || data.len() > MAX_BODY_PICTURE_BYTES {
+                return None;
+            }
+            let content_type = picture_type(data)?;
+            Some(InlinePart {
+                content_id: content_id.to_owned(),
+                index,
+                data_url: format!("data:{content_type};base64,{}", base64_encode(data)),
+                size: data.len(),
+            })
+        })
+        .collect()
+}
+
+/// The type of a picture read from its first bytes: PNG, JPEG, GIF or WebP.
+/// Anything else (SVG, HTML, a picture of another type) is `None`, whatever
+/// the part declares.
+#[must_use]
+pub fn picture_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.len() > 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> shift & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Reads a `cid:` URL (RFC 2392): the Content-ID it names, percent-decoded.
+fn cid_target(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = url.get(..4).filter(|p| p.eq_ignore_ascii_case("cid:"))?;
+    let encoded = &url[rest.len()..];
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = encoded.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let id = String::from_utf8(out).ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Largest number of characters of a body kept for search.
+const SEARCH_TEXT_LIMIT: usize = 100_000;
+
+/// The plain text of a message's body for the search index: the text part,
+/// or the HTML part converted to text, cut at [`SEARCH_TEXT_LIMIT`]
+/// characters. Empty if the message cannot be parsed.
+#[must_use]
+pub fn search_text(raw: &[u8]) -> String {
+    MessageParser::default()
+        .parse(raw)
+        .and_then(|m| {
+            m.body_text(0)
+                .map(|t| t.chars().take(SEARCH_TEXT_LIMIT).collect())
+        })
+        .unwrap_or_default()
+}
+
+fn addresses(list: Option<AddressList<'_>>) -> Vec<EmailAddress> {
+    list.map(|list| {
+        list.mailboxes()
+            .filter_map(|m| {
+                m.address().map(|email| EmailAddress {
+                    name: m.name().map(str::to_owned),
+                    email: email.to_owned(),
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Wraps sanitized HTML in a document with its own Content Security Policy.
+#[must_use]
+pub fn html_document(body: &str) -> String {
+    html_document_with(body, false)
+}
+
+/// The frame's own style, before the message's: a message
+/// that sets no font or margin of its own reads in the system sans-serif
+/// font with a margin around it instead of the browser's serif font edge to
+/// edge (design system, "Message list and reading pane").
+///
+/// Every selector is wrapped in `:where()`, which has no specificity, so
+/// any rule of the message's own, even a bare `body` or `*` selector, wins;
+/// inline styles win anyway. The fonts are local system fonts, so the
+/// policy's `font-src data:` still blocks every font fetch.
+///
+/// It sets no `overscroll-behavior`: the frame is as tall as its message and
+/// does not scroll vertically, and a contained overscroll on its root would
+/// stop WebKit from passing a wheel over the frame on to the conversation
+/// (architecture document, "Conversation view: one scroll").
+pub const FRAME_STYLE: &str = frame_style!("24px 28px");
+
+/// [`FRAME_STYLE`] with a smaller margin, for the composer's quote: its frame
+/// already sits inside the composer's own padding (design system, "Message
+/// list and reading pane"). Like the reading pane's, it sets no
+/// `overscroll-behavior`.
+pub const QUOTE_FRAME_STYLE: &str = frame_style!("12px 16px");
+
+/// The frame style with a given body margin; one source for both variants.
+macro_rules! frame_style {
+    ($margin:literal) => {
+        concat!(
+            ":where(body){margin:",
+            $margin,
+            ";font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif;\
+font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}\
+:where(pre){white-space:pre-wrap}"
+        )
+    };
+}
+use frame_style;
+
+/// Like [`html_document`]; with `allow_images` the policy admits HTTPS images.
+#[must_use]
+pub fn html_document_with(body: &str, allow_images: bool) -> String {
+    let csp = if allow_images {
+        MESSAGE_CSP_IMAGES
+    } else {
+        MESSAGE_CSP
+    };
+    framed(body, csp, FRAME_STYLE)
+}
+
+/// Like [`html_document`], with [`QUOTE_FRAME_STYLE`]: the document of the
+/// composer's quote frame. Remote images are never admitted there.
+#[must_use]
+pub fn quote_document(body: &str) -> String {
+    framed(body, MESSAGE_CSP, QUOTE_FRAME_STYLE)
+}
+
+/// The frame's document. DNS prefetching is turned off so that the host
+/// names of links in a message are not looked up before the user follows
+/// one (WebKit and Chromium honour the header; whether WebKit prefetches in
+/// a sandboxed `srcdoc` frame at all is unverified). The document sends no
+/// `Referer` with the images the reader allowed: a `srcdoc` document takes
+/// the page's referrer policy, not the frame's `referrerpolicy` attribute,
+/// so it needs one of its own (checked in WebKit, card ux-45).
+fn framed(body: &str, csp: &str, style: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+         <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\
+         <meta name=\"referrer\" content=\"no-referrer\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\
+         <style>{style}</style>\
+         </head><body>{body}</body></html>"
+    )
+}
+
+/// Removes everything from an HTML body that could run code, fetch remote
+/// content or leave the frame. Returns the clean HTML and the number of
+/// remote references removed.
+#[must_use]
+pub fn sanitize_html(html: &str) -> (String, usize) {
+    sanitize_html_with(html, false)
+}
+
+/// Like [`sanitize_html`]; with `allow_images` an `img` whose `src` is an
+/// HTTPS URL is kept and not counted, and so is an `https:` image in a
+/// background or list-style declaration. Plain HTTP images, other CSS
+/// fetches and all other remote references are still removed. `cid:`
+/// pictures are removed: only [`render_with`] knows the message's parts.
+#[must_use]
+pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
+    let clean = sanitize_message(html, allow_images, Vec::new());
+    (clean.html, clean.blocked)
+}
+
+/// Public mail providers: anyone can have an address there, so trusting
+/// the whole domain for remote images would trust strangers (card ux-45,
+/// D52). Exact domains here; families whose country variants share a name
+/// (`gmx.de`, `yahoo.co.uk`) below. Not complete; it covers the large ones.
+const PUBLIC_MAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "aol.com",
+    "ymail.com",
+    "proton.me",
+    "protonmail.com",
+    "protonmail.ch",
+    "pm.me",
+    "mail.ru",
+    "bk.ru",
+    "inbox.ru",
+    "list.ru",
+    "zoho.com",
+    "zohomail.com",
+    "mail.com",
+    "gmx.net",
+    "web.de",
+    "fastmail.com",
+    "tutanota.com",
+    "tuta.io",
+    "qq.com",
+    "163.com",
+    "126.com",
+    "naver.com",
+    "rediffmail.com",
+];
+
+/// Names whose domain is a public provider under any country ending.
+const PUBLIC_MAIL_FAMILIES: &[&str] = &["gmx", "yandex", "yahoo", "hotmail", "outlook", "live"];
+
+/// Whether `domain` belongs to a public mail provider, where "Always from
+/// @domain" is not offered.
+#[must_use]
+pub fn is_public_mail_domain(domain: &str) -> bool {
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if PUBLIC_MAIL_DOMAINS.contains(&domain.as_str()) {
+        return true;
+    }
+    // `yahoo.com`, `yahoo.co.uk`, `outlook.com.vn`: the family's name, then
+    // one or two short labels of a country or generic ending.
+    let Some((name, ending)) = domain.split_once('.') else {
+        return false;
+    };
+    let labels: Vec<&str> = ending.split('.').collect();
+    PUBLIC_MAIL_FAMILIES.contains(&name)
+        && (1..=2).contains(&labels.len())
+        && labels
+            .iter()
+            .all(|l| (2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// The result of sanitizing a message body.
+struct Sanitized {
+    html: String,
+    blocked: usize,
+    /// Attachment positions of the parts shown through `cid:` pictures.
+    shown_parts: Vec<usize>,
+}
+
+/// Which `cid:` pictures have been resolved, and how many bytes all their
+/// references hold together.
+#[derive(Default)]
+struct Resolved {
+    parts: Vec<usize>,
+    bytes: usize,
+}
+
+fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> Sanitized {
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&blocked);
+    let parts = Arc::new(parts);
+    let resolved = Arc::new(Mutex::new(Resolved::default()));
+    let in_filter = (Arc::clone(&parts), Arc::clone(&resolved));
+    let mut builder = ammonia::Builder::default();
+    builder
+        .add_tags(["font", "center"])
+        .add_generic_attributes([
+            "style",
+            "class",
+            "align",
+            "valign",
+            "bgcolor",
+            "color",
+            "width",
+            "height",
+            "border",
+            "cellpadding",
+            "cellspacing",
+            "face",
+            "size",
+        ])
+        // `data` is needed for inline images and `cid` for pictures of the
+        // message itself; the filter below limits both to images and keeps
+        // links to web and mail addresses.
+        .url_schemes(HashSet::from(["http", "https", "mailto", "data", "cid"]))
+        .attribute_filter(
+            move |element, attribute, value| match (element, attribute) {
+                ("img", "src") => {
+                    let lower = value.trim_start().to_ascii_lowercase();
+                    if lower.starts_with("cid:") {
+                        let (parts, resolved) = &in_filter;
+                        return resolve_cid(value, parts, resolved).map(Into::into);
+                    }
+                    if lower.starts_with("data:image/")
+                        || (allow_images && lower.starts_with("https://"))
+                    {
+                        Some(value.into())
+                    } else if allow_images && lower.starts_with("http://") {
+                        // Upgraded, never loaded over plain HTTP (D52).
+                        let address = value.trim_start();
+                        Some(format!("https://{}", &address[7..]).into())
+                    } else if allow_images && lower.starts_with("//") {
+                        Some(format!("https:{}", value.trim_start()).into())
+                    } else {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        None
+                    }
+                }
+                (_, "href") => {
+                    let lower = value.trim_start().to_ascii_lowercase();
+                    (lower.starts_with("http:")
+                        || lower.starts_with("https:")
+                        || lower.starts_with("mailto:")
+                        || lower.starts_with('#'))
+                    .then(|| value.into())
+                }
+                (_, "style") => {
+                    let (kept, removed) = crate::css::sanitize_declarations(value, allow_images);
+                    counter.fetch_add(removed, Ordering::Relaxed);
+                    kept.map(Into::into)
+                }
+                _ => Some(value.into()),
+            },
+        );
+    let body = builder.clean(html).to_string();
+    let (styles, removed) = if contains_ignore_case(html, "<style") {
+        style_blocks(html, allow_images)
+    } else {
+        (String::new(), 0)
+    };
+    let html = if styles.is_empty() {
+        body
+    } else {
+        // Nothing in `styles` can close the element: the CSS sanitizer
+        // never writes `<`.
+        format!(
+            "<style>{styles}</style><div class=\"{}\">{body}</div>",
+            crate::css::SCOPE_CLASS
+        )
+    };
+    let shown_parts = std::mem::take(
+        &mut resolved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .parts,
+    );
+    Sanitized {
+        html,
+        blocked: blocked.load(Ordering::Relaxed) + removed,
+        shown_parts,
+    }
+}
+
+/// The `data:` URL for a `cid:` source, within the total size of pictures
+/// one body may show; `None` for an unknown id or one over the limit.
+fn resolve_cid(value: &str, parts: &[InlinePart], resolved: &Mutex<Resolved>) -> Option<String> {
+    let id = cid_target(value)?;
+    let part = parts.iter().find(|p| p.content_id == id).or_else(|| {
+        parts
+            .iter()
+            .find(|p| p.content_id.eq_ignore_ascii_case(&id))
+    })?;
+    let mut resolved = resolved.lock().unwrap_or_else(PoisonError::into_inner);
+    // Every reference writes a full copy of the picture into the document,
+    // so every reference counts towards the total, not every part.
+    if resolved.bytes + part.size > MAX_BODY_PICTURES_TOTAL {
+        return None;
+    }
+    resolved.bytes += part.size;
+    if !resolved.parts.contains(&part.index) {
+        resolved.parts.push(part.index);
+    }
+    Some(part.data_url.clone())
+}
+
+/// The `<style>` blocks of a message, sanitized and scoped as one style
+/// sheet, and the number of remote references removed from them.
+///
+/// A second pass of `ammonia` keeps only `style` elements, without
+/// attributes, and escapes all other text, so every `<style>` and
+/// `</style>` in its output is an element boundary, and the text between
+/// them is the raw content of a block.
+fn style_blocks(html: &str, allow_images: bool) -> (String, usize) {
+    let only_styles = ammonia::Builder::empty()
+        .tags(HashSet::from(["style"]))
+        .clean_content_tags(HashSet::new())
+        .strip_comments(true)
+        .clean(html)
+        .to_string();
+    let mut sheet = String::new();
+    let mut rest = only_styles.as_str();
+    while let Some(start) = rest.find("<style>") {
+        let after = &rest[start + "<style>".len()..];
+        let Some(end) = after.find("</style>") else {
+            break;
+        };
+        sheet.push_str(&after[..end]);
+        sheet.push('\n');
+        rest = &after[end + "</style>".len()..];
+    }
+    crate::css::sanitize_style_sheet(&sheet, allow_images)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn identity_reads_the_message_id_and_date() {
+        let raw = b"Message-ID: <abc@example.test>\r\nDate: Tue, 22 Nov 2026 09:05:00 +0000\r\nSubject: x\r\n\r\nbody";
+        let (id, date) = identity(raw);
+        assert_eq!(id.as_deref(), Some("abc@example.test"));
+        assert_eq!(date, Some(1_795_338_300));
+        assert_eq!(identity(b"Subject: x\r\n\r\nbody"), (None, None));
+    }
+
+    use super::*;
+
+    const HOSTILE: &str = "<html><head><script>document.title='x'</script>\
+        <style>body{background:url(https://tracker.example.net/bg.png)}</style></head>\
+        <body><h1 style=\"color:#0645ad\">Title</h1>\
+        <img src=\"https://images.example.com/banner.png\" alt=\"banner\">\
+        <p onclick=\"alert(1)\">Click</p>\
+        <a href=\"https://www.example.org/more\">ok</a> <a href=\"javascript:alert(2)\">bad</a>\
+        <table style=\"background-image:url('https://tracker.example.net/t.png')\"><tr><td>1</td></tr></table>\
+        <iframe src=\"https://www.example.com/embed\"></iframe>\
+        <form action=\"https://www.example.com/steal\"><input name=\"p\"></form>\
+        <svg onload=\"alert(3)\"><circle r=\"5\"/></svg>\
+        <img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" alt=\"inline\">\
+        <img src=\"cid:part1@example.test\">\
+        </body></html>";
+
+    #[test]
+    fn sanitizer_removes_active_and_remote_content() {
+        let (clean, blocked) = sanitize_html(HOSTILE);
+        let lower = clean.to_ascii_lowercase();
+        for forbidden in [
+            "<script",
+            "document.title",
+            "<style",
+            "onclick",
+            "onload",
+            "javascript:",
+            "<iframe",
+            "<form",
+            "<input",
+            "<svg",
+            "url(",
+            "images.example.com",
+            "tracker.example.net",
+            "cid:",
+        ] {
+            assert!(!lower.contains(forbidden), "{forbidden} survived: {clean}");
+        }
+        assert!(clean.contains("style=\"color:#0645ad\""), "{clean}");
+        assert!(
+            clean.contains("href=\"https://www.example.org/more\""),
+            "{clean}"
+        );
+        assert!(clean.contains("src=\"data:image/gif;base64,"), "{clean}");
+        assert!(clean.contains("rel=\"noopener noreferrer\""), "{clean}");
+        // One remote image, one style attribute url() and the style block's
+        // url(). The cid: image names no part here, so it is removed and,
+        // being local, not counted.
+        assert_eq!(blocked, 3);
+    }
+
+    #[test]
+    fn escaped_and_other_css_fetches_are_caught() {
+        for style in [
+            r"background:u\72l(https://t.example.net/x)",
+            r"background:\75rl('https://t.example.net/x')",
+            "background:image('https://e.example.net/x')",
+            "content:src('https://e.example.net')",
+            "background:-webkit-cross-fade(url(a),url(b),50%)",
+        ] {
+            let (clean, blocked) = sanitize_html(&format!("<p style=\"{style}\">x</p>"));
+            assert!(!clean.contains("style="), "{style} survived: {clean}");
+            assert_eq!(blocked, 1, "{style}");
+        }
+    }
+
+    #[test]
+    fn mixed_case_schemes_are_caught() {
+        let (clean, blocked) = sanitize_html(
+            "<img SRC=\"HTTPS://images.example.com/a.png\"><a href=\" JavaScript:alert(1)\">x</a>\
+             <p style=\"BACKGROUND: URL(https://t.example.net/x)\">y</p>",
+        );
+        let lower = clean.to_ascii_lowercase();
+        assert!(
+            !lower.contains("example.com")
+                && !lower.contains("javascript")
+                && !lower.contains("url("),
+            "{clean}"
+        );
+        assert_eq!(blocked, 2);
+    }
+
+    fn raw(parts: &str) -> Vec<u8> {
+        format!(
+            "From: \"Carol Jones\" <carol@example.org>\r\nTo: alice@example.test\r\n\
+             Cc: Bob <bob@example.net>\r\nSubject: Hello\r\n\
+             Date: Fri, 20 Nov 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n{parts}"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn html_message_is_sanitized_into_a_locked_document() {
+        let message = render(&raw(&format!(
+            "Content-Type: multipart/alternative; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nPlain body\r\n\
+             --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{HOSTILE}\r\n--b--\r\n"
+        )));
+        assert_eq!(message.subject.as_deref(), Some("Hello"));
+        assert_eq!(message.from[0].name.as_deref(), Some("Carol Jones"));
+        assert_eq!(message.from[0].email, "carol@example.org");
+        assert_eq!(message.to[0].email, "alice@example.test");
+        assert_eq!(message.cc[0].email, "bob@example.net");
+        assert_eq!(message.date, Some(1_795_165_200));
+        assert_eq!(message.text.as_deref().map(str::trim), Some("Plain body"));
+        let html = message.html.unwrap();
+        assert!(html.contains(MESSAGE_CSP));
+        assert!(html.contains(&format!("<style>{FRAME_STYLE}</style>")));
+        assert!(!html.to_ascii_lowercase().contains("<script"));
+        assert_eq!(message.blocked_remote, 3);
+    }
+
+    #[test]
+    fn frame_style_sets_a_font_and_margin_that_the_message_overrides() {
+        // F21: a message without fonts reads in sans-serif with a margin.
+        assert!(FRAME_STYLE.contains("sans-serif"));
+        assert!(FRAME_STYLE.contains("margin:24px 28px"));
+        // Zero specificity, so a message's own `body` rule always wins.
+        assert!(FRAME_STYLE.contains(":where(body)"));
+        assert!(!FRAME_STYLE.contains("}body"));
+        assert!(!FRAME_STYLE.contains("!important"));
+        // Nothing that could fetch: no URLs, imports or font faces.
+        for remote in REMOTE_CSS {
+            assert!(!FRAME_STYLE.to_ascii_lowercase().contains(remote));
+        }
+        assert!(!FRAME_STYLE.contains("@font-face"));
+        // A wheel over the frame scrolls the conversation (ux-04).
+        assert!(!FRAME_STYLE.contains("overscroll-behavior"));
+        // The frame's style comes before the message, so the message's own
+        // `<style>` follows it in document order and wins at equal weight.
+        let html = html_document("<style>body{font-family:Georgia}</style><p>Hi</p>");
+        let frame = html.find(FRAME_STYLE).unwrap();
+        let own = html.find("font-family:Georgia").unwrap();
+        assert!(frame < own);
+        assert!(html.contains(MESSAGE_CSP));
+    }
+
+    #[test]
+    fn quote_frame_style_differs_only_in_its_margin() {
+        // ux-08: the quote sits inside the composer's padding.
+        assert!(QUOTE_FRAME_STYLE.contains("margin:12px 16px"));
+        assert!(!QUOTE_FRAME_STYLE.contains("24px 28px"));
+        assert_eq!(
+            QUOTE_FRAME_STYLE.replace("12px 16px", "24px 28px"),
+            FRAME_STYLE
+        );
+        assert!(QUOTE_FRAME_STYLE.contains(":where(body)"));
+        assert!(!QUOTE_FRAME_STYLE.contains("overscroll-behavior"));
+        assert!(!QUOTE_FRAME_STYLE.contains("!important"));
+    }
+
+    #[test]
+    fn frames_turn_off_dns_prefetching_before_any_content() {
+        for html in [
+            html_document("<a href=\"https://tracker.example.test/\">x</a>"),
+            html_document_with("<p>x</p>", true),
+            quote_document("<p>x</p>"),
+        ] {
+            let off = html
+                .find("<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">")
+                .expect("prefetch control");
+            assert!(off < html.find("<body>").unwrap());
+        }
+    }
+
+    /// The frame's `referrerpolicy` attribute does not reach a `srcdoc`
+    /// document, which inherits the page's policy: without its own policy
+    /// every allowed image told the image's host the page's address
+    /// (card ux-45, seen in WebKit).
+    #[test]
+    fn frames_send_no_referrer_with_allowed_images() {
+        for html in [
+            html_document("<p>x</p>"),
+            html_document_with("<img src=\"https://images.example.com/a.png\">", true),
+            quote_document("<p>x</p>"),
+        ] {
+            let meta = html
+                .find("<meta name=\"referrer\" content=\"no-referrer\">")
+                .expect("referrer policy");
+            assert!(meta < html.find("<body>").unwrap());
+        }
+    }
+
+    /// Allowed `http:` and protocol-relative sources are rewritten to
+    /// `https:` (D52): `//host` would resolve against the page's scheme,
+    /// which is never `https:` in the app, and the frame's policy admits
+    /// `https:` images only. Card ux-45: one cause of a "Show images" that
+    /// seemed to do nothing.
+    #[test]
+    fn allowed_http_and_protocol_relative_images_are_upgraded() {
+        let html = "<img src=\"//images.example.com/a.png\">\
+                    <img src=\" HTTP://images.example.com/b.png\">\
+                    <img src=\"ftp://images.example.com/c.png\">";
+        let (clean, blocked) = sanitize_html_with(html, true);
+        assert!(
+            clean.contains("src=\"https://images.example.com/a.png\""),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("src=\"https://images.example.com/b.png\""),
+            "{clean}"
+        );
+        assert!(
+            !clean.contains("http://") && !clean.contains("ftp:"),
+            "{clean}"
+        );
+        assert_eq!(blocked, 0);
+        // Blocked, the two web images are removed and counted (ftp: never is).
+        let (clean, blocked) = sanitize_html_with(html, false);
+        assert!(!clean.contains("images.example.com"), "{clean}");
+        assert_eq!(blocked, 2);
+    }
+
+    #[test]
+    fn public_mail_domains_are_recognised() {
+        for d in [
+            "gmail.com",
+            "GoogleMail.com",
+            "outlook.com",
+            "hotmail.co.uk",
+            "live.fr",
+            "yahoo.com.vn",
+            "icloud.com",
+            "proton.me",
+            "gmx.de",
+            "yandex.ru",
+            "mail.ru",
+            "zoho.com",
+        ] {
+            assert!(is_public_mail_domain(d), "{d}");
+        }
+        for d in [
+            "example.test",
+            "news.example.com",
+            "outlook.example.com",
+            "mail.example.org",
+            "gmail.com.example.net",
+            "yahoo",
+            "",
+        ] {
+            assert!(!is_public_mail_domain(d), "{d}");
+        }
+    }
+
+    #[test]
+    fn quote_document_uses_the_quote_style_and_the_strict_policy() {
+        let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>");
+        assert!(html.contains(&format!("<style>{QUOTE_FRAME_STYLE}</style>")));
+        assert!(!html.contains(FRAME_STYLE));
+        assert!(html.contains(MESSAGE_CSP));
+        assert!(!html.contains(MESSAGE_CSP_IMAGES));
+        // The quote's own style still follows, and wins.
+        let frame = html.find(QUOTE_FRAME_STYLE).unwrap();
+        assert!(frame < html.find("body{margin:0}").unwrap());
+    }
+
+    #[test]
+    fn plain_text_message_has_no_html() {
+        let message = render(&raw("Content-Type: text/plain\r\n\r\n<b>not html</b>\r\n"));
+        assert_eq!(message.html, None);
+        assert_eq!(
+            message.text.as_deref().map(str::trim),
+            Some("<b>not html</b>")
+        );
+    }
+
+    #[test]
+    fn unparsable_input_yields_an_empty_message() {
+        let message = render(b"");
+        assert_eq!(message.text, None);
+        assert_eq!(message.html, None);
+    }
+
+    #[test]
+    fn remote_images_are_blocked_unless_allowed() {
+        let html = "<p>x</p><img src=\"https://images.example.com/a.png\">\
+                    <img src=\"http://images.example.com/b.png\">\
+                    <p style=\"background:url(https://t.example.net/x)\">y</p>";
+        let (clean, blocked) = sanitize_html(html);
+        assert!(!clean.contains("example.com"), "{clean}");
+        assert_eq!(blocked, 3);
+        // The default entry points never admit remote images.
+        assert_eq!(sanitize_html_with(html, false).0, clean);
+
+        let (clean, blocked) = sanitize_html_with(html, true);
+        assert!(
+            clean.contains("src=\"https://images.example.com/a.png\""),
+            "{clean}"
+        );
+        assert!(!clean.contains("http://"), "{clean}");
+        // Plain HTTP is upgraded to HTTPS (D52).
+        assert!(
+            clean.contains("src=\"https://images.example.com/b.png\""),
+            "{clean}"
+        );
+        // An https: background is an image, so it is kept too (p4-18).
+        assert!(
+            clean.contains("background:url(https://t.example.net/x)"),
+            "{clean}"
+        );
+        // Nothing is left blocked.
+        assert_eq!(blocked, 0);
+    }
+
+    #[test]
+    fn the_document_policy_follows_the_decision() {
+        let raw = raw("Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <img src=\"https://images.example.com/a.png\">\r\n");
+        let blocked = render(&raw);
+        assert_eq!(blocked.blocked_remote, 1);
+        let html = blocked.html.unwrap();
+        assert!(html.contains(MESSAGE_CSP) && !html.contains("images.example.com"));
+        assert!(!html.contains("https:;"));
+
+        let allowed = render_with(&raw, true);
+        assert_eq!(allowed.blocked_remote, 0);
+        let html = allowed.html.unwrap();
+        assert!(html.contains(MESSAGE_CSP_IMAGES) && html.contains("images.example.com"));
+        // Nothing else is opened up.
+        assert!(MESSAGE_CSP_IMAGES.contains("default-src 'none'"));
+        assert!(MESSAGE_CSP_IMAGES.contains("font-src data:"));
+    }
+
+    #[test]
+    fn style_attributes_lose_only_their_bad_declarations() {
+        let (clean, blocked) = sanitize_html(
+            "<p style=\"color:red; background:url(https://t.example.net/x); position:fixed\">x</p>",
+        );
+        assert!(clean.contains("style=\"color:red\""), "{clean}");
+        assert_eq!(blocked, 1);
+    }
+
+    #[test]
+    fn style_blocks_are_kept_scoped_and_wrapped() {
+        let (clean, blocked) = sanitize_html(
+            "<html><head><style>body{background:#eee} .note{color:#003366}\
+             p{background:url(https://t.example.net/x)}</style></head>\
+             <body><p class=\"note\" id=\"n\">Hi</p></body></html>",
+        );
+        assert_eq!(blocked, 1);
+        assert!(
+            clean.starts_with(
+                "<style>.nm-mail{background:#eee}.nm-mail .note{color:#003366}</style>\
+                 <div class=\"nm-mail\">"
+            ),
+            "{clean}"
+        );
+        assert!(clean.contains("<p class=\"note\">Hi</p>"), "{clean}");
+        assert!(clean.ends_with("</div>"), "{clean}");
+        assert!(!clean.contains("id="), "{clean}");
+    }
+
+    #[test]
+    fn hostile_style_blocks_cannot_break_out() {
+        for html in [
+            "<style>p{color:red}</style><script>alert(1)</script>",
+            "<style>p{content:\"</style><script>alert(1)</script>\"}</style>",
+            "<p title=\"<style>p{color:red}</style>\">x</p>",
+            "<style><!-- p{color:red} --></style><img src=x onerror=alert(1)>",
+            "<svg><style>p{color:red}</style></svg>",
+            "<noscript><style>p{color:red}</style></noscript>",
+            "<style>@import 'https://t.example.net/a.css'; p{color:red}</style>",
+            "<style>p{color:red}</stylex></style>",
+            "<STYLE type=\"text/css\">P{color:red}</STYLE>",
+            "<style>/*</style><script>alert(1)</script>*/</style>",
+            "<template><style>p{color:red}</style></template>",
+        ] {
+            let (clean, _) = sanitize_html(html);
+            let lower = clean.to_ascii_lowercase();
+            assert!(!lower.contains("<script"), "{html}: {clean}");
+            assert!(!lower.contains("onerror"), "{html}: {clean}");
+            assert!(!lower.contains("@import"), "{html}: {clean}");
+            assert_eq!(
+                lower.matches("<style").count(),
+                lower.matches("</style>").count(),
+                "{html}: {clean}"
+            );
+            if let Some(start) = lower.find("<style>") {
+                let end = lower.find("</style>").unwrap();
+                let css = &clean[start + 7..end];
+                assert!(!css.contains('<'), "{html}: {clean}");
+                for rule in css.split('}').filter(|r| !r.is_empty()) {
+                    assert!(
+                        rule.starts_with(".nm-mail")
+                            || rule.starts_with("@media")
+                            || rule.starts_with('}'),
+                        "{html}: {clean}"
+                    );
+                }
+                assert!(
+                    clean[end..].starts_with("</style><div class=\"nm-mail\">"),
+                    "{html}: {clean}"
+                );
+            }
+        }
+    }
+
+    const PNG: &[u8] =
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
+
+    fn with_picture(html: &str, content_type: &str, cid: &str, data: &[u8]) -> Vec<u8> {
+        raw(&format!(
+            "Content-Type: multipart/related; boundary=r\r\n\r\n\
+             --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n\
+             --r\r\nContent-Type: {content_type}\r\nContent-ID: <{cid}>\r\n\
+             Content-Disposition: inline; filename=\"logo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+             --r\r\nContent-Type: application/pdf\r\n\
+             Content-Disposition: attachment; filename=\"report.pdf\"\r\n\r\n%PDF-1.4\r\n--r--\r\n",
+            base64_encode(data)
+        ))
+    }
+
+    #[test]
+    fn cid_pictures_are_shown_from_their_part() {
+        let message = render(&with_picture(
+            "<p>Logo:</p><img src=\"cid:logo%40example.test\" alt=\"Logo\">",
+            "image/png",
+            "logo@example.test",
+            PNG,
+        ));
+        let html = message.html.unwrap();
+        let expected = format!("src=\"data:image/png;base64,{}\"", base64_encode(PNG));
+        assert!(html.contains(&expected), "{html}");
+        assert!(!html.contains("cid:"), "{html}");
+        assert_eq!(message.blocked_remote, 0);
+        let picture = message
+            .attachments
+            .iter()
+            .find(|a| a.name == "logo.png")
+            .unwrap();
+        assert!(picture.shown_in_body && picture.inline);
+        let report = message
+            .attachments
+            .iter()
+            .find(|a| a.name == "report.pdf")
+            .unwrap();
+        assert!(!report.shown_in_body);
+    }
+
+    #[test]
+    fn cid_matching_ignores_case_as_a_fallback() {
+        let message = render(&with_picture(
+            "<img src=\"CID:Logo@Example.Test\">",
+            "image/png",
+            "logo@example.test",
+            PNG,
+        ));
+        assert!(message.html.unwrap().contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn cid_parts_are_shown_only_as_real_pictures() {
+        // Declared as a picture but holding SVG: never shown.
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>";
+        let message = render(&with_picture(
+            "<img src=\"cid:x@example.test\">",
+            "image/png",
+            "x@example.test",
+            svg,
+        ));
+        let html = message.html.unwrap();
+        assert!(
+            !html.contains("data:image") && !html.contains("cid:"),
+            "{html}"
+        );
+        assert!(message.attachments.iter().all(|a| !a.shown_in_body));
+        // The sniffed type wins over the declared one.
+        let message = render(&with_picture(
+            "<img src=\"cid:x@example.test\">",
+            "application/octet-stream",
+            "x@example.test",
+            PNG,
+        ));
+        assert!(message.html.unwrap().contains("data:image/png;base64,"));
+        // An unknown id is removed and not counted as remote content.
+        let message = render(&with_picture(
+            "<img src=\"cid:other@example.test\">",
+            "image/png",
+            "x@example.test",
+            PNG,
+        ));
+        assert!(!message.html.unwrap().contains("<img src"));
+        assert_eq!(message.blocked_remote, 0);
+    }
+
+    #[test]
+    fn oversized_cid_pictures_are_not_shown() {
+        let mut big = PNG.to_vec();
+        big.resize(MAX_BODY_PICTURE_BYTES + 1, 0);
+        let message = render(&with_picture(
+            "<img src=\"cid:x@example.test\">",
+            "image/png",
+            "x@example.test",
+            &big,
+        ));
+        assert!(!message.html.unwrap().contains("data:image"));
+        assert!(message.attachments.iter().all(|a| !a.shown_in_body));
+    }
+
+    #[test]
+    fn the_total_of_cid_pictures_is_capped() {
+        let parts: Vec<InlinePart> = (0..5)
+            .map(|i| InlinePart {
+                content_id: format!("p{i}@example.test"),
+                index: i,
+                data_url: "data:image/png;base64,AA==".into(),
+                size: MAX_BODY_PICTURES_TOTAL / 4,
+            })
+            .collect();
+        let html: String = (0..5)
+            .map(|i| format!("<img src=\"cid:p{i}@example.test\">"))
+            .collect();
+        // Every reference counts: the output holds a copy each time, so a
+        // repeated picture uses up the total too (qa review of p4-18).
+        let html = format!("{html}<img src=\"cid:p0@example.test\">");
+        let clean = sanitize_message(&html, false, parts);
+        assert_eq!(clean.shown_parts, vec![0, 1, 2, 3]);
+        assert_eq!(clean.html.matches("data:image/png").count(), 4);
+    }
+
+    #[test]
+    fn a_picture_repeated_many_times_cannot_inflate_the_document() {
+        let size = 1024 * 1024;
+        let parts = vec![InlinePart {
+            content_id: "x@example.test".into(),
+            index: 0,
+            data_url: format!("data:image/png;base64,{}", "A".repeat(size / 3 * 4)),
+            size,
+        }];
+        let html = "<img src=\"cid:x@example.test\">".repeat(200);
+        let clean = sanitize_message(&html, false, parts);
+        let shown = clean.html.matches("data:image/png").count();
+        assert_eq!(shown, MAX_BODY_PICTURES_TOTAL / size);
+        assert!(clean.html.len() < MAX_BODY_PICTURES_TOTAL / 3 * 4 + 64 * 1024);
+    }
+
+    #[test]
+    fn picture_types_are_read_from_the_bytes() {
+        assert_eq!(picture_type(PNG), Some("image/png"));
+        assert_eq!(picture_type(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
+        assert_eq!(picture_type(b"GIF89a...."), Some("image/gif"));
+        assert_eq!(picture_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(picture_type(b"<svg/>"), None);
+        assert_eq!(picture_type(b"BM...."), None);
+        assert_eq!(picture_type(b""), None);
+    }
+
+    #[test]
+    fn base64_matches_the_standard_alphabet() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(&[0xff, 0xfe]), "//4=");
+    }
+
+    #[test]
+    fn cid_urls_are_percent_decoded() {
+        assert_eq!(cid_target("cid:a%40b.test").as_deref(), Some("a@b.test"));
+        assert_eq!(cid_target(" CID:x ").as_deref(), Some("x"));
+        assert_eq!(cid_target("cid:%zz"), None);
+        assert_eq!(cid_target("cid:"), None);
+        assert_eq!(cid_target("https://x"), None);
+    }
+}

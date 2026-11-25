@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reopen-draft"
+description = "Enables the reopen_draft command without any pre-configured scope."
+commands.allow = ["reopen_draft"]
+
+[[permission]]
+identifier = "deny-reopen-draft"
+description = "Denies the reopen_draft command without any pre-configured scope."
+commands.deny = ["reopen_draft"]

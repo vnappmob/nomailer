@@ -1,0 +1,29 @@
+# The same message copied into two mailboxes is two server objects.
+# The Archive reference is stale (UIDVALIDITY changed) and is left out.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "Archive"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 99] UIDs valid
+S: * OK [UIDNEXT 2] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 1 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])
+S: * 1 FETCH (UID 1 FLAGS () INTERNALDATE "03-Nov-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Plan" NIL NIL NIL NIL NIL NIL NIL "<plan@example.org>"))
+S: {tag} OK FETCH completed
+C: SELECT "Projects/Alpha"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000002] UIDs valid
+S: * OK [UIDNEXT 8] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 7 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES)])
+S: * 1 FETCH (UID 7 FLAGS (\Seen) INTERNALDATE "03-Nov-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Plan" NIL NIL NIL NIL NIL NIL NIL "<plan@example.org>"))
+S: {tag} OK FETCH completed

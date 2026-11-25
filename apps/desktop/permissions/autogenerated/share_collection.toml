@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-collection"
+description = "Enables the share_collection command without any pre-configured scope."
+commands.allow = ["share_collection"]
+
+[[permission]]
+identifier = "deny-share-collection"
+description = "Denies the share_collection command without any pre-configured scope."
+commands.deny = ["share_collection"]

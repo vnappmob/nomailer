@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rename-mailbox"
+description = "Enables the rename_mailbox command without any pre-configured scope."
+commands.allow = ["rename_mailbox"]
+
+[[permission]]
+identifier = "deny-rename-mailbox"
+description = "Denies the rename_mailbox command without any pre-configured scope."
+commands.deny = ["rename_mailbox"]

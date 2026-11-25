@@ -1,0 +1,1 @@
+{"methodResponses":[["VacationResponse/get",{"accountId":"c","state":"sae","list":[{"id":"singleton","isEnabled":true,"fromDate":"2026-11-21T00:00:00Z","toDate":"2026-12-01T12:30:00Z","subject":"Out of office","textBody":"I am away until December.","htmlBody":null}],"notFound":[]},"0"]],"sessionState":"51ee9c23"}

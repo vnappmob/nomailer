@@ -1,0 +1,1996 @@
+//! Glue between the commands and the core: builds the account's backend
+//! (JMAP, or IMAP + SMTP) from its stored server address and its Keychain
+//! password, and runs the core's sync engine.
+//!
+//! Log lines state outcomes and counts only, through `crate::logging`, which
+//! redacts every line. Error messages never contain message content,
+//! addresses or credentials.
+
+use std::collections::HashSet;
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use nomailer_backend_imap::{AccountAddress, ImapAccount, ImapSettings};
+use nomailer_backend_jmap::{Credentials, JmapMailBackend};
+use nomailer_backend_pop3::{Pop3Account, Pop3Address, Pop3Settings};
+use nomailer_core::backend::mail::MailboxRole;
+use nomailer_core::backend::mail::{ErrorKind, MailError};
+use nomailer_core::backend::submit::MailSubmission as _;
+use nomailer_core::compose::ReplyMode;
+use nomailer_core::message::{RenderedMessage, render, render_with};
+use nomailer_core::model::{Account, AccountId, DraftId, EmailId, NewAccount, secret_key};
+use nomailer_core::model::{EmailListItem, MailboxId, SearchFilters};
+use nomailer_core::queue::{self, QueueError};
+use nomailer_core::search;
+use nomailer_core::shell::persistence::StoreError;
+use nomailer_core::shell::{Clock, SecretStore, Store};
+use nomailer_core::sync::{SyncError, SyncReport, load_older, raw_message, sync_account};
+use nomailer_store_sqlite::SqliteStore;
+
+use crate::backend::{AccountBackend, ImapBackend, Pop3Backend};
+use crate::config::Settings;
+use crate::connector::TcpConnector;
+use crate::http::ReqwestHttp;
+use crate::notify;
+use crate::platform::{OsRandom, SystemClock};
+use crate::secrets::{CachedSecrets, Keychain};
+
+pub struct App {
+    pub store: SqliteStore,
+    pub http: ReqwestHttp,
+    /// One sync at a time, so two syncs never interleave their changes.
+    pub sync_lock: Mutex<()>,
+    /// Wakes the operation queue runner after a command queued something.
+    pub wake: Mutex<Sender<()>>,
+    /// Account passwords, read from the Keychain once per app run and kept
+    /// in memory only; see "Security" in the architecture document.
+    pub secrets: CachedSecrets<Keychain>,
+    pub settings: Settings,
+    /// Set once at start-up; notifications are skipped until it is.
+    pub handle: OnceLock<tauri::AppHandle>,
+    /// Idle IMAP sessions per account (card p5-06).
+    pub imap_pools: crate::imap_pool::ImapPools,
+}
+
+impl App {
+    /// Tells the runner to look at the queue now.
+    pub fn wake_queue(&self) {
+        if let Ok(wake) = self.wake.lock() {
+            // The runner only stops with the app.
+            let _ = wake.send(());
+        }
+    }
+
+    /// A sync added or removed linked accounts (cards p4-16, p4-17): push
+    /// starts for new ones (their first sync runs at once) and the UI reads
+    /// the account list again.
+    pub fn note_linked_changed(&self) {
+        use tauri::{Emitter, Manager};
+        if let Some(handle) = self.handle.get() {
+            if let Some(push) = handle.try_state::<std::sync::Arc<crate::push::Push>>() {
+                push.start_all();
+            }
+            let _ = handle.emit(ACCOUNTS_CHANGED, ());
+        }
+    }
+}
+
+/// The event the UI listens to for a changed account list.
+pub const ACCOUNTS_CHANGED: &str = "accounts-changed";
+
+/// Why the account could not be reached.
+pub struct ConnectError {
+    pub message: String,
+    pub kind: ErrorKind,
+    /// The same attempt may succeed later (network, rate limit).
+    pub transient: bool,
+}
+
+/// A user-facing error with its kind, as the bridge returns it for sync and
+/// password updates (card ux-05).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn other(message: impl Into<String>) -> Self {
+        Self {
+            kind: ErrorKind::Other,
+            message: message.into(),
+        }
+    }
+
+    /// The server refused the stored password.
+    pub fn refused() -> Self {
+        Self::mail(&MailError::Authentication)
+    }
+
+    fn mail(e: &MailError) -> Self {
+        Self {
+            kind: e.kind(),
+            message: mail_error(e),
+        }
+    }
+
+    /// The same failure with a prefix naming the server, for accounts with
+    /// two servers.
+    fn on(self, server: &str) -> Self {
+        Self {
+            message: format!("{server}: {}", self.message),
+            ..self
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::other(message)
+    }
+}
+
+impl From<ConnectError> for Failure {
+    fn from(e: ConnectError) -> Self {
+        Self {
+            kind: e.kind,
+            message: e.message,
+        }
+    }
+}
+
+pub fn mail_error(e: &MailError) -> String {
+    match e {
+        MailError::Authentication => {
+            format!("{} Check them and try again.", queue::AUTH_REFUSED)
+        }
+        MailError::Network(detail) => format!(
+            "{} ({detail}). Check the address and your connection.",
+            queue::NETWORK_FAILED
+        ),
+        MailError::InvalidReference(detail) => format!("{detail}."),
+        MailError::Rejected(_) | MailError::Unconfirmed => queue::describe(e),
+        other => format!("The server could not be used: {other}."),
+    }
+}
+
+pub fn queue_error(e: &QueueError) -> String {
+    match e {
+        QueueError::Store(e) => store_error(e),
+        QueueError::NotFound => "The draft or message no longer exists.".into(),
+        QueueError::NotEditable => "The message is already being sent.".into(),
+        QueueError::Invalid(why) => {
+            let mut text = why.clone();
+            if let Some(first) = text.get(..1) {
+                let upper = first.to_ascii_uppercase();
+                text.replace_range(..1, &upper);
+            }
+            if text.ends_with('.') {
+                text
+            } else {
+                format!("{text}.")
+            }
+        }
+    }
+}
+
+pub fn store_error(e: &StoreError) -> String {
+    format!("The local mail store failed: {}.", e.0)
+}
+
+fn sync_failure(e: &SyncError) -> Failure {
+    Failure {
+        kind: e.kind(),
+        message: sync_error(e),
+    }
+}
+
+fn sync_error(e: &SyncError) -> String {
+    match e {
+        SyncError::Backend(e) => mail_error(e),
+        SyncError::Store(e) => store_error(e),
+        SyncError::NotFound => "The account or message no longer exists.".into(),
+        SyncError::Unsupported(what) => {
+            format!("This account needs {what}, which is not supported yet.")
+        }
+    }
+}
+
+/// What discovery found, or why it found nothing.
+pub struct DiscoveredServer {
+    pub session_url: String,
+    pub host: String,
+    /// How it was found, as a phrase for the user.
+    pub via: &'static str,
+    /// `jmap` or `imap`.
+    pub protocol: &'static str,
+    /// Each server the account would use, for the confirmation step.
+    pub servers: Vec<FoundServer>,
+    /// The user name to sign in with, when it is not the email address (an
+    /// autoconfig file can name the local part only).
+    pub username: Option<String>,
+}
+
+/// One server of a discovered account: its role (`jmap`, `imap` or `smtp`),
+/// where it is, and how the connection is encrypted (`https`, `tls` or
+/// `starttls`).
+pub struct FoundServer {
+    pub role: &'static str,
+    pub host: String,
+    pub port: u16,
+    pub security: &'static str,
+}
+
+impl FoundServer {
+    fn of(role: &'static str, endpoint: &nomailer_backend_imap::Endpoint) -> Self {
+        Self {
+            role,
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+            security: match endpoint.security {
+                nomailer_backend_imap::Security::Tls => "tls",
+                nomailer_backend_imap::Security::StartTls => "starttls",
+            },
+        }
+    }
+}
+
+/// The host and port of an `https` address; 443 when it names none.
+fn https_server(url: &str) -> Option<FoundServer> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p))
+            if !authority.ends_with(']')
+                && !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (h, p.parse().ok()?)
+        }
+        _ => (authority, 443),
+    };
+    Some(FoundServer {
+        role: "jmap",
+        host: host.to_owned(),
+        port,
+        security: "https",
+    })
+}
+
+/// Looks for the JMAP server of an email address. No password is involved:
+/// see `nomailer_backend_jmap::discovery`.
+pub async fn discover_server(app: &App, email: &str) -> Result<DiscoveredServer, String> {
+    use nomailer_backend_jmap::discovery::{Discovery, discover};
+    let dns = crate::dns::SystemDns::new();
+    match discover(&app.http, &dns, &crate::platform::SystemClock, email).await {
+        Err(_) => Err("That does not look like an email address.".into()),
+        Ok(Discovery::Found { candidate, .. }) => Ok(DiscoveredServer {
+            servers: https_server(&candidate.session_url).into_iter().collect(),
+            session_url: candidate.session_url,
+            host: candidate.host,
+            via: candidate.via.describe(),
+            protocol: "jmap",
+            username: None,
+        }),
+        Ok(Discovery::NotFound { tried }) => {
+            // No JMAP server: an IMAP account if the domain publishes both
+            // an IMAP and a submission server (P5, D33).
+            if let Some(imap) = nomailer_backend_imap::discovery::discover(&dns, email).await {
+                return Ok(DiscoveredServer {
+                    session_url: imap.to_url(),
+                    servers: vec![
+                        FoundServer::of("imap", &imap.imap),
+                        FoundServer::of("smtp", &imap.smtp),
+                    ],
+                    host: imap.imap.host,
+                    via: "DNS SRV records of your email domain (IMAP and SMTP)",
+                    protocol: "imap",
+                    username: None,
+                });
+            }
+            // Then the autoconfig files of the domain and of its MX host's
+            // domain (card p2-auto-01).
+            let mut list: Vec<String> = tried
+                .iter()
+                .map(|a| format!("{}: {}", a.url, a.result))
+                .collect();
+            match nomailer_core::autoconfig::discover(
+                &app.http,
+                &dns,
+                &crate::platform::SystemClock,
+                email,
+            )
+            .await
+            {
+                Some(nomailer_core::autoconfig::Discovery::Found { settings, via, .. }) => {
+                    return Ok(from_autoconfig(email, &settings, via));
+                }
+                Some(nomailer_core::autoconfig::Discovery::NotFound { tried }) => {
+                    list.extend(tried.iter().map(|a| format!("{}: {}", a.url, a.result)));
+                }
+                None => {}
+            }
+            Err(format!(
+                "No mail server was found for this address. Enter the server settings your provider gave you under \"Advanced\". Tried: {}",
+                list.join("; ")
+            ))
+        }
+    }
+}
+
+fn endpoint(server: &nomailer_core::autoconfig::Server) -> nomailer_backend_imap::Endpoint {
+    nomailer_backend_imap::Endpoint {
+        host: server.host.clone(),
+        port: server.port,
+        security: match server.security {
+            nomailer_core::autoconfig::Security::Tls => nomailer_backend_imap::Security::Tls,
+            nomailer_core::autoconfig::Security::StartTls => {
+                nomailer_backend_imap::Security::StartTls
+            }
+        },
+    }
+}
+
+/// The confirmation step for settings from an autoconfig file: an IMAP or a
+/// POP3 account with its SMTP server. POP3 leaves messages on the server,
+/// the default of the manual form.
+fn from_autoconfig(
+    email: &str,
+    settings: &nomailer_core::autoconfig::Settings,
+    via: nomailer_core::autoconfig::Via,
+) -> DiscoveredServer {
+    use nomailer_core::autoconfig::Protocol;
+    let incoming = endpoint(&settings.incoming);
+    let smtp = endpoint(&settings.outgoing);
+    let pop3 = settings.incoming.protocol == Protocol::Pop3;
+    let session_url = if pop3 {
+        Pop3Address {
+            pop: incoming.clone(),
+            smtp: smtp.clone(),
+            address: email.trim().to_owned(),
+            leave: nomailer_backend_pop3::Leave::Forever,
+        }
+        .to_url()
+    } else {
+        AccountAddress {
+            imap: incoming.clone(),
+            smtp: smtp.clone(),
+            address: email.trim().to_owned(),
+        }
+        .to_url()
+    };
+    let role = if pop3 { "pop3" } else { "imap" };
+    DiscoveredServer {
+        session_url,
+        servers: vec![
+            FoundServer::of(role, &incoming),
+            FoundServer::of("smtp", &smtp),
+        ],
+        host: incoming.host,
+        via: via.describe(),
+        protocol: role,
+        username: (settings.username != email.trim()).then(|| settings.username.clone()),
+    }
+}
+
+/// Checks the address and credentials with the server, then stores the
+/// account and puts the password in the Keychain. An `imap:` or `imaps:`
+/// address (from discovery) adds an IMAP account.
+pub async fn add_account(
+    app: &App,
+    server: &str,
+    username: &str,
+    password: &str,
+) -> Result<Account, String> {
+    if AccountAddress::is_imap(server) {
+        let address = AccountAddress::parse(server)
+            .map_err(|e| format!("The server address is not valid: {e}."))?;
+        return add_imap_account(app, address, username, password).await;
+    }
+    if Pop3Address::is_pop3(server) {
+        let address = Pop3Address::parse(server)
+            .map_err(|e| format!("The server address is not valid: {e}."))?;
+        return add_pop3_account(app, address, username, password).await;
+    }
+    // Teach the log what must not appear before anything can be logged.
+    crate::logging::learn_login(username, server);
+    let session_url = check_jmap(app, server, username, password)
+        .await
+        .map_err(|f| f.message)?;
+    store_account(
+        app,
+        &NewAccount {
+            name: username.to_owned(),
+            session_url,
+            username: username.to_owned(),
+        },
+        password,
+    )
+    .await
+}
+
+/// Signs in to a JMAP server; returns the session URL it settled on.
+async fn check_jmap(
+    app: &App,
+    server: &str,
+    username: &str,
+    password: &str,
+) -> Result<String, Failure> {
+    let credentials = Credentials {
+        username: username.to_owned(),
+        password: password.to_owned(),
+    };
+    let backend = JmapMailBackend::connect(app.http.clone(), server, &credentials)
+        .await
+        .map_err(|e| {
+            crate::logging::warn("account", &format!("signing in failed: {e}"));
+            Failure::mail(&e)
+        })?;
+    Ok(backend.client().session().url.clone())
+}
+
+/// Signs in to both servers of an IMAP account (IMAP login, then SMTP).
+async fn check_imap(
+    address: &AccountAddress,
+    username: &str,
+    password: &str,
+) -> Result<(), Failure> {
+    let settings = ImapSettings {
+        address: address.clone(),
+        user: username.to_owned(),
+        password: password.to_owned(),
+        name: None,
+    };
+    let imap = ImapAccount::connect(TcpConnector, settings, OsRandom, SystemClock)
+        .await
+        .map_err(|e| {
+            crate::logging::warn("account", &format!("signing in to IMAP failed: {e}"));
+            Failure::mail(&e).on("IMAP server")
+        })?;
+    let submission = imap.check_submission().await;
+    imap.logout().await;
+    submission.map_err(|e| {
+        crate::logging::warn("account", &format!("signing in to SMTP failed: {e}"));
+        Failure::mail(&e).on("SMTP server")
+    })
+}
+
+/// Signs in to both servers of a POP3 account (POP3 login, then SMTP).
+async fn check_pop3(address: &Pop3Address, username: &str, password: &str) -> Result<(), Failure> {
+    let settings = Pop3Settings {
+        address: address.clone(),
+        user: username.to_owned(),
+        password: password.to_owned(),
+        name: None,
+    };
+    let pop3 = Pop3Account::connect(TcpConnector, settings, OsRandom, SystemClock)
+        .await
+        .map_err(|e| {
+            crate::logging::warn("account", &format!("signing in to POP3 failed: {e}"));
+            Failure::mail(&e).on("POP3 server")
+        })?;
+    let submission = pop3.check_submission().await;
+    pop3.logout().await;
+    submission.map_err(|e| {
+        crate::logging::warn("account", &format!("signing in to SMTP failed: {e}"));
+        Failure::mail(&e).on("SMTP server")
+    })
+}
+
+/// Signs in to the stored account's servers with `password`, with its stored
+/// username and addresses, as adding the account does.
+async fn check_stored(app: &App, account: &Account, password: &str) -> Result<(), Failure> {
+    let url = &account.session_url;
+    if AccountAddress::is_imap(url) {
+        let address = AccountAddress::parse(url)
+            .map_err(|e| Failure::other(format!("The stored server address is not valid: {e}.")))?;
+        check_imap(&address, &account.username, password).await
+    } else if Pop3Address::is_pop3(url) {
+        let address = Pop3Address::parse(url)
+            .map_err(|e| Failure::other(format!("The stored server address is not valid: {e}.")))?;
+        check_pop3(&address, &account.username, password).await
+    } else {
+        check_jmap(app, url, &account.username, password)
+            .await
+            .map(|_| ())
+    }
+}
+
+/// Replaces the stored password of an account after the account's servers
+/// accepted it (card ux-05). Nothing changes when a sign-in fails. The
+/// password is never logged; see "Sign-in errors, stored passwords and
+/// refused changes" in the architecture document.
+pub async fn update_password(app: &App, id: AccountId, password: &str) -> Result<(), Failure> {
+    if password.is_empty() {
+        return Err(Failure::other("Enter the new password."));
+    }
+    let account = account(app, id)?;
+    check_stored(app, &account, password).await?;
+    replace_password(&app.secrets, id, password).await?;
+    // A staged password from an interrupted settings change (card ux-41,
+    // D51) is older than this one: drop it, so a restart does not move it
+    // over the password just stored. Best effort, like what follows.
+    let _ = app
+        .secrets
+        .delete(&crate::account_settings::staging_key(id))
+        .await;
+    let _ = app.store.clear_pending_secret(id);
+    // Sessions signed in with the old password are not reused.
+    app.imap_pools.remove(id).await;
+    // The new password is stored: what follows is best effort, so the
+    // update is never reported as failed once it took effect.
+    match queue::retry_after_sign_in(&app.store, &SystemClock, id) {
+        Ok(retried) => crate::logging::info(
+            "account",
+            &format!(
+                "account {}: password updated, {retried} drafts retried",
+                id.0
+            ),
+        ),
+        Err(e) => crate::logging::warn(
+            "account",
+            &format!(
+                "account {}: password updated; retrying drafts failed: {}",
+                id.0,
+                queue_error(&e)
+            ),
+        ),
+    }
+    app.wake_queue();
+    Ok(())
+}
+
+async fn replace_password<S: SecretStore>(
+    secrets: &CachedSecrets<S>,
+    id: AccountId,
+    password: &str,
+) -> Result<(), Failure> {
+    secrets.set(&secret_key(id), password).await.map_err(|e| {
+        Failure::other(format!(
+            "Could not save the password in the Keychain ({e:?})."
+        ))
+    })
+}
+
+/// Checks an IMAP account with both servers (IMAP login, then SMTP sign-in)
+/// and stores it. See "Adding the account" under "P5: IMAP account (early,
+/// D33)" in the architecture document.
+pub async fn add_imap_account(
+    app: &App,
+    address: AccountAddress,
+    username: &str,
+    password: &str,
+) -> Result<Account, String> {
+    crate::logging::learn_login(username, &address.imap.host);
+    crate::logging::learn_login(&address.address, &address.smtp.host);
+    check_imap(&address, username, password)
+        .await
+        .map_err(|f| f.message)?;
+    store_account(
+        app,
+        &NewAccount {
+            name: address.address.clone(),
+            session_url: address.to_url(),
+            username: username.to_owned(),
+        },
+        password,
+    )
+    .await
+}
+
+/// Checks a POP3 account with both servers (POP3 login, then SMTP sign-in)
+/// and stores it. See "Adding the account" under "P6: POP3 account (early,
+/// D34)" in the architecture document.
+pub async fn add_pop3_account(
+    app: &App,
+    address: Pop3Address,
+    username: &str,
+    password: &str,
+) -> Result<Account, String> {
+    crate::logging::learn_login(username, &address.pop.host);
+    crate::logging::learn_login(&address.address, &address.smtp.host);
+    check_pop3(&address, username, password)
+        .await
+        .map_err(|f| f.message)?;
+    store_account(
+        app,
+        &NewAccount {
+            name: address.address.clone(),
+            session_url: address.to_url(),
+            username: username.to_owned(),
+        },
+        password,
+    )
+    .await
+}
+
+/// Stores a checked account and puts its password in the Keychain.
+async fn store_account(app: &App, new: &NewAccount, password: &str) -> Result<Account, String> {
+    let id = app.store.create_account(new).map_err(|e| store_error(&e))?;
+    if let Err(e) = app.secrets.set(&secret_key(id), password).await {
+        // Best effort: an account without its password is useless.
+        let _ = app.store.delete_account(id);
+        return Err(format!(
+            "Could not save the password in the Keychain ({e:?})."
+        ));
+    }
+    let account = app
+        .store
+        .account(id)
+        .map_err(|e| store_error(&e))?
+        .ok_or_else(|| "The new account could not be read back.".to_owned())?;
+    crate::logging::learn_account(&account);
+    crate::logging::info("account", &format!("account {} added", id.0));
+    Ok(account)
+}
+
+/// Removes an account: waits for a running sync, deletes its password from
+/// the secret store, then its rows (which cascade to mail, drafts and queued
+/// operations). The server is not contacted, except that the account's
+/// waiting IMAP sessions are logged out. If the secret store refuses,
+/// nothing else is removed, so the user can try again.
+// See `sync` for why the guard is held across awaits.
+#[allow(clippy::await_holding_lock)]
+pub async fn remove_account(app: &App, id: AccountId) -> Result<(), String> {
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+    remove_account_from(&app.store, &app.secrets, id).await?;
+    app.imap_pools.remove(id).await;
+    Ok(())
+}
+
+async fn remove_account_from<S: SecretStore>(
+    store: &impl Store,
+    secrets: &CachedSecrets<S>,
+    id: AccountId,
+) -> Result<(), String> {
+    let account = store
+        .account(id)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The account no longer exists.")?;
+    // A linked account uses its parent's password and goes away when the
+    // owner stops sharing or the parent is removed (cards p4-16, p4-17).
+    if account.is_linked() {
+        return Err(
+            "This mailbox is shared with you by its owner; it goes away when they stop sharing it."
+                .to_owned(),
+        );
+    }
+    secrets
+        .delete(&account.secret_key())
+        .await
+        .map_err(|e| format!("Could not remove the password from the Keychain ({e:?})."))?;
+    // A password change that was interrupted leaves its staging item behind
+    // (card ux-41, D51); nothing would delete it once the account is gone.
+    secrets
+        .delete(&crate::account_settings::staging_key(id))
+        .await
+        .map_err(|e| format!("Could not remove the password from the Keychain ({e:?})."))?;
+    store.delete_account(id).map_err(|e| store_error(&e))
+}
+
+async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, ConnectError> {
+    let started = Instant::now();
+    let password = app
+        .secrets
+        .get(&account.secret_key())
+        .await
+        .map_err(|e| ConnectError {
+            message: format!("Could not read the password from the Keychain ({e:?})."),
+            kind: ErrorKind::Other,
+            transient: false,
+        })?
+        .ok_or_else(|| ConnectError {
+            message: "The password for this account is missing from the Keychain. Enter it in \
+                 Settings, Accounts."
+                .into(),
+            // A new password is what fixes it, so the sign-in banner shows.
+            kind: ErrorKind::Auth,
+            transient: false,
+        })?;
+    // The stored address picks the backend; nothing after this point
+    // branches on the protocol (invariant 5).
+    let connected = if AccountAddress::is_imap(&account.session_url) {
+        connect_imap(app, account, password)
+            .await
+            .map(|b| AccountBackend::Imap(Box::new(b)))
+    } else if Pop3Address::is_pop3(&account.session_url) {
+        connect_pop3(account, password)
+            .await
+            .map(|b| AccountBackend::Pop3(Box::new(b)))
+    } else {
+        let credentials = Credentials {
+            username: account.username.clone(),
+            password,
+        };
+        JmapMailBackend::connect(app.http.clone(), &account.session_url, &credentials)
+            .await
+            // A linked account (cards p4-16, p4-17) is another account of
+            // the same session, reached with the parent's credentials.
+            .and_then(|b| match &account.remote_account {
+                Some(remote) => b.for_account(remote),
+                None => Ok(b),
+            })
+            .map(|b| AccountBackend::Jmap(Box::new(b)))
+    };
+    match connected {
+        Ok(backend) => {
+            crate::logging::debug(
+                "timing",
+                &format!(
+                    "account {}: connected in {} ms (reused={})",
+                    account.id.0,
+                    started.elapsed().as_millis(),
+                    backend.reused()
+                ),
+            );
+            Ok(backend)
+        }
+        Err(e) => {
+            forget_if_refused(app, account.id, &e).await;
+            Err(ConnectError {
+                transient: e.is_transient(),
+                kind: e.kind(),
+                message: mail_error(&e),
+            })
+        }
+    }
+}
+
+async fn connect_imap(
+    app: &App,
+    account: &Account,
+    password: String,
+) -> Result<ImapBackend, MailError> {
+    let address = AccountAddress::parse(&account.session_url)
+        .map_err(|e| MailError::Protocol(e.to_string()))?;
+    // The account's name is the sending address unless the user renamed it.
+    let name = (!account.name.contains('@') && !account.name.trim().is_empty())
+        .then(|| account.name.clone());
+    let settings = ImapSettings {
+        address,
+        user: account.username.clone(),
+        password,
+        name,
+    };
+    ImapAccount::connect_pooled(
+        TcpConnector,
+        settings,
+        OsRandom,
+        SystemClock,
+        app.imap_pools.of(account.id),
+    )
+    .await
+}
+
+async fn connect_pop3(account: &Account, password: String) -> Result<Pop3Backend, MailError> {
+    let address =
+        Pop3Address::parse(&account.session_url).map_err(|e| MailError::Protocol(e.to_string()))?;
+    let name = (!account.name.contains('@') && !account.name.trim().is_empty())
+        .then(|| account.name.clone());
+    let settings = Pop3Settings {
+        address,
+        user: account.username.clone(),
+        password,
+        name,
+    };
+    Pop3Account::connect(TcpConnector, settings, OsRandom, SystemClock).await
+}
+
+/// Drops the remembered password when the server refused it, so the next
+/// attempt reads the Keychain again (the password may have been changed).
+async fn forget_if_refused(app: &App, id: AccountId, e: &MailError) {
+    if matches!(e, MailError::Authentication) {
+        forget_password(app, id).await;
+    }
+}
+
+/// Drops the remembered password after the server refused it elsewhere,
+/// for example when opening the push stream. A linked account's password
+/// is its parent's.
+pub async fn forget_password(app: &App, id: AccountId) {
+    let key = app
+        .store
+        .account(id)
+        .ok()
+        .flatten()
+        .map_or_else(|| secret_key(id), |a| a.secret_key());
+    app.secrets.forget(&key).await;
+}
+
+async fn connect(app: &App, account: &Account) -> Result<AccountBackend, String> {
+    connect_with(app, account).await.map_err(|e| e.message)
+}
+
+/// Connects to an account for the operation queue.
+pub async fn connect_account(app: &App, id: AccountId) -> Result<AccountBackend, ConnectError> {
+    let account = account(app, id).map_err(|message| ConnectError {
+        message,
+        kind: ErrorKind::Other,
+        transient: false,
+    })?;
+    connect_with(app, &account).await
+}
+
+fn account(app: &App, id: AccountId) -> Result<Account, String> {
+    app.store
+        .account(id)
+        .map_err(|e| store_error(&e))?
+        .ok_or_else(|| "The account no longer exists.".into())
+}
+
+// The guard is held across awaits on purpose: this future is driven by
+// `block_on` on a blocking thread (see `commands::blocking`), never on the
+// async executor, so it cannot stall other tasks.
+pub async fn sync(app: &App, id: AccountId) -> Result<SyncReport, String> {
+    sync_checked(app, id).await.map_err(|f| f.message)
+}
+
+/// [`sync`], with the kind of a failure (card ux-05).
+#[allow(clippy::await_holding_lock)]
+pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failure> {
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+    let started = Instant::now();
+    let account = account(app, id)?;
+    let mut backend = connect_with(app, &account).await.map_err(|e| {
+        crate::logging::warn("sync", &format!("account {}: {}", id.0, e.message));
+        Failure::from(e)
+    })?;
+    let known = inbox_watch(app, id);
+    let report = match sync_account(&mut backend, &app.store, id).await {
+        Ok(report) => report,
+        Err(e) => {
+            if let SyncError::Backend(e) = &e {
+                forget_if_refused(app, id, e).await;
+            }
+            crate::logging::warn("sync", &format!("account {} failed: {e:?}", id.0));
+            return Err(sync_failure(&e));
+        }
+    };
+    crate::logging::info(
+        "sync",
+        &format!(
+            "account {}: full={} stored={} removed={}",
+            id.0, report.full, report.stored, report.removed
+        ),
+    );
+    if report.unknown_removed > 0 {
+        // Ids the server listed as gone that were never stored (an IMAP
+        // `VANISHED` range below what was listed); not removals (D49).
+        crate::logging::debug(
+            "sync",
+            &format!(
+                "account {}: {} ids listed as gone were not stored",
+                id.0, report.unknown_removed
+            ),
+        );
+    }
+    // New messages of muted conversations leave the Inbox (card p4-22,
+    // D46), through the queue.
+    match nomailer_core::mute::apply(&app.store, &SystemClock, id) {
+        Ok(a) if a.archived + a.marked_read > 0 => {
+            crate::logging::info(
+                "sync",
+                &format!(
+                    "account {}: muted archived={} read={}",
+                    id.0, a.archived, a.marked_read
+                ),
+            );
+            app.wake_queue();
+        }
+        Ok(_) => {}
+        Err(e) => crate::logging::warn("sync", &format!("account {}: mute: {e}", id.0)),
+    }
+    // The mail is in; a missing identity list only delays sending, and the
+    // next sync tries again.
+    let _ = queue::sync_identities(&mut backend, &app.store, id).await;
+    // Likewise for the automatic reply settings.
+    let _ = queue::sync_auto_replies(&mut backend, &app.store, id).await;
+    // And for the rules.
+    let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
+    remember_scheduling(app, id, &backend);
+    remember_backfill(app, id, &backend);
+    remember_modules(app, id, &backend);
+    remember_send_later(app, id, &backend);
+    remember_delivery_receipts(app, id, &mut backend).await;
+    // The mailbox quota (card p4-15); a failed read keeps the stored one.
+    let _ = nomailer_core::sync::refresh_quota(&mut backend, &app.store, id).await;
+    // The server fingerprint for the same-mailbox check of card ux-41
+    // (D51); a failed read keeps the stored one.
+    if !account.is_linked()
+        && let Err(e) =
+            nomailer_core::account_change::remember_fingerprint(&mut backend, &app.store, id).await
+    {
+        crate::logging::debug(
+            "sync",
+            &format!("account {}: fingerprint: {:?}", id.0, e.kind()),
+        );
+    }
+    // Accounts others share with the user, and the names of the people the
+    // user shares with (cards p4-16, p4-17).
+    let linked_before = linked_ids(app, id);
+    if let Err(e) = nomailer_core::share::refresh_sharing(&mut backend, &app.store, id).await {
+        crate::logging::warn("sync", &format!("account {}: sharing: {e}", id.0));
+    }
+    // The organization's directory (card p4-21), at most every 12 hours;
+    // a failure keeps the stored listing and the next sync tries again.
+    {
+        use nomailer_core::shell::Clock;
+        if let Err(e) = nomailer_core::directory::refresh(
+            &mut backend,
+            &app.store,
+            id,
+            crate::platform::SystemClock.now_unix_millis(),
+            false,
+        )
+        .await
+        {
+            crate::logging::warn("sync", &format!("account {}: directory: {e}", id.0));
+        }
+    }
+    if linked_ids(app, id) != linked_before {
+        crate::logging::info(
+            "sync",
+            &format!("account {}: shared accounts changed", id.0),
+        );
+        app.note_linked_changed();
+    }
+    // Calendars and contacts (P3); a failure is logged and the next sync
+    // tries again.
+    if let Err(e) =
+        nomailer_core::pim::sync::sync_calendars_and_contacts(&mut backend, &app.store, id).await
+    {
+        crate::logging::warn(
+            "sync",
+            &format!("account {}: calendars and contacts: {e}", id.0),
+        );
+    }
+    notify::refresh_badge(app);
+    crate::logging::debug(
+        "timing",
+        &format!(
+            "account {}: sync in {} ms (full={} stored={} removed={})",
+            id.0,
+            started.elapsed().as_millis(),
+            report.full,
+            report.stored,
+            report.removed
+        ),
+    );
+    // A first or reset sync lists everything; that is not news.
+    if let (false, Some(known)) = (report.full, known) {
+        announce_new_mail(app, id, &known);
+    }
+    // The server can be reached: the header backfill may go on (D49).
+    crate::backfill::synced(id);
+    Ok(report)
+}
+
+/// The linked accounts of `parent`, for noticing a change.
+fn linked_ids(app: &App, parent: AccountId) -> Vec<AccountId> {
+    app.store
+        .accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.parent == Some(parent))
+        .map(|a| a.id)
+        .collect()
+}
+
+/// Brings only the calendars, the contacts or both of an account up to
+/// date, when push reported changes to nothing else (card p4-10). Mail,
+/// identities, rules and automatic replies are left to the account sync.
+///
+/// # Errors
+///
+/// The connection's or the first kind's failure, as a message to log.
+#[allow(clippy::await_holding_lock)]
+pub async fn sync_pim(
+    app: &App,
+    id: AccountId,
+    kinds: nomailer_core::push::SyncKinds,
+) -> Result<(), String> {
+    use nomailer_core::backend::pim::PimKind;
+    use nomailer_core::pim::sync::sync_kind;
+    // Held across awaits for the reason given at `sync`.
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| "an earlier sync failed unexpectedly".to_owned())?;
+    let account = account(app, id)?;
+    let mut backend = connect_with(app, &account).await.map_err(|e| e.message)?;
+    let calendar = if kinds.calendar {
+        sync_kind(&mut backend, &app.store, id, PimKind::Calendar)
+            .await
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let contacts = if kinds.contacts {
+        sync_kind(&mut backend, &app.store, id, PimKind::Contacts)
+            .await
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    calendar.and(contacts).map_err(|e| e.to_string())
+}
+
+/// Records whether the account's backend lists every id of a folder, so
+/// the UI shows the backfill's progress instead of Load older (D49,
+/// invariant 5: the UI asks the capability).
+fn remember_backfill(app: &App, id: AccountId, backend: &AccountBackend) {
+    use nomailer_core::backend::mail::MailBackend;
+    let can = backend.capabilities().list_ids && !backend.downloads_mail();
+    if app.settings.get().backfill_accounts.contains(&id.0) == can {
+        return;
+    }
+    let _ = app.settings.update(|s| {
+        s.backfill_accounts.retain(|a| *a != id.0);
+        if can {
+            s.backfill_accounts.push(id.0);
+        }
+    });
+}
+
+/// Whether the UI shows the backfill's progress for the account's folders.
+pub fn backfills(app: &App, id: AccountId) -> bool {
+    app.settings.get().backfill_accounts.contains(&id.0)
+}
+
+/// Records whether the account's server sends meeting invitations, for the
+/// event editor (invariant 5: the UI asks the capability).
+fn remember_scheduling(app: &App, id: AccountId, backend: &AccountBackend) {
+    use nomailer_core::backend::pim::{PimBackend, PimKind};
+    let can = backend
+        .pim_capabilities(PimKind::Calendar)
+        .is_some_and(|c| c.server_scheduling);
+    if app.settings.get().scheduling_accounts.contains(&id.0) == can {
+        return;
+    }
+    let _ = app.settings.update(|s| {
+        s.scheduling_accounts.retain(|a| *a != id.0);
+        if can {
+            s.scheduling_accounts.push(id.0);
+        }
+    });
+}
+
+/// Records whether the account's server offers calendars and contacts, so
+/// the module rail hides what a mail-only account lacks (invariant 5: the
+/// capability, not the protocol).
+fn remember_modules(app: &App, id: AccountId, backend: &AccountBackend) {
+    use nomailer_core::backend::pim::{PimBackend, PimKind};
+    let lacks = |kind| backend.pim_capabilities(kind).is_none();
+    let (calendar, contacts) = (lacks(PimKind::Calendar), lacks(PimKind::Contacts));
+    let settings = app.settings.get();
+    if settings.no_calendar_accounts.contains(&id.0) == calendar
+        && settings.no_contacts_accounts.contains(&id.0) == contacts
+    {
+        return;
+    }
+    let _ = app.settings.update(|s| {
+        for (list, lacking) in [
+            (&mut s.no_calendar_accounts, calendar),
+            (&mut s.no_contacts_accounts, contacts),
+        ] {
+            list.retain(|a| *a != id.0);
+            if lacking {
+                list.push(id.0);
+            }
+        }
+    });
+}
+
+/// Records the longest delay the account's server accepts for sending
+/// later, so the composer can offer it while offline (card p4-13).
+fn remember_send_later(app: &App, id: AccountId, backend: &AccountBackend) {
+    remember_attachment_limit(app, id, backend.attachment_limit());
+    let limit = backend.delayed_send_limit();
+    let key = id.0.to_string();
+    if app.settings.get().delayed_send_limits.get(&key).copied() == limit {
+        return;
+    }
+    let _ = app.settings.update(|s| match limit {
+        Some(max) => {
+            s.delayed_send_limits.insert(key, max);
+        }
+        None => {
+            s.delayed_send_limits.remove(&key);
+        }
+    });
+}
+
+/// Records whether the account's server returns delivery receipts, so the
+/// composer can offer the option while offline (card p4-14).
+async fn remember_delivery_receipts(app: &App, id: AccountId, backend: &mut AccountBackend) {
+    let key = id.0.to_string();
+    let known = app.settings.get().delivery_receipts.get(&key).copied();
+    let Some(offered) = backend.delivery_receipts_support(known).await else {
+        return;
+    };
+    if known == Some(offered) {
+        return;
+    }
+    let _ = app.settings.update(|s| {
+        s.delivery_receipts.insert(key, offered);
+    });
+}
+
+/// Records the most attachment bytes the account's server accepts, so
+/// attaching can refuse a file that does not fit while offline (card p4-20).
+pub fn remember_attachment_limit(app: &App, id: AccountId, limit: Option<u64>) {
+    let key = id.0.to_string();
+    if app.settings.get().attachment_limits.get(&key).copied() == limit {
+        return;
+    }
+    let _ = app.settings.update(|s| match limit {
+        Some(max) => {
+            s.attachment_limits.insert(key, max);
+        }
+        None => {
+            s.attachment_limits.remove(&key);
+        }
+    });
+}
+
+/// The most attachment bytes a draft's account allows: what its server
+/// stated, else the core's default.
+pub fn attachment_limit_of(app: &App, draft: DraftId) -> usize {
+    let account = app.store.draft(draft).ok().flatten().map(|d| d.account);
+    let stated = account.and_then(|a| {
+        app.settings
+            .get()
+            .attachment_limits
+            .get(&a.0.to_string())
+            .copied()
+    });
+    stated
+        .and_then(|l| usize::try_from(l).ok())
+        .unwrap_or(queue::MAX_ATTACHMENT_BYTES)
+}
+
+/// The attachment limit the account's server stated, as remembered after
+/// the last sync (card p4-20); bounds event attachments too (card p4-22).
+pub fn max_upload(app: &App, id: AccountId) -> Option<u64> {
+    app.settings
+        .get()
+        .attachment_limits
+        .get(&id.0.to_string())
+        .copied()
+}
+
+/// Whether the account's server offers calendars and contacts, as the last
+/// sync found; `true` before the first sync.
+pub fn modules_of(app: &App, id: AccountId) -> (bool, bool) {
+    let settings = app.settings.get();
+    (
+        !settings.no_calendar_accounts.contains(&id.0),
+        !settings.no_contacts_accounts.contains(&id.0),
+    )
+}
+
+/// Whether the account's server sends meeting invitations, as the last sync
+/// found.
+pub fn can_schedule(app: &App, id: AccountId) -> bool {
+    app.settings.get().scheduling_accounts.contains(&id.0)
+}
+
+/// Free/busy of `addresses` from the server (a read on a user action, like
+/// server search). Every address is not available when the account cannot
+/// be reached.
+#[allow(clippy::await_holding_lock)]
+pub async fn availability(
+    app: &App,
+    id: AccountId,
+    addresses: &[String],
+    own: &[String],
+    from: i64,
+    until: i64,
+) -> Vec<nomailer_core::backend::pim::Availability> {
+    use nomailer_core::backend::pim::{Availability, PimBackend};
+    let none = || vec![Availability::NotAvailable; addresses.len()];
+    let Ok(account) = account(app, id) else {
+        return none();
+    };
+    let Ok(mut backend) = connect(app, &account).await else {
+        return none();
+    };
+    backend
+        .availability(addresses, own, from, until)
+        .await
+        .unwrap_or_else(|e| {
+            crate::logging::warn("calendar", &format!("free/busy lookup failed: {e:?}"));
+            none()
+        })
+}
+
+/// The folders of an account that raise a notification: the ones the user
+/// chose in Settings (only those that still exist), or the Inbox alone when
+/// nothing was chosen.
+pub fn watched_mailboxes(
+    settings: &crate::config::Stored,
+    id: AccountId,
+    mailboxes: &[nomailer_core::model::Mailbox],
+) -> Vec<MailboxId> {
+    match settings.notify_mailboxes.get(&id.0.to_string()) {
+        Some(chosen) => mailboxes
+            .iter()
+            .filter(|m| chosen.contains(&m.id.0))
+            .map(|m| m.id)
+            .collect(),
+        None => mailboxes
+            .iter()
+            .filter(|m| m.role == Some(MailboxRole::Inbox))
+            .map(|m| m.id)
+            .collect(),
+    }
+}
+
+fn watched_of(app: &App, id: AccountId) -> Vec<MailboxId> {
+    app.store
+        .mailboxes(id)
+        .map(|m| watched_mailboxes(&app.settings.get(), id, &m))
+        .unwrap_or_default()
+}
+
+/// The newest messages already stored in the watched folders, or `None`
+/// when there is no such folder yet or the store cannot be read.
+fn inbox_watch(app: &App, id: AccountId) -> Option<HashSet<EmailId>> {
+    watch_of(&app.store, &watched_of(app, id))
+}
+
+/// The newest [`notify::WATCH`] messages of each folder, taken before a
+/// sync; what is new after it is announced. Taken around syncs only, never
+/// around backfill pages, so mail the header backfill stored between two
+/// syncs is already known when the next one starts (D49).
+fn watch_of(store: &impl Store, folders: &[MailboxId]) -> Option<HashSet<EmailId>> {
+    if folders.is_empty() {
+        return None;
+    }
+    let mut known = HashSet::new();
+    for folder in folders {
+        let rows = store
+            .emails_in_mailbox(
+                *folder,
+                nomailer_core::model::ListSort::default(),
+                0,
+                notify::WATCH,
+            )
+            .ok()?;
+        known.extend(rows.into_iter().map(|e| e.id));
+    }
+    Some(known)
+}
+
+fn announce_new_mail(app: &App, id: AccountId, known: &HashSet<EmailId>) {
+    if !app.settings.notifications() {
+        return;
+    }
+    let Some(handle) = app.handle.get() else {
+        return;
+    };
+    let mut rows = Vec::new();
+    for folder in watched_of(app, id) {
+        let Ok(more) = app.store.emails_in_mailbox(
+            folder,
+            nomailer_core::model::ListSort::default(),
+            0,
+            notify::WATCH,
+        ) else {
+            return;
+        };
+        rows.extend(more);
+    }
+    rows.sort_by_key(|e| std::cmp::Reverse(e.received_at));
+    let shown = notify::plan(&notify::fresh(known, &rows));
+    notify::show(handle, &shown);
+}
+
+/// Returns a message for the reading pane, fetching its body on first open.
+/// The commands use [`load_message_shown`]; the opt-in server tests use this.
+#[cfg(test)]
+pub async fn load_message(
+    app: &App,
+    email: EmailId,
+    show_now: bool,
+) -> Result<RenderedMessage, String> {
+    Ok(load_message_shown(app, email, show_now).await?.message)
+}
+
+/// A rendered message with the decision taken for its remote images.
+pub struct Shown {
+    pub message: RenderedMessage,
+    pub images: crate::config::ImageDecision,
+}
+
+/// Like [`load_message`], with the remote-image decision.
+pub async fn load_message_shown(
+    app: &App,
+    email: EmailId,
+    show_now: bool,
+) -> Result<Shown, String> {
+    if let Some(raw) = app.store.raw_body(email).map_err(|e| store_error(&e))? {
+        return render_for(app, email, &raw, show_now);
+    }
+    let locator = app
+        .store
+        .email_locator(email)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The message no longer exists.")?;
+    let started = Instant::now();
+    let account = account(app, locator.account)?;
+    let mut backend = connect(app, &account).await?;
+    let raw = raw_message(&mut backend, &app.store, email)
+        .await
+        .map_err(|e| sync_error(&e))?;
+    crate::logging::debug(
+        "timing",
+        &format!(
+            "account {}: body fetched in {} ms",
+            account.id.0,
+            started.elapsed().as_millis()
+        ),
+    );
+    render_for(app, email, &raw, show_now)
+}
+
+/// Stores the bodies of the newest Inbox messages that have none yet
+/// (card p5-06), after a sync, so that opening them reads the store only.
+/// Best effort: a failure is logged and the next sync tries again.
+pub async fn prefetch_bodies(app: &App, id: AccountId) {
+    let started = Instant::now();
+    let Ok(account) = account(app, id) else {
+        return;
+    };
+    let Ok(mut backend) = connect(app, &account).await else {
+        return;
+    };
+    match nomailer_core::sync::prefetch_bodies(
+        &mut backend,
+        &app.store,
+        id,
+        nomailer_core::sync::Prefetch::default(),
+    )
+    .await
+    {
+        Ok(stored) => crate::logging::debug(
+            "timing",
+            &format!(
+                "account {}: prefetched {stored} bodies in {} ms",
+                id.0,
+                started.elapsed().as_millis()
+            ),
+        ),
+        Err(e) => {
+            crate::logging::warn("sync", &format!("account {}: prefetch failed: {e:?}", id.0))
+        }
+    }
+}
+
+/// Logs out IMAP sessions that waited too long; called by the queue
+/// runner, which wakes at least once a minute.
+pub async fn close_idle_connections(app: &App) {
+    let closed = app.imap_pools.close_idle().await;
+    if closed > 0 {
+        crate::logging::debug("timing", &format!("closed {closed} idle IMAP sessions"));
+    }
+}
+
+/// Renders a message under the user's remote-image policy (Settings,
+/// Privacy; card ux-45, D52). Images stay blocked unless the policy, the
+/// trust list, the message's folder or the reader's choice says otherwise,
+/// and never load in Junk. The reader's choice ("Show images", `show_now`)
+/// is remembered in the store, so the message opens with its images from
+/// then on.
+fn render_for(app: &App, email: EmailId, raw: &[u8], show_now: bool) -> Result<Shown, String> {
+    render_remembered(&app.store, &app.settings.get(), email, raw, show_now)
+}
+
+pub(crate) fn render_remembered(
+    store: &impl Store,
+    settings: &crate::config::Stored,
+    email: EmailId,
+    raw: &[u8],
+    show_now: bool,
+) -> Result<Shown, String> {
+    if show_now {
+        store.show_images(email).map_err(|e| store_error(&e))?;
+    }
+    let shown = show_now || store.images_shown(email).map_err(|e| store_error(&e))?;
+    let place = placement(store, email).map_err(|e| store_error(&e))?;
+    Ok(render_under(settings, raw, place, shown))
+}
+
+/// Whether a stored email is in Junk, or in Sent or Drafts, by the roles of
+/// the mailboxes it is in (never by its `From`, which anyone can forge).
+fn placement(
+    store: &impl Store,
+    email: EmailId,
+) -> Result<crate::config::Placement, nomailer_core::shell::persistence::StoreError> {
+    let Some(locator) = store.email_locator(email)? else {
+        return Ok(crate::config::Placement::default());
+    };
+    let ids = store.email_mailboxes(email)?;
+    let mut place = crate::config::Placement::default();
+    for m in store.mailboxes(locator.account)? {
+        if !ids.contains(&m.remote_id) {
+            continue;
+        }
+        match m.role {
+            Some(MailboxRole::Junk) => place.junk = true,
+            Some(MailboxRole::Sent | MailboxRole::Drafts) => place.own = true,
+            _ => {}
+        }
+    }
+    Ok(place)
+}
+
+/// Renders `raw` under the settings for a message at `place`.
+pub(crate) fn render_under(
+    settings: &crate::config::Stored,
+    raw: &[u8],
+    place: crate::config::Placement,
+    show_now: bool,
+) -> Shown {
+    use crate::config::ImageDecision;
+    let blocked = render(raw);
+    let sender = blocked.from.first().map(|a| a.email.clone());
+    let images = crate::config::decide_images(settings, sender.as_deref(), place, show_now);
+    // A message without remote references needs no second pass.
+    let message = if images == ImageDecision::Allowed && blocked.blocked_remote > 0 {
+        render_with(raw, true)
+    } else {
+        blocked
+    };
+    Shown { message, images }
+}
+
+/// The raw message of a stored email, fetched on first use.
+pub async fn raw(app: &App, email: EmailId) -> Result<Vec<u8>, String> {
+    if let Some(raw) = app.store.raw_body(email).map_err(|e| store_error(&e))? {
+        return Ok(raw);
+    }
+    let locator = app
+        .store
+        .email_locator(email)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The message no longer exists.")?;
+    let account = account(app, locator.account)?;
+    let mut backend = connect(app, &account).await?;
+    raw_message(&mut backend, &app.store, email)
+        .await
+        .map_err(|e| sync_error(&e))
+}
+
+/// The bytes of an event attachment (card p4-22): from the store, or
+/// downloaded from the account's server and kept.
+pub async fn event_attachment(
+    app: &App,
+    account_id: AccountId,
+    attachment: &nomailer_core::pim::attach::EventAttachment,
+) -> Result<Vec<u8>, String> {
+    use nomailer_core::shell::Clock;
+    if let Some(data) = nomailer_core::pim::attach::stored_data(&app.store, account_id, attachment)
+        .map_err(|e| store_error(&e))?
+    {
+        return Ok(data);
+    }
+    let account = account(app, account_id)?;
+    let mut backend = connect(app, &account).await?;
+    nomailer_core::pim::attach::download(
+        &mut backend,
+        &app.store,
+        account_id,
+        attachment,
+        SystemClock.now_unix_millis(),
+    )
+    .await
+    .map_err(|e| match e {
+        MailError::NotFound => "The attachment is no longer on the server.".to_owned(),
+        e => nomailer_core::pim::ops::describe(&e),
+    })
+}
+
+/// Creates a reply or forward draft, fetching the original if needed.
+pub async fn create_reply(app: &App, email: EmailId, mode: ReplyMode) -> Result<DraftId, String> {
+    let raw = raw(app, email).await?;
+    queue::create_reply(&app.store, &OsRandom, &SystemClock, email, &raw, mode)
+        .map_err(|e| queue_error(&e))
+}
+
+// See `sync` for why the guard is held across awaits.
+/// Asks the server for emails matching `text` and returns them as stored.
+#[allow(clippy::await_holding_lock)]
+pub async fn search_server(
+    app: &App,
+    id: AccountId,
+    text: &str,
+    filters: &SearchFilters,
+) -> Result<Vec<EmailListItem>, String> {
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+    let account = account(app, id)?;
+    let mut backend = connect(app, &account).await?;
+    search::server(&mut backend, &app.store, id, text, filters)
+        .await
+        .map_err(|e| sync_error(&e))
+}
+
+/// Stores the next older page of a mailbox.
+#[allow(clippy::await_holding_lock)]
+pub async fn older(app: &App, mailbox: MailboxId) -> Result<(usize, bool), String> {
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+    let stored = app
+        .store
+        .mailbox(mailbox)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The folder no longer exists.")?;
+    let account = account(app, stored.account)?;
+    let mut backend = connect(app, &account).await?;
+    load_older(&mut backend, &app.store, mailbox)
+        .await
+        .map_err(|e| sync_error(&e))
+}
+
+/// Makes the account's waiting operations due now, after a successful sync
+/// showed that the server can be reached.
+pub fn wake_account(app: &App, id: AccountId) {
+    let _ = app.store.wake_operations(id, SystemClock.now_unix_millis());
+    app.wake_queue();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use nomailer_core::shell::secrets::SecretError;
+
+    use super::*;
+
+    /// Mail the header backfill stores between two syncs is old mail: the
+    /// next sync's watch, taken before it, already holds it, so only the
+    /// sync's own new message is announced (D49).
+    #[test]
+    fn backfilled_mail_is_not_announced() {
+        use nomailer_core::backend::mail::{
+            EmailSummary, MailboxRole, RemoteEmailId, RemoteMailbox, RemoteMailboxId,
+        };
+        let store = SqliteStore::open_in_memory().unwrap();
+        let account = store
+            .create_account(&nomailer_core::model::NewAccount {
+                name: "a@example.test".into(),
+                session_url: "https://example.test/jmap".into(),
+                username: "a@example.test".into(),
+            })
+            .unwrap();
+        store
+            .replace_mailboxes(
+                account,
+                &[RemoteMailbox {
+                    id: RemoteMailboxId("in".into()),
+                    name: "Inbox".into(),
+                    parent: None,
+                    role: Some(MailboxRole::Inbox),
+                    can_hold_emails: true,
+                    total_emails: None,
+                    unread_emails: None,
+                    access: None,
+                }],
+            )
+            .unwrap();
+        let inbox = store.mailboxes(account).unwrap()[0].id;
+        let unread = |id: &str, at: i64| EmailSummary {
+            id: RemoteEmailId(id.into()),
+            mailboxes: vec![RemoteMailboxId("in".into())],
+            message_id: None,
+            thread_id: None,
+            references: Vec::new(),
+            subject: Some(id.into()),
+            from: Vec::new(),
+            to: Vec::new(),
+            received_at: Some(at),
+            keywords: std::collections::BTreeSet::new(),
+            size: 1,
+            preview: None,
+            has_attachment: false,
+        };
+        // The first sync stored one message; the backfill then stores
+        // older unread ones, with no watch around its pages.
+        store
+            .upsert_emails(account, &[unread("first", 1000)])
+            .unwrap();
+        let backfilled: Vec<_> = (0..10).map(|i| unread(&format!("old{i}"), i)).collect();
+        store.upsert_emails(account, &backfilled).unwrap();
+        // The next sync brings one new message.
+        let known = watch_of(&store, &[inbox]).unwrap();
+        store
+            .upsert_emails(account, &[unread("new", 2000)])
+            .unwrap();
+        let after = store
+            .emails_in_mailbox(
+                inbox,
+                nomailer_core::model::ListSort::default(),
+                0,
+                notify::WATCH,
+            )
+            .unwrap();
+        let fresh: Vec<_> = notify::fresh(&known, &after)
+            .into_iter()
+            .map(|e| e.subject.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(fresh, ["new"]);
+    }
+
+    /// "Show images" on one message stays in effect when it is opened again,
+    /// and only for that message.
+    /// D52: Junk never loads remote images, Sent and Drafts load them under
+    /// `ask`, by the roles of the mailboxes the email is in.
+    #[test]
+    fn the_folder_of_a_message_decides_its_images() {
+        use crate::config::ImageDecision;
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (account, _) = two_accounts(&store);
+        use nomailer_core::backend::mail::{RemoteMailbox, RemoteMailboxId};
+        let mailbox = |id: &str, role| RemoteMailbox {
+            id: RemoteMailboxId(id.into()),
+            name: id.into(),
+            parent: None,
+            role: Some(role),
+            can_hold_emails: true,
+            total_emails: None,
+            unread_emails: None,
+            access: None,
+        };
+        store
+            .replace_mailboxes(
+                account,
+                &[
+                    mailbox("in", MailboxRole::Inbox),
+                    mailbox("junk", MailboxRole::Junk),
+                    mailbox("sent", MailboxRole::Sent),
+                    mailbox("drafts", MailboxRole::Drafts),
+                ],
+            )
+            .unwrap();
+        let summary = |id: &str, mailbox: &str| nomailer_core::backend::mail::EmailSummary {
+            id: nomailer_core::backend::mail::RemoteEmailId(id.into()),
+            mailboxes: vec![RemoteMailboxId(mailbox.into())],
+            message_id: None,
+            thread_id: None,
+            references: Vec::new(),
+            subject: None,
+            from: Vec::new(),
+            to: Vec::new(),
+            received_at: Some(1),
+            keywords: Default::default(),
+            size: 1,
+            preview: None,
+            has_attachment: false,
+        };
+        store
+            .upsert_emails(
+                account,
+                &[
+                    summary("i", "in"),
+                    summary("j", "junk"),
+                    summary("s", "sent"),
+                    summary("d", "drafts"),
+                ],
+            )
+            .unwrap();
+        let id = |r: &str| {
+            store
+                .email_by_remote(
+                    account,
+                    &nomailer_core::backend::mail::RemoteEmailId(r.into()),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let raw = b"From: News <news@shop.example.test>\r\nTo: a@example.test\r\n\
+            Subject: Hi\r\nContent-Type: text/html\r\n\r\n\
+            <p>Hi</p><img src=\"http://img.example.test/a.png\">";
+        let trusted = crate::config::Stored {
+            allowed_domains: vec!["shop.example.test".into()],
+            ..Default::default()
+        };
+        let ask = crate::config::Stored::default();
+        let open = |settings: &crate::config::Stored, r: &str, show| {
+            render_remembered(&store, settings, id(r), raw, show).unwrap()
+        };
+        // Inbox: blocked until trusted; the http: image is upgraded once allowed.
+        assert_eq!(open(&ask, "i", false).images, ImageDecision::Blocked);
+        let shown = open(&trusted, "i", false);
+        assert_eq!(shown.images, ImageDecision::Allowed);
+        assert!(
+            shown
+                .message
+                .html
+                .unwrap()
+                .contains("https://img.example.test/a.png")
+        );
+        // Junk: never, not even for a trusted domain or on request.
+        let junk = open(&trusted, "j", true);
+        assert_eq!(junk.images, ImageDecision::Junk);
+        assert_eq!(junk.message.blocked_remote, 1);
+        // Sent and Drafts: loaded under ask.
+        assert_eq!(open(&ask, "s", false).images, ImageDecision::Allowed);
+        assert_eq!(open(&ask, "d", false).images, ImageDecision::Allowed);
+    }
+
+    #[test]
+    fn show_images_is_remembered_for_the_message() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (account, _) = two_accounts(&store);
+        let summary = |id: &str| nomailer_core::backend::mail::EmailSummary {
+            id: nomailer_core::backend::mail::RemoteEmailId(id.into()),
+            mailboxes: Vec::new(),
+            message_id: None,
+            thread_id: None,
+            references: Vec::new(),
+            subject: None,
+            from: Vec::new(),
+            to: Vec::new(),
+            received_at: Some(1),
+            keywords: Default::default(),
+            size: 1,
+            preview: None,
+            has_attachment: false,
+        };
+        store
+            .upsert_emails(account, &[summary("e1"), summary("e2")])
+            .unwrap();
+        let id = |r: &str| {
+            store
+                .email_by_remote(
+                    account,
+                    &nomailer_core::backend::mail::RemoteEmailId(r.into()),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let (first, second) = (id("e1"), id("e2"));
+        let raw = b"From: News <news@example.test>\r\nTo: a@example.test\r\n\
+            Subject: Hi\r\nContent-Type: text/html\r\n\r\n\
+            <p>Hi</p><img src=\"https://img.example.test/a.png\">";
+        let ask = crate::config::Stored {
+            remote_images: crate::config::RemoteImages::Ask,
+            ..Default::default()
+        };
+        let open = |email, show| {
+            render_remembered(&store, &ask, email, raw, show)
+                .unwrap()
+                .message
+        };
+        assert_eq!(open(first, false).blocked_remote, 1);
+        assert_eq!(open(first, true).blocked_remote, 0);
+        assert_eq!(open(first, false).blocked_remote, 0);
+        assert_eq!(open(second, false).blocked_remote, 1);
+        // The policy still wins: "never" blocks a remembered message.
+        let block = crate::config::Stored {
+            remote_images: crate::config::RemoteImages::Block,
+            ..Default::default()
+        };
+        assert_eq!(
+            render_remembered(&store, &block, first, raw, false)
+                .unwrap()
+                .message
+                .blocked_remote,
+            1
+        );
+    }
+
+    #[test]
+    fn https_server_reads_host_and_port_of_a_session_address() {
+        let s = https_server("https://mail.example.test/.well-known/jmap").unwrap();
+        assert_eq!(
+            (s.role, s.host.as_str(), s.port, s.security),
+            ("jmap", "mail.example.test", 443, "https")
+        );
+        let s = https_server("https://mail.example.test:8443/jmap/session").unwrap();
+        assert_eq!((s.host.as_str(), s.port), ("mail.example.test", 8443));
+        assert!(https_server("http://mail.example.test/").is_none());
+        assert!(https_server("imaps://mail.example.test").is_none());
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        items: RefCell<HashMap<String, String>>,
+        refuse_delete: bool,
+        refuse_set: bool,
+    }
+
+    impl SecretStore for Fake {
+        async fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            Ok(self.items.borrow().get(key).cloned())
+        }
+        async fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
+            if self.refuse_set {
+                return Err(SecretError::Unavailable("denied".into()));
+            }
+            self.items.borrow_mut().insert(key.into(), secret.into());
+            Ok(())
+        }
+        async fn delete(&self, key: &str) -> Result<(), SecretError> {
+            if self.refuse_delete {
+                return Err(SecretError::Unavailable("denied".into()));
+            }
+            self.items.borrow_mut().remove(key);
+            Ok(())
+        }
+    }
+
+    fn two_accounts(store: &SqliteStore) -> (AccountId, AccountId) {
+        let make = |n: &str| {
+            store
+                .create_account(&NewAccount {
+                    name: n.into(),
+                    session_url: "http://127.0.0.1:1/".into(),
+                    username: n.into(),
+                })
+                .unwrap()
+        };
+        (make("one"), make("two"))
+    }
+
+    fn run<F: std::future::Future>(f: F) -> F::Output {
+        tauri::async_runtime::block_on(f)
+    }
+
+    #[test]
+    fn removing_an_account_deletes_its_password_and_keeps_the_others() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (one, two) = two_accounts(&store);
+        let secrets = CachedSecrets::new(Fake::default());
+        run(secrets.set(&secret_key(one), "p1")).unwrap();
+        run(secrets.set(&secret_key(two), "p2")).unwrap();
+        run(remove_account_from(&store, &secrets, one)).unwrap();
+        assert!(store.account(one).unwrap().is_none());
+        assert!(store.account(two).unwrap().is_some());
+        assert_eq!(run(secrets.get(&secret_key(one))).unwrap(), None);
+        assert_eq!(
+            run(secrets.get(&secret_key(two))).unwrap().as_deref(),
+            Some("p2")
+        );
+    }
+
+    #[test]
+    fn removing_an_account_also_deletes_a_staged_password() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (one, _) = two_accounts(&store);
+        let secrets = CachedSecrets::new(Fake::default());
+        let staged = crate::account_settings::staging_key(one);
+        run(secrets.set(&secret_key(one), "p1")).unwrap();
+        run(secrets.set(&staged, "next")).unwrap();
+        run(remove_account_from(&store, &secrets, one)).unwrap();
+        assert_eq!(run(secrets.get(&staged)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_refused_password_delete_keeps_the_account() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (one, _) = two_accounts(&store);
+        let secrets = CachedSecrets::new(Fake {
+            refuse_delete: true,
+            ..Fake::default()
+        });
+        let error = run(remove_account_from(&store, &secrets, one)).unwrap_err();
+        assert!(error.contains("Keychain"));
+        assert!(store.account(one).unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_an_unknown_account_is_an_error() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let secrets = CachedSecrets::new(Fake::default());
+        assert!(run(remove_account_from(&store, &secrets, AccountId(9))).is_err());
+    }
+
+    #[test]
+    fn a_new_password_replaces_the_stored_one_and_the_remembered_one() {
+        let secrets = CachedSecrets::new(Fake::default());
+        let id = AccountId(3);
+        run(secrets.set(&secret_key(id), "old")).unwrap();
+        run(replace_password(&secrets, id, "new")).unwrap();
+        assert_eq!(
+            run(secrets.get(&secret_key(id))).unwrap().as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn a_refused_keychain_write_keeps_the_old_password() {
+        let fake = Fake {
+            refuse_set: true,
+            ..Fake::default()
+        };
+        fake.items
+            .borrow_mut()
+            .insert(secret_key(AccountId(3)), "old".into());
+        let secrets = CachedSecrets::new(fake);
+        let failure = run(replace_password(&secrets, AccountId(3), "new")).unwrap_err();
+        assert_eq!(failure.kind, ErrorKind::Other);
+        assert!(failure.message.contains("Keychain"));
+        assert!(!failure.message.contains("new"));
+        assert_eq!(
+            run(secrets.get(&secret_key(AccountId(3))))
+                .unwrap()
+                .as_deref(),
+            Some("old")
+        );
+    }
+
+    #[test]
+    fn failures_keep_the_kind_of_the_error() {
+        let refused = Failure::mail(&MailError::Authentication).on("SMTP server");
+        assert_eq!(refused.kind, ErrorKind::Auth);
+        assert!(
+            refused
+                .message
+                .starts_with("SMTP server: The server refused")
+        );
+        assert_eq!(
+            queue::error_kind(&mail_error(&MailError::Authentication)),
+            ErrorKind::Auth
+        );
+        assert_eq!(
+            queue::error_kind(&mail_error(&MailError::Network("timed out".into()))),
+            ErrorKind::Network
+        );
+        let sync = sync_failure(&SyncError::Store(StoreError("disk".into())));
+        assert_eq!(sync.kind, ErrorKind::Other);
+    }
+
+    #[test]
+    fn autoconfig_settings_become_an_account_address() {
+        use nomailer_core::autoconfig::{Protocol, Security, Server, Settings, Via};
+        let server = |protocol, host: &str, port, security| Server {
+            protocol,
+            host: host.into(),
+            port,
+            security,
+        };
+        let imap = Settings {
+            incoming: server(Protocol::Imap, "imap.example.test", 993, Security::Tls),
+            outgoing: server(Protocol::Smtp, "smtp.example.test", 587, Security::StartTls),
+            username: "user".into(),
+        };
+        let found = from_autoconfig("user@example.test", &imap, Via::Domain);
+        assert_eq!(found.protocol, "imap");
+        assert_eq!(found.host, "imap.example.test");
+        assert_eq!(found.username.as_deref(), Some("user"));
+        let address = AccountAddress::parse(&found.session_url).unwrap();
+        assert_eq!(address.smtp.port, 587);
+        assert_eq!(address.address, "user@example.test");
+        assert_eq!(
+            found.servers.iter().map(|s| s.security).collect::<Vec<_>>(),
+            ["tls", "starttls"]
+        );
+
+        let pop = Settings {
+            incoming: server(Protocol::Pop3, "pop.example.test", 995, Security::Tls),
+            username: "user@example.test".into(),
+            ..imap
+        };
+        let found = from_autoconfig("user@example.test", &pop, Via::MxDomain);
+        assert_eq!(found.protocol, "pop3");
+        assert_eq!(found.username, None);
+        let address = Pop3Address::parse(&found.session_url).unwrap();
+        assert_eq!(address.pop.host, "pop.example.test");
+        assert_eq!(address.leave, nomailer_backend_pop3::Leave::Forever);
+        assert!(found.via.contains("autoconfig"));
+    }
+}

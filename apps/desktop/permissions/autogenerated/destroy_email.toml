@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-destroy-email"
+description = "Enables the destroy_email command without any pre-configured scope."
+commands.allow = ["destroy_email"]
+
+[[permission]]
+identifier = "deny-destroy-email"
+description = "Denies the destroy_email command without any pre-configured scope."
+commands.deny = ["destroy_email"]

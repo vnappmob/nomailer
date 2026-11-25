@@ -1,0 +1,56 @@
+# A server that marks only some folders with special-use attributes on a
+# plain LIST (it does not advertise SPECIAL-USE), as some hosted services
+# do: Sent and Trash carry attributes, Drafts, Junk and Archive do not.
+# Roles no attribute claims fall back to top-level folder names; a name
+# never takes a role an attribute already gave ("Sent" stays a plain
+# folder), nested folders are not guessed ("Clients/Archive"), and of two
+# names for one role the better-known one wins whatever the LIST order
+# ("Junk" over "Spam"). Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE UIDPLUS
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*"
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\HasNoChildren) "/" "Sent"
+S: * LIST (\HasNoChildren \Sent) "/" "Sent Messages"
+S: * LIST (\HasNoChildren) "/" "Drafts"
+S: * LIST (\HasNoChildren \Trash) "/" "Deleted Messages"
+S: * LIST (\HasNoChildren) "/" "Spam"
+S: * LIST (\HasNoChildren) "/" "Junk"
+S: * LIST (\HasChildren) "/" "Clients"
+S: * LIST (\HasNoChildren) "/" "Clients/Archive"
+S: * LIST (\HasNoChildren) "/" "Archive"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 3 UNSEEN 1)
+S: {tag} OK STATUS completed
+C: STATUS "Sent" (MESSAGES UNSEEN)
+S: * STATUS "Sent" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Sent Messages" (MESSAGES UNSEEN)
+S: * STATUS "Sent Messages" (MESSAGES 2 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Drafts" (MESSAGES UNSEEN)
+S: * STATUS "Drafts" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Deleted Messages" (MESSAGES UNSEEN)
+S: * STATUS "Deleted Messages" (MESSAGES 1 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Spam" (MESSAGES UNSEEN)
+S: * STATUS "Spam" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Junk" (MESSAGES UNSEEN)
+S: * STATUS "Junk" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Clients" (MESSAGES UNSEEN)
+S: * STATUS "Clients" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Clients/Archive" (MESSAGES UNSEEN)
+S: * STATUS "Clients/Archive" (MESSAGES 4 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: STATUS "Archive" (MESSAGES UNSEEN)
+S: * STATUS "Archive" (MESSAGES 5 UNSEEN 0)
+S: {tag} OK STATUS completed

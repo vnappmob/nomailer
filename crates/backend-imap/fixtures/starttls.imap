@@ -1,0 +1,10 @@
+# Port 143: STARTTLS before anything else. The test connector hands the
+# same stream back as the "upgraded" one; there is no second greeting.
+S: * OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] Test server ready
+C: STARTTLS
+S: {tag} OK Begin TLS negotiation now
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE
+S: {tag} OK CAPABILITY completed

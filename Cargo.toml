@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/core",
+  "crates/backend-imap",
+  "crates/backend-pop3",
+  "crates/backend-jmap",
+  "crates/import-pst",
+  "crates/store-sqlite",
+  "crates/store-mem",
+  "crates/store-tests",
+  "crates/wasm",
+  "apps/desktop",
+]
+# Vendored third-party crates (D25) are not workspace members: they are not held
+# to our lints (`-D warnings`, no `unwrap`/`expect`), which upstream code does
+# not meet, and `cargo clippy --workspace` must not lint them. A crate that
+# depends on them by path still builds them, with default lints and with
+# warnings from dependencies capped by Cargo.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+nomailer-core = { path = "crates/core" }
+nomailer-backend-jmap = { path = "crates/backend-jmap" }
+nomailer-backend-imap = { path = "crates/backend-imap" }
+nomailer-backend-pop3 = { path = "crates/backend-pop3" }
+nomailer-store-sqlite = { path = "crates/store-sqlite" }
+nomailer-store-mem = { path = "crates/store-mem" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Keep debug builds small: full debug info for workspace crates only, and
+# debug info packed into one file per binary instead of per object.
+[profile.dev]
+split-debuginfo = "packed"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = true

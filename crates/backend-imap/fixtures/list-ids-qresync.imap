@@ -1,0 +1,38 @@
+# A server with QRESYNC, as a Stalwart-like server answers (D49, card
+# ux-34): the header backfill lists a mailbox's ids by UID, newest first,
+# with one UID SEARCH per listing; later pages come from that answer
+# without searching again. Then the reconciliation count, and a cursor
+# from another UIDVALIDITY. Synthetic.
+S: * OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 ENABLE CONDSTORE QRESYNC SPECIAL-USE LIST-EXTENDED LIST-STATUS ESEARCH UIDPLUS MOVE IDLE
+S: {tag} OK CAPABILITY completed
+C: ENABLE QRESYNC
+S: * ENABLED QRESYNC
+S: {tag} OK ENABLE completed
+# First page: select again, search once.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 8 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 13] Predicted next UID
+S: * OK [HIGHESTMODSEQ 40] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+# UID 4 is marked \Deleted and not expunged: EXISTS counts it, the search
+# leaves it out.
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2 3 5 8 9 12
+S: {tag} OK SEARCH completed
+# Second and third pages: no command at all.
+# The count, for the reconciliation check, at the state of a new SELECT.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 8 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 13] Predicted next UID
+S: * OK [HIGHESTMODSEQ 40] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2 3 5 8 9 12
+S: {tag} OK SEARCH completed
+# A cursor from another UIDVALIDITY is refused without a search.

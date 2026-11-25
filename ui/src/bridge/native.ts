@@ -1,0 +1,363 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { nativeCalendar } from "./native-calendar";
+import { toBridgeError } from "./errors";
+import type {
+  AccountSettingsForm,
+  SettingsSaveOutcome,
+  SettingsTestReport,
+  CategoryDef,
+  ReceiptAnswer,
+  ReportSummary,
+  Account,
+  AddressBook,
+  LinkedSummary,
+  Principal,
+  Directory,
+  ShareRow,
+  Contact,
+  ContactRow,
+  Suggestion,
+  PimSearchResults,
+  AutoReplies,
+  Rules,
+  RuleRun,
+  DiscoveredServer,
+  CoreBridge,
+  Draft,
+  DraftAttachment,
+  EmailRow,
+  EmlFile,
+  EmlImportResult,
+  ExportedFile,
+  ExportProgress,
+  FileDropEvent,
+  EventHit,
+  FailedChange,
+  FolderDeletion,
+  ImportJob,
+  ImportProgress,
+  UpdateOffer,
+  UpdateProgress,
+  UpdateState,
+  ImportReport,
+  PstPreview,
+  PimFile,
+  PimPreview,
+  PimRunResult,
+  Identity,
+  Mailbox,
+  Message,
+  OlderReport,
+  MailCoverage,
+  OutboxItem,
+  Quota,
+  NotifySettings,
+  PimChangedEvent,
+  Privacy,
+  SettingsPage,
+  SettingsTopic,
+  SignatureState,
+  SyncErrorEvent,
+  SyncReport,
+} from "./types";
+
+/** Calls a command that rejects with `{kind, message}` and turns that into a `BridgeError`. */
+function invokeChecked<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  return invoke<T>(command, args).catch((e: unknown) => Promise.reject(toBridgeError(e)));
+}
+
+/**
+ * Files dropped on the window arrive as the shell's own drag-and-drop events
+ * with their paths; the paths go straight to the shell's command and the UI
+ * only ever receives the opened message or the reason it was not opened.
+ */
+async function listenForFileDrops(handler: (event: FileDropEvent) => void): Promise<() => void> {
+  const stops = await Promise.all([
+    listen("tauri://drag-enter", () => handler({ type: "over" })),
+    listen("tauri://drag-leave", () => handler({ type: "leave" })),
+    listen<{ paths: string[] }>("tauri://drag-drop", async (event) => {
+      handler({ type: "leave" });
+      const paths = event.payload.paths ?? [];
+      // One file at a time; a message file is opened, the rest are named.
+      const path = paths.find((p) => /\.eml$/i.test(p));
+      if (!path) {
+        if (paths.length > 0) {
+          handler({ type: "error", message: "nomailer opens message files with the extension .eml." });
+        }
+        return;
+      }
+      try {
+        handler({ type: "opened", file: await invokeChecked<EmlFile>("eml_open_path", { path }) });
+      } catch (e) {
+        handler({ type: "error", message: toBridgeError(e).message });
+      }
+    }),
+  ]);
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+/** Bridge for the desktop shell. Each method calls an allow-listed command. */
+export const nativeBridge: CoreBridge = {
+  coreVersion: () => invoke<string>("core_version"),
+  listAccounts: () => invoke<Account[]>("list_accounts"),
+  discoverServer: (email) => invoke<DiscoveredServer>("discover_server", { email }),
+  addAccount: (server, username, password) =>
+    invoke<Account>("add_account", { server, username, password }),
+  offersImap: true,
+  addImapAccount: (servers, email, username, password) =>
+    invoke<Account>("add_imap_account", { servers, email, username, password }),
+  addPop3Account: (servers, email, username, password) =>
+    invoke<Account>("add_pop3_account", { servers, email, username, password }),
+  removeAccount: (accountId) => invoke<void>("remove_account", { accountId }),
+  getNotifications: () => invoke<boolean>("get_notifications"),
+  setNotifications: (enabled) => invoke<void>("set_notifications", { enabled }),
+  renameAccount: (accountId, name) => invoke<void>("rename_account", { accountId, name }),
+  setAccountColour: (accountId, colour) => invoke<void>("set_account_colour", { accountId, colour }),
+  setAccountOrder: (accountIds) => invoke<void>("set_account_order", { accountIds }),
+  updatePassword: (accountId, password) => invokeChecked<void>("update_password", { accountId, password }),
+  accountSettings: (accountId) => invoke<AccountSettingsForm>("account_settings", { accountId }),
+  testAccountSettings: (accountId, settings, password) =>
+    invokeChecked<SettingsTestReport>("test_account_settings", { accountId, settings, password }),
+  changeAccountSettings: (accountId, settings, password) =>
+    invokeChecked<SettingsSaveOutcome>("change_account_settings", { accountId, settings, password }),
+  setDefaultAccount: (accountId) => invoke<void>("set_default_account", { accountId }),
+  getPrivacy: () => invoke<Privacy>("get_privacy"),
+  setRemoteImages: (policy) => invoke<void>("set_remote_images", { policy }),
+  allowImagesFrom: (email) => invoke<void>("allow_images_from", { email }),
+  removeAllowedSender: (email) => invoke<void>("remove_allowed_sender", { email }),
+  allowImagesFromDomain: (domain) => invoke<void>("allow_images_from_domain", { domain }),
+  removeAllowedDomain: (domain) => invoke<void>("remove_allowed_domain", { domain }),
+  getNotifySettings: () => invoke<NotifySettings>("get_notify_settings"),
+  setNotifyFolders: (accountId, folderIds) => invoke<void>("set_notify_folders", { accountId, folderIds }),
+  setDockBadge: (enabled) => invoke<void>("set_dock_badge", { enabled }),
+  previewProblemReport: () => invoke<string>("preview_problem_report"),
+  saveProblemReport: (text) => invoke<string | null>("save_problem_report", { text }),
+  listMailboxes: (accountId) => invoke<Mailbox[]>("list_mailboxes", { accountId }),
+  listEmails: (mailboxId, offset, limit, sort) =>
+    invoke<EmailRow[]>("list_emails", { mailboxId, offset, limit, sort: sort ?? null }),
+  listConversations: (mailboxId, offset, limit) =>
+    invoke<EmailRow[]>("list_conversations", { mailboxId, offset, limit }),
+  listConversation: (emailId) => invoke<EmailRow[]>("list_conversation", { emailId }),
+  unifiedViews: true,
+  listViewEmails: (view, accountIds, offset, limit, sort) =>
+    invoke<EmailRow[]>("list_view_emails", { view, accountIds, offset, limit, sort: sort ?? null }),
+  listViewConversations: (accountIds, offset, limit) =>
+    invoke<EmailRow[]>("list_view_conversations", { accountIds, offset, limit }),
+  syncAccount: (accountId) => invokeChecked<SyncReport>("sync_account", { accountId }),
+  loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages }),
+  listIdentities: (accountId) => invoke<Identity[]>("list_identities", { accountId }),
+  createDraft: (accountId) => invoke<Draft>("create_draft", { accountId }),
+  createReply: (emailId, mode) => invoke<Draft>("create_reply", { emailId, mode }),
+  loadDraft: (draftId) => invoke<Draft>("load_draft", { draftId }),
+  saveDraft: (draftId, fields) => invoke<void>("save_draft", { draftId, fields }),
+  sendDraft: (draftId, fields, sendAt) => invoke<void>("send_draft", { draftId, fields, sendAt: sendAt ?? null }),
+  unscheduleDraft: (draftId) => invoke<"editable" | "queued">("unschedule_draft", { draftId }),
+  delayedSendLimit: (accountId) => invoke<number | null>("delayed_send_limit", { accountId }),
+  receiptState: (emailId, policy, outsideDomain) =>
+    invoke<ReceiptAnswer>("receipt_state", { emailId, policy, outsideDomain }),
+  answerReceipt: (emailId, send) => invoke<void>("answer_receipt", { emailId, send }),
+  reportSummary: (emailId) => invoke<ReportSummary | null>("report_summary", { emailId }),
+  deliveryReceipts: (accountId) => invoke<boolean>("delivery_receipts", { accountId }),
+  setCategory: (emailId, name, on) => invoke<void>("set_category", { emailId, name, on }),
+  setFollowUp: (emailId, target, context) => invoke<void>("set_follow_up", { emailId, target, context }),
+  getCategoryList: (accountId) => invoke<CategoryDef[]>("get_category_list", { accountId }),
+  setCategoryList: (accountId, list) => invoke<void>("set_category_list", { accountId, list }),
+  accountQuota: (accountId) => invoke<Quota | null>("account_quota", { accountId }),
+  moveDraft: (draftId, accountId, fields) => invoke<Draft>("move_draft", { draftId, accountId, fields }),
+  discardDraft: (draftId) => invoke<void>("discard_draft", { draftId }),
+  reopenDraft: (draftId) => invoke<void>("reopen_draft", { draftId }),
+  retryDraft: (draftId) => invoke<void>("retry_draft", { draftId }),
+  draftForEmail: (emailId) => invoke<number | null>("draft_for_email", { emailId }),
+  listOutbox: (accountId) => invoke<OutboxItem[]>("list_outbox", { accountId }),
+  setRead: (emailId, read) => invoke<void>("set_read", { emailId, read }),
+  setFlagged: (emailId, flagged) => invoke<void>("set_flagged", { emailId, flagged }),
+  moveEmail: (emailId, fromMailboxId, toMailboxId) =>
+    invoke<void>("move_email", { emailId, fromMailboxId, toMailboxId }),
+  deleteEmail: (emailId) => invoke<void>("delete_email", { emailId }),
+  moveConversation: (emailId, fromMailboxId, toMailboxId) =>
+    invoke<void>("move_conversation", { emailId, fromMailboxId, toMailboxId }),
+  deleteConversation: (emailId, mailboxId) =>
+    invoke<void>("delete_conversation", { emailId, mailboxId }),
+  setConversationFlagged: (emailId, mailboxId, flagged) =>
+    invoke<void>("set_conversation_flagged", { emailId, mailboxId, flagged }),
+  destroyEmail: (emailId) => invoke<void>("destroy_email", { emailId }),
+  listFailedChanges: (accountId) => invoke<FailedChange[]>("list_failed_changes", { accountId }),
+  dismissChange: (accountId, operationId) =>
+    invoke<void>("dismiss_change", { accountId, operationId }),
+  retryChange: (accountId, operationId) => invoke<void>("retry_change", { accountId, operationId }),
+  searchLocal: (accountId, text, filters) =>
+    invoke<EmailRow[]>("search_local", { accountId, text, filters: filters ?? null }),
+  searchServer: (accountId, text, filters) =>
+    invoke<EmailRow[]>("search_server", { accountId, text, filters: filters ?? null }),
+  createMailbox: (accountId, name, parentId) =>
+    invoke<Mailbox>("create_mailbox", { accountId, name, parentId }),
+  renameMailbox: (mailboxId, name) => invoke<void>("rename_mailbox", { mailboxId, name }),
+  moveMailbox: (mailboxId, parentId) => invoke<void>("move_mailbox", { mailboxId, parentId }),
+  folderDeletion: (mailboxId) => invoke<FolderDeletion>("folder_deletion", { mailboxId }),
+  deleteMailbox: (mailboxId) => invoke<FolderDeletion>("delete_mailbox", { mailboxId }),
+  markMailboxRead: (mailboxId) => invoke<void>("mark_mailbox_read", { mailboxId }),
+  emptyMailbox: (mailboxId) => invoke<void>("empty_mailbox", { mailboxId }),
+  markJunk: (emailId, fromMailboxId, junk) => invoke<void>("mark_junk", { emailId, fromMailboxId, junk }),
+  blockSender: (accountId, address) => invoke<void>("block_sender", { accountId, address }),
+  unblockSender: (accountId, address) => invoke<void>("unblock_sender", { accountId, address }),
+  loadOlder: (mailboxId) => invoke<OlderReport>("load_older", { mailboxId }),
+  focusMailbox: (mailboxId) => invoke<void>("focus_mailbox", { mailboxId }),
+  onMailCoverage: (handler) => listen<MailCoverage>("mail-coverage", (event) => handler(event.payload)),
+  getAutoReplies: (accountId) => invoke<AutoReplies>("get_auto_replies", { accountId }),
+  setAutoReplies: (accountId, fields) => invoke<void>("set_auto_replies", { accountId, fields }),
+  dismissAutoRepliesFailure: (accountId) =>
+    invoke<void>("dismiss_auto_replies_failure", { accountId }),
+  getSignatureState: (accountId) => invoke<SignatureState>("get_signature_state", { accountId }),
+  setSignature: (accountId, identityId, html, reply) =>
+    invoke<void>("set_signature", { accountId, identityId, html, reply: reply ?? null }),
+  dismissSignatureFailure: (accountId) => invoke<void>("dismiss_signature_failure", { accountId }),
+  getRules: (accountId) => invoke<Rules>("get_rules", { accountId }),
+  setRules: (accountId, rules, replaceForeign) =>
+    invoke<void>("set_rules", { accountId, rules, replaceForeign }),
+  dismissRulesFailure: (accountId) => invoke<void>("dismiss_rules_failure", { accountId }),
+  countRuleMatches: (mailboxId, rule) => invoke<RuleRun>("count_rule_matches", { mailboxId, rule }),
+  runRuleNow: (mailboxId, rule) => invoke<RuleRun>("run_rule_now", { mailboxId, rule }),
+  onMailChanged: (handler) => listen<number>("mail-changed", (event) => handler(event.payload)),
+  onPimChanged: (handler) => listen<PimChangedEvent>("pim-changed", (event) => handler(event.payload)),
+  onMenuCommand: (handler) => listen<string>("menu-command", (event) => handler(event.payload)),
+  setMenuState: (enabled) => invoke<void>("set_menu_state", { enabled }),
+  onSyncError: (handler) => listen<SyncErrorEvent>("sync-error", (event) => handler(event.payload)),
+  saveAttachment: (emailId, index, open) =>
+    invoke<string | null>("save_attachment", { emailId, index, open }),
+  // The shell answers with the raw bytes (an ArrayBuffer), not JSON (card p4-22).
+  attachmentData: async (emailId, index) =>
+    new Uint8Array(await invoke<ArrayBuffer>("attachment_data", { emailId, index })),
+  eventAttachmentData: async (eventId, key) =>
+    new Uint8Array(await invoke<ArrayBuffer>("event_attachment_data", { eventId, key })),
+  saveEventAttachment: (eventId, key, _name, open) =>
+    invoke<string | null>("save_event_attachment", { eventId, key, open }),
+  muteConversation: (emailId, muted) => invoke<void>("mute_conversation", { emailId, muted }),
+  contactPhotos: (addresses) => invoke<Record<string, string>>("contact_photos", { addresses }),
+  listDraftAttachments: (draftId) =>
+    invoke<DraftAttachment[]>("list_draft_attachments", { draftId }),
+  attachFiles: (draftId) => invoke<DraftAttachment[]>("attach_files", { draftId }),
+  attachImage: (draftId, name, data) =>
+    invoke<DraftAttachment[]>("attach_image", data, {
+      headers: { "x-draft-id": String(draftId), "x-file-name": encodeURIComponent(name) },
+    }),
+  printPage: () => invokeChecked<void>("print_window", {}),
+  saveEml: (emailId) => invokeChecked<string | null>("save_eml", { emailId }),
+  canDragOut: true,
+  backfillOnScroll: false,
+  dragMessages: (emailIds) => invokeChecked<void>("drag_messages", { emailIds }),
+  dragAttachment: (emailId, index) => invokeChecked<void>("drag_attachment", { emailId, index }),
+  openEmlFile: () => invokeChecked<EmlFile | null>("eml_pick", {}),
+  onFileDrop: (handler) => listenForFileDrops(handler),
+  renderEml: (token, showImages) => invokeChecked<Message>("eml_render", { token, showImages }),
+  saveEmlAttachment: (token, index, open) =>
+    invokeChecked<string | null>("eml_attachment", { token, index, open }),
+  saveEmlCopy: (token) => invokeChecked<string | null>("eml_save_copy", { token }),
+  closeEml: (token) => invokeChecked<void>("eml_close", { token }),
+  importEml: (token, mailboxId) =>
+    invokeChecked<EmlImportResult>("eml_import", { token, mailboxId }),
+  exportContacts: (accountId, addressBookId, contactIds) =>
+    invokeChecked<ExportedFile | null>("export_contacts", { accountId, addressBookId, contactIds }),
+  exportCalendar: (accountId, calendarId) =>
+    invokeChecked<ExportedFile | null>("export_calendar", { accountId, calendarId }),
+  exportMailbox: (mailboxId) => invokeChecked<string | null>("export_mailbox", { mailboxId }),
+  cancelExport: () => invokeChecked<void>("cancel_export", {}),
+  onExportProgress: (handler) =>
+    listen<ExportProgress>("export-progress", (event) => handler(event.payload)),
+  hasMessageWindow: true,
+  openMessageWindow: (emailId) => invokeChecked<void>("open_message", { emailId }),
+  closeMessageWindow: () => invokeChecked<void>("close_message", {}),
+  hasComposerWindow: true,
+  openComposer: (draftId) => invoke<void>("open_composer", { draftId }),
+  closeComposer: () => invoke<void>("close_composer"),
+  onComposerCloseRequested: (handler) => listen("composer-close-requested", () => handler()),
+  onComposerClosed: (handler) => listen("composer-closed", () => handler()),
+  removeAttachment: (draftId, attachmentId) =>
+    invoke<DraftAttachment[]>("remove_attachment", { draftId, attachmentId }),
+  importPickPst: () => invoke<PstPreview | null>("import_pick_pst"),
+  importStart: (token, accountId, folders, target, calendarTarget, contactsTarget) =>
+    invoke<number>("import_start", {
+      token,
+      accountId,
+      folders,
+      target,
+      calendarTarget: calendarTarget ?? null,
+      contactsTarget: contactsTarget ?? null,
+    }),
+  importPimPick: (kind) => invoke<PimFile | null>("import_pim_pick", { kind }),
+  importPimPreview: (token, encoding, mapping) =>
+    invoke<PimPreview>("import_pim_preview", {
+      token,
+      encoding: encoding ?? null,
+      mapping: mapping ?? null,
+    }),
+  importPimRun: (token, accountId, collectionId, newName, encoding, mapping) =>
+    invoke<PimRunResult>("import_pim_run", {
+      token,
+      accountId,
+      collectionId,
+      newName,
+      encoding: encoding ?? null,
+      mapping: mapping ?? null,
+    }),
+  importJobs: () => invoke<ImportJob[]>("import_jobs"),
+  importStop: (jobId) => invoke<void>("import_stop", { jobId }),
+  importResume: (jobId) => invoke<void>("import_resume", { jobId }),
+  importDiscard: (jobId) => invoke<void>("import_discard", { jobId }),
+  importReport: (jobId) => invoke<ImportReport>("import_report", { jobId }),
+  onImportProgress: (handler) =>
+    listen<ImportProgress>("import-progress", (event) => handler(event.payload)),
+  settings: { window: true, hiddenPages: [], hidden: [], passwordsKept: "keychain" },
+  openSettings: (page) => invoke<void>("open_settings", { page: page ?? null }),
+  onSettingsPage: (handler) =>
+    listen<SettingsPage>("settings-page", (event) => handler(event.payload)),
+  settingsChanged: (topic) => invoke<void>("settings_changed", { topic }),
+  onSettingsChanged: (handler) =>
+    listen<SettingsTopic>("settings-changed", (event) => handler(event.payload)),
+  openLicences: () => invoke<void>("open_licences"),
+  openDevtools: () => invoke<void>("open_devtools"),
+  getUpdateState: () => invoke<UpdateState>("get_update_state"),
+  setUpdateChannel: (channel) => invoke<void>("set_update_channel", { channel }),
+  checkForUpdate: () => invoke<UpdateOffer | null>("check_for_update"),
+  installUpdate: () => invoke<void>("install_update"),
+  onUpdateProgress: (handler) =>
+    listen<UpdateProgress>("update-progress", (event) => handler(event.payload)),
+  calendar: nativeCalendar,
+  oauth: null,
+  folderShares: (mailboxId) => invoke<ShareRow[]>("folder_shares", { mailboxId }),
+  collectionShares: (collectionId) => invoke<ShareRow[]>("collection_shares", { collectionId }),
+  shareFolder: (mailboxId, principalId, preset) =>
+    invoke<void>("share_folder", { mailboxId, principalId, preset }),
+  shareCollection: (collectionId, principalId, preset) =>
+    invoke<void>("share_collection", { collectionId, principalId, preset }),
+  searchPrincipals: (accountId, text) => invoke<Principal[]>("search_principals", { accountId, text }),
+  directoryList: (accountId) => invoke<Directory>("directory_list", { accountId }),
+  refreshDirectory: (accountId) => invoke<Directory>("refresh_directory", { accountId }),
+  sharedWithMe: (accountId) => invoke<LinkedSummary[]>("shared_with_me", { accountId }),
+  onAccountsChanged: (handler) => listen("accounts-changed", () => handler()),
+  listAddressBooks: (accountId) => invoke<AddressBook[]>("list_address_books", { accountId }),
+  listContacts: (accountId, bookId, query) =>
+    invoke<ContactRow[]>("list_contacts", { accountId, bookId, query }),
+  getContact: (contactId) => invoke<Contact>("get_contact", { contactId }),
+  findContact: (accountId, email) => invoke<Contact | null>("find_contact", { accountId, email }),
+  createContact: (accountId, bookId, input) =>
+    invoke<number>("create_contact", { accountId, bookId, input }),
+  updateContact: (contactId, input) => invoke<void>("update_contact", { contactId, input }),
+  deleteContact: (contactId) => invoke<void>("delete_contact", { contactId }),
+  createGroup: (accountId, bookId, name) =>
+    invoke<number>("create_group", { accountId, bookId, name }),
+  renameGroup: (groupId, name) => invoke<void>("rename_group", { groupId, name }),
+  setGroupMembers: (groupId, memberIds) =>
+    invoke<void>("set_group_members", { groupId, memberIds }),
+  suggestRecipients: (accountId, query) =>
+    invoke<Suggestion[]>("suggest_recipients", { accountId, query }),
+  contactRecentMail: (contactId, limit) =>
+    invoke<EmailRow[]>("contact_recent_mail", { contactId, limit }),
+  contactUpcomingEvents: (contactId, zone, limit) =>
+    invoke<EventHit[]>("contact_upcoming_events", { contactId, zone, limit }),
+  searchPim: (accountId, query, zone) =>
+    invoke<PimSearchResults>("search_pim", { accountId, query, zone }),
+};
+export const bridge = nativeBridge;

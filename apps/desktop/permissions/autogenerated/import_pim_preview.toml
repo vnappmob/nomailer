@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-pim-preview"
+description = "Enables the import_pim_preview command without any pre-configured scope."
+commands.allow = ["import_pim_preview"]
+
+[[permission]]
+identifier = "deny-import-pim-preview"
+description = "Denies the import_pim_preview command without any pre-configured scope."
+commands.deny = ["import_pim_preview"]

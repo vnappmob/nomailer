@@ -1,0 +1,714 @@
+//! UI checks in a real WKWebView (card qa-1.0; architecture document,
+//! "Test automation").
+//!
+//! The UI built with the stub bridge (`npm --prefix ui run build:e2e`, in
+//! `ui/dist-e2e`) runs in hidden windows of a Tauri app configured as the
+//! desktop app is: the content security policy and `freezePrototype` of
+//! `tauri.conf.json`, the built assets served through Tauri's own protocol.
+//! Each scenario opens a hidden, unfocused window with its stub answers as
+//! an initialization script, runs a script in the page that clicks through
+//! the flow with DOM calls (never input to the screen) and reports what it
+//! found. Message documents come from the core (`message::render_with`), so
+//! the frames hold what the shell would hand the UI.
+//!
+//! The Playwright tests in `ui/e2e` cover the same flows in Playwright's
+//! WebKit, without the app's policy and without the system's WKWebView;
+//! this file checks that they hold in the webview the app ships with.
+//!
+//! AppKit needs the main thread, so this file has its own `main`
+//! (`harness = false`). macOS only; skipped when `ui/dist-e2e` is missing.
+
+#![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used)]
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("shell UI checks: skipped (macOS only)");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main();
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::borrow::Cow;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use serde_json::{Value, json};
+    use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
+    use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+
+    static RESULTS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
+
+    fn record(name: &str, result: Result<(), String>) {
+        match &result {
+            Ok(()) => println!("  ok    {name}"),
+            Err(e) => println!("  FAIL  {name}: {e}"),
+        }
+        RESULTS.lock().unwrap().push((name.to_owned(), result));
+    }
+
+    // ---- assets ----------------------------------------------------------
+
+    /// Serves `ui/dist-e2e` as the app's assets.
+    struct Dist(PathBuf);
+
+    impl tauri::Assets<Wry> for Dist {
+        fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
+            let path = key.as_ref().trim_start_matches('/');
+            if path.split('/').any(|part| part == "..") {
+                return None;
+            }
+            std::fs::read(self.0.join(path)).ok().map(Cow::Owned)
+        }
+        fn iter(&self) -> Box<AssetsIter<'_>> {
+            Box::new(std::iter::empty())
+        }
+        fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
+            Box::new(std::iter::empty())
+        }
+    }
+
+    fn dist() -> Option<PathBuf> {
+        let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist-e2e");
+        dist.join("index.html").is_file().then_some(dist)
+    }
+
+    /// The security settings of `tauri.conf.json`.
+    fn app_security() -> (tauri::utils::config::Csp, bool) {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let security = &conf["app"]["security"];
+        let csp = serde_json::from_value(security["csp"].clone()).unwrap();
+        (csp, security["freezePrototype"].as_bool().unwrap_or(false))
+    }
+
+    // ---- start-up --------------------------------------------------------
+
+    pub fn main() {
+        let Some(dist) = dist() else {
+            println!(
+                "shell UI checks: skipped (ui/dist-e2e not found; run `npm --prefix ui run build:e2e`)"
+            );
+            return;
+        };
+        let started = Instant::now();
+        // A temporary data directory, as AGENTS.md asks of every harness;
+        // the stub bridge writes nothing, but the webview's own storage
+        // (sessionStorage, caches) stays out of the real one.
+        let data = std::env::temp_dir().join(format!("nomailer-shell-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        // SAFETY: called at the start of `main`, before any other thread exists.
+        unsafe { std::env::set_var("NOMAILER_DATA_DIR", &data) };
+
+        let mut context = tauri::test::mock_context::<Wry, _>(Dist(dist));
+        let (csp, freeze) = app_security();
+        context.config_mut().app.security.csp = Some(csp);
+        context.config_mut().app.security.freeze_prototype = freeze;
+        let mut app = tauri::Builder::<Wry>::default()
+            .enable_macos_default_menu(false)
+            .activate_ignoring_other_apps(false)
+            .setup(move |app| {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(&handle);
+                    }));
+                    if outcome.is_err() {
+                        record("checks ran to the end", Err("a check panicked".into()));
+                    }
+                    finish(started, &data);
+                });
+                Ok(())
+            })
+            .build(context)
+            .expect("the check app starts");
+        app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        // Scenarios close their window before the next opens; the app must
+        // not quit when none is left. `finish` ends the process.
+        app.run(|_, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                api.prevent_exit();
+            }
+        });
+    }
+
+    fn finish(started: Instant, data: &Path) {
+        let results = RESULTS.lock().unwrap();
+        let failed = results.iter().filter(|(_, r)| r.is_err()).count();
+        println!(
+            "\nshell UI checks: {} passed, {failed} failed, {:.1}s",
+            results.len() - failed,
+            started.elapsed().as_secs_f64()
+        );
+        let _ = std::fs::remove_dir_all(data);
+        std::process::exit(i32::from(failed > 0));
+    }
+
+    // ---- windows and scripts ---------------------------------------------
+
+    /// Helpers every scenario script may use, as `qa.…`.
+    const HELPERS: &str = include_str!("shell_ui/helpers.js");
+
+    static NEXT: Mutex<u32> = Mutex::new(0);
+
+    /// A hidden, unfocused window at `page` with `init` run before the UI.
+    fn open(handle: &AppHandle, page: &str, init: &str) -> WebviewWindow {
+        let label = {
+            let mut n = NEXT.lock().unwrap();
+            *n += 1;
+            format!("w{n}")
+        };
+        let url = if page.contains('?') {
+            WebviewUrl::CustomProtocol(format!("tauri://localhost/{page}").parse().unwrap())
+        } else {
+            WebviewUrl::App(page.into())
+        };
+        WebviewWindowBuilder::new(handle, &label, url)
+            .visible(false)
+            .focused(false)
+            .focusable(false)
+            .inner_size(1280.0, 800.0)
+            .initialization_script(format!("{HELPERS}\n{init}"))
+            .build()
+            .unwrap()
+    }
+
+    fn eval(window: &WebviewWindow, script: &str) -> Value {
+        let (tx, rx) = mpsc::channel();
+        window
+            .eval_with_callback(script, move |result| {
+                let _ = tx.send(result);
+            })
+            .unwrap();
+        let text = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    fn wait_for(window: &WebviewWindow, script: &str, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if eval(window, script) == Value::Bool(true) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Runs an async scenario `body` (a function body that may `await` and
+    /// throws on failure) and returns what it returned, or the error.
+    fn scenario(window: &WebviewWindow, body: &str, timeout: Duration) -> Result<Value, String> {
+        eval(
+            window,
+            &format!(
+                "window.__qaResult = undefined; (async () => {{ {body}\n }})().then(\
+                 (r) => {{ window.__qaResult = {{ ok: true, value: r === undefined ? null : r }}; }},\
+                 (e) => {{ window.__qaResult = {{ ok: false, error: String(e && e.message || e), log: qa.log }}; }}); true"
+            ),
+        );
+        if !wait_for(window, "window.__qaResult !== undefined", timeout) {
+            let log = eval(window, "qa.log");
+            return Err(format!("timed out; log {log}"));
+        }
+        let result = eval(window, "window.__qaResult");
+        if result["ok"] == Value::Bool(true) {
+            Ok(result["value"].clone())
+        } else {
+            Err(format!("{} (log {})", result["error"], result["log"]))
+        }
+    }
+
+    /// Opens a window, waits for the UI, runs the scenario, records the
+    /// result under `name` and closes the window.
+    fn check(handle: &AppHandle, name: &str, page: &str, init: &str, body: &str) -> Option<Value> {
+        let window = open(handle, page, init);
+        let ready = wait_for(
+            &window,
+            "document.readyState === 'complete' && !!window.__nomailerStub && !!document.querySelector('#app *, body > div *')",
+            Duration::from_secs(15),
+        );
+        let outcome = if ready {
+            scenario(&window, body, Duration::from_secs(60))
+        } else {
+            Err(format!(
+                "the UI did not start; state {}, errors {}",
+                eval(
+                    &window,
+                    "[location.href, document.readyState, typeof window.qa, !!window.__nomailerStub, document.body && document.body.innerHTML.length]"
+                ),
+                eval(&window, "window.qa && qa.errors")
+            ))
+        };
+        let errors = eval(&window, "qa.errors");
+        let _ = window.destroy();
+        // Let WebKit tear the view down before the next one starts.
+        std::thread::sleep(Duration::from_millis(500));
+        let outcome = outcome.and_then(|value| match errors.as_array() {
+            Some(list) if !list.is_empty() => Err(format!("page errors {errors}")),
+            _ => Ok(value),
+        });
+        let value = outcome.as_ref().ok().cloned();
+        record(name, outcome.map(drop));
+        value
+    }
+
+    // ---- data from the core ----------------------------------------------
+
+    const PIXEL: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc,
+        0xcf, 0xc0, 0x50, 0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    fn base64(bytes: &[u8]) -> String {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// A synthetic newsletter: a style block, a picture placed through
+    /// `cid:`, a remote image and a script, in `multipart/related`.
+    fn newsletter() -> Vec<u8> {
+        let html = "<html><head><style>.note { color: rgb(0, 51, 102); } \
+            td { border: 1px solid rgb(10, 20, 30); }</style></head><body>\
+            <p class=\"note\">Styled paragraph</p>\
+            <img id=\"logo\" src=\"cid:logo@example.test\" alt=\"Logo\">\
+            <img id=\"remote\" src=\"https://images.example.test/banner.png\" alt=\"Banner\">\
+            <table><tr><td>cell</td></tr></table>\
+            <script>document.body.dataset.ran = 'yes'</script></body></html>";
+        format!(
+            "From: News <news@example.test>\r\nTo: pilot@example.test\r\n\
+             Subject: Newsletter\r\nDate: Tue, 14 Nov 2023 12:00:00 +0000\r\n\
+             Message-ID: <news-1@example.test>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/related; boundary=\"b1\"\r\n\r\n\
+             --b1\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n\
+             --b1\r\nContent-Type: image/png\r\nContent-ID: <logo@example.test>\r\n\
+             Content-Disposition: inline; filename=\"logo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--b1--\r\n",
+            base64(PIXEL)
+        )
+        .into_bytes()
+    }
+
+    /// Synthetic messages of each body kind for the selection check, keyed
+    /// by kind, each with the text its body must contain.
+    fn selection_messages() -> Value {
+        const HEAD: &str = "From: Mail Delivery <postmaster@example.test>\r\n\
+            To: pilot@example.test\r\nDate: Tue, 14 Nov 2023 12:00:00 +0000\r\n\
+            MIME-Version: 1.0\r\n";
+        let report = format!(
+            "{HEAD}Subject: Failed to deliver message\r\n\
+             Message-ID: <dsn-1@example.test>\r\n\
+             Content-Type: multipart/report; report-type=delivery-status; boundary=\"r1\"\r\n\r\n\
+             --r1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+             Your message could not be delivered to nobody@example.test.\r\n\
+             --r1\r\nContent-Type: message/delivery-status\r\n\r\n\
+             Reporting-MTA: dns; mx.example.test\r\n\r\n\
+             Final-Recipient: rfc822; nobody@example.test\r\nAction: failed\r\nStatus: 5.1.1\r\n\r\n\
+             --r1\r\nContent-Type: message/rfc822-headers\r\n\r\n\
+             From: pilot@example.test\r\nTo: nobody@example.test\r\nSubject: Hello\r\n\r\n\
+             --r1--\r\n"
+        );
+        let plain = format!(
+            "{HEAD}Subject: Plain\r\nMessage-ID: <plain-1@example.test>\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nA plain text body to copy.\r\n"
+        );
+        let styled = format!(
+            "{HEAD}Subject: Styled\r\nMessage-ID: <styled-1@example.test>\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <html><head><style>p {{ color: rgb(0, 51, 102); }}</style></head>\
+             <body><p>A styled body to copy.</p></body></html>\r\n"
+        );
+        let bare = format!(
+            "{HEAD}Subject: Bare\r\nMessage-ID: <bare-1@example.test>\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n<p>A bare body to copy.</p>\r\n"
+        );
+        let entry = |raw: &str, marker: &str| {
+            let mut value = loaded(raw.as_bytes(), false, "block");
+            value["marker"] = json!(marker);
+            value
+        };
+        json!({
+            "report": entry(&report, "could not be delivered"),
+            "plain": entry(&plain, "plain text body to copy"),
+            "styled": entry(&styled, "styled body to copy"),
+            "bare": entry(&bare, "bare body to copy"),
+        })
+    }
+
+    /// The answer of `load_message` for a raw message, as the shell gives it.
+    fn loaded(raw: &[u8], images: bool, policy: &str) -> Value {
+        let m = nomailer_core::message::render_with(raw, images);
+        json!({
+            "subject": m.subject,
+            "from": [{ "name": "News", "email": "news@example.test" }],
+            "to": [{ "name": null, "email": "pilot@example.test" }],
+            "cc": [],
+            "date": m.date,
+            "text": m.text,
+            "html": m.html,
+            "blockedRemote": m.blocked_remote,
+            "remotePolicy": policy,
+            "attachments": m.attachments.iter().map(|a| json!({
+                "index": a.index,
+                "name": a.name,
+                "contentType": a.content_type,
+                "size": a.size,
+                "inline": a.inline,
+                "shownInBody": a.shown_in_body,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    // ---- the checks ------------------------------------------------------
+
+    fn run(handle: &AppHandle) {
+        println!(
+            "shell UI checks (built UI with the stub bridge, the app's policy, hidden windows)"
+        );
+        let raw = newsletter();
+        let blocked = loaded(&raw, false, "ask");
+        let shown = loaded(&raw, true, "ask");
+        check(
+            handle,
+            "reader: the core's document shows its style block and cid: picture under the app's policy",
+            "index.html",
+            &format!(
+                "window.__nomailerStubOverrides = {{ loadMessage: (id, images) => images ? {shown} : {blocked} }};"
+            ),
+            include_str!("shell_ui/reader.js"),
+        );
+        let selection_init = format!(
+            "window.__messages = {}; window.__pick = 'report'; \
+             window.__nomailerStubOverrides = {{ loadMessage: () => window.__messages[window.__pick] }};",
+            selection_messages()
+        );
+        check(
+            handle,
+            "reader: the body of a delivery report, plain text and HTML can be selected",
+            "index.html",
+            &selection_init,
+            include_str!("shell_ui/selection.js"),
+        );
+        check(
+            handle,
+            "conversation: the subject and header fields can be selected; a drag or double click does not toggle (ux-46)",
+            "index.html",
+            "window.__nomailerStubConversation = { size: 6, unread: [] };",
+            include_str!("shell_ui/conversation-header.js"),
+        );
+        check(
+            handle,
+            "list: a plain drag of one row and of a selection reaches a folder (pointer events, ux-13)",
+            "index.html",
+            "",
+            include_str!("shell_ui/row-drag.js"),
+        );
+        check(
+            handle,
+            "reader: text zoom with Cmd+= reaches the message frame and Cmd+0 resets it",
+            "index.html",
+            "",
+            include_str!("shell_ui/zoom.js"),
+        );
+        check(
+            handle,
+            "print: the memo document is laid out, styled and out of sight in the print frame",
+            "index.html",
+            "",
+            include_str!("shell_ui/print.js"),
+        );
+        check(
+            handle,
+            "message window: double-click and Enter on a row ask for one",
+            "index.html",
+            "",
+            include_str!("shell_ui/main-window.js"),
+        );
+        check(
+            handle,
+            "message window: the page shows the message in its frame",
+            "index.html?window=message&email=11",
+            "",
+            include_str!("shell_ui/message-window.js"),
+        );
+
+        check(
+            handle,
+            "send later: a preset schedules the send from the composer window",
+            "index.html?window=composer&draft=100",
+            "window.__nomailerStubOverrides = { delayedSendLimit: 2592000 };",
+            include_str!("shell_ui/send-later.js"),
+        );
+        check(
+            handle,
+            "undo send: Send holds the message for the chosen delay",
+            "index.html?window=composer&draft=100",
+            "localStorage.setItem('undoSendSeconds', '10');",
+            include_str!("shell_ui/undo-send.js"),
+        );
+        check(
+            handle,
+            "scheduled: a held send is listed and Cancel send takes it back",
+            "index.html",
+            "window.__nomailerStubOverrides = { listOutbox: [{ draftId: 7, subject: 'Contract', to: [{ name: null, email: 'avery@example.test' }], sending: true, failed: false, attempts: 0, error: null, errorKind: null, sendAt: Math.floor(Date.now() / 1000) + 7200, held: true, cancelling: false }], unscheduleDraft: 'queued' };",
+            include_str!("shell_ui/scheduled.js"),
+        );
+        check(
+            handle,
+            "share dialog: a person from the directory is added, a share changed and removed",
+            "index.html",
+            include_str!("shell_ui/share.init.js"),
+            include_str!("shell_ui/share.js"),
+        );
+        check(
+            handle,
+            "read receipt: the bar sends or declines and goes away",
+            "index.html",
+            "window.__nomailerStubOverrides = { receiptState: { state: 'ask', to: ['sam@example.test'], elsewhere: false } };",
+            include_str!("shell_ui/receipts.js"),
+        );
+        check(
+            handle,
+            "categories: a category from the menu shows as a coloured dot and a chip",
+            "index.html",
+            "",
+            include_str!("shell_ui/categories.js"),
+        );
+        check(
+            handle,
+            "directory: the Contacts view is read-only, leaves rooms out and searches",
+            "index.html",
+            include_str!("shell_ui/directory.init.js"),
+            include_str!("shell_ui/directory.js"),
+        );
+        check(
+            handle,
+            "add room: picker, chip, scheduling row, booked as a location",
+            "index.html",
+            include_str!("shell_ui/directory.init.js"),
+            include_str!("shell_ui/room.js"),
+        );
+        check(
+            handle,
+            "attachment preview: text, picture, and a PDF drawn by PDF.js in its worker",
+            "index.html",
+            include_str!("shell_ui/preview.init.js"),
+            include_str!("shell_ui/preview.js"),
+        );
+        check(
+            handle,
+            "rail: twenty account icons scroll between Mail and the pinned Calendar, Contacts and Settings; an icon filters the pane",
+            "index.html",
+            include_str!("shell_ui/rail.init.js"),
+            include_str!("shell_ui/rail.js"),
+        );
+        images_policy();
+        remote_images(handle);
+
+        let (active, visible) = on_main(handle, || {
+            // SAFETY: public AppKit API on the main thread.
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let active: bool = msg_send![&*app, isActive];
+                let windows: *mut AnyObject = msg_send![&*app, windows];
+                let count: usize = msg_send![&*windows, count];
+                let mut visible = 0;
+                for i in 0..count {
+                    let window: *mut AnyObject = msg_send![&*windows, objectAtIndex: i];
+                    let shown: bool = msg_send![&*window, isVisible];
+                    visible += usize::from(shown);
+                }
+                (active, visible)
+            }
+        });
+        record(
+            "the check app never became active and showed no window",
+            if !active && visible == 0 {
+                Ok(())
+            } else {
+                Err(format!("active {active}, visible windows {visible}"))
+            },
+        );
+        let _ = handle.webview_windows();
+    }
+
+    /// Show images (ux-11, D48): a message frame is a `srcdoc` document,
+    /// so both the app's policy and the message's own apply to it, and an
+    /// https image loads only when both allow it. No https host is
+    /// reachable from this test, and WebKit reports no policy violation for
+    /// such frames, so the effective policy is checked instead of a load.
+    fn images_policy() {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let words = |s: &str| -> Vec<String> { s.split_whitespace().map(str::to_owned).collect() };
+        let sources = |policy: &str| -> Vec<String> {
+            policy
+                .split(';')
+                .map(str::trim)
+                .find_map(|d| d.strip_prefix("img-src"))
+                .map(words)
+                .unwrap_or_default()
+        };
+        let app = words(
+            conf["app"]["security"]["csp"]["img-src"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        let shown = sources(nomailer_core::message::MESSAGE_CSP_IMAGES);
+        let blocked = sources(nomailer_core::message::MESSAGE_CSP);
+        let has = |list: &[String], s: &str| list.iter().any(|x| x == s);
+        let mut problems = Vec::new();
+        if !(has(&app, "https:") && has(&shown, "https:")) {
+            problems.push(format!(
+                "https images after Show images: app {app:?}, message {shown:?}"
+            ));
+        }
+        if has(&blocked, "https:") {
+            problems.push(format!(
+                "the blocking message policy allows https: {blocked:?}"
+            ));
+        }
+        for list in [&app, &shown, &blocked] {
+            if has(list, "http:") || has(list, "*") {
+                problems.push(format!("a policy allows http: or *: {list:?}"));
+            }
+        }
+        record(
+            "show images: the effective policy lets https images through only after Show images",
+            if problems.is_empty() {
+                Ok(())
+            } else {
+                Err(problems.join("; "))
+            },
+        );
+    }
+
+    /// Remote images (card ux-45, D52): the notice and Show images in the
+    /// real WKWebView. The image source is `http://httpbin.org/image/png`,
+    /// a public test service, which the core upgrades to https; the other
+    /// image's host is under `.invalid`, which never resolves. The load
+    /// over the network is required only with `NOMAILER_SHELL_UI_NETWORK=1`.
+    fn remote_images(handle: &AppHandle) {
+        let html = "<p>Remote pictures</p>\
+            <img src=\"http://httpbin.org/image/png\" alt=\"Net\">\
+            <img src=\"https://images.example.invalid/x.png\" alt=\"Gone\">";
+        let raw = format!(
+            "From: News <news@example.test>\r\nTo: pilot@example.test\r\n\
+             Subject: Pictures\r\nDate: Tue, 14 Nov 2023 12:00:00 +0000\r\n\
+             Message-ID: <pictures-1@example.test>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n"
+        );
+        let with = |images: bool| {
+            let mut v = loaded(raw.as_bytes(), images, "ask");
+            v["images"] = json!(if images { "allowed" } else { "blocked" });
+            v["trust"] = json!(true);
+            v["trustDomain"] = json!("example.test");
+            v
+        };
+        let (blocked, shown) = (with(false), with(true));
+        let network = std::env::var("NOMAILER_SHELL_UI_NETWORK").is_ok_and(|v| v == "1");
+        let name = "remote images: the notice's choices, Show images, an upgraded https image, the muted line";
+        let window = open(
+            handle,
+            "index.html",
+            &format!(
+                "window.__nomailerStubOverrides = {{ loadMessage: (id, images) => images ? {shown} : {blocked} }};"
+            ),
+        );
+        let ready = wait_for(
+            &window,
+            "document.readyState === 'complete' && !!window.__nomailerStub && !!document.querySelector('#app *, body > div *')",
+            Duration::from_secs(15),
+        );
+        let outcome = if ready {
+            scenario(
+                &window,
+                include_str!("shell_ui/remote-images.js"),
+                Duration::from_secs(60),
+            )
+        } else {
+            Err("the UI did not start".into())
+        };
+        let _ = window.close();
+        let result = outcome.and_then(|v| {
+            println!("        {v}");
+            let mut problems = Vec::new();
+            let want = [
+                "Show images",
+                "Always from news@example.test",
+                "Always from @example.test",
+                "Privacy settings…",
+            ];
+            if v["choices"] != json!(want) {
+                problems.push(format!("choices {}", v["choices"]));
+            }
+            if v["netSrc"] != json!("https://httpbin.org/image/png") {
+                problems.push(format!("source {}", v["netSrc"]));
+            }
+            if v["referrerMeta"] != json!(true) {
+                problems.push("no no-referrer policy in the document".into());
+            }
+            if v["loadedWithImages"] != json!(true) {
+                problems.push("loadMessage was not asked for images".into());
+            }
+            if v["goneWidth"] != json!(0)
+                || v["partial"].is_null()
+                || v["partialButtons"] != json!(0)
+            {
+                problems.push(format!(
+                    "failed image: width {}, line {}, buttons {}",
+                    v["goneWidth"], v["partial"], v["partialButtons"]
+                ));
+            }
+            let arrived = v["netWidth"].as_u64().unwrap_or(0) > 0;
+            if network && !arrived {
+                problems.push("the https image did not load (NOMAILER_SHELL_UI_NETWORK=1)".into());
+            }
+            if !network {
+                println!(
+                    "        https image {} (not required; set NOMAILER_SHELL_UI_NETWORK=1)",
+                    if arrived { "loaded" } else { "not loaded" }
+                );
+            }
+            if problems.is_empty() {
+                Ok(())
+            } else {
+                Err(problems.join("; "))
+            }
+        });
+        record(name, result);
+    }
+
+    fn on_main<T: Send + 'static>(handle: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        handle
+            .run_on_main_thread(move || {
+                let _ = tx.send(f());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+}

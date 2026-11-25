@@ -1,0 +1,21 @@
+/* Docs (Starlight) in the site's look: the system font and the app's teal (ui/src/app.css). */
+:root {
+  --sl-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --sl-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sl-color-accent-low: #123532;
+  --sl-color-accent: #2dd4bf;
+  --sl-color-accent-high: #b8f2e8;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #dff4f0;
+  --sl-color-accent: #0f766e;
+  --sl-color-accent-high: #0b4f4a;
+}
+kbd {
+  font-family: var(--sl-font-mono);
+  font-size: 0.85em;
+  padding: 1px 6px;
+  border: 1px solid var(--sl-color-gray-5);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+}

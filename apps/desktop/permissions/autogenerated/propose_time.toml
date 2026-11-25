@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-propose-time"
+description = "Enables the propose_time command without any pre-configured scope."
+commands.allow = ["propose_time"]
+
+[[permission]]
+identifier = "deny-propose-time"
+description = "Denies the propose_time command without any pre-configured scope."
+commands.deny = ["propose_time"]

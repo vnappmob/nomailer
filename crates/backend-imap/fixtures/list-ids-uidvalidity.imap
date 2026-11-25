@@ -1,0 +1,38 @@
+# The mailbox is reset between two pages of the header backfill (its
+# UIDVALIDITY changes while another mailbox is selected): the cursor is
+# refused, and a listing from the start searches the new mailbox. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 UIDPLUS
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 4] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2 3
+S: {tag} OK SEARCH completed
+C: SELECT "Archive"
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000002] UIDs valid
+S: * OK [UIDNEXT 1] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH
+S: {tag} OK SEARCH completed
+C: SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1800000000] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1800000000] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2
+S: {tag} OK SEARCH completed

@@ -1,0 +1,17 @@
+# The connection drops after the message data, before the server answers.
+S: 220 smtp.example.test ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test
+S: 250 AUTH PLAIN
+C: AUTH PLAIN AGFsaWNlQGV4YW1wbGUudGVzdAB0ZXN0LXBhc3N3b3Jk
+S: 235 Ok
+C: MAIL FROM:<alice@example.test>
+S: 250 Ok
+C: RCPT TO:<bob@example.test>
+S: 250 Ok
+C: RCPT TO:<carol@example.test>
+S: 250 Ok
+C: DATA
+S: 354 Go ahead
+C: <data>
+S: <close>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-eml-pick"
+description = "Enables the eml_pick command without any pre-configured scope."
+commands.allow = ["eml_pick"]
+
+[[permission]]
+identifier = "deny-eml-pick"
+description = "Denies the eml_pick command without any pre-configured scope."
+commands.deny = ["eml_pick"]

@@ -1,0 +1,576 @@
+/*
+ * Design tokens and base element styles. The values and the rules for using
+ * them are described in docs/06-design-system.md; change both together.
+ * Components use the semantic tokens only, never raw colours.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Type */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 22px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-strong: 650;
+  --leading: 1.4;
+
+  /* Spacing, on a 4 px grid */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+
+  /* Radius */
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  /* Sizes */
+  --control-h: 30px;
+  --control-h-sm: 24px;
+  --nav-row-h: 30px;
+  /* Default pane widths; the shell sets the user's widths inline (ui/src/lib/panes.ts). */
+  --folders-w: 232px;
+  --list-w: 360px;
+  --splitter-hit: 8px;
+  /* The shell (D28): title bar, module rail, command bar, status bar */
+  /* The window buttons (macOS) are placed from these in apps/desktop/src/chrome.rs. */
+  --titlebar-h: 40px;
+  --traffic-light-x: 16px;
+  --traffic-light-inset: 92px;
+  --rail-w: 64px;
+  --commandbar-h: 60px;
+  --statusbar-h: 24px;
+  --avatar: 30px;
+
+  /* Motion */
+  --duration-fast: 90ms;
+  --duration: 140ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Colour: surfaces */
+  --canvas: #f3f6f6;
+  --pane-folders: #eaf0ef;
+  --rail: #e1e9e7;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #eef2f2;
+  --surface-hover: #e3ecea;
+  --surface-selected: #d3ebe6;
+  --surface-pressed: #c4e2dc;
+  --line: #dde5e4;
+  --line-strong: #c3cfcd;
+  --backdrop: rgba(12, 24, 22, 0.32);
+
+  /* Colour: text */
+  --text: #13201e;
+  --text-secondary: #42524f;
+  --text-tertiary: #566663;
+  --text-disabled: #8a9896;
+
+  /* Colour: brand and state */
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-text: #ffffff;
+  --accent-soft: #dff4f0;
+  --accent-soft-text: #115e59;
+  --sun: #fde68a;
+  --sun-soft: #fff7d6;
+  --sun-line: #f3df99;
+  --sun-text: #6b5200;
+  --danger: #b42318;
+  --danger-hover: #912018;
+  --danger-soft: #fdecea;
+  --flag: #c2410c;
+  --success: #15803d;
+  --focus: #0f766e;
+
+  /* The chevron of the select control (G1): an image cannot read a custom
+     property, so each theme holds its own, drawn in --text-secondary and
+     --text-disabled. */
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%2342524f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%238a9896' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* Colour: calendars, also the sender initials (base, -soft fill, -text) */
+  --cal-1: #0f766e;
+  --cal-1-soft: #d9f2ee;
+  --cal-1-text: #0b4f49;
+  --cal-2: #4f5bd5;
+  --cal-2-soft: #e3e6fb;
+  --cal-2-text: #2f3699;
+  --cal-3: #b45309;
+  --cal-3-soft: #fcecd4;
+  --cal-3-text: #7a3a05;
+  --cal-4: #be185d;
+  --cal-4-soft: #fbe1ee;
+  --cal-4-text: #8a1446;
+  --cal-5: #6d28d9;
+  --cal-5-soft: #e9dff9;
+  --cal-5-text: #36146c;
+  --cal-6: #0369a1;
+  --cal-6-soft: #d9e8f1;
+  --cal-6-text: #023450;
+  --cal-7: #4d7c0f;
+  --cal-7-soft: #e4ebdb;
+  --cal-7-text: #263e08;
+  --cal-8: #57534e;
+  --cal-8-soft: #e6e5e4;
+  --cal-8-text: #2c2a27;
+  --off-hours: #f6f9f8;
+
+  /* Fixed swatches for the theme previews in Appearance: both themes, whatever the current one */
+  --swatch-light-pane: #eaf0ef;
+  --swatch-light-surface: #ffffff;
+  --swatch-dark-pane: #101917;
+  --swatch-dark-surface: #141d1c;
+
+  /* Elevation */
+  --shadow-1: 0 1px 2px rgba(16, 40, 36, 0.06), 0 1px 1px rgba(16, 40, 36, 0.04);
+  --shadow-2: 0 10px 28px rgba(16, 40, 36, 0.14), 0 2px 6px rgba(16, 40, 36, 0.08);
+  --paper-edge: 0 0 0 1px var(--line);
+
+  /* Density: compact (default) */
+  --row-pad-x: var(--space-3);
+}
+
+:root[data-density="comfortable"] {
+  --control-h: 32px;
+  --nav-row-h: 34px;
+}
+
+:root[data-command-bar="simplified"] {
+  --commandbar-h: 44px;
+}
+
+/* The theme is resolved in ui/src/lib/prefs.ts (System follows prefers-color-scheme). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #0c1312;
+  --pane-folders: #101917;
+  --rail: #0b1211;
+  --surface: #141d1c;
+  --surface-raised: #1a2524;
+  --surface-sunken: #0f1716;
+  --surface-hover: #1d2a28;
+  --surface-selected: #173b36;
+  --surface-pressed: #1d4a44;
+  --line: #233130;
+  --line-strong: #344644;
+  --backdrop: rgba(0, 0, 0, 0.55);
+
+  --text: #e5eeec;
+  --text-secondary: #b3c2bf;
+  --text-tertiary: #8fa19d;
+  --text-disabled: #61716e;
+
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-text: #04201c;
+  --accent-soft: #123532;
+  --accent-soft-text: #5eead4;
+  --sun: #fde68a;
+  --sun-soft: #3a3214;
+  --sun-line: #574a1c;
+  --sun-text: #fde68a;
+  --danger: #f97066;
+  --danger-hover: #fda29b;
+  --danger-soft: #3b1a18;
+  --flag: #fb923c;
+  --success: #4ade80;
+  --focus: #5eead4;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%23b3c2bf' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%2361716e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  --cal-1: #2dd4bf;
+  --cal-1-soft: #123a36;
+  --cal-1-text: #99f0e2;
+  --cal-2: #8b93f0;
+  --cal-2-soft: #22264d;
+  --cal-2-text: #c3c8ff;
+  --cal-3: #f59e0b;
+  --cal-3-soft: #3b2a12;
+  --cal-3-text: #fcd9a5;
+  --cal-4: #f472b6;
+  --cal-4-soft: #3d1a2a;
+  --cal-4-text: #fbc2dc;
+  --cal-5: #a78bfa;
+  --cal-5-soft: #2e3144;
+  --cal-5-text: #d3c5fc;
+  --cal-6: #38bdf8;
+  --cal-6-soft: #1a3a44;
+  --cal-6-text: #9cdefc;
+  --cal-7: #a3e635;
+  --cal-7-soft: #2e4120;
+  --cal-7-text: #d1f29a;
+  --cal-8: #a8a29e;
+  --cal-8-soft: #2f3533;
+  --cal-8-text: #d4d0ce;
+  --off-hours: #111a19;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --paper-edge: 0 0 0 1px #2a3836, 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* ---- Base elements. Wrapped in :where() so component styles always win. ---- */
+
+:where(html) {
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: var(--leading);
+  color: var(--text);
+  background: var(--canvas);
+  -webkit-font-smoothing: antialiased;
+}
+
+:where(body) {
+  margin: 0;
+}
+
+:where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+
+:where(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Standard button; .primary, .quiet and .danger are the variants. */
+:where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-md);
+  box-shadow: var(--shadow-1);
+  cursor: default;
+  white-space: nowrap;
+  transition:
+    background var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease);
+}
+
+:where(button:hover:not(:disabled)) {
+  background: var(--surface-hover);
+}
+
+:where(button:active:not(:disabled)) {
+  background: var(--surface-pressed);
+}
+
+:where(button:disabled) {
+  color: var(--text-disabled);
+  box-shadow: none;
+}
+
+:where(button.primary) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: var(--weight-strong);
+}
+
+:where(button.primary:hover:not(:disabled)) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+:where(button.primary:disabled) {
+  background: var(--surface-sunken);
+  border-color: var(--line);
+  color: var(--text-disabled);
+}
+
+:where(button.quiet) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
+}
+
+:where(button.quiet:hover:not(:disabled)) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+:where(button.danger) {
+  color: var(--danger);
+}
+
+:where(button.danger.primary) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+/* The variants above set their own colour and background after the base
+   disabled and pressed rules, with the same (zero) specificity, so those
+   states are restated for them here (ux-01). */
+:where(button.quiet:active:not(:disabled)) {
+  background: var(--surface-pressed);
+  color: var(--text);
+}
+
+:where(button.primary:active:not(:disabled)) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  box-shadow: none;
+}
+
+:where(button.quiet:disabled, button.danger:disabled) {
+  color: var(--text-disabled);
+}
+
+:where(button.link) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+:where(button.link:hover:not(:disabled)) {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Text fields */
+:where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  box-sizing: border-box;
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+
+/* Select control (G1): the system menu stays (keyboard, VoiceOver, the
+   native popup), but the closed control is drawn like a field, because
+   WebKit's own select is about 20 px high whatever min-height says. */
+:where(select) {
+  -webkit-appearance: none;
+  appearance: none;
+  height: var(--control-h);
+  max-width: 100%;
+  padding-right: calc(var(--space-3) + 12px + var(--space-3));
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right var(--space-3) center;
+  background-size: 12px 12px;
+  line-height: calc(var(--control-h) - 2px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+:where(select:hover:not(:disabled)) {
+  border-color: var(--text-tertiary);
+}
+
+:where(select:disabled) {
+  background-image: var(--select-chevron-disabled);
+}
+
+:where(textarea) {
+  padding: var(--space-3);
+  line-height: var(--leading);
+}
+
+:where(input::placeholder, textarea::placeholder) {
+  color: var(--text-tertiary);
+}
+
+:where(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+  border-color: var(--accent);
+}
+
+:where(input:disabled, select:disabled, textarea:disabled) {
+  background-color: var(--surface-sunken);
+  color: var(--text-disabled);
+}
+
+:where(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+
+:where(label) {
+  color: var(--text-secondary);
+}
+
+:where(kbd) {
+  font: var(--text-xs) var(--font-ui);
+  color: var(--text-tertiary);
+}
+
+:where(code, pre) {
+  font-family: var(--font-mono);
+}
+
+/* Dialogs share one frame; see "Dialog" in docs/06-design-system.md. */
+:where(.backdrop) {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: var(--backdrop);
+}
+
+:where(.dialog) {
+  box-sizing: border-box;
+  max-height: calc(100vh - 4rem);
+  overflow: auto;
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  padding: var(--space-6);
+}
+
+:where(.dialog h2) {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+}
+
+/* Inline notice (warnings, blocked content, pending saves). */
+:where(.notice) {
+  background: var(--sun-soft);
+  color: var(--sun-text);
+  border: 1px solid var(--sun-line);
+  border-radius: var(--radius-md);
+}
+
+:where(.error) {
+  color: var(--danger);
+}
+
+:where(.muted) {
+  color: var(--text-tertiary);
+}
+
+/* Scrollbars stay thin and quiet. */
+:where(*) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* ---- Native window behaviour (desktop shell only; card p2-new-01).
+   `nativeFeel.ts` sets data-native on the root element of every desktop
+   window. The web client keeps the browser's behaviour. See "Native window
+   behaviour" in docs/06-design-system.md. ---- */
+
+/* The window never moves: the page itself does not scroll or bounce. Lists
+   and panes keep their own bounce but never pass it on to the page. */
+:root[data-native],
+:root[data-native] body {
+  overscroll-behavior: none;
+}
+
+:root[data-native] :where(*) {
+  overscroll-behavior: contain;
+}
+
+/* UI chrome is not text: no selection, the arrow cursor. */
+:root[data-native] body {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* Text the user edits or may want to copy stays selectable. */
+:root[data-native] :where(input, textarea, [contenteditable]:not([contenteditable="false"]), .selectable) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+:root[data-native] :where(.selectable) {
+  cursor: text;
+}
+
+:root[data-native] :where(.selectable button) {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* Images and links of the UI cannot be dragged out of the window; elements
+   the app makes draggable (message rows) still can. */
+:root[data-native] :where(img, a) {
+  -webkit-user-drag: none;
+}
+
+:root[data-native] :where([draggable="true"]) {
+  -webkit-user-drag: element;
+}
+
+/* Printing (card p4-20): only the print document of `PrintView` is printed,
+   whatever the window shows. */
+@media print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  body > :not(.print-root) {
+    display: none !important;
+  }
+  body > .print-root {
+    position: static !important;
+    left: auto !important;
+    width: auto !important;
+    display: block !important;
+  }
+}
+
+/* The ghost that follows the pointer while message rows are dragged onto a folder (lib/rowDrag.ts). */
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  max-width: 260px;
+  padding: 4px 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  color: var(--text);
+  font-size: 13px;
+  background: var(--surface-raised);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+}

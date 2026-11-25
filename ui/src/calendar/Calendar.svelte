@@ -1,0 +1,1070 @@
+<script lang="ts">
+  import { onDestroy, onMount } from "svelte";
+  import type { Account, CalendarEvent, CalendarInfo, CoreBridge, Occurrence, Scope } from "../bridge";
+  import CommandBar, { type Command } from "../lib/CommandBar.svelte";
+  import EmptyState from "../lib/EmptyState.svelte";
+  import Icon from "../lib/Icon.svelte";
+  import { IS_MAC, shortcutFor, shortcutLabel, type ShortcutAction } from "../lib/shortcuts";
+  import {
+    addDays,
+    colourIndex,
+    localText,
+    sameDay,
+    startOfDay,
+    step,
+    todayAnchor,
+    viewDays,
+    type View,
+    setWeekStart,
+  } from "./dates";
+  import CalendarColourMenu from "./CalendarColourMenu.svelte";
+  import { colourStyle } from "./colours";
+  import { categoryStyle } from "../lib/categories";
+  import type { CategoryDef } from "../bridge";
+  import { isCalendarPrefKey, loadCalendarPrefs } from "./prefs";
+  import EventEditor from "./EventEditor.svelte";
+  import EventPopover from "./EventPopover.svelte";
+  import MiniMonth from "./MiniMonth.svelte";
+  import MonthGrid from "./MonthGrid.svelte";
+  import ScopeDialog from "./ScopeDialog.svelte";
+  import NotifyDialog from "./NotifyDialog.svelte";
+  import TimeGrid from "./TimeGrid.svelte";
+  import ShareDialog from "../lib/ShareDialog.svelte";
+  import { isLinked, paneOrder, shareMenuLabel } from "../lib/sharing";
+  import { accountColour, accountColourStyle, withoutText } from "../lib/accounts";
+  import { printDocument } from "../lib/print";
+  import { calendarPrintDocument } from "../lib/printDoc";
+  import { exportedText } from "../lib/filesInOut";
+  import { calendarPrintData } from "./printData";
+
+  /**
+   * The Calendar module (P3): the command bar with New event and the views,
+   * the pane with the mini month and the calendar list, and the day, work
+   * week, week and month views. Reads only the local store; every change is
+   * queued by the core. See "P3: calendar UI" in the architecture document.
+   * Every account that offers calendars is shown at once, grouped by account,
+   * on one grid (card ux-38, D50).
+   */
+  let {
+    bridge,
+    accounts,
+    defaultAccountId = null,
+    active,
+    onmore,
+    eventToShow = null,
+    prefsVersion = 0,
+    printRequest = 0,
+    onnotice,
+    onaddaccount,
+  }: {
+    bridge: CoreBridge;
+    /** Every account, own and linked; those whose server offers calendars are read. */
+    accounts: Account[];
+    /** The account a new event goes to first (the default account for new messages). */
+    defaultAccountId?: number | null;
+    /** The module is shown; keys are handled only then. */
+    active: boolean;
+    /** Opens the More menu under the button. */
+    onmore: (anchor: HTMLElement) => void;
+    /** An event another window asked to show (a reminder's Open item). */
+    eventToShow?: { eventId: number; recurrenceId: string | null; at: number } | null;
+    /** Bumped when Settings changed the work hours or week numbers (the web client's dialog shares the page, so no `storage` event fires). */
+    prefsVersion?: number;
+    /** Bumped by the app (the Print menu command) to print the shown view. */
+    printRequest?: number;
+    /** Tells the app to show a short result (an export finished). */
+    onnotice?: (text: string) => void;
+    /** Add an account, from the empty state. */
+    onaddaccount?: () => void;
+  } = $props();
+
+  const calendar = $derived(bridge.calendar);
+  const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const zoneLabel = ZONE.split("/").pop()?.replaceAll("_", " ") ?? ZONE;
+
+  // ---- per-installation choices --------------------------------------------
+
+  function read(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  function write(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Lasts until the app closes.
+    }
+  }
+
+  // Work hours and week numbers come from Settings (localStorage is shared by the windows).
+  let prefs = $state(loadCalendarPrefs(() => localStorage));
+  function readPrefs() {
+    const read = loadCalendarPrefs(() => localStorage);
+    prefs = read;
+    // Date pickers outside the views follow it too (card p4-22). Read from
+    // the local value: reading `prefs` here would make the effect below
+    // depend on what it writes.
+    setWeekStart(read.weekStart);
+  }
+  $effect(() => {
+    void prefsVersion;
+    readPrefs();
+  });
+
+  const VIEWS: View[] = ["day", "workweek", "week", "month"];
+  const stored = read("calendarView");
+  let view = $state<View>(VIEWS.includes(stored as View) ? (stored as View) : "workweek");
+  // svelte-ignore state_referenced_locally
+  let anchor = $state(todayAnchor(view, new Date()));
+  let miniMonth = $state(startOfDay(Date.now()));
+  let now = $state(Date.now());
+
+  /** Calendars hidden in this installation, by account; the server's visibility is the default. */
+  function loadHidden(): Record<string, number[]> {
+    try {
+      const v = JSON.parse(read("calendarHidden") ?? "{}") as unknown;
+      return v && typeof v === "object" ? (v as Record<string, number[]>) : {};
+    } catch {
+      return {};
+    }
+  }
+  let hiddenByAccount = $state(loadHidden());
+  let shownByAccount = $state<Record<string, number[]>>(JSON.parse(read("calendarShown") ?? "{}") as Record<string, number[]>);
+
+  function isShown(c: CalendarInfo): boolean {
+    const key = String(accountOf(c.id)?.id);
+    if (hiddenByAccount[key]?.includes(c.id)) return false;
+    if (shownByAccount[key]?.includes(c.id)) return true;
+    return c.isVisible;
+  }
+
+  function toggle(c: CalendarInfo) {
+    setShown([c], !isShown(c));
+  }
+
+  /** Shows or hides calendars, remembered per account in this installation. */
+  function setShown(list: CalendarInfo[], show: boolean) {
+    let hiddenNext = hiddenByAccount;
+    let shownNext = shownByAccount;
+    for (const c of list) {
+      const key = String(accountOf(c.id)?.id);
+      const hidden = new Set(hiddenNext[key] ?? []);
+      const shown = new Set(shownNext[key] ?? []);
+      if (show) {
+        hidden.delete(c.id);
+        shown.add(c.id);
+      } else {
+        shown.delete(c.id);
+        hidden.add(c.id);
+      }
+      hiddenNext = { ...hiddenNext, [key]: [...hidden] };
+      shownNext = { ...shownNext, [key]: [...shown] };
+    }
+    hiddenByAccount = hiddenNext;
+    shownByAccount = shownNext;
+    write("calendarHidden", JSON.stringify(hiddenByAccount));
+    write("calendarShown", JSON.stringify(shownByAccount));
+  }
+
+  // ---- account groups (D50) ---------------------------------------------------
+
+  /** Account groups collapsed in this installation. */
+  let collapsed = $state<number[]>(JSON.parse(read("calendarCollapsed") ?? "[]") as number[]);
+  function toggleCollapsed(id: number) {
+    collapsed = collapsed.includes(id) ? collapsed.filter((x) => x !== id) : [...collapsed, id];
+    write("calendarCollapsed", JSON.stringify(collapsed));
+  }
+
+  // ---- calendar colours -----------------------------------------------------
+
+  let colourMenu = $state<{ c: CalendarInfo; anchor: DOMRect } | null>(null);
+  /** The calendar in the Share dialog (cards p4-16, p4-17). */
+  let shareCalendar = $state<CalendarInfo | null>(null);
+
+  async function chooseColour(c: CalendarInfo, hex: string) {
+    colourMenu = null;
+    try {
+      await calendar.setCalendarColor(c.id, hex);
+    } catch (e) {
+      notice = String(e);
+    }
+    await refresh();
+  }
+
+  // ---- reminders ------------------------------------------------------------
+
+  async function showReminders() {
+    try {
+      if ((await calendar.reminders.show()) === 0) notice = "No reminders are due.";
+    } catch (e) {
+      notice = String(e);
+    }
+  }
+
+  /** Goes to an event's day and shows its details (a reminder's Open item). */
+  async function showEvent(eventId: number, recurrenceId: string | null) {
+    try {
+      const event = await calendar.loadEvent(eventId, recurrenceId);
+      anchor = startOfDay(new Date(event.start));
+      miniMonth = anchor;
+      // The work week has no weekend to show the event on.
+      if (view === "workweek" && [0, 6].includes(anchor.getDay())) view = "week";
+      await refresh();
+      const o = occurrences.find((x) => x.eventId === eventId && (!x.recurring || x.recurrenceId === recurrenceId));
+      if (!o) {
+        notice = "The event is no longer in this calendar.";
+        return;
+      }
+      selected = o;
+      popover = { o, anchor: new DOMRect(Math.max(8, window.innerWidth / 2 - 160), 140, 0, 0) };
+    } catch (e) {
+      notice = String(e);
+    }
+  }
+  let lastShown = 0;
+  $effect(() => {
+    const request = eventToShow;
+    if (!request || request.at === lastShown) return;
+    lastShown = request.at;
+    void showEvent(request.eventId, request.recurrenceId);
+  });
+
+  // ---- data -----------------------------------------------------------------
+
+  /** One account's calendars and its master list of categories. */
+  interface Group {
+    account: Account;
+    calendars: CalendarInfo[];
+    /** An event takes the colour of its first category in this list (card p4-23). */
+    categories: CategoryDef[];
+  }
+  /** Every account that offers calendars, each own account followed by its linked ones (D50). */
+  let groups = $state<Group[]>([]);
+  let occurrences = $state<Occurrence[]>([]);
+  let loaded = $state(false);
+  let error = $state<string | null>(null);
+
+  /** The accounts that may have calendars: those whose server offers them, or not known yet. */
+  const offering = $derived(paneOrder(accounts.filter((a) => a.calendar !== false)));
+  const calendars = $derived(groups.flatMap((g) => g.calendars));
+  const shownGroups = $derived(groups.filter((g) => g.calendars.length > 0));
+  /** Accounts without calendars, named in one line under the list. */
+  const withoutLine = $derived(
+    withoutText(
+      paneOrder(accounts)
+        // Shared mailboxes are not named: they belong to their parent.
+        .filter((a) => !isLinked(a) && !shownGroups.some((g) => g.account.id === a.id))
+        .map((a) => a.name),
+      "calendars",
+    ),
+  );
+  const groupOfCalendar = $derived(new Map(groups.flatMap((g) => g.calendars.map((c) => [c.id, g] as const))));
+  function accountOf(calendarId: number | null | undefined): Account | null {
+    return calendarId == null ? null : (groupOfCalendar.get(calendarId)?.account ?? null);
+  }
+  const several = $derived(shownGroups.length > 1);
+
+  const days = $derived(viewDays(view, anchor, prefs.weekStart));
+  const shownCalendars = $derived(new Set(calendars.filter(isShown).map((c) => c.id)));
+  const visible = $derived(occurrences.filter((o) => o.calendarIds.some((id) => shownCalendars.has(id))));
+  /** A calendar's place in the list: its preset colour when it has none. */
+  const position = $derived(new Map(calendars.map((c, i) => [c.id, i] as const)));
+  /** The account line of an event, with several accounts on the grid (D50). */
+  const eventAccount = (o: Occurrence) => {
+    if (!several) return null;
+    const a = accountOf(o.calendarIds[0]);
+    return a ? { name: a.name, style: accountColourStyle(accounts, a.id) } : null;
+  };
+  /** The account a new event goes to: the default account, else the first that has a calendar it may write to. */
+  const defaultGroup = $derived(
+    shownGroups.find((g) => g.account.id === defaultAccountId && g.calendars.some((c) => c.mayWrite)) ??
+      shownGroups.find((g) => g.calendars.some((c) => c.mayWrite)) ??
+      null,
+  );
+
+  /** The custom properties of a calendar's colour: its own, or a preset by position. */
+  const styleOfCalendar = (id: number | null) => {
+    const c = id === null ? (defaultGroup?.calendars.find((x) => x.mayWrite) ?? calendars.find((x) => x.mayWrite)) : calendars.find((x) => x.id === id);
+    return colourStyle(c?.color, colourIndex(c ? (position.get(c.id) ?? 0) : 0));
+  };
+  const styleOf = (o: Occurrence) => {
+    const list = groupOfCalendar.get(o.calendarIds[0] ?? -1)?.categories ?? [];
+    const first = (o.categories ?? []).map((n) => list.find((c) => c.name.toLowerCase() === n.trim().toLowerCase())).find(Boolean);
+    return first ? categoryStyle(first.colour) : styleOfCalendar(o.calendarIds[0] ?? null);
+  };
+  const keyOf = (o: Occurrence) => `${o.eventId}/${o.recurrenceId ?? ""}`;
+  const calendarName = (o: Occurrence) => calendars.find((c) => c.id === o.calendarIds[0])?.name ?? "Calendar";
+  const mayWrite = (o: Occurrence) => o.calendarIds.every((id) => calendars.find((c) => c.id === id)?.mayWrite ?? false);
+
+  let generation = 0;
+  async function refresh() {
+    const mine = ++generation;
+    const from = days[0] ?? anchor;
+    const until = addDays(days[days.length - 1] ?? anchor, 1);
+    try {
+      // Each account's calendars and occurrences from the store, merged on one grid (D50).
+      const read = await Promise.all(
+        offering.map(async (account) => {
+          const [cals, list, cats] = await Promise.all([
+            calendar.listCalendars(account.id),
+            calendar.listOccurrences(account.id, Math.floor(from.getTime() / 1000), Math.floor(until.getTime() / 1000), ZONE),
+            bridge.getCategoryList(account.id).catch(() => []),
+          ]);
+          return { group: { account, calendars: cals, categories: cats }, list };
+        }),
+      );
+      if (mine !== generation) return;
+      groups = read.map((r) => r.group);
+      occurrences = read.flatMap((r) => r.list);
+      error = null;
+      loaded = true;
+    } catch (e) {
+      if (mine === generation) error = String(e);
+    }
+  }
+
+  $effect(() => {
+    // Read again when the accounts or the shown days change.
+    void offering;
+    void days;
+    void refresh();
+  });
+
+  let stopChanged: (() => void) | undefined;
+  let stopPimChanged: (() => void) | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  onMount(() => {
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", readPrefs);
+    // A sync (after the queue sent a change, or from another device) is announced as a mail change.
+    void bridge.onMailChanged(() => void refresh()).then((stop) => (stopChanged = stop));
+    // Push can sync the calendars alone (card p4-10).
+    void bridge
+      .onPimChanged((e) => {
+        if (e.calendar) void refresh();
+      })
+      .then((stop) => (stopPimChanged = stop));
+    timer = setInterval(() => {
+      now = Date.now();
+      if (active) void refresh();
+    }, 30_000);
+  });
+  function onStorage(e: StorageEvent) {
+    if (isCalendarPrefKey(e.key)) readPrefs();
+  }
+  onDestroy(() => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("focus", readPrefs);
+    stopChanged?.();
+    stopPimChanged?.();
+    clearInterval(timer);
+  });
+
+  // ---- navigation -----------------------------------------------------------
+
+  function setView(v: View) {
+    // While the view is on today, the new one opens on today too (F23).
+    const onToday = sameDay(anchor, todayAnchor(view, new Date()));
+    view = v;
+    write("calendarView", v);
+    if (onToday) {
+      anchor = todayAnchor(v, new Date());
+      miniMonth = anchor;
+    }
+  }
+  function go(dir: 1 | -1) {
+    anchor = step(view, anchor, dir);
+    miniMonth = anchor;
+  }
+  function today() {
+    anchor = todayAnchor(view, new Date());
+    miniMonth = anchor;
+  }
+  function pick(day: Date) {
+    anchor = day;
+    miniMonth = day;
+  }
+
+  const heading = $derived.by(() => {
+    const first = days[0] ?? anchor;
+    const last = days[days.length - 1] ?? anchor;
+    if (view === "day") return first.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    if (view === "month") return anchor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    const sameMonth = first.getMonth() === last.getMonth();
+    const a = first.toLocaleDateString(undefined, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" });
+    const b = last.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    return `${a} – ${b}`;
+  });
+
+  // ---- printing and export (card p4-20) -------------------------------------
+
+  /** Prints the shown view: the day, week or month as it is, on the viewer's clock. */
+  async function printView() {
+    const colourOf = (o: Occurrence) => calendars.find((c) => c.id === o.calendarIds[0])?.color ?? null;
+    const data = calendarPrintData(
+      view,
+      anchor,
+      days,
+      visible.map((o) => ({ start: o.start, end: o.end, allDay: o.allDay, title: o.title, location: o.location, colour: colourOf(o) })),
+      heading,
+    );
+    try {
+      await printDocument(bridge, calendarPrintDocument(data));
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  let lastPrint = 0;
+  $effect(() => {
+    const request = printRequest;
+    if (request === lastPrint) return;
+    lastPrint = request;
+    if (active && request > 0) void printView();
+  });
+
+  /** Saves every event of the default account's calendars as an .ics file. */
+  async function exportEvents() {
+    const target = defaultGroup?.account ?? shownGroups[0]?.account;
+    if (!target) return;
+    try {
+      const file = await bridge.exportCalendar(target.id, null);
+      if (file) onnotice?.(exportedText("events", file));
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // ---- selection, popover, editor ------------------------------------------
+
+  let selected = $state<Occurrence | null>(null);
+  let popover = $state<{ o: Occurrence; anchor: DOMRect } | null>(null);
+  let asking = $state<{ o: Occurrence; action: "open" | "delete" } | null>(null);
+  let editor = $state<
+    | { event: CalendarEvent | null; scope: Scope; initial: { start: string; end: string; allDay: boolean; calendarId: number | null } }
+    | null
+  >(null);
+  let notice = $state<string | null>(null);
+
+  /**
+   * What the editor offers: a new event any calendar of any account, starting
+   * on the default account; an existing event only its own account's
+   * calendars (D50).
+   */
+  function editorAccounts(event: CalendarEvent | null, calendarId: number | null) {
+    const home = accountOf(event?.calendarIds[0] ?? calendarId) ?? defaultGroup?.account ?? shownGroups[0]?.account ?? accounts[0];
+    const list = event ? (groups.find((g) => g.account.id === home?.id)?.calendars ?? []) : [
+      ...(defaultGroup?.calendars ?? []),
+      ...calendars.filter((c) => !defaultGroup?.calendars.some((d) => d.id === c.id)),
+    ];
+    return {
+      calendars: list,
+      accountId: home?.id ?? 0,
+      ownAddress: home ? (home.ownerEmail ?? home.username) : "",
+      categories: groups.find((g) => g.account.id === home?.id)?.categories ?? [],
+      accountOfCalendar: (id: number | null) => {
+        const a = accountOf(id);
+        return a ? { id: a.id, name: a.name, address: a.ownerEmail ?? a.username } : null;
+      },
+    };
+  }
+
+  function select(o: Occurrence, el: HTMLElement) {
+    selected = o;
+    popover = { o, anchor: el.getBoundingClientRect() };
+  }
+
+  function newEvent(start?: Date, end?: Date, allDay = false) {
+    if (!calendars.some((c) => c.mayWrite)) {
+      notice = calendars.length === 0
+        ? "No account has calendars yet. If a server offers calendars, they appear after the next sync."
+        : "None of your calendars can be changed.";
+      return;
+    }
+    const s = start ?? nextHalfHour();
+    const e = end ?? new Date(s.getTime() + 30 * 60_000);
+    popover = null;
+    editor = { event: null, scope: "series", initial: { start: localText(s), end: localText(e), allDay, calendarId: null } };
+  }
+
+  function nextHalfHour(): Date {
+    const base = new Date(anchor);
+    const n = new Date();
+    base.setHours(n.getHours(), n.getMinutes() < 30 ? 30 : 60, 0, 0);
+    return base;
+  }
+
+  async function open(o: Occurrence, scope: Scope) {
+    popover = null;
+    try {
+      const event = await calendar.loadEvent(o.eventId, scope === "series" ? null : o.recurrenceId);
+      // "This and following" edits start from the occurrence's values but keep its id.
+      const forEditor = scope === "series" ? event : { ...event, recurrenceId: o.recurrenceId };
+      editor = { event: forEditor, scope, initial: { start: event.start, end: event.end, allDay: event.allDay, calendarId: null } };
+    } catch (e) {
+      notice = String(e);
+    }
+  }
+
+  function edit(o: Occurrence) {
+    popover = null;
+    if (o.recurring && mayWrite(o)) asking = { o, action: "open" };
+    else void open(o, "series");
+  }
+
+  function remove(o: Occurrence) {
+    popover = null;
+    if (o.recurring) asking = { o, action: "delete" };
+    else void removeWith(o, "series");
+  }
+
+  /** A move or deletion of a meeting the user organizes, waiting for "send or not". */
+  let notifying = $state<{ action: "move" | "delete"; title: string; attendees: number; run: (notify: boolean) => Promise<void> } | null>(
+    null,
+  );
+
+  /** The number of attendees who would be notified, or 0 when the event is not a meeting the user may notify for. */
+  async function meetingSize(eventId: number): Promise<number> {
+    if (!calendar.scheduling) return 0;
+    try {
+      const ev = await calendar.loadEvent(eventId, null);
+      return ev.canNotify ? (ev.attendees?.length ?? 0) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function askOrRun(action: "move" | "delete", eventId: number, title: string, run: (notify: boolean) => Promise<void>) {
+    const attendees = await meetingSize(eventId);
+    if (attendees > 0) notifying = { action, title, attendees, run };
+    else await run(false);
+  }
+
+  function deleteEvent(eventId: number, recurrenceId: string | null, scope: Scope, title: string) {
+    editor = null;
+    selected = null;
+    void askOrRun("delete", eventId, title, async (notify) => {
+      try {
+        await calendar.deleteEvent(eventId, recurrenceId, scope, notify);
+      } catch (e) {
+        notice = String(e);
+      }
+      await refresh();
+    });
+  }
+
+  function removeWith(o: Occurrence, scope: Scope) {
+    deleteEvent(o.eventId, o.recurrenceId, scope, o.title);
+  }
+
+  async function moved(o: Occurrence, delta: number) {
+    popover = null;
+    await askOrRun("move", o.eventId, o.title, async (notify) => {
+      try {
+        await calendar.moveEvent(o.eventId, o.recurrenceId, delta, notify);
+      } catch (e) {
+        notice = String(e);
+      }
+      await refresh();
+    });
+  }
+
+  function chosen(scope: Scope) {
+    const a = asking;
+    asking = null;
+    if (!a) return;
+    if (a.action === "delete") void removeWith(a.o, scope);
+    else void open(a.o, scope);
+  }
+
+  // ---- keys -----------------------------------------------------------------
+
+  function typing(target: EventTarget | null): boolean {
+    return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (!active || editor || asking) return;
+    if (e.key === "Escape" && popover) {
+      popover = null;
+      return;
+    }
+    if (typing(e.target)) return;
+    const action = shortcutFor(e, IS_MAC);
+    const run: Partial<Record<ShortcutAction, () => void>> = {
+      new: () => newEvent(),
+      viewDay: () => setView("day"),
+      viewWorkWeek: () => setView("workweek"),
+      viewWeek: () => setView("week"),
+      viewMonth: () => setView("month"),
+      periodPrevious: () => go(-1),
+      periodNext: () => go(1),
+      today,
+      delete: () => {
+        if (selected && mayWrite(selected)) remove(selected);
+      },
+      sync: () =>
+        void Promise.all(offering.map((a) => bridge.syncAccount(a.id))).then(refresh, (err) => (notice = err instanceof Error ? err.message : String(err))),
+    };
+    const f = action ? run[action] : undefined;
+    if (f && !(e.repeat && action === "delete")) {
+      e.preventDefault();
+      f();
+    } else if (e.key === "Enter" && selected) {
+      e.preventDefault();
+      edit(selected);
+    }
+  }
+
+  const hint = (a: ShortcutAction) => shortcutLabel(a, IS_MAC);
+  const commands = $derived.by(() => {
+    const none = loaded && calendars.length === 0;
+    const primary: Command = { id: "new", label: "New event", icon: "plus", title: `New event (${hint("new")})`, disabled: none, run: () => newEvent() };
+    const viewCmd = (v: View, label: string, a: ShortcutAction): Command => ({
+      id: v,
+      label,
+      icon: "calendar",
+      title: `${label} (${hint(a)})`,
+      pressed: view === v,
+      run: () => setView(v),
+    });
+    const groups: Command[][] = [
+      [viewCmd("day", "Day", "viewDay"), viewCmd("workweek", "Work week", "viewWorkWeek"), viewCmd("week", "Week", "viewWeek"), viewCmd("month", "Month", "viewMonth")],
+      [
+        {
+          id: "delete",
+          label: "Delete",
+          icon: "trash",
+          title: `Delete (${hint("delete")})`,
+          disabled: selected === null || !mayWrite(selected),
+          run: () => selected && remove(selected),
+        },
+      ],
+    ];
+    const trailing: Command[] = [
+      { id: "print", label: "Print", icon: "print", title: `Print this view (${hint("print")})`, run: () => void printView() },
+      { id: "export", label: "Export", icon: "import", title: "Save the calendars' events as an .ics file", disabled: none, run: () => void exportEvents() },
+      { id: "reminders", label: "Reminders", icon: "bell", title: "Show the Reminders window", run: () => void showReminders() },
+      { id: "more", label: "More", icon: "more", title: "More commands", run: onmore },
+    ];
+    return { primary, groups, trailing };
+  });
+</script>
+
+<svelte:window onkeydown={keydown} />
+
+<CommandBar label="Calendar commands" primary={commands.primary} groups={commands.groups} trailing={commands.trailing} />
+<div class="calendar">
+  <aside class="side" aria-label="Calendars">
+    <MiniMonth
+      month={miniMonth}
+      shown={view === "month" ? [] : days}
+      today={startOfDay(now)}
+      onpick={pick}
+      onmonth={(m) => (miniMonth = m)}
+      weekNumbers={prefs.weekNumbers}
+      weekStart={prefs.weekStart}
+    />
+    <div class="list">
+      {#each shownGroups as g (g.account.id)}
+        {@const account = g.account}
+        {@const open = !collapsed.includes(account.id)}
+        <button
+          class="group"
+          class:linked={isLinked(account)}
+          class:coloured={accountColour(accounts, account.id) !== null}
+          style={accountColourStyle(accounts, account.id)}
+          aria-expanded={open}
+          title={open ? "Collapse" : "Expand"}
+          onclick={() => toggleCollapsed(account.id)}
+        >
+          <span class="chevron" class:open aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
+          <span class="acct-name">{account.name}</span>
+          {#if isLinked(account)}<span class="shared-pill">Shared</span>{:else if !account.name.includes("@")}<span class="acct-address">{account.username}</span>{/if}
+        </button>
+        {#if open}
+      {#each g.calendars as c (c.id)}
+        <div class="cal" class:linked={isLinked(account)} style={colourStyle(c.color, colourIndex(position.get(c.id) ?? 0))}>
+          <label class="pick">
+            <input type="checkbox" checked={isShown(c)} onchange={() => toggle(c)} />
+            <span class="name">{c.name}</span>
+            {#if !c.mayWrite}<span class="ro" title="Read-only">read-only</span>{/if}
+          </label>
+          {#if c.canShare}
+            <button
+              class="quiet more"
+              aria-label="Share {c.name}"
+              title={shareMenuLabel("calendar")}
+              onclick={() => (shareCalendar = c)}
+              ><Icon name="user" size={14} /></button
+            >
+          {/if}
+          {#if c.mayWrite}
+            <button
+              class="quiet more"
+              aria-label="Colour of {c.name}"
+              title="Change colour"
+              onclick={(e) => (colourMenu = { c, anchor: e.currentTarget.getBoundingClientRect() })}
+              ><Icon name="more" size={14} /></button
+            >
+          {/if}
+        </div>
+      {/each}
+        {/if}
+      {/each}
+      {#if loaded && withoutLine}<p class="muted none">{withoutLine}</p>{/if}
+    </div>
+  </aside>
+  <section class="main" aria-label="Calendar">
+    <div class="nav">
+      <button onclick={today} title="Go to today ({hint("today")})" disabled={loaded && calendars.length === 0}>Today</button>
+      <button class="quiet icon-only" aria-label="Previous" title="Previous ({hint("periodPrevious")})" onclick={() => go(-1)}
+        ><span class="flip"><Icon name="chevronRight" /></span></button
+      >
+      <button class="quiet icon-only" aria-label="Next" title="Next ({hint("periodNext")})" onclick={() => go(1)}
+        ><Icon name="chevronRight" /></button
+      >
+      <h2>{heading}</h2>
+      <span class="zone" title="Times are shown in {ZONE}">{zoneLabel}</span>
+    </div>
+    {#if notice}
+      <p class="notice" role="status">{notice} <button class="link" onclick={() => (notice = null)}>Dismiss</button></p>
+    {/if}
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {/if}
+    <div class="view">
+      {#if loaded && calendars.length === 0}
+        <EmptyState
+          icon="calendar"
+          title="No calendars yet"
+          text="The servers of your accounts don't offer calendars. Calendars appear here from any account whose server has them, for example a JMAP server, next to your mail."
+        >
+          {#if onaddaccount}<button class="primary" onclick={onaddaccount}>Add an account…</button>{/if}
+        </EmptyState>
+      {:else if view === "month"}
+        <MonthGrid
+          {days}
+          month={anchor.getMonth()}
+          occurrences={visible}
+          {now}
+          selectedKey={selected ? keyOf(selected) : null}
+          {keyOf}
+          {styleOf}
+          weekNumbers={prefs.weekNumbers}
+          onselect={select}
+          onopen={edit}
+          onday={(d) => {
+            anchor = d;
+            setView("day");
+          }}
+          oncreate={(d) => {
+            const s = new Date(d);
+            s.setHours(9);
+            newEvent(s, new Date(s.getTime() + 30 * 60_000));
+          }}
+        />
+      {:else}
+        {#key view}
+          <TimeGrid
+            {days}
+            occurrences={visible}
+            {now}
+            workHours={prefs.workHours}
+            selectedKey={selected ? keyOf(selected) : null}
+            {keyOf}
+            {styleOf}
+            accountOf={eventAccount}
+            canMove={mayWrite}
+            onselect={select}
+            onopen={edit}
+            oncreate={newEvent}
+            onmove={moved}
+          />
+        {/key}
+      {/if}
+    </div>
+  </section>
+</div>
+
+{#if popover}
+  <EventPopover
+    {calendar}
+    occurrence={popover.o}
+    anchor={popover.anchor}
+    calendarName={several ? `${calendarName(popover.o)} · ${accountOf(popover.o.calendarIds[0])?.name ?? ""}` : calendarName(popover.o)}
+    colourStyle={styleOf(popover.o)}
+    onedit={() => popover && edit(popover.o)}
+    ondelete={() => popover && remove(popover.o)}
+    onclose={() => (popover = null)}
+  />
+{/if}
+
+{#if shareCalendar}
+  <ShareDialog
+    {bridge}
+    kind="calendar"
+    id={shareCalendar.id}
+    accountId={accountOf(shareCalendar.id)?.id ?? 0}
+    name={shareCalendar.name}
+    onclose={() => {
+      shareCalendar = null;
+      void refresh();
+    }}
+  />
+{/if}
+{#if colourMenu}
+  {@const m = colourMenu}
+  <CalendarColourMenu
+    calendar={m.c}
+    current={calendars.find((x) => x.id === m.c.id)?.color ?? null}
+    anchor={m.anchor}
+    onpick={(hex) => void chooseColour(m.c, hex)}
+    onclose={() => (colourMenu = null)}
+  />
+{/if}
+
+{#if asking}
+  <ScopeDialog
+    action={asking.action}
+    title={asking.o.title}
+    day={new Date(asking.o.start).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
+    onchoose={chosen}
+    oncancel={() => (asking = null)}
+  />
+{/if}
+
+{#if notifying}
+  {@const n = notifying}
+  <NotifyDialog
+    action={n.action}
+    title={n.title}
+    attendees={n.attendees}
+    onchoose={(notify) => {
+      // Taken before the dialog closes: `n` follows `notifying`.
+      const run = n.run;
+      notifying = null;
+      void run(notify);
+    }}
+    oncancel={() => {
+      notifying = null;
+      void refresh();
+    }}
+  />
+{/if}
+
+{#if editor}
+  {@const ed = editor}
+  <EventEditor
+    {bridge}
+    {calendar}
+    workHours={prefs.workHours}
+    {...editorAccounts(ed.event, ed.initial.calendarId)}
+    {styleOfCalendar}
+    event={ed.event}
+    scope={ed.scope}
+    initial={ed.initial}
+    viewerZone={ZONE}
+    onsaved={() => {
+      editor = null;
+      void refresh();
+    }}
+    ondelete={ed.event
+      ? () => {
+          const o = occurrences.find((x) => x.eventId === ed.event?.eventId && (x.recurrenceId === ed.event?.recurrenceId || !x.recurring));
+          editor = null;
+          if (o) remove(o);
+          else if (ed.event) deleteEvent(ed.event.eventId, ed.event.recurrenceId, ed.scope, ed.event.title);
+        }
+      : null}
+    oncancel={() => (editor = null)}
+  />
+{/if}
+
+<style>
+  .calendar {
+    display: grid;
+    grid-template-columns: var(--folders-w) 1fr;
+    /* The space under the command bar, as Mail's panes and Contacts take it. */
+    flex: 1;
+    min-height: 0;
+  }
+  .side {
+    background: var(--pane-folders);
+    border-right: 1px solid var(--line);
+    overflow: auto;
+    min-height: 0;
+  }
+  .list {
+    padding: 0 var(--space-4) var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  /* An account header (D50): the same form as the folder pane's: bar, name, address, chevron. */
+  .group {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: 32px;
+    margin-top: var(--space-3);
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text);
+    font-weight: var(--weight-strong);
+    text-align: left;
+  }
+  .group:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+  .group.linked,
+  .cal.linked {
+    margin-left: 14px;
+  }
+  .group.coloured::before {
+    content: "";
+    position: absolute;
+    left: -2px;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--acct);
+  }
+  .chevron {
+    display: inline-flex;
+    color: var(--text-tertiary);
+    transition: transform var(--duration-fast) var(--ease);
+  }
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+  .acct-name {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .acct-address {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+  }
+  .cal {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--nav-row-h);
+    font-size: var(--text-md);
+    color: var(--text-secondary);
+  }
+  .pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: inherit;
+  }
+  .more {
+    flex: none;
+    width: var(--control-h-sm);
+    height: var(--control-h-sm);
+    padding: 0;
+    display: grid;
+    place-items: center;
+    opacity: 0;
+  }
+  .cal:hover .more,
+  .more:focus-visible {
+    opacity: 1;
+  }
+  .cal input {
+    accent-color: var(--c);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+  }
+  .name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ro {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+  .none {
+    font-size: var(--text-sm);
+  }
+  .main {
+    display: grid;
+    grid-template-rows: auto auto auto 1fr;
+    min-height: 0;
+    min-width: 0;
+    background: var(--surface);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav h2 {
+    flex: 1;
+    margin: 0 0 0 var(--space-3);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+  }
+  .icon-only {
+    width: var(--control-h);
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+  .flip {
+    display: inline-flex;
+    transform: scaleX(-1);
+  }
+  .zone {
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+  .notice,
+  .error {
+    margin: var(--space-3) var(--space-5) 0;
+    font-size: var(--text-md);
+  }
+  .view {
+    /* The last row, which takes the rest of the height, whether or not the
+       notice and error rows above it are shown (ux-01). */
+    grid-row: 4;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .shared-pill {
+    margin-left: var(--space-2);
+    padding: 0 var(--space-2);
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+</style>

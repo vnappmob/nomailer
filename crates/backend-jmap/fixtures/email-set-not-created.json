@@ -1,0 +1,1 @@
+{"methodResponses":[["Email/set",{"accountId":"c","oldState":"s3amq","newState":"s3amq","notCreated":{"draft":{"type":"invalidProperties","description":"mailboxId zzzz does not exist.","properties":["mailboxIds"]}}},"0"]],"sessionState":"51ee9c23"}

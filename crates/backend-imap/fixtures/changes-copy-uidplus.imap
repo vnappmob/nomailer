@@ -1,0 +1,24 @@
+# A server with UIDPLUS but without MOVE: COPY, then \Deleted, then
+# UID EXPUNGE of that one message. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 UIDPLUS
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 9] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 5 (UID FLAGS)
+S: * 2 FETCH (UID 5 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID COPY 5 "Deleted Items"
+S: {tag} OK [COPYUID 1700000002 5 3] COPY completed
+C: UID STORE 5 +FLAGS (\Deleted)
+S: * 2 FETCH (UID 5 FLAGS (\Seen \Deleted))
+S: {tag} OK STORE completed
+C: UID EXPUNGE 5
+S: * 2 EXPUNGE
+S: {tag} OK EXPUNGE completed

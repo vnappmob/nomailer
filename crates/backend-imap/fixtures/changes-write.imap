@@ -1,0 +1,71 @@
+# Flag, move, permanent delete, a vanished message and a new folder on a
+# server with MOVE and UIDPLUS. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 9] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 5 (UID FLAGS)
+S: * 2 FETCH (UID 5 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID STORE 5 +FLAGS (\Flagged)
+S: * 2 FETCH (UID 5 FLAGS (\Seen \Flagged))
+S: {tag} OK STORE completed
+C: UID FETCH 5 (UID FLAGS)
+S: * 2 FETCH (UID 5 FLAGS (\Seen \Flagged))
+S: {tag} OK FETCH completed
+C: UID STORE 5 -FLAGS (\Seen)
+S: * 2 FETCH (UID 5 FLAGS (\Flagged))
+S: {tag} OK STORE completed
+C: UID FETCH 5 (UID FLAGS)
+S: * 2 FETCH (UID 5 FLAGS (\Flagged))
+S: {tag} OK FETCH completed
+C: UID MOVE 5 "Archive"
+S: * OK [COPYUID 1700000009 5 31] Moved
+S: * 2 EXPUNGE
+S: {tag} OK MOVE completed
+C: UID FETCH 6 (UID FLAGS)
+S: * 2 FETCH (UID 6 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 6 +FLAGS (\Deleted)
+S: * 2 FETCH (UID 6 FLAGS (\Deleted))
+S: {tag} OK STORE completed
+C: UID EXPUNGE 6
+S: * 2 EXPUNGE
+S: {tag} OK EXPUNGE completed
+# UID 7 is gone: the FETCH answers nothing, on the remembered selection
+# and again after a fresh SELECT.
+C: UID FETCH 7 (UID FLAGS)
+S: {tag} OK FETCH completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 9] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 7 (UID FLAGS)
+S: {tag} OK FETCH completed
+# After the selection is forgotten (a new session), the UIDVALIDITY has
+# changed: the id is stale, nothing is fetched.
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1800000000] UIDs valid
+S: * OK [UIDNEXT 9] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+# A new folder under Projects: the delimiter comes from LIST.
+C: LIST "" "*" RETURN (SPECIAL-USE)
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * LIST (\Noselect \HasChildren) "/" "Projects"
+S: {tag} OK LIST completed
+C: STATUS "INBOX" (MESSAGES UNSEEN)
+S: * STATUS "INBOX" (MESSAGES 3 UNSEEN 0)
+S: {tag} OK STATUS completed
+C: CREATE "Projects/B&AOE-o c&AOE-o"
+S: {tag} OK CREATE completed
+C: CREATE "Projects"
+S: {tag} NO [ALREADYEXISTS] Mailbox exists

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": {
+      "script": "npm --prefix ui run build && node scripts/third-party-notices.mjs apps/desktop/gen/THIRD-PARTY-NOTICES.txt",
+      "cwd": "../.."
+    }
+  },
+  "bundle": {
+    "resources": {
+      "gen/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    }
+  }
+}

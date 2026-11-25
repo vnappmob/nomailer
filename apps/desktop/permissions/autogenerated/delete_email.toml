@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-email"
+description = "Enables the delete_email command without any pre-configured scope."
+commands.allow = ["delete_email"]
+
+[[permission]]
+identifier = "deny-delete-email"
+description = "Denies the delete_email command without any pre-configured scope."
+commands.deny = ["delete_email"]

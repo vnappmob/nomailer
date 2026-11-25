@@ -1,0 +1,21 @@
+[package]
+name = "nomailer-store-sqlite"
+description = "The nomailer store on SQLite, for native shells."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomailer-core.workspace = true
+# SQLite, compiled from source so every platform gets the same version and
+# FTS5 is available later without depending on the system library.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+# The `from_json` column holds addresses as JSON.
+serde_json = "1.0.154"
+
+[dev-dependencies]
+nomailer-store-tests = { path = "../store-tests" }
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-drag-messages"
+description = "Enables the drag_messages command without any pre-configured scope."
+commands.allow = ["drag_messages"]
+
+[[permission]]
+identifier = "deny-drag-messages"
+description = "Denies the drag_messages command without any pre-configured scope."
+commands.deny = ["drag_messages"]

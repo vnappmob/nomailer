@@ -1,0 +1,17 @@
+# The mailbox was recreated: UIDVALIDITY differs from the stored state.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1800000000] UIDs valid
+S: * OK [UIDNEXT 2] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1800000000] UIDs valid
+S: * OK [UIDNEXT 2] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed

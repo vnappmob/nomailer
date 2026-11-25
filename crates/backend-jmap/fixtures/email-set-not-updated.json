@@ -1,0 +1,1 @@
+{"methodResponses":[["Email/set",{"accountId":"c","oldState":"svyna","newState":"svyna","notUpdated":{"lxhqaac0z0":{"type":"invalidProperties","description":"Invalid patch value","properties":["mailboxIds/nomailer-no-such-mailbox"]}}},"0"]],"sessionState":"51ee9c23"}

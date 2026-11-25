@@ -1,0 +1,25 @@
+[package]
+name = "nomailer-backend-pop3"
+description = "POP3 + SMTP adapter: download by UIDL into a local Inbox, optional leave on server, sending through the SMTP client of the IMAP adapter (P6, D34)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomailer-core.workspace = true
+# The stream connector, `Endpoint`, `Security` and the SMTP client.
+nomailer-backend-imap.workspace = true
+# Reads the headers of a downloaded message; the core already uses it.
+mail-parser = { version = "1.0.1", features = ["full_encoding"] }
+# I/O traits for the POP3 client.
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+# The calendar and contacts trait takes JSON objects; already in the tree.
+serde_json = "1.0.154"
+
+[dev-dependencies]
+nomailer-store-mem.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "io-util"] }
+
+[lints]
+workspace = true

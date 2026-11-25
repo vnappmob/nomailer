@@ -1,0 +1,4586 @@
+<script lang="ts">
+  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import type { ImageChoice } from "./lib/remoteImages";
+  import {
+    getBridge,
+    type Account,
+    type CoreBridge,
+    type Draft,
+    type EmailRow,
+    type FailedChange,
+    type Mailbox,
+    type Message,
+    type SearchFilters,
+    type AutoReplies as AutoRepliesState,
+    type Rules as RulesState,
+    type OutboxItem,
+    type Quota,
+    type SettingsPage,
+    type SettingsTopic,
+    type SignatureState,
+    type SyncErrorEvent,
+    type ReplyMode,
+    type PimSearchResults,
+    type EventHit,
+    type ContactHit,
+    type ListSort,
+    type CategoryDef,
+    type FollowUpTarget,
+    type EmlFile,
+    type FileDropEvent,
+    type MailCoverage,
+  } from "./bridge";
+  import CategoryList from "./lib/CategoryList.svelte";
+  import FollowUpDialog from "./lib/FollowUpDialog.svelte";
+  import { categoryStyle, keyOf, shownAll } from "./lib/categories";
+  import { FOLLOW_UP_CHOICES, dateContext } from "./lib/followup";
+  import AddAccount from "./lib/AddAccount.svelte";
+  import CommandBar, { type Command } from "./lib/CommandBar.svelte";
+  import Composer from "./lib/Composer.svelte";
+  import FloatingComposers from "./lib/FloatingComposers.svelte";
+  import SettingsApp from "./settings/SettingsApp.svelte";
+  import InPageReminders from "./reminders/InPageReminders.svelte";
+  import * as dockState from "./lib/composerDock";
+  import { loadFromGroups, type FromGroup } from "./lib/fromAccounts";
+  import ContactsView, { type ContactsTarget } from "./lib/ContactsView.svelte";
+  import ContextMenu, { type MenuItem } from "./lib/ContextMenu.svelte";
+  import EmptyState from "./lib/EmptyState.svelte";
+  import Calendar from "./calendar/Calendar.svelte";
+  import FailedChanges from "./lib/FailedChanges.svelte";
+  import EmlViewer from "./lib/EmlViewer.svelte";
+  import PrintView from "./lib/PrintView.svelte";
+  import { printDocument } from "./lib/print";
+  import { messagePrintDocument } from "./lib/printDoc";
+  import { listedAttachments } from "./lib/attachmentList";
+  import { exportProgressText } from "./lib/filesInOut";
+  import SignInBanner from "./lib/SignInBanner.svelte";
+  import UnsavedNotice from "./lib/UnsavedNotice.svelte";
+  import { accountPage, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
+  import ModuleRail, { type Module, type RailAccount } from "./lib/ModuleRail.svelte";
+  import {
+    accountColour,
+    accountColourStyle,
+    accountInitials,
+    accountTitle,
+    allInboxesUnread,
+    ACCOUNT_COLOURS,
+    COLOUR_NAMES,
+    collapseOthers,
+    moveAccount,
+    reordered,
+    inboxUnreadOf,
+    isCollapsed,
+    loadSections,
+    mergeByAccount,
+    ownAccounts,
+    saveSections,
+    setCollapsed,
+    type OfAccount,
+    type Sections,
+  } from "./lib/accounts";
+  import {
+    MOVE_ONE_ACCOUNT,
+    UNIFIED_VIEWS,
+    accountsOf,
+    archivePlan,
+    emptyView,
+    showsUnified,
+    unifiedAccounts,
+    unifiedCounts,
+    viewLabel,
+    type UnifiedName,
+  } from "./lib/unified";
+  import Outbox from "./lib/Outbox.svelte";
+  import QuotaMeter from "./lib/QuotaMeter.svelte";
+  import { describeWhen, isScheduled } from "./lib/sendLater";
+  import Reader from "./lib/Reader.svelte";
+  import SelectionSummary from "./lib/SelectionSummary.svelte";
+  import Toast from "./lib/Toast.svelte";
+  import SkeletonRows from "./lib/SkeletonRows.svelte";
+  import StatusBar from "./lib/StatusBar.svelte";
+  import { loadPlacement, type SignaturePlacement } from "./lib/signature";
+  import { refreshAppearance, savePref, type Prefs } from "./lib/prefs";
+  import { setWeekStart } from "./calendar/dates";
+  import { loadCalendarPrefs } from "./calendar/prefs";
+  import { withZoom, zoomKey, zoomStep } from "./lib/textZoom";
+  import MessageList from "./lib/MessageList.svelte";
+  import BackfillRow from "./lib/BackfillRow.svelte";
+  import { backfills, folderComplete, showsProgress, withCoverage } from "./lib/backfill";
+  import MoveDialog from "./lib/MoveDialog.svelte";
+  import CreateRule from "./lib/CreateRule.svelte";
+  import { folderPath as rulePath } from "./lib/createRule";
+  import SearchFilterRow from "./lib/SearchFilterRow.svelte";
+  import SearchPim from "./lib/SearchPim.svelte";
+  import { PIM_SEARCH_DELAY_MS, anyHits, noPimResults } from "./lib/pimSearch";
+  import { favouriteFolders, loadFavourites, saveFavourites, toggleFavourite } from "./lib/favourites";
+  import { dateRange, filtersActive, searchWords, type DatePreset } from "./lib/searchFilters";
+  import AskDialog from "./lib/AskDialog.svelte";
+  import ShareDialog from "./lib/ShareDialog.svelte";
+  import { filterAfterOpen, liveFilter, paneAccounts, railClick } from "./lib/railFilter";
+  import { isLinked, READ_ONLY_FOLDER, shareMenuLabel, type ShareKind } from "./lib/sharing";
+  import {
+    SORT_CHOICES,
+    canDropFolder,
+    canEditFolder,
+    canEmpty,
+    chooseSort,
+    deletionQuestion,
+    directionLabel,
+    emptyQuestion,
+    groupsByDay,
+    loadListSort,
+    loadSavedSearches,
+    nameProblem,
+    saveListSort,
+    saveSavedSearches,
+    savedSearch,
+    subtree,
+    type SavedSearch,
+  } from "./lib/housekeeping";
+  import Icon from "./lib/Icon.svelte";
+  import RoleIcon from "./lib/RoleIcon.svelte";
+  import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
+  import { trackRowDrag } from "./lib/rowDrag";
+  import { clickSelection, emptyList, isMulti, readPlan, summaryNames, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
+  import {
+    PANE_LIMITS,
+    STEP,
+    STEP_LARGE,
+    defaultWidths,
+    fitWidths,
+    listWidthWithoutFolders,
+    loadWidths,
+    maxWidth,
+    resize,
+    saveWidths,
+    type Pane,
+  } from "./lib/panes";
+  import { IS_MAC, shortcutFor, shortcutLabel, type ShortcutAction } from "./lib/shortcuts";
+  import { isMenuAction, menuState, type MenuAction } from "./lib/menuState";
+  import { cycleRegions, regionKey } from "./lib/regions";
+  import { extendSelection, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
+
+  const PAGE = 200;
+  /** How often the outbox and refused changes are read from the store; a local query. */
+  const OUTBOX_POLL_MS = 3000;
+  /** Pause after typing before searching. */
+  const SEARCH_DELAY_MS = 200;
+
+  let bridge = $state<CoreBridge | null>(null);
+  let startError = $state<string | null>(null);
+  /** Why the server's sign-in did not complete, shown on the sign-in page. */
+  let signInError = $state<string | null>(null);
+  let accounts = $state<Account[]>([]);
+  let account = $state<Account | null>(null);
+  /** The open module of the rail: Mail, Calendar and Contacts are always offered (D50). */
+  let module = $state<Module>("mail");
+  /**
+   * Every account's stored folders, for the folder pane (D50, slice 2); the
+   * open account's live list is `mailboxes`, which is written back here.
+   */
+  let folderSets = $state<Record<number, Mailbox[]>>({});
+  /** The stored Inbox unread count of each account, for the rail (D50); the open account's comes from its folders. */
+  const inboxCounts = $derived(inboxUnreadOf(folderSets));
+  /** The account sections of the folder pane the user collapsed or expanded (D50), a preference of the device. */
+  let sections = $state<Sections>(loadSections(() => localStorage));
+  /**
+   * The account the rail filters Mail on, or null for every account (card
+   * ux-47, D53). Kept for the app run, through Calendar and Contacts; `filter`
+   * is the one that applies.
+   */
+  let railFilter = $state<number | null>(null);
+  const filter = $derived(liveFilter(accounts, railFilter));
+  // Opening a folder of another account by any other path clears the filter,
+  // so the folder pane never hides the folder the window acts on.
+  $effect(() => {
+    const open = account?.id ?? null;
+    untrack(() => (railFilter = filterAfterOpen(accounts, railFilter, open)));
+  });
+  /** The context menu of an account icon on the rail. */
+  let accountMenu = $state<{ id: number; x: number; y: number } | null>(null);
+  /** Something the Contacts module is asked to show (from the sender card). */
+  let contactsTarget = $state<ContactsTarget | null>(null);
+  /** Bumped after every sync, so Contacts reads its lists again. */
+  let contactsVersion = $state(0);
+  /** Bumped when Settings changed a calendar or contacts preference. */
+  let pimPrefsVersion = $state(0);
+  let offline = $state(typeof navigator !== "undefined" && !navigator.onLine);
+  /** Appearance preferences, shared with the Settings window; see lib/prefs.ts. */
+  let prefs = $state<Prefs>(refreshAppearance());
+  let mailboxes = $state<Mailbox[]>([]);
+  let mailboxId = $state<number | null>(null);
+  /**
+   * The unified view the list shows (card ux-38, D50), or null for a
+   * folder. In a view `mailboxId` is null and `account` follows the
+   * selected message, so commands of one account act on its account.
+   */
+  let view = $state<UnifiedName | null>(null);
+  /** The rows of the list. Raw, not a deep proxy: it is always replaced whole, and a
+   * folder can hold 50,000 rows, which a deep proxy made slow to lay out (card p1-exit-01). */
+  let emails = $state.raw<EmailRow[]>([]);
+  let selected = $state<EmailRow | null>(null);
+  /** Messages of the selected conversation, oldest first; empty for a single message. */
+  let thread = $state<EmailRow[]>([]);
+  /** Counts privacy changes; the conversation view renders its messages again on each. */
+  let imagesEpoch = $state(0);
+  /** One row per conversation instead of one per message (search results are always per message). */
+  const grouped = $derived(prefs.conversations);
+  let message = $state<Message | null>(null);
+  let messageLoading = $state(false);
+  let messageError = $state<string | null>(null);
+  let syncing = $state(false);
+  /** The shown folder's list has not been read from the store yet (skeleton rows, F33). */
+  let listLoading = $state(true);
+  let syncError = $state<SyncFailure | null>(null);
+  let lastSync = $state<Date | null>(null);
+  let composing = $state<Draft | null>(null);
+  // The web client composes in floating panels (card p3-04); the desktop keeps the inline composer and its windows.
+  let dock = $state<dockState.Dock>(dockState.emptyDock);
+  let docked = $state<Record<number, { draft: Draft; from: FromGroup[] }>>({});
+  let windowWidth = $state(1400);
+  let fromGroups = $state<FromGroup[]>([]);
+  /** The Outbox and refused changes of every account (D50). */
+  let outbox = $state<OfAccount<OutboxItem>[]>([]);
+  let failedChanges = $state<OfAccount<FailedChange>[]>([]);
+  /** The name an Outbox item or unsaved change is marked with: none with one account. */
+  const ownerName = (id: number): string | null =>
+    accounts.length > 1 ? (accounts.find((a) => a.id === id)?.name ?? null) : null;
+  /** Errors and refused changes as the mockup "mail-error" shows them (ux-03). */
+  const unsaved = $derived(unsavedChanges(failedChanges, outbox, ownerName));
+  /** The open account cannot sign in; its own waiting changes count. */
+  const signInFailed = $derived(
+    signInNeeded(
+      syncError,
+      outbox.filter((o) => o.accountId === account?.id),
+      failedChanges.filter((f) => f.accountId === account?.id),
+    ),
+  );
+
+  function retryUnsaved(item: UnsavedChange) {
+    const retry = item.retry;
+    void act(async () => {
+      if (retry.kind === "change") await bridge!.retryChange(retry.accountId ?? account!.id, retry.operationId);
+      else await bridge!.retryDraft(retry.draftId);
+      await refreshOutbox();
+      if (retry.kind === "change") await refresh();
+    });
+  }
+
+  /** A sync the shell started by itself failed, or works again (ux-05). */
+  function backgroundSync(event: SyncErrorEvent) {
+    if (account?.id !== event.accountId || syncing) return;
+    syncError = event.error;
+  }
+
+  /** "Couldn't save" in the folder pane: the list, with its notice in view and focused. */
+  async function showUnsaved() {
+    module = "mail";
+    viewing = false;
+    foldersOpen = false;
+    await tick();
+    const notice = document.getElementById("unsaved-changes");
+    notice?.scrollIntoView({ block: "nearest" });
+    notice?.focus();
+  }
+
+  /** "<account>: sign-in needed" in the status bar: the Mail module with the banner in view, its button focused (ux-06). */
+  async function showSignIn() {
+    module = "mail";
+    // The one-pane layout shows the banner with the reading pane.
+    if (mode.single && selected) viewing = true;
+    await tick();
+    const banner = document.querySelector<HTMLElement>(".signin-banner");
+    banner?.scrollIntoView({ block: "nearest" });
+    banner?.querySelector<HTMLElement>("button")?.focus();
+  }
+
+  function discardUnsaved(item: UnsavedChange) {
+    const d = item.discard;
+    void act(async () => {
+      if (d.kind === "change") await bridge!.dismissChange(d.accountId ?? account!.id, d.operationId);
+      else await bridge!.discardDraft(d.draftId);
+      await refreshOutbox();
+    });
+  }
+  let autoReplies = $state<AutoRepliesState | null>(null);
+  let signatureState = $state<SignatureState>({ pending: [], error: null });
+  let signaturePlacement = $state<SignaturePlacement>(loadPlacement());
+  let rulesState = $state<RulesState | null>(null);
+  let actionError = $state<string | null>(null);
+  let query = $state("");
+  /** The text the list shows results for; null when it shows a folder. */
+  let searched = $state<string | null>(null);
+  /** The filter row's choices; they apply to every search (card p2-20). */
+  let filters = $state<SearchFilters>({});
+  let filtersOpen = $state(true);
+  /** Bumped to reset the filter row's own fields. */
+  let filterEpoch = $state(0);
+  let searchingServer = $state(false);
+  let searchNote = $state<string | null>(null);
+  let loadingOlder = $state(false);
+  /** The list length at which asking for older messages gave nothing or failed; stops the list asking again until something changes. */
+  let exhaustedAt = $state<number | null>(null);
+  let list = $state<MessageList | null>(null);
+  let confirmDestroy = $state(false);
+  /** The open context menu: where, for which message, and whether it shows the folder list. */
+  let menu = $state<{
+    row: EmailRow;
+    x: number;
+    y: number;
+    moving: boolean;
+    bulk?: boolean;
+    /** The Categorize or Follow up list in place of the actions (card p4-23). */
+    sub?: "categorize" | "followup";
+  } | null>(null);
+  /** The account's master list of categories on this device (card p4-23). */
+  let categoryList = $state<CategoryDef[]>([]);
+  /** The "All categories…" dialog. */
+  let categoriesDialog = $state(false);
+  /** The follow-up menu's Custom… dialog, for these rows. */
+  let followUpDialog = $state<EmailRow[] | null>(null);
+  /** The menu of the More command. */
+  let moreMenu = $state<{ x: number; y: number } | null>(null);
+  /** The message being dragged to a folder, and the folder it is over. */
+  /** Favourite folder ids of the open account, in the order added (card p2-18). */
+  let favouriteIds = $state<number[]>([]);
+  let favouritesOpen = $state(true);
+  /** The "All accounts" section of the folder pane is expanded (D50). */
+  let unifiedOpen = $state(true);
+  /** The context menu of a folder. */
+  let folderMenu = $state<{ x: number; y: number; mailbox: Mailbox } | null>(null);
+  /** The Share dialog's object (cards p4-16, p4-17). */
+  let shareTarget = $state<{ kind: ShareKind; id: number; accountId: number; name: string } | null>(null);
+
+  function openShare(kind: ShareKind, id: number, name: string) {
+    if (account) shareTarget = { kind, id, accountId: account.id, name };
+  }
+  /** The order of the message list (card p4-19), a per-installation preference. */
+  let listSort = $state<ListSort>(loadListSort(() => localStorage));
+  let sortMenu = $state<{ x: number; y: number } | null>(null);
+  /** A question in a small dialog: a confirmation or a name; `run` does the work. */
+  let ask = $state<{
+    title: string;
+    text?: string;
+    field?: { label: string; value: string } | null;
+    action: string;
+    danger?: boolean;
+    error?: string | null;
+    busy?: boolean;
+    run: (value: string) => Promise<void>;
+  } | null>(null);
+  /** The folder the Move folder dialog is open for. */
+  let folderMoveDialog = $state<Mailbox | null>(null);
+  /** The folder being dragged onto another (card p4-19). */
+  let draggingFolder = $state<Mailbox | null>(null);
+  /** Saved searches of the open account, Flagged first, and the one shown. */
+  let savedSearches = $state<SavedSearch[]>([]);
+  let searchesOpen = $state(true);
+  let activeSaved = $state<string | null>(null);
+  let savedMenu = $state<{ x: number; y: number; search: SavedSearch } | null>(null);
+  /** The date choice of the filter row, so a saved search keeps "past 7 days" rather than dates. */
+  let datePreset = $state<DatePreset>("any");
+  /** The message the Move to folder dialog is open for (card p2-22). */
+  let moveDialog = $state<EmailRow | null>(null);
+  /** The Go to folder dialog is open (Ctrl+Y, card ux-23). */
+  let goToDialog = $state(false);
+  /** What Cmd/Ctrl+Z undoes (card ux-17); kept after the notice hides, see `lib/listKeys.ts`. */
+  let lastUndo: LastUndo | null = null;
+
+  async function loadCategories() {
+    if (!bridge || !account) return;
+    try {
+      categoryList = await bridge.getCategoryList(account.id);
+    } catch {
+      categoryList = [];
+    }
+  }
+
+  async function saveCategories(list: CategoryDef[]) {
+    if (!bridge || !account) return;
+    await bridge.setCategoryList(account.id, list);
+    categoryList = list;
+    void bridge.settingsChanged("mail");
+  }
+
+  /** The rows a Categorize or Follow up choice acts on: the selection when the menu was opened on one of its rows. */
+  function menuRows(row: EmailRow): EmailRow[] {
+    return multi && selection.ids.includes(row.id) ? selectedRows : [row];
+  }
+
+  /** Adds a category to every row (`on`) or removes it; queued. */
+  function changeCategory(rows: EmailRow[], name: string, on: boolean) {
+    return change(async (b) => {
+      for (const r of rows) await b.setCategory(r.id, name, on);
+    });
+  }
+
+  /** Sets the follow-up of every row; quick choices take the reminder setting. */
+  function changeFollowUp(rows: EmailRow[], target: FollowUpTarget) {
+    const context = dateContext(new Date(), prefs.followUpReminders);
+    return change(async (b) => {
+      for (const r of rows) await b.setFollowUp(r.id, target, context);
+    });
+  }
+
+  /** Opens the Categorize or Follow up list under a button of the reading pane. */
+  function openSubMenu(row: EmailRow, anchor: HTMLElement, sub: "categorize" | "followup") {
+    const at = below(anchor);
+    menu = { row, x: at.x, y: at.y, moving: false, sub };
+  }
+  /** The message the Create rule dialog is based on (card p2-23). */
+  let ruleDialog = $state<EmailRow | null>(null);
+  let dragging = $state<EmailRow | null>(null);
+  /** The messages a drag carries: the selection when it began on one of its rows, else that row. */
+  let draggingRows = $state<EmailRow[]>([]);
+  let dropTarget = $state<number | null>(null);
+  let searchBox = $state<HTMLInputElement | null>(null);
+  /** Events and contacts found by the shared search (card p3-new-01), shown in a panel under the field. */
+  let pimResults = $state<PimSearchResults>(noPimResults);
+  let pimSearching = $state(false);
+  let pimOpen = $state(false);
+  let pimTimer: ReturnType<typeof setTimeout> | undefined;
+  let pimSerial = 0;
+  /** Rows chosen with Cmd/Ctrl or Shift; two or more replace the reading pane with a summary. */
+  let selection = $state<Selection>({ ids: [], anchor: null });
+  /** Single-pane layouts: the reading pane is showing, behind a Back button. */
+  let viewing = $state(false);
+  /** The folder pane is open as a flyout. */
+  let foldersOpen = $state(false);
+  /** The notice with an Undo button after a move or delete. */
+  let toast = $state<{ text: string; undo?: () => void; seconds?: number; actionLabel?: string } | null>(null);
+  /** A message file open in the viewer (card p4-20). */
+  let eml = $state<EmlFile | null>(null);
+  /** A file is being dragged over the window. */
+  let dropOver = $state(false);
+  /** Bumped to ask the Calendar module to print its view. */
+  let calendarPrint = $state(0);
+  let stopFileDrop: (() => void) | undefined;
+  let stopExport: (() => void) | undefined;
+  let readTimer: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let stopMailChanged: (() => void) | undefined;
+  let stopCoverage: (() => void) | undefined;
+  let stopAccountsChanged: (() => void) | undefined;
+  let stopPimChanged: (() => void) | undefined;
+  let stopMenuCommand: (() => void) | undefined;
+  let stopSyncError: (() => void) | undefined;
+  let stopSettingsChanged: (() => void) | undefined;
+  let stopComposerClosed: (() => void) | undefined;
+  let stopReminderOpen: (() => void) | undefined;
+  /** An event the Reminders window asked to show; `at` tells repeated requests apart. */
+  let eventToShow = $state<{ eventId: number; recurrenceId: string | null; at: number } | null>(null);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Increases with every search, so a late answer to an older one is dropped. */
+  let searchSerial = 0;
+
+  $effect(() => {
+    favouriteIds = account ? loadFavourites(() => localStorage, account.id) : [];
+    savedSearches = account ? loadSavedSearches(() => localStorage, account.id) : [];
+  });
+
+  function toggleFolderFavourite(id: number) {
+    if (!account) return;
+    favouriteIds = toggleFavourite(favouriteIds, id);
+    saveFavourites(() => localStorage, account.id, favouriteIds);
+  }
+
+  /** Rows are conversations: in a folder and in All Inboxes; Unread and Flagged list messages. */
+  const conversational = $derived(grouped && searched === null && (view === null || view === "inboxes"));
+  /** The accounts the unified views cover (D50): the user's own, in order. */
+  const included = $derived(unifiedAccounts(accounts));
+  /** The "All accounts" section: two or more own accounts, in a shell that stores every folder (not the web client). */
+  const showUnified = $derived(bridge?.unifiedViews === true && showsUnified(accounts));
+  const viewCounts = $derived(
+    unifiedCounts(account && mailboxes.length > 0 ? { ...folderSets, [account.id]: mailboxes } : folderSets, included),
+  );
+  const tree = $derived(mailboxTree(mailboxes));
+  const favourites = $derived(favouriteFolders(favouriteIds, mailboxes));
+  const highlightWords = $derived(searched === null ? [] : searchWords(searched));
+  const currentMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) ?? null);
+  const archiveId = $derived(mailboxes.find((m) => m.role === "archive")?.id ?? null);
+  const inboxUnread = $derived(mailboxes.find((m) => m.role === "inbox")?.unread ?? 0);
+  const unreadByAccount = $derived(
+    account && mailboxes.length > 0 ? { ...inboxCounts, [account.id]: inboxUnread } : inboxCounts,
+  );
+  /** The Mail badge: every own account's Inbox (D50). */
+  const allUnread = $derived(allInboxesUnread(accounts, unreadByAccount));
+  /** One icon per own account, none with one account (D50). */
+  const railAccounts = $derived.by((): RailAccount[] => {
+    const own = ownAccounts(accounts);
+    if (own.length < 2) return [];
+    return own.map((a) => ({
+      id: a.id,
+      initials: accountInitials(a),
+      title: accountTitle(a),
+      colour: accountColour(accounts, a.id),
+      unread: unreadByAccount[a.id] ?? 0,
+      current: filter === a.id,
+    }));
+  });
+
+  /** Reads the folders of every account from the store (all, or one), for the folder pane and the rail (D50). */
+  async function loadFolderSets(only?: number) {
+    if (!bridge) return;
+    const b = bridge;
+    const list = accounts.filter((a) => only === undefined || a.id === only);
+    const read = await Promise.all(list.map(async (a) => [a.id, await b.listMailboxes(a.id).catch(() => null)] as const));
+    const next: Record<number, Mailbox[]> = only === undefined ? {} : { ...folderSets };
+    if (only === undefined) for (const a of accounts) if (folderSets[a.id]) next[a.id] = folderSets[a.id]!;
+    for (const [id, boxes] of read) if (boxes) next[id] = boxes;
+    folderSets = next;
+  }
+
+  /** The folders shown in an account's section: the open account's live list, the stored one of the others. */
+  function foldersOf(id: number): Mailbox[] {
+    return id === account?.id ? mailboxes : (folderSets[id] ?? []);
+  }
+
+  /** Collapses or expands an account's section and remembers it. */
+  function toggleSection(a: Account, collapsed = !isCollapsed(sections, a)) {
+    sections = setCollapsed(sections, a.id, collapsed);
+    saveSections(() => localStorage, sections);
+  }
+
+  /**
+   * A folder of any account was chosen: the window now acts on that folder's
+   * account (D50). Another account's folder opens it at that folder.
+   */
+  async function selectFolder(a: Account, id: number) {
+    if (account?.id === a.id) await selectMailbox(id);
+    else await openAccount(a, id);
+  }
+
+  /** A module on the rail: Mail in Mail shows every account again; elsewhere Mail returns to the filter (D53). */
+  function railModule(m: Module) {
+    const next = railClick({ module, filter }, m);
+    module = next.module;
+    railFilter = next.filter;
+  }
+
+  /**
+   * An account icon on the rail (card ux-47, D53): Mail filtered on that
+   * account, from any module. Its Inbox opens unless a folder of the
+   * account, or of a linked account under it, is already selected.
+   */
+  async function railAccount(id: number) {
+    const a = accounts.find((x) => x.id === id);
+    if (!a) return;
+    if (isCollapsed(sections, a)) toggleSection(a, false);
+    const root = account ? (account.parentId ?? account.id) : null;
+    if (root !== id || view !== null) {
+      const inbox = foldersOf(id).find((m) => m.role === "inbox");
+      await openAccount(a, inbox?.id);
+    }
+    const next = railClick({ module, filter }, { account: id });
+    module = next.module;
+    railFilter = next.filter;
+    await tick();
+    document.querySelector("#pane-folders .tree")?.scrollTo({ top: 0 });
+  }
+
+  const accountMenuItems = $derived.by((): MenuItem[] => {
+    const m = accountMenu;
+    const a = m ? accounts.find((x) => x.id === m.id) : undefined;
+    if (!m || !a) return [];
+    const done = (f: () => void) => () => {
+      accountMenu = null;
+      f();
+    };
+    const own = ownAccounts(accounts).map((x) => x.id);
+    const place = own.indexOf(a.id);
+    const current = accountColour(accounts, a.id);
+    return [
+      ...(place < 0 || own.length < 2
+        ? []
+        : [
+            {
+              label: "Move up",
+              disabled: place === 0,
+              onselect: done(() => void reorderAccounts(moveAccount(own, a.id, -1))),
+            },
+            {
+              label: "Move down",
+              disabled: place === own.length - 1,
+              onselect: done(() => void reorderAccounts(moveAccount(own, a.id, 1))),
+            },
+          ]),
+      ...(accounts.length < 2 ? [] : ACCOUNT_COLOURS.map((c, i) => ({
+        label: COLOUR_NAMES[i] ?? `Colour ${c}`,
+        // Colour is local to this device (D50): no queue, no server write.
+        checked: current === c,
+        dot: `--c: var(--cal-${c});`,
+        separator: i === 0,
+        onselect: done(() => void setColour(a.id, c)),
+      }))),
+      {
+        label: "Collapse other accounts",
+        separator: true,
+        onselect: done(() => {
+          sections = collapseOthers(sections, accounts, a.id);
+          saveSections(() => localStorage, sections);
+        }),
+      },
+      {
+        label: "Mark all as read",
+        disabled: (unreadByAccount[a.id] ?? 0) === 0,
+        onselect: done(() => askMarkAccountRead(a)),
+      },
+      { label: "Account settings…", separator: true, onselect: done(() => openSettings("accounts")) },
+    ];
+  });
+
+  /**
+   * An icon was dragged to a new place (D50): the order is a local
+   * preference, stored at once and read back; the other windows hear of it.
+   */
+  async function reorderAccounts(ids: number[]) {
+    if (!bridge) return;
+    const place = (id: number) => {
+      const own = accounts.find((a) => a.id === id);
+      const parent = own?.parentId ?? id;
+      const i = ids.indexOf(parent);
+      return i < 0 ? ids.length : i;
+    };
+    accounts = [...accounts].sort((a, b) => place(a.id) - place(b.id));
+    await act(async () => {
+      await bridge!.setAccountOrder(ids);
+      accounts = await bridge!.listAccounts();
+    });
+  }
+
+  /** An account's colour was chosen (D50): a local preference, stored and read back; the other windows hear of it. */
+  async function setColour(id: number, colour: number) {
+    if (!bridge) return;
+    await act(async () => {
+      await bridge!.setAccountColour(id, colour);
+      accounts = await bridge!.listAccounts();
+    });
+  }
+
+  // ---- dragging an account header in the folder pane (D50) ---------------------
+  let draggingAccount = $state<number | null>(null);
+  /** Where the dragged header would land: before this account, or null for after the last own account. */
+  let dropAccountBefore = $state<number | null | undefined>(undefined);
+  const ACCOUNT_DRAG = "application/x-nomailer-account";
+
+  function accountDragOver(e: DragEvent, a: Account) {
+    if (draggingAccount === null || isLinked(a)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const own = ownAccounts(accounts);
+    const i = own.findIndex((x) => x.id === a.id);
+    dropAccountBefore = e.clientY > box.top + box.height / 2 ? (own[i + 1]?.id ?? null) : a.id;
+  }
+  function accountDrop(e: DragEvent) {
+    e.preventDefault();
+    const moved = draggingAccount;
+    const before = dropAccountBefore;
+    draggingAccount = null;
+    dropAccountBefore = undefined;
+    if (moved === null || before === undefined) return;
+    const ids = ownAccounts(accounts).map((x) => x.id);
+    const next = reordered(ids, moved, before);
+    if (next.some((id, i) => id !== ids[i])) void reorderAccounts(next);
+  }
+
+  /** Marks the account's Inbox read after asking; the change goes through the queue. */
+  function askMarkAccountRead(a: Account) {
+    const n = unreadByAccount[a.id] ?? 0;
+    ask = {
+      title: "Mark all as read",
+      text: `Mark ${n === 1 ? "the unread message" : `all ${n} unread messages`} in the Inbox of ${a.name} as read?`,
+      action: "Mark as read",
+      run: async () => {
+        const boxes = await bridge!.listMailboxes(a.id);
+        const inbox = boxes.find((m) => m.role === "inbox");
+        if (inbox) await bridge!.markMailboxRead(inbox.id);
+        if (account?.id === a.id) await refresh();
+        await loadFolderSets(a.id);
+      },
+    };
+  }
+  /**
+   * The progress row at the end of the list (D49): with a background
+   * download while the folder is incomplete; on the web, while a page of
+   * the open folder is on its way.
+   */
+  const progressRow = $derived(
+    searched === null &&
+      currentMailbox !== null &&
+      showsProgress(currentMailbox) &&
+      (!bridge?.backfillOnScroll || loadingOlder),
+  );
+  const hasMore = $derived(
+    (view !== null && searched === null && emails.length > 0 && exhaustedAt !== emails.length && emails.length % PAGE === 0) ||
+    searched === null &&
+      currentMailbox !== null &&
+      emails.length > 0 &&
+      exhaustedAt !== emails.length &&
+      (!folderComplete(currentMailbox) || emails.length % PAGE === 0),
+  );
+
+  /** Widths of the folder pane and the message list, as the user chose them; see lib/panes.ts. */
+  let paneWidths = $state(loadWidths(() => localStorage));
+  let shellWidth = $state(0);
+  /** The widths shown: the chosen widths fitted to the window. Until the shell is measured, as chosen. */
+  const shownWidths = $derived(shellWidth > 0 ? fitWidths(paneWidths, shellWidth) : paneWidths);
+  /** Window breakpoints and the reading-pane position; see lib/mailview.ts. */
+  const mode = $derived(viewMode(shellWidth, prefs.readingPane));
+  const multi = $derived(isMulti(selection));
+  const showReader = $derived(!mode.single || composing !== null || (viewing && selected !== null));
+  const shellColumns = $derived.by(() => {
+    const folders = mode.flyout ? "" : `${shownWidths.folders}px `;
+    if (mode.single || mode.reader === "bottom") return `${folders}minmax(0, 1fr)`;
+    const list = mode.flyout ? listWidthWithoutFolders(paneWidths, shellWidth) : shownWidths.list;
+    return `${folders}${list}px minmax(0, 1fr)`;
+  });
+  const layout = $derived(mode.single ? "single" : mode.reader);
+  const selectedRows = $derived.by(() => {
+    const ids = new Set(selection.ids);
+    return emails.filter((e) => ids.has(e.id));
+  });
+  /** The accounts of the selected rows in a unified view. */
+  const selectedAccounts = $derived(view === null ? [] : accountsOf(multi ? selectedRows : selected ? [selected] : []));
+  /** Messages of several accounts are selected: Move to, Reply and the rules of one account are off (D50). */
+  const acrossAccounts = $derived(selectedAccounts.length > 1);
+  let resizing = $state<{ pane: Pane; startX: number; startWidth: number } | null>(null);
+
+  function setPaneWidth(pane: Pane, width: number) {
+    paneWidths = resize(paneWidths, pane, width, shellWidth);
+  }
+
+  function resizeStart(e: PointerEvent, pane: Pane) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    resizing = { pane, startX: e.clientX, startWidth: shownWidths[pane] };
+  }
+
+  function resizeMove(e: PointerEvent) {
+    if (!resizing) return;
+    setPaneWidth(resizing.pane, resizing.startWidth + e.clientX - resizing.startX);
+  }
+
+  function resizeEnd() {
+    if (!resizing) return;
+    resizing = null;
+    saveWidths(() => localStorage, paneWidths);
+  }
+
+  function resizeKey(e: KeyboardEvent, pane: Pane) {
+    const step = e.shiftKey ? STEP_LARGE : STEP;
+    const now = shownWidths[pane];
+    let width: number;
+    if (e.key === "ArrowLeft") width = now - step;
+    else if (e.key === "ArrowRight") width = now + step;
+    else if (e.key === "Home") width = PANE_LIMITS[pane].min;
+    else if (e.key === "End") width = maxWidth(pane, shownWidths, shellWidth);
+    else if (e.key === "Enter") width = defaultWidths()[pane];
+    else return;
+    e.preventDefault();
+    setPaneWidth(pane, width);
+    saveWidths(() => localStorage, paneWidths);
+  }
+
+  function resizeReset(pane: Pane) {
+    setPaneWidth(pane, defaultWidths()[pane]);
+    saveWidths(() => localStorage, paneWidths);
+  }
+
+  /** Row height of the message list for the density; see "Density" in docs/06-design-system.md. */
+  const rowHeight = $derived(prefs.density === "comfortable" ? 76 : 56);
+
+  /** Another window changed something this one shows. */
+  async function settingsChanged(topic: SettingsTopic) {
+    if (topic === "appearance") {
+      const before = prefs.conversations;
+      prefs = refreshAppearance();
+      if (prefs.conversations !== before && searched === null) {
+        if (view !== null) void selectView(view);
+        else if (mailboxId !== null) void selectMailbox(mailboxId);
+      }
+    } else if (topic === "mail") {
+      signaturePlacement = loadPlacement();
+      prefs = refreshAppearance();
+      await loadCategories();
+      await refreshOutbox();
+    } else if (topic === "accounts") {
+      await accountsChanged();
+    } else if (topic === "calendar" || topic === "contacts") {
+      setWeekStart(loadCalendarPrefs(() => localStorage).weekStart);
+      pimPrefsVersion += 1;
+    } else if (topic === "privacy") {
+      await privacyChanged();
+    }
+  }
+
+  /**
+   * The remote-image policy or the allowed senders changed (Settings, or
+   * "Always from this sender"): the open message and conversation are
+   * rendered again under the new settings (card ux-45).
+   */
+  async function privacyChanged() {
+    imagesEpoch += 1;
+    const row = selected;
+    if (!bridge || !row || !message) return;
+    try {
+      const loaded = await bridge.loadMessage(row.id);
+      if (selected?.id === row.id) message = loaded;
+    } catch (e) {
+      if (selected?.id === row.id) messageError = errorText(e);
+    }
+  }
+
+  /** An account was added or removed, here or in the Settings window. */
+  async function accountsChanged() {
+    if (!bridge) return;
+    accounts = await bridge.listAccounts();
+    void loadFolderSets();
+    if (account && accounts.some((a) => a.id === account?.id)) {
+      // A new password may have been saved in Settings (ux-05): try it at once.
+      if (signInFailed) {
+        await refreshOutbox();
+        void sync();
+      }
+      return;
+    }
+    account = null;
+    const next = accounts[0];
+    if (next) {
+      await openAccount(next);
+    } else {
+      mailboxes = [];
+      emails = [];
+      selected = null;
+      message = null;
+    }
+  }
+
+  /** Settings in a dialog of this view, where the shell has no Settings window (the web client, card p4-08). */
+  let settingsDialog = $state<SettingsPage | null>(null);
+
+  /** Whether "Check server settings…" can open for the account: its own (not shared with the user), in a shell that changes settings (card ux-41). */
+  function changesSettings(a: Account): boolean {
+    return !a.parentId && !(bridge?.settings.hidden ?? []).includes("account-settings");
+  }
+
+  function openSettings(page?: SettingsPage) {
+    if (!bridge) return;
+    if (!bridge.settings.window) {
+      settingsDialog = page ?? settingsDialog ?? "accounts";
+      return;
+    }
+    void act(() => bridge!.openSettings(page));
+  }
+
+  /** Rules or Automatic replies of the selected folder's account (D50). */
+  function openMailSettings(page: AccountMailPage) {
+    openSettings(account ? accountPage(page, account.id) : page);
+  }
+
+  /** A page of the folder: conversations or messages, as chosen. */
+  function folderPage(b: CoreBridge, id: number, offset: number, limit: number) {
+    return grouped ? b.listConversations(id, offset, limit) : b.listEmails(id, offset, limit, listSort);
+  }
+
+  /** A page of a unified view over the included accounts (D50). */
+  function viewPage(b: CoreBridge, name: UnifiedName, offset: number, limit: number) {
+    return name === "inboxes" && grouped
+      ? b.listViewConversations(included, offset, limit)
+      : b.listViewEmails(name, included, offset, limit, listSort);
+  }
+
+  /** The folders of an account: the open account's live list, the stored one of the others. */
+  function accountFolders(id: number | null): Mailbox[] {
+    if (id === null) return [];
+    return id === account?.id ? mailboxes : (folderSets[id] ?? []);
+  }
+
+  /** The account a row belongs to: its own in a unified view, the open account otherwise. */
+  function rowAccount(row: EmailRow): number | null {
+    return row.accountId ?? account?.id ?? null;
+  }
+
+  /** The folder of `role` in the row's account. */
+  function roleFolderOf(row: EmailRow, role: string): number | null {
+    return accountFolders(rowAccount(row)).find((m) => m.role === role)?.id ?? null;
+  }
+
+  /**
+   * The folder a row is listed from, which moves and conversation actions
+   * act on: the open folder; in All Inboxes the row's account's Inbox; none
+   * in search results, Unread and Flagged (a move then leaves every folder).
+   */
+  function rowFolder(row: EmailRow): number | null {
+    if (searched !== null) return null;
+    if (view === null) return mailboxId;
+    return view === "inboxes" ? roleFolderOf(row, "inbox") : null;
+  }
+
+  /** The row's account and colour, for its marks in a unified view. */
+  function rowMark(row: EmailRow): { name: string; style: string } | null {
+    const a = row.accountId === undefined ? undefined : accounts.find((x) => x.id === row.accountId);
+    return a ? { name: a.name, style: accountColourStyle(accounts, a.id) } : null;
+  }
+
+  /**
+   * In a unified view, makes the row's account the one commands act on
+   * (D50) without changing the list: its folders for Move to, its rules,
+   * automatic replies and categories.
+   */
+  function actOn(row: EmailRow) {
+    const id = row.accountId;
+    if (view === null || id === undefined || account?.id === id) return;
+    const a = accounts.find((x) => x.id === id);
+    if (!a) return;
+    account = a;
+    mailboxes = folderSets[a.id] ?? [];
+    quota = null;
+    autoReplies = null;
+    rulesState = null;
+    signatureState = { pending: [], error: null };
+    syncError = null;
+    void loadCategories();
+    void loadAutoReplies();
+    void loadRules();
+  }
+
+  /** Opens a unified view (D50): every included account's mail that the view selects. */
+  async function selectView(name: UnifiedName) {
+    if (!bridge) return;
+    // The unified views cover every account (D53).
+    railFilter = null;
+    clearSearch();
+    view = name;
+    mailboxId = null;
+    selected = null;
+    message = null;
+    thread = [];
+    confirmDestroy = false;
+    exhaustedAt = null;
+    selection = { ids: [], anchor: null };
+    viewing = false;
+    foldersOpen = false;
+    listLoading = true;
+    emails = [];
+    try {
+      const rows = await viewPage(bridge, name, 0, PAGE);
+      if (view === name) emails = rows;
+    } catch (e) {
+      actionError = errorText(e);
+    } finally {
+      if (view === name) listLoading = false;
+    }
+  }
+
+  function errorText(e: unknown): string {
+    return e instanceof Error ? e.message : String(e);
+  }
+
+  onMount(async () => {
+    try {
+      const b = await getBridge();
+      bridge = b;
+      // The server's sign-in page may have sent the browser back with an answer.
+      try {
+        await b.oauth?.resume();
+      } catch (e) {
+        signInError = errorText(e);
+      }
+      accounts = await b.listAccounts();
+      const first = accounts.find((a) => a.isDefault) ?? accounts[0];
+      if (first) await openAccount(first);
+      void loadFolderSets();
+      poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
+      stopMailChanged = await b.onMailChanged((id) => void mailChanged(id));
+      // A page of the background download of message lists (D49).
+      stopCoverage = await b.onMailCoverage((e) => void coverageChanged(e));
+      // A sync found accounts others share with the user, or lost one.
+      stopAccountsChanged = (await b.onAccountsChanged?.(() => void accountsChanged())) ?? undefined;
+      // Push synced the contacts alone; the Contacts module lists every account's.
+      stopPimChanged = await b.onPimChanged((e) => {
+        if (e.contacts) contactsVersion += 1;
+      });
+      stopMenuCommand = await b.onMenuCommand((action) => menuCommand(action));
+      stopFileDrop = await b.onFileDrop(fileDropped);
+      stopExport = await b.onExportProgress(exportProgress);
+      stopSyncError = await b.onSyncError(backgroundSync);
+      stopSettingsChanged = await b.onSettingsChanged((topic) => void settingsChanged(topic));
+      // A composer window closed: its draft may be in Drafts or the Outbox now.
+      stopComposerClosed = await b.onComposerClosed(() => void (async () => {
+        await refreshOutbox();
+        await refresh();
+      })());
+      stopReminderOpen = await b.calendar.reminders.onOpenItem((eventId, recurrenceId, emailId) => {
+        if (emailId !== undefined) {
+          void openFollowUp(emailId);
+          return;
+        }
+        module = "calendar";
+        eventToShow = { eventId, recurrenceId, at: Date.now() };
+      });
+      // An import that did not finish is offered again at start-up, in Settings.
+      if ((await b.importJobs()).some((j) => j.state !== "done" && !j.active)) await b.openSettings("import");
+    } catch (e) {
+      startError = errorText(e);
+    }
+  });
+
+  /** Shows the message of a follow-up reminder (card p4-23). */
+  async function openFollowUp(emailId: number) {
+    if (!bridge) return;
+    try {
+      const row = emails.find((e) => e.id === emailId) ?? (await bridge.listConversation(emailId)).find((r) => r.id === emailId);
+      if (!row) return;
+      module = "mail";
+      await open(row);
+    } catch (e) {
+      actionError = errorText(e);
+    }
+  }
+
+  function connectivity() {
+    offline = !navigator.onLine;
+    if (!offline) void sync();
+  }
+
+  onDestroy(() => {
+    stopFileDrop?.();
+    stopExport?.();
+    stopMailChanged?.();
+    stopCoverage?.();
+    stopAccountsChanged?.();
+    stopPimChanged?.();
+    stopMenuCommand?.();
+    stopSyncError?.();
+    stopSettingsChanged?.();
+    stopComposerClosed?.();
+    stopReminderOpen?.();
+    clearInterval(poll);
+    clearTimeout(searchTimer);
+  });
+
+  /** Reads the outbox and refused changes; when something left the outbox
+   * or a change was refused, the server changed, so the lists are read
+   * again (the queue syncs after each successful write). */
+  async function refreshOutbox() {
+    if (!bridge || !account) return;
+    const b = bridge;
+    try {
+      const listed = [...accounts];
+      const next = mergeByAccount(await Promise.all(listed.map(async (a) => [a.id, await b.listOutbox(a.id)] as const)));
+      const left = outbox.some((o) => !next.some((n) => n.draftId === o.draftId));
+      noticeScheduled(next);
+      outbox = next;
+      // A scheduled send taken back for editing is a draft again once the server confirmed.
+      for (const id of [...editWhenBack]) {
+        if (next.some((n) => n.draftId === id)) continue;
+        editWhenBack.delete(id);
+        openDraft(id);
+      }
+      quota = await bridge.accountQuota(account.id).then((q) => q ?? null).catch(() => null);
+      const failed = mergeByAccount(await Promise.all(listed.map(async (a) => [a.id, await b.listFailedChanges(a.id)] as const)));
+      const refused = failed.some((f) => !failedChanges.some((o) => o.operationId === f.operationId));
+      failedChanges = failed;
+      const replies = await bridge.getAutoReplies(account.id);
+      // A sync or a send that finished may have changed what the server holds.
+      if (autoReplies?.pending && !replies.pending) await refresh();
+      autoReplies = replies;
+      const signatures = await bridge.getSignatureState(account.id);
+      // A saved or refused signature changes what the server holds.
+      const signaturesSettled = signatureState.pending.length > 0 && signatures.pending.length === 0;
+      signatureState = signatures;
+      if (signaturesSettled) fromGroups = await loadFromGroups(bridge, composing?.accountId ?? account.id);
+      const nextRules = await bridge.getRules(account.id);
+      if (rulesState?.pending && !nextRules.pending) await refresh();
+      rulesState = nextRules;
+      if (left || refused) {
+        await refresh();
+        await loadFolderSets();
+      }
+    } catch {
+      // The next poll tries again; store errors show on the next action.
+    }
+  }
+
+  /** The shell synced an account by itself (push or the periodic fallback). */
+  async function mailChanged(id: number) {
+    // The web client learns of shared accounts from the account list after
+    // a sync (cards p4-16, p4-17).
+    if (bridge && !bridge.onAccountsChanged) {
+      const list = await bridge.listAccounts().catch(() => accounts);
+      if (list.length !== accounts.length) accounts = list;
+    }
+    void loadFolderSets(id);
+    if (account?.id !== id) {
+      // A unified view shows every included account's mail (D50).
+      if (view !== null && included.includes(id)) await refresh().catch(() => undefined);
+      return;
+    }
+    try {
+      contactsVersion += 1;
+      await refresh();
+      await loadAutoReplies();
+      await loadRules();
+      lastSync = new Date();
+    } catch {
+      // Store errors show on the next action.
+    }
+  }
+
+  async function act(work: () => Promise<void>) {
+    actionError = null;
+    try {
+      await work();
+    } catch (e) {
+      actionError = errorText(e);
+    }
+  }
+
+  async function compose(make: () => Promise<Draft>, from: Account | null = account, knownDraft: number | null = null) {
+    if (!bridge || !from) return;
+    const b = bridge;
+    const a = from;
+    if (!b.hasComposerWindow) {
+      const open = knownDraft !== null && dock.panels.some((p) => p.draftId === knownDraft);
+      if (open) {
+        dock = dockState.restore(dock, knownDraft, windowWidth);
+        return;
+      }
+      if (dock.panels.length >= dockState.MAX_PANELS) {
+        actionError = dockState.TOO_MANY;
+        return;
+      }
+    }
+    await act(async () => {
+      const made = await make();
+      // A draft of another account (from the Outbox, which lists every account) offers its own identities.
+      const ids = await loadFromGroups(b, made.accountId ?? a.id);
+      if (b.hasComposerWindow) {
+        fromGroups = ids;
+        composing = made;
+        return;
+      }
+      const result = dockState.open(dock, { draftId: made.id, accountId: made.accountId, subject: made.subject }, windowWidth);
+      if (result.refused !== null) throw new Error(result.refused);
+      docked[made.id] = { draft: made, from: ids };
+      dock = result.dock;
+    });
+  }
+
+  /** A floating panel is done: forget its draft; Drafts and the Outbox may have changed. */
+  async function panelFinished(draftId: number) {
+    dock = dockState.close(dock, draftId);
+    delete docked[draftId];
+    await refreshOutbox();
+  }
+
+  /**
+   * Makes a draft and opens it in a composer window of its own (card p2-21);
+   * the shell without windows (the web client) composes inline instead.
+   */
+  async function composeInWindow(make: () => Promise<Draft>, from: Account | null = account) {
+    if (!bridge || !from) return;
+    const b = bridge;
+    if (!b.hasComposerWindow) return compose(make, from);
+    await act(async () => {
+      const made = await make();
+      // `make` may prefill fields (To); the window reads the saved draft.
+      await b.saveDraft(made.id, {
+        identityId: made.identityId,
+        to: made.to,
+        cc: made.cc,
+        bcc: made.bcc,
+        subject: made.subject,
+        bodyHtml: made.bodyHtml,
+      });
+      await b.openComposer(made.id);
+    });
+  }
+
+  /** Moves the inline reply to a window of its own; the composer saved it first. */
+  /** `id` is the composer's own: a change of From may have moved the draft (ux-10). */
+  async function popOut(id: number) {
+    if (!bridge || !composing) return;
+    composing = null;
+    await act(async () => {
+      await bridge!.openComposer(id);
+    });
+  }
+
+  async function newMessage() {
+    // New messages come from the default account (Settings, Accounts). Like
+    // writing to a contact, this opens that account so the composer and the
+    // lists agree.
+    const from = accounts.find((a) => a.isDefault) ?? account;
+    if (!bridge || !from) return;
+    // A unified view stays: the message starts on the default account (D50).
+    if (view === null && account?.id !== from.id) await openAccount(from);
+    void composeInWindow(() => bridge!.createDraft(from.id), from);
+  }
+
+  /** A new message to these addresses, from the Contacts module or a sender card. */
+  async function composeTo(accountId: number, to: string) {
+    if (!bridge) return;
+    const b = bridge;
+    const target = accounts.find((a) => a.id === accountId);
+    if (target && account?.id !== accountId) await openAccount(target);
+    module = "mail";
+    void composeInWindow(async () => ({ ...(await b.createDraft(accountId)), to }));
+  }
+
+  function showContact(accountId: number, contactId: number) {
+    contactsTarget = { kind: "open", accountId, contactId };
+    module = "contacts";
+  }
+
+  /** A message of a contact's "Recent mail": opened in Mail, in the account it belongs to. */
+  async function showMailFromContact(accountId: number, row: EmailRow) {
+    if (!bridge) return;
+    const target = accounts.find((a) => a.id === accountId);
+    if (target && account?.id !== accountId) await openAccount(target);
+    module = "mail";
+    await open(row);
+  }
+
+  function addContact(accountId: number, name: string | null, email: string) {
+    contactsTarget = { kind: "add", accountId, name, email };
+    module = "contacts";
+  }
+
+  function reply(mode: ReplyMode, row: EmailRow | null = selected) {
+    if (bridge && row) void compose(() => bridge!.createReply(row.id, mode));
+  }
+
+  function openDraft(draftId: number) {
+    if (!bridge) return;
+    const b = bridge;
+    void compose(async () => {
+      const draft = await b.loadDraft(draftId);
+      if (draft.sending) throw new Error("This message is queued for sending; see the Outbox.");
+      return draft;
+    }, account, draftId);
+  }
+
+  /** Scheduled sends already announced, so each is announced once; the first read only fills it. */
+  const announced = new Set<number>();
+  let outboxRead = false;
+  /** Scheduled sends being taken back to edit: opened when the server has confirmed. */
+  const editWhenBack = new Set<number>();
+  /** The mailbox quota of the open account; null when the server reports none (card p4-15). */
+  let quota = $state<Quota | null>(null);
+
+  /** Says what happened to a message just sent with a delay or a time: "Message sent. Undo", or when it will go. */
+  function noticeScheduled(next: OutboxItem[]) {
+    const now = Date.now();
+    for (const item of next) {
+      if (!isScheduled(item, now) || item.sendAt == null || announced.has(item.draftId)) continue;
+      announced.add(item.draftId);
+      if (!outboxRead) continue;
+      const ahead = item.sendAt - Math.floor(now / 1000);
+      const text = ahead <= 60 ? "Message sent." : `Scheduled for ${describeWhen(item.sendAt)}.`;
+      toast = { text, undo: () => void unschedule(item.draftId, true), seconds: ahead <= 60 ? Math.max(ahead, 3) : undefined };
+    }
+    outboxRead = true;
+  }
+
+  /** Takes a scheduled send back (Undo, Edit, Cancel send): the server may need a moment, so Edit opens the draft when it is back. */
+  async function unschedule(draftId: number, edit: boolean) {
+    if (!bridge) return;
+    const b = bridge;
+    toast = null;
+    await act(async () => {
+      const result = await b.unscheduleDraft(draftId);
+      if (result === "editable") {
+        if (edit) openDraft(draftId);
+        else toast = { text: "Sending cancelled. The message is in Drafts." };
+      } else if (edit) {
+        editWhenBack.add(draftId);
+      } else {
+        toast = { text: "Cancelling the scheduled send. The message will be in Drafts." };
+      }
+      await refreshOutbox();
+    });
+  }
+
+  /** Takes a waiting message back out of the queue and keeps it as a draft. */
+  async function cancelSend(draftId: number) {
+    if (!bridge) return;
+    const b = bridge;
+    await act(async () => {
+      await b.reopenDraft(draftId);
+      const d = await b.loadDraft(draftId);
+      await b.saveDraft(draftId, { identityId: d.identityId, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, bodyHtml: d.bodyHtml });
+      await refreshOutbox();
+      toast = { text: "Sending cancelled. The message is in Drafts." };
+    });
+  }
+
+  // A narrower window can hold fewer expanded panels.
+  $effect(() => {
+    const width = windowWidth;
+    untrack(() => (dock = dockState.resized(dock, width)));
+  });
+
+  async function composerClosed() {
+    composing = null;
+    await refreshOutbox();
+  }
+
+  /**
+   * Makes an account the one the window acts on (D50: the selected folder's
+   * account), at `folder` or its Inbox. Shows what the store holds at once,
+   * then syncs in the background. The Outbox and refused changes list every
+   * account, so they stay.
+   */
+  async function openAccount(a: Account, folder: number | null = null) {
+    account = a;
+    view = null;
+    mailboxId = folder;
+    mailboxes = folderSets[a.id] ?? [];
+    emails = [];
+    listLoading = true;
+    selected = null;
+    message = null;
+    composing = null;
+    quota = null;
+    autoReplies = null;
+    signatureState = { pending: [], error: null };
+    rulesState = null;
+    syncError = null;
+    actionError = null;
+    selection = { ids: [], anchor: null };
+    viewing = false;
+    foldersOpen = false;
+    clearSearch();
+    await refresh();
+    void loadCategories();
+    // The outbox and refused changes show at once, not on the first poll (ux-03).
+    void refreshOutbox();
+    void loadAutoReplies();
+    void loadRules();
+    void sync();
+  }
+
+  /** Reads the folders and the shown list again from the store, keeping
+   * as many rows as are shown. */
+  async function refresh() {
+    if (!bridge || !account) return;
+    exhaustedAt = null;
+    const id = account.id;
+    mailboxes = await bridge.listMailboxes(id);
+    folderSets = { ...folderSets, [id]: mailboxes };
+    if (view === null && (mailboxId === null || !mailboxes.some((m) => m.id === mailboxId))) {
+      mailboxId = (mailboxes.find((m) => m.role === "inbox") ?? mailboxes[0])?.id ?? null;
+    }
+    if (searched !== null) {
+      emails = await bridge.searchLocal(account.id, searched, filters);
+    } else if (view !== null) {
+      emails = await viewPage(bridge, view, 0, Math.max(PAGE, emails.length));
+    } else {
+      emails =
+        mailboxId === null ? [] : await folderPage(bridge, mailboxId, 0, Math.max(PAGE, emails.length));
+    }
+    listLoading = false;
+    if (selection.ids.length > 0) {
+      const kept = selection.ids.filter((id) => emails.some((e) => e.id === id));
+      if (kept.length !== selection.ids.length) selection = { ids: kept, anchor: selection.anchor };
+    }
+    if (selected) {
+      const id = selected.id;
+      const row = emails.find((e) => e.id === id) ?? null;
+      if (row) {
+        selected = row;
+        if (row.count !== undefined) void loadThread(row);
+      } else {
+        selected = null;
+        message = null;
+        thread = [];
+      }
+    }
+  }
+
+  /** Reads the conversation of a selected row; one message needs no list. */
+  async function loadThread(row: EmailRow) {
+    if (!bridge) return;
+    try {
+      const all = row.count === undefined ? [] : await bridge.listConversation(row.id);
+      if (selected?.id === row.id) thread = all.length > 1 ? all : [];
+    } catch {
+      if (selected?.id === row.id) thread = [];
+    }
+  }
+
+  /** Reads the account's automatic replies from the store; a sync updates them. */
+  async function loadAutoReplies() {
+    if (!bridge || !account) return;
+    const id = account.id;
+    try {
+      const next = await bridge.getAutoReplies(id);
+      if (account?.id === id) autoReplies = next;
+    } catch {
+      // The dialog button stays hidden; the next poll tries again.
+    }
+  }
+
+  /** Reads the account's rules from the store; a sync updates them. */
+  async function loadRules() {
+    if (!bridge || !account) return;
+    const id = account.id;
+    try {
+      const next = await bridge.getRules(id);
+      if (account?.id === id) rulesState = next;
+    } catch {
+      // The dialog button stays hidden; the next poll tries again.
+    }
+  }
+
+  async function sync() {
+    if (!bridge || !account || syncing) return;
+    const id = account.id;
+    syncing = true;
+    syncError = null;
+    try {
+      await bridge.syncAccount(id);
+      // The user may have switched accounts or removed this one meanwhile.
+      if (account?.id !== id) return;
+      lastSync = new Date();
+      contactsVersion += 1;
+      await refresh();
+      await loadAutoReplies();
+      await loadRules();
+    } catch (e) {
+      syncError = syncFailure(e);
+    } finally {
+      syncing = false;
+      listLoading = false;
+    }
+  }
+
+  async function selectMailbox(id: number) {
+    if (!bridge) return;
+    clearSearch();
+    view = null;
+    mailboxId = id;
+    selected = null;
+    message = null;
+    thread = [];
+    confirmDestroy = false;
+    exhaustedAt = null;
+    selection = { ids: [], anchor: null };
+    viewing = false;
+    foldersOpen = false;
+    listLoading = true;
+    try {
+      const rows = await folderPage(bridge, id, 0, PAGE);
+      if (mailboxId === id) emails = rows;
+    } finally {
+      if (mailboxId === id) listLoading = false;
+    }
+  }
+
+  /**
+   * A page of the background download reached the store (D49): the folder's
+   * counts change, and the open folder's list may go on from where it ended.
+   */
+  async function coverageChanged(e: MailCoverage) {
+    if (!bridge) return;
+    if (account?.id !== e.accountId) {
+      const boxes = folderSets[e.accountId];
+      if (boxes) folderSets = { ...folderSets, [e.accountId]: withCoverage(boxes, e) };
+      return;
+    }
+    mailboxes = withCoverage(mailboxes, e);
+    if (e.mailboxId !== mailboxId || searched !== null) return;
+    if (emails.length === 0 && e.stored > 0 && !listLoading) {
+      const id = e.mailboxId;
+      const rows = await folderPage(bridge, id, 0, PAGE);
+      if (mailboxId === id && searched === null && emails.length === 0) emails = rows;
+    } else if (exhaustedAt !== null && exhaustedAt === emails.length) {
+      // The list stopped at the end of what was stored; let it ask again.
+      exhaustedAt = null;
+    }
+  }
+
+  /** The folder the list shows, which the background download takes first (D49). */
+  $effect(() => {
+    const focus = module === "mail" && searched === null ? mailboxId : null;
+    // The web client has no background download to steer (D49, slice 5).
+    if (bridge && !bridge.backfillOnScroll) void bridge.focusMailbox(focus).catch(() => {});
+  });
+
+  /** Shows more of the folder: stored rows first, then older ones from the server. */
+  async function loadMore() {
+    if (view !== null) return loadMoreOfView(view);
+    if (!bridge || mailboxId === null || loadingOlder) return;
+    const id = mailboxId;
+    loadingOlder = true;
+    actionError = null;
+    try {
+      let more = await folderPage(bridge, id, emails.length, PAGE);
+      if (more.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
+        if (backfills(currentMailbox) && !bridge.backfillOnScroll) {
+          // The folder is downloaded in the background (D49): reaching its
+          // end puts it first, and its rows come with `mail-coverage`.
+          await bridge.focusMailbox(id);
+        } else {
+          // Without a background download (the web client, D49 slice 5) the
+          // page comes now; the folder's counts follow it.
+          await bridge.loadOlder(id);
+          if (account) mailboxes = await bridge.listMailboxes(account.id);
+          more = await folderPage(bridge, id, emails.length, PAGE);
+        }
+      }
+      if (mailboxId === id) {
+        const known = new Set(emails.map((e) => e.id));
+        const fresh = more.filter((e) => !known.has(e.id));
+        if (fresh.length === 0) exhaustedAt = emails.length;
+        emails = [...emails, ...fresh];
+      }
+    } catch (e) {
+      exhaustedAt = emails.length;
+      actionError = errorText(e);
+    } finally {
+      loadingOlder = false;
+    }
+  }
+
+  /** The next page of a unified view; the store holds all of it, so nothing is fetched (D50). */
+  async function loadMoreOfView(name: UnifiedName) {
+    if (!bridge || loadingOlder) return;
+    loadingOlder = true;
+    try {
+      const more = await viewPage(bridge, name, emails.length, PAGE);
+      if (view === name) {
+        const known = new Set(emails.map((e) => e.id));
+        const fresh = more.filter((e) => !known.has(e.id));
+        if (fresh.length === 0) exhaustedAt = emails.length;
+        emails = [...emails, ...fresh];
+      }
+    } catch (e) {
+      exhaustedAt = emails.length;
+      actionError = errorText(e);
+    } finally {
+      loadingOlder = false;
+    }
+  }
+
+  /** Marks an opened message as read at once, after the chosen delay, or never. */
+  function scheduleRead(row: EmailRow) {
+    clearTimeout(readTimer);
+    if (!row.unread) return;
+    const plan = readPlan(prefs.markReadAfter);
+    if (plan.kind === "now") void changeRead(row, true);
+    else if (plan.kind === "after") {
+      readTimer = setTimeout(() => {
+        const current = selected;
+        if (current?.id === row.id && !multi && !composing) void changeRead(current, true);
+      }, plan.ms);
+    }
+  }
+
+  /** `view` is false for a move through the list by keyboard, which must not leave the list in one-pane layouts. */
+  async function open(row: EmailRow, show = true) {
+    if (!bridge) return;
+    confirmDestroy = false;
+    actOn(row);
+    if (show) viewing = true;
+    if (currentMailbox?.role === "drafts" && searched === null) {
+      const draftId = await bridge.draftForEmail(row.id);
+      const draft = draftId === null ? null : await bridge.loadDraft(draftId);
+      if (draftId !== null && draft && !draft.sending) {
+        selected = row;
+        openDraft(draftId);
+        return;
+      }
+    }
+    composing = null;
+    selected = row;
+    thread = [];
+    message = null;
+    messageError = null;
+    messageLoading = true;
+    // Only the newest message is open; older unread ones are read when expanded.
+    if (row.count !== undefined) void loadThread(row);
+    scheduleRead(row);
+    try {
+      const loaded = await bridge.loadMessage(row.id);
+      if (selected?.id === row.id) message = loaded;
+    } catch (e) {
+      if (selected?.id === row.id) messageError = errorText(e);
+    } finally {
+      if (selected?.id === row.id) messageLoading = false;
+    }
+  }
+
+  /** Loads the remote images of the open message, or trusts its sender or domain from now on (D52). */
+  async function showImages(row: EmailRow, choice: ImageChoice) {
+    if (!bridge) return;
+    const b = bridge;
+    const m = message;
+    await act(async () => {
+      const sender = m?.from[0]?.email;
+      if (choice === "sender" && sender) await b.allowImagesFrom(sender);
+      if (choice === "domain" && m?.trustDomain) await b.allowImagesFromDomain(m.trustDomain);
+      const loaded = await b.loadMessage(row.id, choice === "message");
+      if (selected?.id === row.id) message = loaded;
+    });
+  }
+
+  async function added(a: Account) {
+    if (!bridge) return;
+    accounts = await bridge.listAccounts();
+    await openAccount(a);
+    void loadFolderSets();
+  }
+
+  // ---- changes to messages --------------------------------------------------
+
+  /** Runs a change (stored at once, sent by the queue) and shows the result. */
+  async function change(work: (b: CoreBridge) => Promise<void>) {
+    if (!bridge) return;
+    const b = bridge;
+    await act(async () => {
+      await work(b);
+      await refresh();
+    });
+  }
+
+  function changeRead(row: EmailRow, read: boolean) {
+    return change((b) => b.setRead(row.id, read));
+  }
+
+  /** Mark read on a conversation marks all its unread messages; mark unread acts on the newest. */
+  async function changeConversationRead(row: EmailRow, read: boolean): Promise<number[]> {
+    const changed: number[] = [];
+    await change(async (b) => {
+      // The open conversation is already loaded; another row's (context menu) is read from the store.
+      const all = !read || row.count === undefined || row.count < 2
+        ? [row]
+        : selected?.id === row.id && thread.length > 1
+          ? thread
+          : await b.listConversation(row.id);
+      for (const t of read ? all.filter((x) => x.unread) : all) {
+        await b.setRead(t.id, read);
+        // Only a real change is undone: marking an unread message unread is not.
+        if (read || !t.unread) changed.push(t.id);
+      }
+    });
+    return changed;
+  }
+
+  function changeFlag(row: EmailRow, flagged: boolean) {
+    // A conversation row flags every message of the conversation in this folder.
+    const box = rowFolder(row);
+    if (conversational && row.count !== undefined && box !== null) {
+      return change((b) => b.setConversationFlagged(row.id, box, flagged));
+    }
+    return change((b) => b.setFlagged(row.id, flagged));
+  }
+
+  /**
+   * Contact photos of the listed senders (card p4-22), by lower-case address;
+   * looked up in the store as rows arrive, kept for the window's lifetime and
+   * cleared when contacts change.
+   */
+  let rowPhotos = $state<Record<string, string>>({});
+  const askedPhotos = new Set<string>();
+  let photosVersion = -1;
+  $effect(() => {
+    const b = bridge;
+    if (!b || !prefs.senderImages || !b.contactPhotos) return;
+    if (photosVersion !== contactsVersion) {
+      photosVersion = contactsVersion;
+      askedPhotos.clear();
+    }
+    const wanted = [...new Set(emails.map((e) => e.from[0]?.email.toLowerCase()).filter((a): a is string => !!a))].filter(
+      (a) => !askedPhotos.has(a),
+    );
+    if (wanted.length === 0) return;
+    for (const a of wanted) askedPhotos.add(a);
+    b.contactPhotos(wanted)
+      .then((found) => {
+        if (found && Object.keys(found).length > 0) rowPhotos = { ...rowPhotos, ...found };
+      })
+      .catch(() => undefined);
+  });
+  /** Mutes or unmutes a conversation (card p4-22, D46): `$muted` on every message of it. */
+  async function changeMute(row: EmailRow, muted: boolean) {
+    await change((b) => b.muteConversation(row.id, muted));
+    toast = { text: muted ? "Conversation muted. New messages in it go to Archive." : "Conversation unmuted." };
+  }
+
+  /** The row to select after the selected one leaves the list. */
+  function neighbour(row: EmailRow): EmailRow | null {
+    const i = emails.findIndex((e) => e.id === row.id);
+    return emails[i + 1] ?? emails[i - 1] ?? null;
+  }
+
+  async function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
+    const next = neighbour(row);
+    await change(work);
+    // A message that is not the selected one (context menu, drag) leaves the selection alone.
+    if (selected?.id === row.id && !emails.some((e) => e.id === row.id)) {
+      selected = null;
+      message = null;
+      if (next && emails.some((e) => e.id === next.id)) await open(next, viewing);
+    }
+  }
+
+  /** Saves or opens an attachment; returns the text to show as status. */
+  async function attachmentAction(row: EmailRow, index: number, open: boolean): Promise<string | null> {
+    if (!bridge) return null;
+    try {
+      const name = await bridge.saveAttachment(row.id, index, open);
+      if (name === null) return null;
+      return open ? `Opened ${name}.` : `Saved ${name}.`;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  /** A move that can be taken back: where each row came from and went to. */
+  interface Moved {
+    row: EmailRow;
+    from: number;
+    to: number;
+    conversation: boolean;
+  }
+
+  /**
+   * Shows the Undo notice for moves that went through. Undo queues the
+   * opposite move through the operation queue like any other change; the core
+   * has no way to hold a queued change back, so the first move is sent as usual.
+   * For a conversation, messages already in the destination move back too.
+   */
+  function offerUndo(text: string, moved: Moved[]) {
+    if (actionError !== null || moved.length === 0) return;
+    const undo = remember(text, () =>
+      change(async (b) => {
+        for (const m of moved) {
+          if (m.conversation) await b.moveConversation(m.row.id, m.to, m.from);
+          else await b.moveEmail(m.row.id, m.to, m.from);
+        }
+      }),
+    );
+    toast = {
+      text,
+      undo: () => {
+        toast = null;
+        undo();
+      },
+    };
+  }
+
+  /**
+   * Keeps `work` as what Cmd/Ctrl+Z undoes (card ux-17) and returns the undo,
+   * which runs once, whether from the notice or the key.
+   */
+  function remember(text: string, work: () => Promise<void>): () => void {
+    let done = false;
+    const entry: LastUndo = {
+      text,
+      at: Date.now(),
+      run: () => {
+        if (done) return;
+        done = true;
+        if (lastUndo === entry) lastUndo = null;
+        void work();
+      },
+    };
+    lastUndo = entry;
+    return entry.run;
+  }
+
+  /** Cmd/Ctrl+Z: undoes the last move, delete, flag or read change (card ux-17). */
+  function undoLast() {
+    const last = undoable(lastUndo, Date.now());
+    if (!last) {
+      lastUndo = null;
+      toast = { text: "Nothing to undo" };
+      return;
+    }
+    last.run();
+    toast = { text: `Undone: ${last.text}` };
+  }
+
+  /**
+   * Flags or clears the flag of rows, or marks them read or unread, and keeps
+   * the opposite change for Cmd/Ctrl+Z. A conversation row is set back as a
+   * whole: its messages all take the row's earlier state.
+   */
+  async function flagRows(rows: EmailRow[], flagged: boolean) {
+    const before = rows.map((r) => ({ row: r, flagged: r.flagged }));
+    for (const r of rows) await changeFlag(r, flagged);
+    if (actionError !== null) return;
+    remember(flagged ? "Flag" : "Clear flag", async () => {
+      for (const b of before) if (b.flagged !== flagged) await changeFlag(b.row, b.flagged);
+    });
+  }
+
+  async function readRows(rows: EmailRow[], read: boolean) {
+    const changed: number[] = [];
+    for (const r of rows) changed.push(...(await changeConversationRead(r, read)));
+    if (actionError !== null || changed.length === 0) return;
+    remember(read ? "Mark as read" : "Mark as unread", () =>
+      change(async (b) => {
+        for (const id of changed) await b.setRead(id, !read);
+      }),
+    );
+  }
+
+  const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+  async function moveRow(row: EmailRow, to: number) {
+    const from = rowFolder(row);
+    const name = accountFolders(rowAccount(row)).find((m) => m.id === to)?.name ?? "folder";
+    // A conversation row moves every message of the conversation in this folder.
+    if (conversational && row.count !== undefined && from !== null) {
+      await removed(row, (b) => b.moveConversation(row.id, from, to));
+      offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: true }]);
+      return;
+    }
+    await removed(row, (b) => b.moveEmail(row.id, from, to));
+    if (from !== null) offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: false }]);
+  }
+
+  /** Delete or archive, or move, every selected row; one notice undoes all of it. */
+  async function bulk(
+    action: "delete" | "archive" | "move" | "read" | "flag",
+    anchor?: HTMLElement | null,
+    target?: number,
+    given?: EmailRow[],
+  ) {
+    const rows = given ?? selectedRows;
+    if (!bridge || rows.length < 2) return;
+    // Move to reaches the folders of one account only (D50).
+    if (action === "move" && accountsOf(rows).length > 1) {
+      actionError = `${MOVE_ONE_ACCOUNT}.`;
+      return;
+    }
+    if (action === "move" && target === undefined) {
+      actOn(rows[0]!);
+      const at = (anchor ?? document.querySelector<HTMLElement>(".summary"))?.getBoundingClientRect();
+      menu = { row: rows[0]!, x: at?.left ?? 0, y: at?.bottom ?? 0, moving: true, bulk: true };
+      return;
+    }
+    if (action === "read") {
+      const unread = rows.some((r) => r.unread || (r.unreadCount ?? 0) > 0);
+      await readRows(rows, unread);
+      return;
+    }
+    if (action === "flag") {
+      const flag = !rows.every((r) => r.flagged);
+      await flagRows(rows, flag);
+      return;
+    }
+    // Each row goes to a folder of its own account: in a unified view the
+    // rows may come from several (D50); every change is queued on its own.
+    const plan = archivePlan(rows, (id) => accountFolders(id ?? account?.id ?? null).find((m) => m.role === "archive")?.id ?? null, (id) => accounts.find((a) => a.id === id)?.name ?? "");
+    const destination = (r: EmailRow): number | null =>
+      action === "archive" ? (plan.moves.find((m) => m.row === r)?.to ?? null) : action === "delete" ? roleFolderOf(r, "trash") : (target ?? null);
+    const moved: Moved[] = [];
+    const ids = new Set(rows.map((r) => r.id));
+    selection = { ids: [], anchor: null };
+    await change(async (b) => {
+      for (const r of rows) {
+        const from = rowFolder(r);
+        const to = destination(r);
+        if (action === "archive" && to === null) continue;
+        const conversation = conversational && r.count !== undefined && from !== null;
+        if (action === "delete") {
+          if (conversation) await b.deleteConversation(r.id, from!);
+          else await b.deleteEmail(r.id);
+        } else if (to !== null) {
+          if (conversation) await b.moveConversation(r.id, from!, to);
+          else await b.moveEmail(r.id, from, to);
+        }
+        if (from !== null && to !== null) moved.push({ row: r, from, to, conversation });
+      }
+    });
+    if (selected && ids.has(selected.id) && !emails.some((e) => e.id === selected?.id)) {
+      selected = null;
+      message = null;
+    }
+    const n = action === "archive" ? plan.moves.length : rows.length;
+    const first = rows.find((r) => destination(r) !== null);
+    const name = first ? (accountFolders(rowAccount(first)).find((m) => m.id === destination(first))?.name ?? "folder") : "folder";
+    offerUndo(action === "delete" ? `${n} ${plural(n, "message", "messages")} deleted` : `${n} ${plural(n, "message", "messages")} moved to ${name}`, moved);
+    if (action === "archive" && plan.note) {
+      // Shown after the Undo notice, which it replaces when nothing moved.
+      toast = moved.length > 0 && toast?.undo ? { ...toast, text: `${toast.text}. ${plan.note}` } : { text: plan.note };
+    }
+  }
+
+  function rowClick(row: EmailRow, keys: ClickKeys) {
+    const next = clickSelection(emails.map((e) => e.id), selection, selected?.id ?? null, row.id, keys);
+    if (next === null) {
+      selection = { ids: [], anchor: row.id };
+      void open(row);
+      return;
+    }
+    selection = next;
+    if (next.ids.length === 1) {
+      const only = emails.find((e) => e.id === next.ids[0]);
+      selection = { ids: [], anchor: next.anchor };
+      if (only) void open(only);
+    } else if (next.ids.length === 0) {
+      selection = { ids: [], anchor: null };
+    } else {
+      composing = null;
+      clearTimeout(readTimer);
+    }
+  }
+
+  function quick(row: EmailRow, action: "delete" | "archive" | "flag" | "read") {
+    if (action === "delete") void deleteRow(row);
+    else if (action === "archive") archiveRow(row);
+    else if (action === "flag") void flagRows([row], !row.flagged);
+    else void readRows([row], row.unread || (row.unreadCount ?? 0) > 0);
+  }
+
+  /** Back from the reading pane to the list in one-pane layouts. */
+  function back() {
+    viewing = false;
+  }
+
+  /** Delete: to Deleted Items; in Deleted Items, permanently after a
+   * confirmation; a draft of this app is discarded as a draft. */
+  async function deleteRow(row: EmailRow) {
+    if (!bridge) return;
+    if (currentMailbox?.role === "trash" && searched === null) {
+      // The confirmation is shown in the reading pane, so the message is opened first.
+      if (selected?.id !== row.id) await open(row);
+      confirmDestroy = true;
+      return;
+    }
+    if (currentMailbox?.role === "drafts" && searched === null) {
+      const draftId = await bridge.draftForEmail(row.id);
+      if (draftId !== null) {
+        composing = null;
+        await removed(row, (b) => b.discardDraft(draftId));
+        await refreshOutbox();
+        return;
+      }
+    }
+    const box = rowFolder(row);
+    const trash = roleFolderOf(row, "trash");
+    const from = box;
+    if (conversational && row.count !== undefined && box !== null) {
+      await removed(row, (b) => b.deleteConversation(row.id, box));
+      if (trash !== null) offerUndo("Conversation deleted", [{ row, from: box, to: trash, conversation: true }]);
+      return;
+    }
+    await removed(row, (b) => b.deleteEmail(row.id));
+    if (trash !== null && from !== null) offerUndo("Message deleted", [{ row, from, to: trash, conversation: false }]);
+  }
+
+  function destroySelected() {
+    const row = selected;
+    confirmDestroy = false;
+    if (row) void removed(row, (b) => b.destroyEmail(row.id));
+  }
+
+  // ---- search ---------------------------------------------------------------
+
+  /** The field's text changed. Mail is searched only while Mail is open; events and contacts always. */
+  function queryInput() {
+    if (module === "mail") searchInput();
+    pimInput();
+  }
+
+  function pimInput() {
+    clearTimeout(pimTimer);
+    const text = query.trim();
+    if (text === "") {
+      pimSerial++;
+      pimResults = noPimResults;
+      pimSearching = false;
+      return;
+    }
+    pimOpen = true;
+    pimSearching = true;
+    pimTimer = setTimeout(() => void pimSearch(text), PIM_SEARCH_DELAY_MS);
+  }
+
+  async function pimSearch(text: string) {
+    if (!bridge || !account) {
+      pimSearching = false;
+      return;
+    }
+    const serial = ++pimSerial;
+    try {
+      const found = await bridge.searchPim(account.id, text, Intl.DateTimeFormat().resolvedOptions().timeZone);
+      if (serial === pimSerial) pimResults = found;
+    } catch {
+      if (serial === pimSerial) pimResults = noPimResults;
+    } finally {
+      if (serial === pimSerial) pimSearching = false;
+    }
+  }
+
+  function closePimPanel() {
+    pimOpen = false;
+  }
+
+  function pimShowEvent(hit: EventHit) {
+    pimOpen = false;
+    module = "calendar";
+    eventToShow = { eventId: hit.eventId, recurrenceId: hit.recurrenceId, at: Date.now() };
+  }
+
+  function pimShowContact(hit: ContactHit) {
+    pimOpen = false;
+    if (account) showContact(account.id, hit.id);
+  }
+
+  /** From Calendar or Contacts: the same words, searched in mail. */
+  function pimSearchMail() {
+    const text = query.trim();
+    pimOpen = false;
+    module = "mail";
+    if (text !== "") void search(text);
+  }
+
+  function clearSearch() {
+    clearTimeout(searchTimer);
+    searchSerial++;
+    query = "";
+    searched = null;
+    filters = {};
+    datePreset = "any";
+    activeSaved = null;
+    filterEpoch++;
+    searchingServer = false;
+    searchNote = null;
+  }
+
+  function searchInput() {
+    clearTimeout(searchTimer);
+    activeSaved = null;
+    if (query.trim() === "" && !filtersActive(filters)) {
+      clearSearch();
+      if (mailboxId !== null) void selectMailbox(mailboxId);
+      return;
+    }
+    searchTimer = setTimeout(() => void search(query.trim()), SEARCH_DELAY_MS);
+  }
+
+  /** A filter changed: the search runs again at once, with the text that is shown. */
+  function filtersChanged(next: SearchFilters) {
+    filters = next;
+    activeSaved = null;
+    clearTimeout(searchTimer);
+    if (query.trim() === "" && !filtersActive(filters)) {
+      clearSearch();
+      if (mailboxId !== null) void selectMailbox(mailboxId);
+      return;
+    }
+    void search(query.trim());
+  }
+
+  /** Local results at once; the server's are added when they arrive. */
+  async function search(text: string) {
+    if (!bridge || !account) return;
+    const b = bridge;
+    const a = account;
+    const serial = ++searchSerial;
+    searched = text;
+    searchNote = null;
+    selected = null;
+    message = null;
+    try {
+      const local = await b.searchLocal(a.id, text, filters);
+      if (serial !== searchSerial) return;
+      emails = local;
+    } catch (e) {
+      if (serial === searchSerial) searchNote = errorText(e);
+      return;
+    }
+    // The server searches text only; with filters alone there is nothing to ask it.
+    if (text === "") return;
+    searchingServer = true;
+    try {
+      const remote = await b.searchServer(a.id, text, filters);
+      if (serial !== searchSerial) return;
+      const shown = new Set(emails.map((e) => e.id));
+      const merged = [...emails, ...remote.filter((e) => !shown.has(e.id))];
+      merged.sort((x, y) => (y.receivedAt ?? 0) - (x.receivedAt ?? 0));
+      emails = merged;
+    } catch {
+      if (serial === searchSerial) searchNote = "Showing messages on this computer only; the server could not be searched.";
+    } finally {
+      if (serial === searchSerial) searchingServer = false;
+    }
+  }
+
+  // ---- keyboard ---------------------------------------------------------------
+
+  function typing(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
+  }
+
+  function step(by: number) {
+    if (emails.length === 0) return;
+    const i = selected ? emails.findIndex((e) => e.id === selected?.id) : -1;
+    const next = emails[Math.min(Math.max(i + by, 0), emails.length - 1)];
+    if (next && next.id !== selected?.id) {
+      selection = { ids: [], anchor: next.id };
+      void open(next, viewing);
+      list?.reveal(next.id);
+    }
+  }
+
+  /** Runs a shortcut's action. Message actions need a selected message. */
+  function run(action: ShortcutAction, row: EmailRow | null): boolean {
+    switch (action) {
+      case "new":
+        newMessage();
+        return true;
+      case "sync":
+        void sync();
+        return true;
+      case "next":
+      case "previous":
+        step(action === "next" ? 1 : -1);
+        return true;
+    }
+    if (!row) return false;
+    switch (action) {
+      case "reply":
+        reply("reply", row);
+        return true;
+      case "replyAll":
+        reply("replyAll", row);
+        return true;
+      case "forward":
+        reply("forward", row);
+        return true;
+      case "delete":
+        void deleteRow(row);
+        return true;
+      case "markRead":
+        void readRows([row], true);
+        return true;
+      case "markUnread":
+        void readRows([row], false);
+        return true;
+      case "flag":
+        void flagRows([row], !row.flagged);
+        return true;
+      case "moveTo":
+        moveDialog = row;
+        return true;
+      case "contextMenu": {
+        const box = document.getElementById(`row-${row.id}`)?.getBoundingClientRect();
+        openMenu(row, (box?.left ?? 0) + 40, (box?.top ?? 0) + (box?.height ?? 0) / 2);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ---- menu bar (macOS, ux-06) -------------------------------------------------
+
+  const unreadRow = (r: EmailRow) => r.unread || (r.unreadCount ?? 0) > 0;
+
+  /** The mail commands of the menu bar that apply now; sent to the shell when the list changes. */
+  const menuEnabled = $derived(
+    menuState({
+      account: account !== null,
+      mail: module === "mail",
+      composing: composing !== null,
+      selected: selected ? { unread: unreadRow(selected) } : null,
+      multi: multi ? selectedRows.map((r) => ({ unread: unreadRow(r) })) : [],
+      canDeleteMany: currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts",
+      printable:
+        module === "calendar" ||
+        (module === "mail" && composing === null && !multi && selected !== null && message !== null),
+    }),
+  );
+  let menuSent = "";
+  $effect(() => {
+    const key = menuEnabled.join(",");
+    if (!bridge || key === menuSent) return;
+    menuSent = key;
+    void bridge.setMenuState([...menuEnabled]).catch(() => {});
+  });
+
+  /** A command from the Mail or Message menu: the same handlers as the command bar and the keys. */
+  function menuCommand(action: string) {
+    if (!isMenuAction(action) || !bridge) return;
+    // The shell enables only what applies, but the state may have changed since.
+    if (!menuEnabled.includes(action)) return;
+    if (menu || moreMenu || folderMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (action === "openFile") {
+      void openEmlFile();
+      return;
+    }
+    if (action === "print") {
+      printCurrent();
+      return;
+    }
+    if (action === "new" || action === "sync") {
+      void run(action, null);
+      return;
+    }
+    if (multi) {
+      void runOnSelection(action);
+      return;
+    }
+    run(action, selected);
+  }
+
+  /** A command on a multiple selection. */
+  async function runOnSelection(action: MenuAction) {
+    switch (action) {
+      case "openFile":
+      case "print":
+        return;
+      case "delete":
+        return bulk("delete");
+      case "flag":
+        return bulk("flag");
+      case "moveTo":
+        return bulk("move");
+      case "markRead":
+      case "markUnread":
+        await readRows(selectedRows, action === "markRead");
+        return;
+    }
+  }
+
+  /** Keys come from the table in `lib/shortcuts.ts`; see "P2: keyboard shortcuts, drag and drop, context menu". */
+  /**
+   * Up and Down move between folders, as in the sidebar of Mail and Outlook;
+   * only the open folder is in the Tab order (ux-01). Enter or Space opens it.
+   */
+  function folderKey(e: KeyboardEvent) {
+    if (e.key === "F2" && e.target instanceof HTMLElement && e.target.matches("[data-folder]")) {
+      const m = mailboxes.find((x) => String(x.id) === (e.target as HTMLElement).dataset.folder);
+      if (m && canEditFolder(m)) {
+        e.preventDefault();
+        askRename(m);
+      }
+      return;
+    }
+    if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.metaKey || e.ctrlKey) return;
+    // The account headers are stops too, so a collapsed account is reached (D50).
+    const stops = "[data-folder], [data-account]";
+    if (!(e.target instanceof HTMLElement) || !e.target.matches(stops)) return;
+    const all = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(stops)];
+    const next = all[all.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1)];
+    e.preventDefault();
+    e.stopPropagation();
+    next?.focus();
+  }
+
+  /** F6 and Shift+F6: the next or previous region of the Mail module (ux-06). */
+  function regionsKey(e: KeyboardEvent): boolean {
+    const dir = regionKey(e);
+    if (!dir) return false;
+    // Outside Mail F6 does nothing, but it is still held back from the browser:
+    // Firefox would move the focus to its address bar.
+    e.preventDefault();
+    if (module !== "mail") return true;
+    cycleRegions(
+      [
+        { element: document.getElementById("pane-folders"), stop: "[data-folder][tabindex='0']", shown: !mode.flyout || foldersOpen },
+        { element: document.getElementById("pane-list"), stop: ".row[tabindex='0']", shown: !(mode.single && showReader) },
+        { element: document.getElementById("pane-reader"), shown: !(mode.single && !showReader) },
+        { element: document.querySelector<HTMLElement>(".work > [role='toolbar']"), stop: "[tabindex='0']", shown: true },
+      ],
+      document.activeElement,
+      dir === "back",
+    );
+    return true;
+  }
+
+  /** Text zoom of the reading pane and composer (card p4-22): a step up or down, or back to 100%. */
+  function changeZoom(dir: 1 | -1 | 0) {
+    const next = zoomStep(prefs.textZoom, dir);
+    savePref(() => localStorage, "textZoom", next);
+    prefs = refreshAppearance();
+    toast = { text: `Text size ${next}%` };
+  }
+
+  function keydown(e: KeyboardEvent) {
+    // Text zoom works everywhere in the window, the floating composer included.
+    const zoom = zoomKey(e);
+    if (zoom !== null) {
+      e.preventDefault();
+      changeZoom(zoom);
+      return;
+    }
+    // The context menu handles its own keys.
+    if (menu || moreMenu || folderMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    // The Settings dialog handles its own keys, Escape included.
+    if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
+    if (regionsKey(e)) return;
+    // A floating composer panel has its own keys; mail shortcuts do not apply inside it.
+    if (e.target instanceof Element && e.target.closest("[data-draft]")) return;
+    // Settings: Cmd+, on macOS, the platform convention. Elsewhere Ctrl+, is
+    // Outlook's previous message (card ux-23), so Settings has no key there.
+    if (IS_MAC && e.key === "," && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      openSettings();
+      return;
+    }
+    const action = shortcutFor(e, IS_MAC);
+    // Module switching, as Outlook's Ctrl+1, Ctrl+2 and Ctrl+3.
+    const modules: Partial<Record<ShortcutAction, Module>> = { goMail: "mail", goCalendar: "calendar", goContacts: "contacts" };
+    const target = action ? modules[action] : undefined;
+    if (target && !composing) {
+      e.preventDefault();
+      module = target;
+      return;
+    }
+    if (action === "search") {
+      e.preventDefault();
+      searchBox?.focus();
+      return;
+    }
+    // Files in and out (card p4-20). On the desktop the menu bar takes these
+    // keys first; in a browser they would print the page or open a file in the tab.
+    if (action === "openFile" && !composing) {
+      e.preventDefault();
+      void openEmlFile();
+      return;
+    }
+    if (action === "print") {
+      e.preventDefault();
+      if (!composing) printCurrent();
+      return;
+    }
+    if (e.key === "Escape" && pimOpen && document.activeElement === searchBox) {
+      pimOpen = false;
+      if (module !== "mail") {
+        query = "";
+        pimInput();
+        searchBox?.blur();
+        return;
+      }
+    }
+    // The Calendar module handles its own keys.
+    if (module !== "mail") return;
+    if (e.key === "Escape" && !typing(e.target)) {
+      if (multi) {
+        selection = { ids: [], anchor: null };
+        return;
+      }
+      if (mode.single && viewing && !composing) {
+        back();
+        return;
+      }
+    }
+    if (e.key === "Escape" && document.activeElement === searchBox && searched !== null) {
+      clearSearch();
+      if (mailboxId !== null) void selectMailbox(mailboxId);
+      return;
+    }
+    if (action === null || composing || typing(e.target) || !bridge) return;
+    // Holding a key must not delete or flag one message after another.
+    if (e.repeat && ["delete", "deletePermanently", "flag", "new", "reply", "replyAll", "forward", "undo"].includes(action)) {
+      e.preventDefault();
+      return;
+    }
+    if (listKey(e, action)) return;
+    if (multi && ["delete", "markRead", "markUnread", "flag"].includes(action)) {
+      e.preventDefault();
+      const canDelete = currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts";
+      if (action === "delete") {
+        if (canDelete) void bulk("delete");
+      } else void bulk(action === "flag" ? "flag" : "read");
+      return;
+    }
+    // A button handles Enter and Space itself; the table has no such keys here.
+    if (run(action, selected)) e.preventDefault();
+  }
+
+  /**
+   * The keys of the Outlook keyboard batch (cards ux-16, ux-17, ux-23) that
+   * are not message actions of `run`. True when the key was used.
+   */
+  function listKey(e: KeyboardEvent, action: ShortcutAction): boolean {
+    switch (action) {
+      case "selectAll": {
+        // Only with the focus in the message list; elsewhere it selects text.
+        if (!(document.activeElement instanceof Element && document.activeElement.closest("#pane-list"))) return false;
+        e.preventDefault();
+        const next = selectAllRows(emails.map((r) => r.id), selection, selected?.id ?? null);
+        if (next) {
+          selection = next;
+          composing = null;
+          clearTimeout(readTimer);
+        }
+        return true;
+      }
+      case "extendDown":
+      case "extendUp": {
+        e.preventDefault();
+        const next = extendSelection(emails.map((r) => r.id), selection, selected?.id ?? null, action === "extendDown" ? 1 : -1);
+        if (!next) return true;
+        if (next.selection.ids.length === 1) {
+          // Back to one row: that row is open, as after a Shift-click on it.
+          const only = emails.find((r) => r.id === next.selection.ids[0]);
+          selection = { ids: [], anchor: next.selection.anchor };
+          if (only && only.id !== selected?.id) void open(only, viewing);
+        } else {
+          selection = next.selection;
+          composing = null;
+          clearTimeout(readTimer);
+        }
+        list?.reveal(next.lead);
+        document.getElementById(`row-${next.lead}`)?.focus({ preventScroll: true });
+        return true;
+      }
+      case "undo":
+        e.preventDefault();
+        undoLast();
+        return true;
+      case "goInbox": {
+        e.preventDefault();
+        const inbox = mailboxes.find((m) => m.role === "inbox");
+        if (inbox) void selectMailbox(inbox.id);
+        return true;
+      }
+      case "goToFolder":
+        e.preventDefault();
+        if (account) goToDialog = true;
+        return true;
+      case "followUp": {
+        const rows = multi ? selectedRows : selected ? [selected] : [];
+        if (rows.length === 0) return false;
+        e.preventDefault();
+        followUpDialog = rows;
+        return true;
+      }
+      case "deletePermanently": {
+        // One message at a time, with the confirmation of Deleted Items.
+        const row = selected;
+        if (multi || !row) return false;
+        e.preventDefault();
+        void confirmPermanentDelete(row);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Shift+Delete (card ux-23): the reading pane's "Delete permanently?" for the message. */
+  async function confirmPermanentDelete(row: EmailRow) {
+    if (selected?.id !== row.id) await open(row);
+    confirmDestroy = true;
+  }
+
+  // ---- files in and out (card p4-20) --------------------------------------------
+
+  async function openEmlFile() {
+    if (!bridge) return;
+    try {
+      const file = await bridge.openEmlFile();
+      if (file) showEml(file);
+    } catch (e) {
+      toast = { text: errorText(e) };
+    }
+  }
+
+  function showEml(file: EmlFile) {
+    if (eml && bridge) void bridge.closeEml(eml.token).catch(() => undefined);
+    eml = file;
+  }
+
+  /** Something is dragged over the window, or a message file was dropped on it. */
+  function fileDropped(e: FileDropEvent) {
+    if (e.type === "over") dropOver = !composing;
+    else if (e.type === "leave") dropOver = false;
+    else if (e.type === "opened") {
+      dropOver = false;
+      showEml(e.file);
+    } else {
+      dropOver = false;
+      toast = { text: e.message };
+    }
+  }
+
+  /** Prints what the open module shows: the selected message, or the calendar view. */
+  function printCurrent() {
+    if (module === "calendar") calendarPrint += 1;
+    else if (module === "mail") void printSelected();
+  }
+
+  async function printSelected() {
+    const b = bridge;
+    const m = message;
+    if (!b || !m || !selected || composing) return;
+    try {
+      await printDocument(
+        b,
+        messagePrintDocument({
+          subject: m.subject,
+          from: m.from,
+          to: m.to,
+          cc: m.cc,
+          date: readingDate(m.date ?? selected.receivedAt),
+          attachments: listedAttachments(m.attachments, false).map((a) => a.name),
+          html: m.html,
+          text: m.text,
+        }),
+      );
+    } catch (e) {
+      toast = { text: errorText(e) };
+    }
+  }
+
+  async function saveAsEml(row: EmailRow) {
+    if (!bridge) return;
+    try {
+      const name = await bridge.saveEml(row.id);
+      if (name) toast = { text: `Saved ${name}.` };
+    } catch (e) {
+      toast = { text: errorText(e) };
+    }
+  }
+
+  /** A message in a window of its own; on the web the reading pane is the viewer. */
+  function openInWindow(row: EmailRow) {
+    if (!bridge) return;
+    if (bridge.hasMessageWindow) {
+      void bridge.openMessageWindow(row.id).catch((e: unknown) => (toast = { text: errorText(e) }));
+    } else {
+      document.getElementById("pane-reader")?.focus();
+    }
+  }
+
+  /** Dragging with the Option or Alt key held takes the message, or the selected messages, out as files. */
+  function dragOut(row: EmailRow) {
+    if (!bridge) return;
+    const rows = multi && selectedRows.some((r) => r.id === row.id) ? selectedRows : [row];
+    void bridge.dragMessages(rows.map((r) => r.id)).catch((e: unknown) => (toast = { text: errorText(e) }));
+  }
+
+  async function exportFolder(m: Mailbox) {
+    if (!bridge) return;
+    try {
+      await bridge.exportMailbox(m.id);
+    } catch (e) {
+      toast = { text: errorText(e) };
+    }
+  }
+
+  function exportProgress(p: import("./bridge").ExportProgress) {
+    const folder = mailboxes.find((m) => m.id === p.mailboxId)?.name ?? "the folder";
+    const text = exportProgressText(p, folder);
+    if (p.state === "running") {
+      toast = { text, undo: () => void bridge?.cancelExport(), actionLabel: "Cancel", seconds: 3600 };
+    } else {
+      toast = { text };
+    }
+  }
+
+  // ---- context menu and drag and drop -----------------------------------------
+
+  /**
+   * The row menu. On a row of a multiple selection it acts on the whole
+   * selection; on any other row the selection becomes that row first, as in
+   * Outlook.
+   */
+  function openMenu(row: EmailRow, x: number, y: number) {
+    const inSelection = multi && selection.ids.includes(row.id);
+    if (multi && !inSelection) {
+      selection = { ids: [], anchor: row.id };
+      void open(row);
+    }
+    // The menu's folders, rules and junk act on the row's account (D50).
+    if (!inSelection) actOn(row);
+    menu = { row, x, y, moving: false, bulk: inSelection };
+  }
+
+  /** The messages a drag that began on `row` carries. */
+  function dragRows(row: EmailRow): EmailRow[] {
+    return multi && selection.ids.includes(row.id) ? selectedRows : [row];
+  }
+
+  /** A press on a row: a drag onto a folder follows if the pointer moves (`lib/rowDrag.ts`). */
+  function rowDragPress(row: EmailRow, e: PointerEvent) {
+    trackRowDrag(e, {
+      label: () => {
+        const n = dragRows(row).length;
+        return n > 1 ? `${n} messages` : (row.subject ?? "(no subject)");
+      },
+      begin: () => {
+        draggingRows = dragRows(row);
+        dragging = row;
+        // A message of a unified view drops on its own account's folders (D50).
+        if (accountsOf(draggingRows).length === 1) actOn(row);
+      },
+      over: (id) => {
+        dropTarget = id !== null && accepts(id) ? id : null;
+      },
+      drop: (id) => {
+        if (id !== null) dropOn(id);
+      },
+      end: () => {
+        dragging = null;
+        draggingRows = [];
+        dropTarget = null;
+      },
+    });
+  }
+
+  /** The folder list, under the Move to command when it is shown, otherwise beside the row. */
+  function openMoveMenu(row: EmailRow, anchor: HTMLElement | null) {
+    const box = (anchor ?? document.getElementById(`row-${row.id}`))?.getBoundingClientRect();
+    menu = { row, x: box?.left ?? 0, y: box ? box.bottom : 0, moving: true };
+  }
+
+  function below(anchor: HTMLElement): { x: number; y: number } {
+    const box = anchor.getBoundingClientRect();
+    return { x: box.left, y: box.bottom };
+  }
+
+  function archiveRow(row: EmailRow) {
+    const to = roleFolderOf(row, "archive");
+    if (to !== null) moveRow(row, to);
+    else if (view !== null) toast = { text: `${rowMark(row)?.name ?? "This account"} has no Archive folder.` };
+  }
+
+  const selectedUnread = $derived(selected !== null && (selected.unread || (selected.unreadCount ?? 0) > 0));
+  const inArchive = $derived(searched === null && mailboxId !== null && mailboxId === archiveId);
+  /** Archive is offered: the account has an Archive folder, or in a unified view any account may (D50). */
+  const canArchive = $derived(view !== null || (archiveId !== null && !inArchive));
+
+  /** The command bar; every command calls the same handler as its shortcut and the context menu. */
+  const commands = $derived.by(() => {
+    const none = selected === null;
+    const row = selected;
+    // A folder shared with the user to read only (cards p4-16, p4-17).
+    const readOnly = searched === null && currentMailbox?.readOnly === true;
+    const locked = (title: string) => (readOnly ? READ_ONLY_FOLDER : title);
+    const t = (label: string, action: ShortcutAction) => `${label} (${hint(action)})`;
+    const primary: Command = { id: "new", label: "New message", icon: "compose", title: t("New message", "new"), run: newMessage };
+    const groups: Command[][] = [
+      [
+        { id: "delete", label: "Delete", icon: "trash", title: locked(t("Delete", "delete")), disabled: none || readOnly, run: () => row && void deleteRow(row) },
+        {
+          id: "archive",
+          label: "Archive",
+          icon: "archive",
+          title: locked(archiveId === null ? "Archive (this account has no Archive folder)" : "Archive"),
+          disabled: none || (!acrossAccounts && (archiveId === null || inArchive)) || readOnly,
+          run: () => row && archiveRow(row),
+        },
+        {
+          id: "move",
+          label: "Move to",
+          icon: "move",
+          title: acrossAccounts ? MOVE_ONE_ACCOUNT : locked(t("Move to", "moveTo")),
+          disabled: none || readOnly || acrossAccounts,
+          run: (a) => row && openMoveMenu(row, a),
+        },
+      ],
+      [
+        { id: "reply", label: "Reply", icon: "reply", title: t("Reply", "reply"), disabled: none || acrossAccounts, run: () => reply("reply") },
+        { id: "replyAll", label: "Reply all", icon: "replyAll", title: t("Reply all", "replyAll"), disabled: none || acrossAccounts, run: () => reply("replyAll") },
+        { id: "forward", label: "Forward", icon: "forward", title: t("Forward", "forward"), disabled: none || acrossAccounts, run: () => reply("forward") },
+      ],
+      [
+        {
+          id: "read",
+          label: selectedUnread ? "Read" : "Unread",
+          icon: selectedUnread ? "read" : "unread",
+          title: locked(selectedUnread ? t("Mark as read", "markRead") : t("Mark as unread", "markUnread")),
+          disabled: none || (readOnly && !(currentMailbox?.rights ?? []).includes("maySetSeen")),
+          run: () => row && void readRows([row], selectedUnread),
+        },
+        {
+          id: "flag",
+          label: "Flag",
+          icon: "flag",
+          title: locked(t(row?.flagged ? "Clear flag" : "Flag", "flag")),
+          disabled: none || readOnly,
+          pressed: row?.flagged ?? false,
+          run: () => row && void flagRows([row], !row.flagged),
+        },
+      ],
+      [
+        {
+          id: "rules",
+          label: "Rules",
+          icon: "rules",
+          title: row ? "Create a rule from this message" : "Rules",
+          disabled: !rulesState?.supported || acrossAccounts,
+          run: () => (row ? (ruleDialog = row) : openMailSettings("rules")),
+        },
+        {
+          id: "autoReplies",
+          label: "Automatic replies",
+          icon: "clock",
+          title: "Automatic replies",
+          disabled: !autoReplies?.supported,
+          pressed: autoReplies?.enabled ?? false,
+          run: () => openMailSettings("auto-replies"),
+        },
+      ],
+    ];
+    const trailing: Command[] = [
+      { id: "more", label: "More", icon: "more", title: "More commands", run: (a) => (moreMenu = below(a)) },
+    ];
+    return { primary, groups, trailing };
+  });
+
+  /** Sign out of the browser sign-in; or sign in again once the tokens are gone. */
+  function oauthItem(choose: (work: () => void) => () => void): MenuItem {
+    void syncError; // a refused renewal shows up as a sync error; rebuild the menu then
+    const oauth = bridge!.oauth!;
+    return oauth.signedIn()
+      ? { label: "Sign out", onselect: choose(() => void signOut()) }
+      : { label: "Sign in again…", onselect: choose(() => void act(() => oauth.signIn())) };
+  }
+
+  async function signOut() {
+    const b = bridge;
+    if (!b?.oauth) return;
+    if (outbox.length > 0) {
+      actionError = "Messages are waiting to be sent. Wait until they are sent, then sign out.";
+      return;
+    }
+    await act(async () => {
+      await b.oauth!.signOut();
+      // Nothing from the account stays in the page: start again from the sign-in screen.
+      window.location.assign("/");
+    });
+  }
+
+  const moreItems = $derived.by((): MenuItem[] => {
+    const choose = (work: () => void) => () => {
+      moreMenu = null;
+      work();
+    };
+    return [
+      { label: syncing ? "Syncing…" : "Sync", hint: hint("sync"), disabled: syncing, onselect: choose(() => void sync()) },
+      { label: "Open message file…", hint: hint("openFile"), onselect: choose(() => void openEmlFile()) },
+      ...(module === "mail" && selected && message && !composing && !multi
+        ? [{ label: "Print message…", hint: hint("print"), onselect: choose(printCurrent) }]
+        : []),
+      ...(module === "mail" && currentMailbox && searched === null
+        ? [{ label: `Export ${currentMailbox.name} as .mbox…`, onselect: choose(() => void exportFolder(currentMailbox!)) }]
+        : []),
+      // PST import is desktop only; the web client's Settings leave the page out.
+      ...(bridge?.settings.hiddenPages.includes("import")
+        ? []
+        : [{ label: "Import from Outlook…", onselect: choose(() => openSettings("import")) }]),
+      { label: "Save problem report…", onselect: choose(() => openSettings("diagnostics")) },
+      ...(bridge?.oauth?.hasAccount() ? [oauthItem(choose)] : []),
+      { label: "Settings…", hint: IS_MAC ? "⌘," : "Ctrl+,", onselect: choose(() => openSettings()) },
+    ];
+  });
+
+  function closeMenu() {
+    const row = menu?.row;
+    menu = null;
+    // Focus goes back to the row the menu was opened on, so the keyboard continues from there.
+    if (row) void tick().then(() => document.getElementById(`row-${row.id}`)?.focus());
+  }
+
+  const hint = (action: ShortcutAction) => shortcutLabel(action, IS_MAC);
+
+  const menuItems = $derived.by((): MenuItem[] => {
+    if (!menu) return [];
+    const row = menu.row;
+    const unread = row.unread || (row.unreadCount ?? 0) > 0;
+    const choose = (work: () => void) => () => {
+      closeMenu();
+      work();
+    };
+    if (menu.sub === "categorize") {
+      const rows = menuRows(row);
+      const has = (name: string) => rows.every((r) => (r.categories ?? []).some((c) => keyOf(c) === keyOf(name)));
+      // The master list, then the categories found on the messages that are not in it.
+      const onRows = shownAll([...categoryList.map((c) => c.name), ...rows.flatMap((r) => r.categories ?? [])], categoryList);
+      return [
+        ...onRows.map((c) => ({
+          label: c.name,
+          checked: has(c.name),
+          dot: categoryStyle(c.colour),
+          onselect: choose(() => void changeCategory(rows, c.name, !has(c.name))),
+        })),
+        {
+          label: "All categories…",
+          separator: onRows.length > 0,
+          onselect: choose(() => (categoriesDialog = true)),
+        },
+      ];
+    }
+    if (menu.sub === "followup") {
+      const rows = menuRows(row);
+      return FOLLOW_UP_CHOICES.flatMap((c, i): MenuItem[] => {
+        if (c === null) return [];
+        const separator = FOLLOW_UP_CHOICES[i - 1] === null;
+        const target = c.target;
+        return [
+          {
+            label: c.label,
+            separator,
+            ...(target === "custom" ? { hint: hint("followUp") } : {}),
+            onselect: choose(() => (target === "custom" ? (followUpDialog = rows) : void changeFollowUp(rows, target))),
+          },
+        ];
+      });
+    }
+    if (menu.moving) {
+      const here = searched === null ? mailboxId : null;
+      const isBulk = menu.bulk === true;
+      return [
+        ...tree.map((node) => ({
+          label: node.mailbox.name,
+          depth: node.depth,
+          disabled: node.mailbox.id === here,
+          onselect: choose(() => (isBulk ? void bulk("move", null, node.mailbox.id) : void moveRow(row, node.mailbox.id))),
+        })),
+        ...(isBulk ? [] : [{ label: "Search all folders…", hint: hint("moveTo"), onselect: choose(() => (moveDialog = row)) }]),
+      ];
+    }
+    if (menu.bulk) {
+      // A multiple selection: what makes sense for several messages at once.
+      const rows = selectedRows;
+      const anyUnread = rows.some((r) => r.unread || (r.unreadCount ?? 0) > 0);
+      const allFlagged = rows.every((r) => r.flagged);
+      const allMuted = rows.every((r) => r.muted);
+      const canDelete = currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts";
+      return [
+        {
+          label: anyUnread ? "Mark as read" : "Mark as unread",
+          hint: hint(anyUnread ? "markRead" : "markUnread"),
+          onselect: choose(() => void bulk("read")),
+        },
+        { label: allFlagged ? "Clear flag" : "Flag", hint: hint("flag"), onselect: choose(() => void bulk("flag")) },
+        { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
+        { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
+        {
+          label: allMuted ? "Unmute conversation" : "Mute conversation",
+          onselect: choose(async () => {
+            for (const r of rows) await changeMute(r, !allMuted);
+          }),
+        },
+        ...(accountsOf(rows).length > 1
+          ? []
+          : [{ label: "Move to…", hint: hint("moveTo"), onselect: () => { if (menu) menu = { ...menu, moving: true }; } }]),
+        ...(canArchive ? [{ label: "Archive", onselect: choose(() => void bulk("archive")) }] : []),
+        ...(canDelete ? [{ label: "Delete", hint: hint("delete"), onselect: choose(() => void bulk("delete")) }] : []),
+      ];
+    }
+    return [
+      { label: "Reply", hint: hint("reply"), onselect: choose(() => reply("reply", row)) },
+      { label: "Reply all", hint: hint("replyAll"), onselect: choose(() => reply("replyAll", row)) },
+      { label: "Forward", hint: hint("forward"), onselect: choose(() => reply("forward", row)) },
+      { label: "Forward as attachment", onselect: choose(() => reply("forwardAttachment", row)) },
+      {
+        label: unread ? "Mark as read" : "Mark as unread",
+        hint: hint(unread ? "markRead" : "markUnread"),
+        onselect: choose(() => void readRows([row], unread)),
+      },
+      {
+        label: row.flagged ? "Clear flag" : "Flag",
+        hint: hint("flag"),
+        onselect: choose(() => void flagRows([row], !row.flagged)),
+      },
+      { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
+      { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
+      { label: row.muted ? "Unmute conversation" : "Mute conversation", onselect: choose(() => void changeMute(row, !row.muted)) },
+      { label: "Move to…", hint: hint("moveTo"), onselect: () => { if (menu) menu = { ...menu, moving: true }; } },
+      { label: "Open in new window", onselect: choose(() => openInWindow(row)) },
+      { label: "Save as .eml…", onselect: choose(() => void saveAsEml(row)) },
+      ...(rulesState?.supported ? [{ label: "Create rule…", onselect: choose(() => (ruleDialog = row)) }] : []),
+      ...(junkFolder === null
+        ? []
+        : searched === null && mailboxId === junkFolder.id
+          ? [{ label: "Not junk", onselect: choose(() => void junkRow(row, false)) }]
+          : [{ label: "Junk", onselect: choose(() => void junkRow(row, true)) }]),
+      ...(junkFolder !== null && rulesState?.supported && row.from[0]
+        ? [{ label: "Block sender", onselect: choose(() => void blockRow(row)) }]
+        : []),
+      { label: "Delete", hint: hint("delete"), onselect: choose(() => void deleteRow(row)) },
+    ];
+  });
+
+  const folderMenuItems = $derived.by((): MenuItem[] => {
+    if (!folderMenu) return [];
+    const m = folderMenu.mailbox;
+    const pinned = favouriteIds.includes(m.id);
+    const choose = (work: () => void) => () => {
+      folderMenu = null;
+      work();
+    };
+    return [
+      {
+        label: pinned ? "Remove from Favourites" : "Add to Favourites",
+        onselect: choose(() => toggleFolderFavourite(m.id)),
+      },
+      { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
+      { label: "Export as .mbox…", onselect: choose(() => void exportFolder(m)) },
+      ...(canEmpty(m) ? [{ label: "Empty folder…", onselect: choose(() => askEmpty(m)) }] : []),
+      ...(m.canShare ? [{ label: shareMenuLabel("folder"), onselect: choose(() => openShare("folder", m.id, m.name)) }] : []),
+      ...(canEditFolder(m)
+        ? [
+            { label: "Rename folder…", hint: "F2", onselect: choose(() => askRename(m)) },
+            { label: "Move folder…", onselect: choose(() => (folderMoveDialog = m)) },
+            { label: "Delete folder…", onselect: choose(() => void askDelete(m)) },
+          ]
+        : []),
+    ];
+  });
+
+  // ---- folder and list housekeeping (card p4-19) --------------------------------
+
+  /** Runs the open question's work; a failure keeps the dialog open with the reason. */
+  async function answerAsk(value: string) {
+    const current = ask;
+    if (!current) return;
+    ask = { ...current, busy: true, error: null };
+    try {
+      await current.run(value);
+      ask = null;
+    } catch (e) {
+      ask = { ...current, busy: false, error: errorText(e) };
+    }
+  }
+
+  async function markAllRead(m: Mailbox) {
+    await act(async () => {
+      await bridge!.markMailboxRead(m.id);
+      await refresh();
+    });
+  }
+
+  function askRename(m: Mailbox) {
+    ask = {
+      title: "Rename folder",
+      field: { label: "Folder name", value: m.name },
+      action: "Rename",
+      run: async (name) => {
+        await bridge!.renameMailbox(m.id, name);
+        await refresh();
+      },
+    };
+  }
+
+  async function askDelete(m: Mailbox) {
+    if (!bridge) return;
+    const b = bridge;
+    let how: "deletedItems" | "permanently";
+    try {
+      how = await b.folderDeletion(m.id);
+    } catch (e) {
+      actionError = errorText(e);
+      return;
+    }
+    const q = deletionQuestion(m.name, how);
+    ask = {
+      ...q,
+      danger: how === "permanently",
+      run: async () => {
+        await b.deleteMailbox(m.id);
+        await refresh();
+      },
+    };
+  }
+
+  function askEmpty(m: Mailbox) {
+    const q = emptyQuestion(m, subtree(mailboxes, m.id).size - 1);
+    ask = {
+      ...q,
+      danger: true,
+      run: async () => {
+        await bridge!.emptyMailbox(m.id);
+        await refresh();
+      },
+    };
+  }
+
+  async function moveFolder(m: Mailbox, parent: number | null) {
+    await act(async () => {
+      await bridge!.moveMailbox(m.id, parent);
+      await refresh();
+    });
+  }
+
+  function setSort(next: ListSort) {
+    listSort = next;
+    saveListSort(() => localStorage, next);
+    if (view !== null) void selectView(view);
+    else if (mailboxId !== null) void selectMailbox(mailboxId);
+  }
+
+  const sortItems = $derived.by((): MenuItem[] => {
+    const choose = (next: ListSort) => () => {
+      sortMenu = null;
+      setSort(next);
+    };
+    return [
+      ...SORT_CHOICES.map((c) => ({
+        label: c.key === listSort.key ? `✓ ${c.label}` : c.label,
+        onselect: choose(chooseSort(listSort, c.key)),
+      })),
+      { label: `Reverse: ${directionLabel({ ...listSort, descending: !listSort.descending })}`, onselect: choose({ ...listSort, descending: !listSort.descending }) },
+    ];
+  });
+
+  const sortLabel = $derived(SORT_CHOICES.find((c) => c.key === listSort.key)?.label ?? "Date");
+
+  /** Runs a saved search as typed: its text, its filters and its date choice worked out for today. */
+  function runSaved(s: SavedSearch) {
+    clearSearch();
+    query = s.text;
+    datePreset = s.date;
+    const dates = s.date === "custom" || s.date === "any" ? {} : dateRange(s.date, new Date());
+    filters = { ...s.filters, ...dates };
+    filtersOpen = true;
+    activeSaved = s.id;
+    void search(s.text);
+  }
+
+  function storeSaved(list: SavedSearch[]) {
+    savedSearches = list;
+    if (account) saveSavedSearches(() => localStorage, account.id, list);
+  }
+
+  function askSaveSearch() {
+    if (searched === null) return;
+    const text = searched;
+    const kept = filters;
+    const date = datePreset;
+    ask = {
+      title: "Save search",
+      text: "The search is shown under Search folders and runs again when you choose it.",
+      field: { label: "Name", value: text },
+      action: "Save",
+      run: async (name) => {
+        const problem = nameProblem(name, savedSearches);
+        if (problem) throw new Error(problem);
+        const made = savedSearch(`s-${Date.now().toString(36)}`, name, text, kept, date);
+        storeSaved([...savedSearches, made]);
+        activeSaved = made.id;
+      },
+    };
+  }
+
+  const savedMenuItems = $derived.by((): MenuItem[] => {
+    if (!savedMenu) return [];
+    const s = savedMenu.search;
+    const choose = (work: () => void) => () => {
+      savedMenu = null;
+      work();
+    };
+    if (s.id === "flagged") return [{ label: "Open", onselect: choose(() => runSaved(s)) }];
+    return [
+      { label: "Open", onselect: choose(() => runSaved(s)) },
+      {
+        label: "Rename…",
+        onselect: choose(() => {
+          ask = {
+            title: "Rename search",
+            field: { label: "Name", value: s.name },
+            action: "Rename",
+            run: async (name) => {
+              const problem = nameProblem(name, savedSearches, s.id);
+              if (problem) throw new Error(problem);
+              storeSaved(savedSearches.map((x) => (x.id === s.id ? { ...x, name: name.trim() } : x)));
+            },
+          };
+        }),
+      },
+      {
+        label: "Remove",
+        onselect: choose(() => {
+          storeSaved(savedSearches.filter((x) => x.id !== s.id));
+          if (activeSaved === s.id) activeSaved = null;
+        }),
+      },
+    ];
+  });
+
+  const junkFolder = $derived(mailboxes.find((m) => m.role === "junk") ?? null);
+
+  /** Junk or Not junk: the message leaves the list it is shown in. */
+  async function junkRow(row: EmailRow, junk: boolean) {
+    const from = rowFolder(row);
+    await removed(row, (b) => b.markJunk(row.id, from, junk));
+    toast = { text: junk ? "Moved to Junk" : "Moved to the Inbox" };
+  }
+
+  /** Blocks the sender and moves the message to Junk; the message moves even when blocking is refused. */
+  async function blockRow(row: EmailRow) {
+    const sender = row.from[0]?.email;
+    if (!bridge || !account || !sender) return;
+    try {
+      await bridge.blockSender(account.id, sender);
+      await loadRules();
+    } catch (e) {
+      actionError = errorText(e);
+    }
+    await junkRow(row, true);
+    if (actionError === null) toast = { text: `Blocked ${sender}. Their mail goes to Junk.` };
+  }
+
+  /** A folder accepts the dragged message unless it is the folder the message is shown in, and a dragged folder where it may go. */
+  function accepts(id: number): boolean {
+    const target = mailboxes.find((m) => m.id === id);
+    if (target?.readOnly) return false;
+    // A folder whose rights are known and do not include adding mail. A placeholder
+    // folder (created offline) accepts: the move waits for its creation.
+    if (draggingFolder === null && target?.rights && !target.rights.includes("mayAddItems")) return false;
+    if (draggingFolder !== null) return canDropFolder(mailboxes, draggingFolder, id);
+    // Mail moves only within its own account (D50): the folders shown as
+    // drop targets are the open account's.
+    if (draggingRows.some((r) => r.accountId !== undefined && r.accountId !== account?.id)) return false;
+    return dragging !== null && !(searched === null && id === mailboxId);
+  }
+
+  function dropOn(id: number) {
+    const row = dragging;
+    const rows = draggingRows;
+    const moved = draggingFolder;
+    const ok = accepts(id);
+    dragging = null;
+    draggingRows = [];
+    draggingFolder = null;
+    dropTarget = null;
+    if (moved && ok) void moveFolder(moved, id);
+    else if (row && ok) {
+      if (rows.length > 1) void bulk("move", null, id, rows);
+      else moveRow(row, id);
+    }
+  }
+</script>
+
+{#snippet folder(m: Mailbox, depth: number, owner: Account | null = account)}
+  {@const mine = owner !== null && owner.id === account?.id}
+  <button
+    data-folder={m.id}
+    tabindex={m.id === mailboxId ? 0 : -1}
+    class:active={m.id === mailboxId}
+    class:drop={dropTarget === m.id}
+    style:padding-left="{0.8 + depth * 0.9}rem"
+    draggable={mine && canEditFolder(m)}
+    ondragstart={(e) => {
+      if (!mine || !canEditFolder(m)) return;
+      draggingFolder = m;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", m.name);
+      }
+    }}
+    ondragend={() => {
+      draggingFolder = null;
+      dropTarget = null;
+    }}
+    onclick={() => (owner && !mine ? selectFolder(owner, m.id) : selectMailbox(m.id))}
+    oncontextmenu={async (e) => {
+      e.preventDefault();
+      const at = { x: e.clientX, y: e.clientY };
+      // A folder of another account: its actions act on that account, so it opens first (D50).
+      if (owner && !mine) await selectFolder(owner, m.id);
+      folderMenu = { ...at, mailbox: m };
+    }}
+    ondragover={(e) => {
+      if (!mine || !accepts(m.id)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      dropTarget = m.id;
+    }}
+    ondragleave={() => {
+      if (dropTarget === m.id) dropTarget = null;
+    }}
+    ondrop={(e) => {
+      e.preventDefault();
+      dropOn(m.id);
+    }}
+  >
+    <span class="label"
+      ><RoleIcon role={m.role} /><span class="name">{m.name}</span
+      >{#if m.readOnly}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}</span
+    >
+    {#if m.unread}
+      <span class="count">{m.unread}</span>
+    {/if}
+  </button>
+{/snippet}
+
+<svelte:window
+  bind:innerWidth={windowWidth}
+  onkeydown={keydown}
+  ononline={connectivity}
+  onoffline={connectivity}
+/>
+
+{#if startError}
+  <p role="alert" class="fatal">Could not reach the core: {startError}</p>
+{:else if !bridge}
+  <p class="fatal">Starting…</p>
+{:else if accounts.length === 0}
+  <div class="onboarding">
+    <div class="drag" data-tauri-drag-region></div>
+    <AddAccount {bridge} onadded={added} notice={signInError} />
+  </div>
+{:else}
+  <div class="app">
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="search">
+        <Icon name="search" />
+        <input
+          bind:this={searchBox}
+          bind:value={query}
+          oninput={queryInput}
+          onfocus={() => (pimOpen = query.trim() !== "")}
+          onclick={() => (pimOpen = query.trim() !== "")}
+          onblur={closePimPanel}
+          type="search"
+          placeholder={module === "mail" ? "Search mail, calendar and contacts" : module === "calendar" ? "Search calendar, contacts and mail" : "Search contacts, calendar and mail"}
+          aria-label="Search mail, calendar and contacts"
+        />
+        <kbd aria-hidden="true">{IS_MAC ? "⌘E" : "Ctrl+E"}</kbd>
+        {#if pimOpen && query.trim() !== "" && (module !== "mail" || anyHits(pimResults))}
+          <SearchPim
+            results={pimResults}
+            text={query.trim()}
+            scope={module === "calendar" || module === "contacts" ? module : "mail"}
+            searching={pimSearching}
+            onevent={pimShowEvent}
+            oncontact={pimShowContact}
+            onmail={pimSearchMail}
+          />
+        {/if}
+      </div>
+      <div class="title-actions">
+        <button class="quiet icon-only" onclick={sync} disabled={syncing} title="Sync ({hint("sync")})" aria-label="Sync"
+          ><span class:spinning={syncing}><Icon name="sync" /></span></button
+        >
+        {#if account}
+          <button
+            class="me"
+            title="{account.name} ({account.username}): account settings"
+            aria-label="Account settings"
+            onclick={() => openSettings("accounts")}>{initials({ name: account.name.includes("@") ? null : account.name, email: account.username })}</button
+          >
+        {/if}
+      </div>
+    </header>
+
+    <ModuleRail
+      current={module}
+      unread={allUnread}
+      accounts={railAccounts}
+      onaccount={(id) => void railAccount(id)}
+      onaccountmenu={(id, x, y) => (accountMenu = { id, x, y })}
+      onreorder={(ids) => void reorderAccounts(ids)}
+      {filter}
+      onselect={railModule}
+      onsettings={() => openSettings()}
+      settingsTitle="Settings ({IS_MAC ? "⌘," : "Ctrl+,"})"
+    />
+
+    <div class="work">
+      {#if module === "mail"}
+        <CommandBar label="Mail commands" primary={commands.primary} groups={commands.groups} trailing={commands.trailing} />
+        <div
+          class="shell"
+          class:resizing={resizing !== null}
+          data-layout={layout}
+          data-flyout={mode.flyout}
+          bind:clientWidth={shellWidth}
+          style:--folders-w="{shownWidths.folders}px"
+          style:--list-w="{shownWidths.list}px"
+          style:grid-template-columns={shellColumns}
+        >
+          {#if mode.flyout && foldersOpen}
+            <button class="scrim" aria-label="Close the folder list" tabindex="-1" onclick={() => (foldersOpen = false)}></button>
+          {/if}
+          <nav class="folders" class:open={foldersOpen} id="pane-folders" aria-label="Mailboxes">
+            <!-- svelte-ignore a11y_no_static_element_interactions (arrow keys move between the folder buttons inside) -->
+            <div class="tree" onkeydown={folderKey}>
+              {#if account}
+                <div class="favourites">
+                  <button
+                    class="section"
+                    aria-expanded={favouritesOpen}
+                    onclick={() => (favouritesOpen = !favouritesOpen)}
+                    ><Icon name={favouritesOpen ? "chevronDown" : "chevronRight"} size={12} /><span>Favourites</span></button
+                  >
+                  {#if favouritesOpen}
+                    <ul aria-label="Favourites">
+                      {#each favourites as m (m.id)}
+                        <li>{@render folder(m, 0)}</li>
+                      {:else}
+                        <li class="muted hint">Right-click a folder and choose Add to Favourites.</li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </div>
+                {#if showUnified && filter === null}
+                  <div class="favourites">
+                    <button
+                      class="section"
+                      aria-expanded={unifiedOpen}
+                      onclick={() => (unifiedOpen = !unifiedOpen)}
+                      ><Icon name={unifiedOpen ? "chevronDown" : "chevronRight"} size={12} /><span>All accounts</span></button
+                    >
+                    {#if unifiedOpen}
+                      <ul aria-label="All accounts">
+                        {#each UNIFIED_VIEWS as v (v.name)}
+                          {@const n = v.name === "inboxes" ? viewCounts.inboxes : v.name === "unread" ? viewCounts.unread : 0}
+                          <li>
+                            <button
+                              data-folder
+                              data-view={v.name}
+                              tabindex={view === v.name ? 0 : -1}
+                              class:active={view === v.name && searched === null}
+                              style:padding-left="0.8rem"
+                              onclick={() => void selectView(v.name)}
+                              ><span class="label"><Icon name={v.icon} size={14} /><span class="name">{v.label}</span></span
+                              >{#if n > 0}<span class="count" class:plain={v.name === "unread"}>{n}</span>{/if}</button
+                            >
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  </div>
+                {/if}
+                <div class="favourites">
+                  <button
+                    class="section"
+                    aria-expanded={searchesOpen}
+                    onclick={() => (searchesOpen = !searchesOpen)}
+                    ><Icon name={searchesOpen ? "chevronDown" : "chevronRight"} size={12} /><span>Search folders</span></button
+                  >
+                  {#if searchesOpen}
+                    <ul aria-label="Search folders">
+                      {#each savedSearches as s (s.id)}
+                        <li>
+                          <button
+                            data-folder
+                            tabindex="-1"
+                            class:active={activeSaved === s.id && searched !== null}
+                            style:padding-left="0.8rem"
+                            onclick={() => runSaved(s)}
+                            oncontextmenu={(e) => {
+                              e.preventDefault();
+                              savedMenu = { x: e.clientX, y: e.clientY, search: s };
+                            }}
+                            ><span class="label"><Icon name={s.id === "flagged" ? "flag" : "search"} size={14} /><span class="name">{s.name}</span></span></button
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </div>
+              {/if}
+              {#each paneAccounts(accounts, filter) as a (a.id)}
+                {@const current = a.id === account?.id}
+                {@const collapsed = isCollapsed(sections, a)}
+                {@const boxes = foldersOf(a.id)}
+                {@const unreadHere = boxes.find((m) => m.role === "inbox")?.unread ?? 0}
+                {@const colour = accountColourStyle(accounts, a.id)}
+                <button
+                  class="account"
+                  class:linked={isLinked(a)}
+                  class:current
+                  class:coloured={colour !== ""}
+                  class:drop={current && dropTarget === -1}
+                  class:dragging={draggingAccount === a.id}
+                  class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
+                  style={colour}
+                  data-account={a.id}
+                  aria-expanded={!collapsed}
+                  title={a.username}
+                  draggable={!isLinked(a) && ownAccounts(accounts).length > 1}
+                  onclick={() => toggleSection(a)}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    accountMenu = { id: a.id, x: e.clientX, y: e.clientY };
+                  }}
+                  ondragstart={(e) => {
+                    draggingAccount = a.id;
+                    e.dataTransfer?.setData(ACCOUNT_DRAG, String(a.id));
+                    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                  }}
+                  ondragend={() => {
+                    draggingAccount = null;
+                    dropAccountBefore = undefined;
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === "ArrowRight" && collapsed) toggleSection(a, false);
+                    else if (e.key === "ArrowLeft" && !collapsed) toggleSection(a, true);
+                    else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                      const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                      accountMenu = { id: a.id, x: box.left + 24, y: box.bottom };
+                    } else return;
+                    e.preventDefault();
+                  }}
+                  ondragover={(e) => {
+                    if (draggingAccount !== null) {
+                      accountDragOver(e, a);
+                      return;
+                    }
+                    if (!current || draggingFolder === null || !canDropFolder(mailboxes, draggingFolder, null)) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                    dropTarget = -1;
+                  }}
+                  ondragleave={() => {
+                    if (dropTarget === -1) dropTarget = null;
+                  }}
+                  ondrop={(e) => {
+                    if (draggingAccount !== null) {
+                      accountDrop(e);
+                      return;
+                    }
+                    e.preventDefault();
+                    const moved = draggingFolder;
+                    draggingFolder = null;
+                    dropTarget = null;
+                    if (current && moved && canDropFolder(mailboxes, moved, null)) void moveFolder(moved, null);
+                  }}
+                  ><Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} /><span class="account-name">{a.name}</span
+                  >{#if isLinked(a)}<span class="shared-pill">Shared</span>{:else if a.name !== a.username}<span class="address">{a.username}</span>{/if}{#if collapsed && unreadHere > 0}<span
+                      class="count"
+                      aria-label="{unreadHere} unread in the Inbox">{unreadHere}</span
+                    >{/if}</button
+                >
+                {#if !collapsed}
+                  <ul class="account-folders" aria-label={a.name}>
+                    {#each mailboxTree(boxes) as node (node.mailbox.id)}
+                      <li>{@render folder(node.mailbox, node.depth, a)}</li>
+                    {/each}
+                  </ul>
+                {/if}
+              {/each}
+            </div>
+            <FailedChanges count={unsaved.length} onshow={showUnsaved} />
+            <Outbox
+              items={outbox}
+              account={(id) => {
+                const name = ownerName(id);
+                return name === null ? null : { name, style: accountColourStyle(accounts, id) };
+              }}
+              onopen={openDraft}
+              onretry={(id) => void act(async () => { await bridge!.retryDraft(id); await refreshOutbox(); })}
+              {offline}
+              onedit={(id) => void act(async () => { await bridge!.reopenDraft(id); openDraft(id); })}
+              oncancel={(id) => void cancelSend(id)}
+              onunschedule={(id, edit) => void unschedule(id, edit)}
+              ondiscard={(id) => void act(async () => { await bridge!.discardDraft(id); await refreshOutbox(); })}
+            />
+            <QuotaMeter quota={view === null ? quota : null} account={accounts.length > 1 ? (account?.name ?? null) : null} />
+            {#if actionError}
+              <p role="alert" class="error pane-note">{actionError}</p>
+            {/if}
+          </nav>
+
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (a focusable separator is the ARIA window splitter pattern) -->
+          {#if !mode.flyout}
+          <div
+            class="splitter"
+            style:left="var(--folders-w)"
+            role="separator"
+            tabindex="0"
+            aria-label="Resize the folder pane"
+            aria-controls="pane-folders"
+            aria-orientation="vertical"
+            aria-valuenow={shownWidths.folders}
+            aria-valuemin={PANE_LIMITS.folders.min}
+            aria-valuemax={maxWidth("folders", shownWidths, shellWidth)}
+            title="Drag to resize; double-click to reset"
+            onpointerdown={(e) => resizeStart(e, "folders")}
+            onpointermove={resizeMove}
+            onpointerup={resizeEnd}
+            onpointercancel={resizeEnd}
+            onlostpointercapture={resizeEnd}
+            ondblclick={() => resizeReset("folders")}
+            onkeydown={(e) => resizeKey(e, "folders")}
+          ></div>
+          {/if}
+          <section class="list" class:hidden={mode.single && showReader} id="pane-list" aria-label="Messages">
+            {#if multi}
+              <div class="list-head selecting">
+                <h1>{selection.ids.length} selected</h1>
+                <button class="link" onclick={() => (selection = { ids: emails.map((e) => e.id), anchor: selection.anchor })}>Select all</button>
+                <button class="quiet icon-only" title="Clear selection (Esc)" aria-label="Clear selection" onclick={() => (selection = { ids: [], anchor: null })}><Icon name="close" /></button>
+              </div>
+            {:else}
+              <div class="list-head">
+                {#if mode.flyout}
+                  <button class="quiet icon-only" title="Folders" aria-label="Show folders" aria-expanded={foldersOpen} aria-controls="pane-folders" onclick={() => (foldersOpen = !foldersOpen)}><Icon name="sidebar" /></button>
+                {/if}
+                <h1>{searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "")}</h1>
+                {#if view !== null && searched === null}<span class="list-account">{included.length} accounts</span>
+                {:else if account && searched === null}<span class="list-account">{account.name}</span>{/if}
+                {#if searched === null && !conversational}
+                  <button
+                    class="quiet sort"
+                    aria-haspopup="menu"
+                    aria-expanded={sortMenu !== null}
+                    title="Sort by {sortLabel}, {directionLabel(listSort)}"
+                    onclick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      sortMenu = { x: r.left, y: r.bottom + 4 };
+                    }}>By {sortLabel} <span aria-hidden="true">{listSort.descending ? "↓" : "↑"}</span></button
+                  >
+                {/if}
+                {#if searched !== null}
+                  <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}</span>
+                  {#if activeSaved === null}<button class="link save-search" onclick={askSaveSearch}>Save search</button>{/if}
+                  <button
+                    class="icon-button"
+                    aria-label="Search filters"
+                    aria-pressed={filtersOpen}
+                    title="Search filters"
+                    onclick={() => (filtersOpen = !filtersOpen)}><Icon name="filter" /></button
+                  >
+                {/if}
+              </div>
+            {/if}
+            {#if offline}
+              <p class="offline" role="status">
+                <Icon name="offline" />
+                <span>You're offline. You can read, write and file mail; changes are sent when you reconnect.{outbox.length > 0 ? ` ${outbox.length} waiting in the Outbox.` : ""}</span>
+              </p>
+            {/if}
+            <UnsavedNotice items={unsaved} onretry={retryUnsaved} ondiscard={discardUnsaved} />
+            {#if searched !== null}
+              <div hidden={!filtersOpen}>
+                {#key filterEpoch}
+                  <SearchFilterRow {filters} {mailboxes} {datePreset} categories={categoryList} onchange={filtersChanged} onpreset={(p) => (datePreset = p)} />
+                {/key}
+              </div>
+            {/if}
+            {#if searched !== null}
+              <p class="muted note">
+                {searchingServer
+                  ? "Searching the server…"
+                  : searched === ""
+                    ? "Messages on this computer that match the filters"
+                    : `Results for “${searched}”${filters.mailboxId == null ? " in all folders" : ""}`}
+                <button class="link" onclick={() => { clearSearch(); if (view !== null) void selectView(view); else if (mailboxId !== null) void selectMailbox(mailboxId); }}>Clear</button>
+              </p>
+              {#if searchNote}
+                <p class="muted note">{searchNote}</p>
+              {/if}
+            {/if}
+            {#if emails.length === 0}
+              {#if listLoading || syncing || searchingServer}
+                <SkeletonRows {rowHeight} avatars={prefs.senderImages} />
+              {:else if progressRow && currentMailbox}
+                <BackfillRow stored={currentMailbox.backfill?.stored ?? 0} total={currentMailbox.total} {offline} {rowHeight} />
+              {:else}
+                {@const empty = view !== null && searched === null ? emptyView(view) : emptyList(currentMailbox, searched)}
+                <EmptyState icon={empty.icon} title={empty.title} text={empty.text} />
+              {/if}
+            {/if}
+            {#if emails.length > 0}
+              <MessageList
+                bind:this={list}
+                showCount={conversational}
+                {rowHeight}
+                senderImages={prefs.senderImages}
+                photos={rowPhotos}
+                highlight={highlightWords}
+                dateGroups={searched !== null || conversational || groupsByDay(listSort)}
+                rows={emails}
+                accountOf={view !== null && searched === null ? rowMark : null}
+                context={{ role: currentMailbox?.role ?? null, search: searched !== null }}
+                categories={categoryList}
+                selectedId={selected?.id ?? null}
+                selectedIds={multi ? selection.ids : []}
+                {canArchive}
+                onquick={quick}
+                {hasMore}
+                loading={loadingOlder}
+                resetKey={searched !== null ? `search:${searched}` : view !== null ? `view:${view}` : mailboxId}
+                onopen={rowClick}
+                onwindow={openInWindow}
+                ondragout={bridge.canDragOut ? dragOut : undefined}
+                onmore={() => void loadMore()}
+                oncontext={openMenu}
+                onrowdrag={rowDragPress}
+              >
+                {#snippet footer()}
+                  {#if progressRow && currentMailbox}
+                    <BackfillRow stored={currentMailbox.backfill?.stored ?? 0} total={currentMailbox.total} {offline} {rowHeight} />
+                  {/if}
+                {/snippet}
+              </MessageList>
+            {/if}
+            {#if loadingOlder && !progressRow}
+              <p class="muted note">Loading older messages…</p>
+            {:else if exhaustedAt !== null && exhaustedAt === emails.length && searched === null && actionError}
+              <p class="center pad"><button onclick={() => { exhaustedAt = null; }}>Try loading older messages again</button></p>
+            {/if}
+          </section>
+
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (a focusable separator is the ARIA window splitter pattern) -->
+          {#if layout === "right" && !mode.flyout}
+          <div
+            class="splitter"
+            style:left="calc(var(--folders-w) + var(--list-w))"
+            role="separator"
+            tabindex="0"
+            aria-label="Resize the message list"
+            aria-controls="pane-list"
+            aria-orientation="vertical"
+            aria-valuenow={shownWidths.list}
+            aria-valuemin={PANE_LIMITS.list.min}
+            aria-valuemax={maxWidth("list", shownWidths, shellWidth)}
+            title="Drag to resize; double-click to reset"
+            onpointerdown={(e) => resizeStart(e, "list")}
+            onpointermove={resizeMove}
+            onpointerup={resizeEnd}
+            onpointercancel={resizeEnd}
+            onlostpointercapture={resizeEnd}
+            ondblclick={() => resizeReset("list")}
+            onkeydown={(e) => resizeKey(e, "list")}
+          ></div>
+          {/if}
+          <section class="pane" class:hidden={mode.single && !showReader} id="pane-reader" tabindex="-1" aria-label="Reading pane">
+            {#if mode.single && !composing && showReader && !multi}
+              {@const at = selected ? emails.findIndex((e) => e.id === selected?.id) : -1}
+              <div class="backbar">
+                <button class="quiet" onclick={back} aria-label="Back to {view !== null ? viewLabel(view) : (currentMailbox?.name ?? 'the list')}"><Icon name="chevronLeft" />{searched !== null ? "Search" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "Back")}</button>
+                {#if at >= 0}
+                  <span class="pos">{at + 1} of {emails.length}</span>
+                  <button class="quiet icon-only" title="Previous message" aria-label="Previous message" disabled={at === 0} onclick={() => step(-1)}><Icon name="chevronLeft" /></button>
+                  <button class="quiet icon-only" title="Next message" aria-label="Next message" disabled={at === emails.length - 1} onclick={() => step(1)}><Icon name="chevronRight" /></button>
+                {/if}
+              </div>
+            {/if}
+            {#if signInFailed && account}
+              <SignInBanner
+                accountName={account.name}
+                username={account.username}
+                server={account.signIn === "server"}
+                onupdate={() => openSettings(passwordPage(account!.id))}
+                onserversettings={changesSettings(account) ? () => openSettings(serverPage(account!.id)) : undefined}
+              />
+            {/if}
+            {#if multi}
+              <SelectionSummary
+                count={selection.ids.length}
+                senders={summaryNames(selectedRows.map((r) => (r.from[0] ? addressLabel(r.from[0]) : "")))}
+                accounts={selectedAccounts.map((id) => ({ name: accounts.find((a) => a.id === id)?.name ?? "", style: accountColourStyle(accounts, id) }))}
+                {canArchive}
+                canDelete={currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts"}
+                allUnread={selectedRows.every((r) => r.unread || (r.unreadCount ?? 0) > 0)}
+                onaction={(a, anchor) => void bulk(a, anchor)}
+                onclear={() => (selection = { ids: [], anchor: null })}
+              />
+            {:else if composing}
+              {#key composing.id}
+                <Composer
+                  zoom={prefs.textZoom}
+                  {bridge}
+                  draft={composing}
+                  from={fromGroups}
+                  {signaturePlacement}
+                  escapeCloses
+                  onclose={() => void composerClosed()}
+                  onpopout={bridge.hasComposerWindow ? (id) => void popOut(id) : undefined}
+                />
+              {/key}
+            {:else if selected}
+              {@const row = selected}
+              <Reader
+                {row}
+                {message}
+                loading={messageLoading}
+                error={messageError}
+                {confirmDestroy}
+                senderImages={prefs.senderImages}
+                zoom={prefs.textZoom}
+                onmute={(muted) => void changeMute(row, muted)}
+                accountId={account?.id ?? null}
+                oncompose={(to) => account && void composeTo(account.id, to)}
+                oncontact={(id) => account && showContact(account.id, id)}
+                onaddcontact={(name, email) => account && addContact(account.id, name, email)}
+                onreply={reply}
+                {bridge}
+                {thread}
+                {imagesEpoch}
+                onopened={(t) => void changeRead(t, true)}
+                onconfirm={destroySelected}
+                oncancel={() => (confirmDestroy = false)}
+                onattachment={(index, open) => attachmentAction(row, index, open)}
+                onshowimages={(choice) => void showImages(row, choice)}
+                onprivacy={() => void bridge?.openSettings("privacy")}
+                categories={categoryList}
+                oncategorize={(anchor) => openSubMenu(row, anchor, "categorize")}
+                onfollowup={(anchor) => openSubMenu(row, anchor, "followup")}
+                onprint={() => void printSelected()}
+                ondragattachment={bridge.canDragOut ? (index) => void bridge!.dragAttachment(row.id, index).catch((e: unknown) => (toast = { text: errorText(e) })) : undefined}
+              />
+            {:else}
+              <div class="nothing">
+                <Icon name="mail" size={36} />
+                <p class="nothing-title">Select a message to read it</p>
+                <p>Nothing is selected.</p>
+              </div>
+            {/if}
+          </section>
+        </div>
+      {:else if module === "calendar"}
+        {#if bridge.calendar.available}
+          <Calendar
+            {bridge}
+            {accounts}
+            defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
+            onaddaccount={() => openSettings("accounts")}
+            active={module === "calendar"} onmore={(a) => (moreMenu = below(a))} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} />
+        {:else}
+          <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
+        {/if}
+      {:else}
+        <ContactsView
+          {bridge}
+          {accounts}
+          accountId={account?.id ?? null}
+          version={contactsVersion}
+          target={contactsTarget}
+          ontargetused={() => (contactsTarget = null)}
+          oncompose={(id, to) => void composeTo(id, to)}
+          onopenmail={(id, row) => void showMailFromContact(id, row)}
+          onopenevent={pimShowEvent}
+          prefsVersion={pimPrefsVersion}
+          onnotice={(text) => (toast = { text })}
+        />
+      {/if}
+    </div>
+
+    <StatusBar
+      {syncing}
+      {offline}
+      error={syncError?.message ?? null}
+      {lastSync}
+      outbox={outbox.length}
+      autoRepliesOn={autoReplies?.enabled ?? false}
+      accounts={accounts.length}
+      onautoreplies={() => openMailSettings("auto-replies")}
+      signIn={signInFailed && account ? account.name : null}
+      unsaved={unsaved.length}
+      onsignin={() => void showSignIn()}
+      onunsaved={() => void showUnsaved()}
+      onserversettings={syncError?.kind === "network" && account && changesSettings(account) ? () => openSettings(serverPage(account!.id)) : null}
+    />
+  </div>
+{/if}
+
+{#if bridge && !bridge.hasComposerWindow && dock.panels.length > 0}
+  <FloatingComposers
+    {bridge}
+    panels={dock.panels}
+    drafts={docked}
+    width={windowWidth}
+    {signaturePlacement}
+    onminimise={(id) => (dock = dockState.minimise(dock, id))}
+    onrestore={(id) => (dock = dockState.restore(dock, id, windowWidth))}
+    onmaximise={(id) => (dock = dockState.toggleMaximise(dock, id, windowWidth))}
+    onescape={(id) => (dock = dockState.escape(dock, id, windowWidth))}
+    onsubject={(id, subject) => (dock = dockState.setSubject(dock, id, subject))}
+    onfinished={(id) => void panelFinished(id)}
+  />
+{/if}
+
+{#if bridge?.calendar.reminders.inPage}
+  <InPageReminders {bridge} />
+{/if}
+
+{#if settingsDialog !== null}
+  <SettingsApp
+    embedded
+    initial={settingsDialog}
+    onclose={() => (settingsDialog = null)}
+    onchanged={(topic) => void settingsChanged(topic)}
+  />
+{/if}
+
+<PrintView />
+
+{#if dropOver}
+  <div class="drop-target" role="presentation"><p>Drop a message file to open it</p></div>
+{/if}
+
+{#if eml && bridge}
+  {#key eml.token}
+    <EmlViewer
+      {bridge}
+      file={eml}
+      folders={tree.map((n) => ({ id: n.mailbox.id, name: n.mailbox.name, depth: n.depth }))}
+      folderId={mailboxId}
+      accountName={account?.name ?? ""}
+      onclose={() => (eml = null)}
+      onnotice={(text) => (toast = { text })}
+      onimported={(id) => {
+        if (id === mailboxId) void refresh();
+      }}
+    />
+  {/key}
+{/if}
+
+{#if toast}
+  {#key toast}
+    <Toast text={toast.text} action={toast.undo ? (toast.actionLabel ?? "Undo") : undefined} onaction={toast.undo} seconds={toast.seconds} onclose={() => (toast = null)} />
+  {/key}
+{/if}
+{#if menu}
+  <ContextMenu
+    x={menu.x}
+    y={menu.y}
+    items={menuItems}
+    label={menu.sub === "categorize" ? "Categorize" : menu.sub === "followup" ? "Follow up" : menu.moving ? "Move to folder" : "Message actions"}
+    onclose={closeMenu}
+  />
+{/if}
+{#if moreMenu}
+  <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreItems} label="More commands" onclose={() => (moreMenu = null)} />
+{/if}
+{#if folderMenu}
+  <ContextMenu x={folderMenu.x} y={folderMenu.y} items={folderMenuItems} label="Folder actions" onclose={() => (folderMenu = null)} />
+{/if}
+{#if shareTarget && bridge}
+  <ShareDialog
+    {bridge}
+    kind={shareTarget.kind}
+    id={shareTarget.id}
+    accountId={shareTarget.accountId}
+    name={shareTarget.name}
+    onclose={() => (shareTarget = null)}
+  />
+{/if}
+{#if sortMenu}
+  <ContextMenu x={sortMenu.x} y={sortMenu.y} items={sortItems} label="Sort by" onclose={() => (sortMenu = null)} />
+{/if}
+{#if savedMenu}
+  <ContextMenu x={savedMenu.x} y={savedMenu.y} items={savedMenuItems} label="Saved search actions" onclose={() => (savedMenu = null)} />
+{/if}
+{#if accountMenu}
+  <ContextMenu x={accountMenu.x} y={accountMenu.y} items={accountMenuItems} label="Account actions" onclose={() => (accountMenu = null)} />
+{/if}
+{#if ask}
+  {#key ask.title}
+    <AskDialog
+      title={ask.title}
+      text={ask.text ?? ""}
+      field={ask.field ?? null}
+      action={ask.action}
+      danger={ask.danger ?? false}
+      error={ask.error ?? null}
+      busy={ask.busy ?? false}
+      onconfirm={(v) => void answerAsk(v)}
+      oncancel={() => (ask = null)}
+    />
+  {/key}
+{/if}
+{#if folderMoveDialog && bridge && account}
+  {@const moving = folderMoveDialog}
+  <MoveDialog
+    {bridge}
+    {account}
+    accounts={[account]}
+    {mailboxes}
+    from={moving.parentId}
+    subject={moving.name}
+    title="Move folder"
+    exclude={[...subtree(mailboxes, moving.id)]}
+    topLevel={moving.parentId !== null}
+    onmove={(id) => {
+      folderMoveDialog = null;
+      void moveFolder(moving, id);
+    }}
+    onmovetop={() => {
+      folderMoveDialog = null;
+      void moveFolder(moving, null);
+    }}
+    oncancel={() => (folderMoveDialog = null)}
+    oncreated={(m) => (mailboxes = mailboxes.some((x) => x.id === m.id) ? mailboxes : [...mailboxes, m])}
+  />
+{/if}
+{#if ruleDialog && bridge && account && rulesState}
+  {@const row = ruleDialog}
+  {@const here = searched === null ? mailboxId : null}
+  <CreateRule
+    {bridge}
+    accountId={account.id}
+    rules={rulesState}
+    message={{ from: row.from, subject: row.subject, to: message && selected?.id === row.id ? message.to : [] }}
+    mailboxId={here}
+    folderName={here === null ? null : (mailboxes.find((m) => m.id === here)?.name ?? null)}
+    folderPath={here === null ? null : rulePath(mailboxes, here)}
+    onclose={(text) => {
+      ruleDialog = null;
+      if (text) {
+        toast = { text };
+        void loadRules();
+        void refresh();
+      }
+      void tick().then(() => document.getElementById(`row-${row.id}`)?.focus());
+    }}
+    onallrules={() => {
+      ruleDialog = null;
+      openMailSettings("rules");
+    }}
+  />
+{/if}
+{#if categoriesDialog}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="backdrop" onkeydown={(e) => e.key === "Escape" && (categoriesDialog = false)}>
+    <div class="dialog categories-dialog" role="dialog" aria-modal="true" aria-labelledby="categories-title">
+      <h2 id="categories-title">Categories</h2>
+      <CategoryList list={categoryList} onsave={saveCategories} />
+      <div class="dialog-buttons">
+        <button class="primary" onclick={() => (categoriesDialog = false)}>Done</button>
+      </div>
+    </div>
+  </div>
+{/if}
+{#if followUpDialog}
+  {@const rows = followUpDialog}
+  <FollowUpDialog
+    due={rows.length === 1 ? (rows[0]?.due ?? null) : null}
+    oncancel={() => (followUpDialog = null)}
+    onset={(target) => {
+      followUpDialog = null;
+      void changeFollowUp(rows, target);
+    }}
+  />
+{/if}
+{#if goToDialog && bridge && account}
+  <MoveDialog
+    {bridge}
+    {account}
+    {accounts}
+    {mailboxes}
+    from={null}
+    subject=""
+    title="Go to folder"
+    goTo
+    onmove={(id) => {
+      goToDialog = false;
+      void selectMailbox(id).then(() => tick()).then(() => document.querySelector<HTMLElement>(`[data-folder="${id}"]`)?.focus());
+    }}
+    oncancel={() => (goToDialog = false)}
+    oncreated={() => {}}
+  />
+{/if}
+{#if moveDialog && bridge && account}
+  {@const row = moveDialog}
+  <MoveDialog
+    {bridge}
+    {account}
+    {accounts}
+    {mailboxes}
+    from={searched === null ? mailboxId : null}
+    subject={row.subject ?? ""}
+    onmove={(id) => {
+      // `row` follows `moveDialog`, so it is read before the dialog is closed.
+      const moving = row;
+      moveDialog = null;
+      moveRow(moving, id);
+    }}
+    oncancel={() => {
+      const id = row.id;
+      moveDialog = null;
+      void tick().then(() => document.getElementById(`row-${id}`)?.focus());
+    }}
+    oncreated={(m) => (mailboxes = mailboxes.some((x) => x.id === m.id) ? mailboxes : [...mailboxes, m])}
+  />
+{/if}
+
+<style>
+  .categories-dialog {
+    width: min(28rem, 92vw);
+  }
+  .dialog-buttons {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--space-4);
+  }
+  /* ---- The shell (D28): title bar, module rail, command bar, panes, status bar ---- */
+  .app {
+    display: grid;
+    grid-template-columns: var(--rail-w) minmax(0, 1fr);
+    grid-template-rows: var(--titlebar-h) minmax(0, 1fr) var(--statusbar-h);
+    height: 100vh;
+    background: var(--canvas);
+  }
+  .app > :global(.rail) {
+    grid-row: 2;
+  }
+  .app > :global(.status) {
+    grid-column: 1 / -1;
+  }
+  .titlebar {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: var(--traffic-light-inset) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-4);
+    padding: 0 var(--space-4) 0 0;
+    background: var(--rail);
+    border-bottom: 1px solid var(--line);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .titlebar .search {
+    grid-column: 2;
+    justify-self: center;
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: min(100%, 520px);
+    color: var(--text-tertiary);
+  }
+  .titlebar .search :global(.icon) {
+    position: absolute;
+    left: var(--space-3);
+    pointer-events: none;
+  }
+  .titlebar .search input {
+    width: 100%;
+    min-height: 28px;
+    padding: 0 48px 0 30px;
+    border-color: var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  .titlebar .search kbd {
+    position: absolute;
+    right: var(--space-3);
+    padding: 0 var(--space-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    pointer-events: none;
+  }
+  .title-actions {
+    grid-column: 3;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .icon-only {
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+  }
+  .spinning {
+    display: inline-flex;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinning {
+      animation: none;
+    }
+  }
+  .me {
+    width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--accent);
+    color: var(--accent-text);
+    box-shadow: none;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+  }
+  .me:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+  .work {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    /* WebKit sizes this grid item from its content's width (the pane
+       columns, measured from the shell itself) despite min-width: 0, so the
+       panes overflowed the window and stopped at their content height.
+       Clipping makes it a scroll container whose minimum is zero (ux-01). */
+    overflow: hidden;
+  }
+  .shell {
+    position: relative;
+    flex: 1;
+    display: grid;
+    grid-template-columns: var(--folders-w) var(--list-w) minmax(0, 1fr);
+    min-height: 0;
+    background: var(--canvas);
+  }
+  .shell :global(.hidden),
+  .hidden {
+    display: none;
+  }
+  /* Reading pane below the list: the folder pane spans both rows. */
+  .shell[data-layout="bottom"] {
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .shell[data-layout="bottom"][data-flyout="false"] .folders {
+    grid-row: 1 / span 2;
+  }
+  .shell[data-layout="bottom"] .list {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  /* Below 1100 px the folder pane is a flyout over the list (D28 follow-up, docs/06 "Narrow windows"). */
+  .shell[data-flyout="true"] .folders {
+    display: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 6;
+    width: var(--folders-w);
+    box-shadow: var(--shadow-2);
+  }
+  .shell[data-flyout="true"] .folders.open {
+    display: flex;
+  }
+  .scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: color-mix(in srgb, var(--text) 18%, transparent);
+    box-shadow: none;
+  }
+  .offline {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    margin: var(--space-3) var(--space-3) 0;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--canvas);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .list-head.selecting {
+    align-items: center;
+  }
+  .list-head.selecting h1 {
+    flex: 1;
+  }
+  .backbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .backbar .pos {
+    margin-left: auto;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+  }
+  /* F6 lands on the reading pane itself (ux-06). */
+  .pane:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .pane > :global(:not(.backbar, .signin-banner)) {
+    flex: 1;
+    min-height: 0;
+  }
+  .onboarding {
+    min-height: 100vh;
+    background: var(--canvas);
+  }
+  .onboarding .drag {
+    height: var(--titlebar-h);
+  }
+
+  /* ---- Pane splitters: a wide hit area centred on the pane's right border ---- */
+  .splitter {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 2;
+    width: var(--splitter-hit);
+    margin-left: calc(var(--splitter-hit) / -2);
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .splitter::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 1px);
+    width: 2px;
+    background: transparent;
+    transition: background-color var(--duration-fast) var(--ease);
+  }
+  .splitter:hover::after {
+    background: var(--line-strong);
+  }
+  .splitter:focus-visible {
+    outline: none;
+  }
+  .splitter:focus-visible::after,
+  .splitter:active::after,
+  .resizing .splitter:hover::after {
+    background: var(--accent);
+  }
+  .resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+  /* The mail frame would otherwise take the pointer while the splitter is dragged over it. */
+  .resizing :global(iframe) {
+    pointer-events: none;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* ---- Folder pane ---- */
+  .folders {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--pane-folders);
+    border-right: 1px solid var(--line);
+  }
+  .tree {
+    flex: 1;
+    overflow: auto;
+    padding: var(--space-3);
+  }
+  .account {
+    justify-content: flex-start;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: var(--nav-row-h);
+    margin-top: var(--space-2);
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    text-align: left;
+  }
+  .account:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+  /* The account colour as a 3 px bar at the header's edge, with two or more accounts (D50). */
+  .account.coloured {
+    position: relative;
+  }
+  .account.coloured::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--acct);
+  }
+  .account.coloured {
+    padding-left: var(--space-3);
+  }
+  /* A linked account sits under the account it is reached through (D50). */
+  .account.linked,
+  .account.linked + ul {
+    margin-left: 14px;
+    width: calc(100% - 14px);
+  }
+  .account .count {
+    flex: none;
+    margin-left: auto;
+  }
+  .account-name {
+    color: var(--text);
+    font-weight: var(--weight-strong);
+  }
+  .address {
+    flex: 1;
+    min-width: 0;
+    margin-left: var(--space-3);
+    font-size: var(--text-xs);
+    text-align: right;
+  }
+  .account-name,
+  .address {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* A mailbox another user shares (cards p4-16, p4-17). */
+  .shared-pill {
+    margin-left: var(--space-3);
+    padding: 0 var(--space-2);
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 18px;
+  }
+  .folders .lock {
+    display: inline-flex;
+    margin-left: var(--space-2);
+    color: var(--text-tertiary);
+  }
+  .pane-note {
+    margin: 0;
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--text-sm);
+    border-top: 1px solid var(--line);
+  }
+  .folders li button {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: var(--nav-row-h);
+    padding-right: var(--space-3);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+    text-align: left;
+  }
+  .folders li button:hover {
+    background: var(--surface-hover);
+  }
+  .folders li button.active {
+    background: var(--surface-selected);
+    color: var(--text);
+    font-weight: var(--weight-strong);
+  }
+  .folders li button.active :global(.icon) {
+    color: var(--accent);
+    opacity: 1;
+  }
+  .folders li button.drop,
+  .account.drop {
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+    background: var(--accent-soft);
+  }
+  .account.dragging {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-2);
+    opacity: 0.85;
+  }
+  .account.drop-before {
+    box-shadow: 0 -2px 0 0 var(--accent);
+  }
+  .favourites {
+    margin-bottom: var(--space-3);
+  }
+  .favourites ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .section {
+    justify-content: flex-start;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: var(--nav-row-h);
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.06em;
+    text-align: left;
+    text-transform: uppercase;
+  }
+  .section:hover {
+    background: var(--surface-hover);
+  }
+  .hint {
+    padding: var(--space-2) var(--space-4);
+    font-size: var(--text-sm);
+  }
+  .icon-button {
+    margin-left: auto;
+    align-self: center;
+    display: inline-grid;
+    place-items: center;
+    width: var(--control-h-sm);
+    height: var(--control-h-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+  }
+  .icon-button:hover {
+    background: var(--surface-hover);
+  }
+  .icon-button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+  }
+  .count {
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--radius-full);
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Unread of "All accounts": the count without a chip (D50). */
+  .count.plain {
+    background: none;
+    color: var(--text-tertiary);
+  }
+  .label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* ---- Message list ---- */
+  .list {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+  }
+  .list-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5) var(--space-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .list-account {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+  /* The sort menu button and Save search (card p4-19): quiet, small, after the title. */
+  .list-head .sort {
+    margin-left: auto;
+    height: var(--control-h-sm);
+    min-height: 0;
+    padding: 0 var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .list-head .save-search {
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+  .list-head h1 {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+  }
+  .note {
+    margin: 0;
+    padding: var(--space-2) var(--space-5);
+    font-size: var(--text-sm);
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  /* ---- Reading pane ---- */
+  .pane {
+    min-width: 0;
+    min-height: 0;
+    background: var(--canvas);
+  }
+  .pad {
+    padding: var(--space-5);
+  }
+  /* The reading pane with nothing selected (mockup "mail-states"). */
+  .nothing {
+    height: 100%;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: var(--space-2);
+    color: var(--text-tertiary);
+    text-align: center;
+  }
+  .nothing p {
+    margin: 0;
+    font-size: var(--text-md);
+  }
+  .nothing .nothing-title {
+    margin-top: var(--space-3);
+    color: var(--text-secondary);
+    font-size: var(--text-base);
+    font-weight: var(--weight-strong);
+  }
+  .fatal {
+    padding: var(--space-7);
+  }
+  .center {
+    text-align: center;
+  }
+  /* A file dragged over the window (card p4-20). */
+  .drop-target {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--canvas) 80%, transparent);
+    border: 2px dashed var(--accent);
+    pointer-events: none;
+  }
+  .drop-target p {
+    margin: 0;
+    padding: var(--space-4) var(--space-6);
+    background: var(--surface);
+    border-radius: var(--radius-md, 8px);
+    color: var(--text-primary, inherit);
+    font-size: var(--text-lg, 1.1rem);
+    font-weight: var(--weight-strong);
+  }
+</style>

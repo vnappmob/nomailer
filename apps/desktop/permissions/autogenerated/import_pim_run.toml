@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-pim-run"
+description = "Enables the import_pim_run command without any pre-configured scope."
+commands.allow = ["import_pim_run"]
+
+[[permission]]
+identifier = "deny-import-pim-run"
+description = "Denies the import_pim_run command without any pre-configured scope."
+commands.deny = ["import_pim_run"]

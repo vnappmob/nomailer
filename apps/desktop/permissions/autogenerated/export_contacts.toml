@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-contacts"
+description = "Enables the export_contacts command without any pre-configured scope."
+commands.allow = ["export_contacts"]
+
+[[permission]]
+identifier = "deny-export-contacts"
+description = "Denies the export_contacts command without any pre-configured scope."
+commands.deny = ["export_contacts"]

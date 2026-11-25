@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-account-order"
+description = "Enables the set_account_order command without any pre-configured scope."
+commands.allow = ["set_account_order"]
+
+[[permission]]
+identifier = "deny-set-account-order"
+description = "Denies the set_account_order command without any pre-configured scope."
+commands.deny = ["set_account_order"]

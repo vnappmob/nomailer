@@ -1,0 +1,1 @@
+{"methodResponses":[["AddressBook/get",{"accountId":"c","state":"si2","list":[{"id":"f","name":"nomailer-fixture","description":null,"sortOrder":0,"isDefault":false,"isSubscribed":false,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayDelete":false,"mayShare":false,"maySetMetadata":false}}],"notFound":[]},"0"]],"sessionState":"52441231"}

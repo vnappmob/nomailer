@@ -1,0 +1,18 @@
+# Plain server. Previous state: UIDVALIDITY 1700000001, UIDNEXT 4, no mod-sequences.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 5] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 4:*
+S: * SEARCH 4
+S: {tag} OK SEARCH completed
+C: UID SEARCH UID 1:3 UNDELETED
+S: * SEARCH 1 3
+S: {tag} OK SEARCH completed

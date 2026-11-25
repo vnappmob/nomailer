@@ -1,0 +1,1 @@
+{"methodResponses":[["Identity/get",{"accountId":"c","state":"sae","list":[{"id":"b","name":"alice@example.test","email":"alice@example.test","replyTo":null,"bcc":null,"textSignature":"","htmlSignature":"","mayDelete":true}],"notFound":[]},"0"]],"sessionState":"51ee9c23"}

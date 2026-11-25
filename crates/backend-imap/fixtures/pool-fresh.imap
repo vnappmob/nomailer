@@ -1,0 +1,20 @@
+# A new connection after the pooled one was dropped: login, SELECT and the
+# body again. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 4 (UID BODY.PEEK[])
+S: * 1 FETCH (UID 4 BODY[] {#}
+L: Subject: two
+L:
+L: Second.
+S: )
+S: {tag} OK FETCH completed

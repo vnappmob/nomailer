@@ -1,0 +1,30 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "composer",
+  "description": "Commands a composer window may invoke: load, save, send, discard and move its draft, the accounts and their sending addresses (to send from another account), attachments (picked files and pasted or inserted images), recipient suggestions and closing itself; listening to events; dragging the window by its title bar. It lists and reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "windows": [
+    "composer-*"
+  ],
+  "permissions": [
+    "allow-list-accounts",
+    "allow-list-identities",
+    "allow-load-draft",
+    "allow-save-draft",
+    "allow-send-draft",
+    "allow-delayed-send-limit",
+    "allow-delivery-receipts",
+    "allow-move-draft",
+    "allow-discard-draft",
+    "allow-list-draft-attachments",
+    "allow-attach-files",
+    "allow-attach-image",
+    "allow-remove-attachment",
+    "allow-suggest-recipients",
+    "allow-close-composer",
+    "allow-open-devtools",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

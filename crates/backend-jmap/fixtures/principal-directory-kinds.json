@@ -1,0 +1,31 @@
+{
+  "methodResponses": [
+    [
+      "Principal/query",
+      {
+        "accountId": "c",
+        "queryState": "s1",
+        "canCalculateChanges": false,
+        "position": 0,
+        "ids": ["g1", "l1", "r1"],
+        "total": 4
+      },
+      "0"
+    ],
+    [
+      "Principal/get",
+      {
+        "accountId": "c",
+        "state": "s1",
+        "list": [
+          {"id": "g1", "type": "group", "name": "Sales team", "email": "sales@example.test", "description": "  "},
+          {"id": "l1", "type": "location", "name": "Room B", "email": "room-b@example.test", "description": "3rd floor, 6 seats"},
+          {"id": "r1", "type": "resource", "name": "Projector", "email": null}
+        ],
+        "notFound": []
+      },
+      "1"
+    ]
+  ],
+  "sessionState": "51ee9c23"
+}

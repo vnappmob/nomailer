@@ -1,0 +1,571 @@
+//! The POP3 client and account against a scripted server with synthetic
+//! data, and the core's sync engine on top of it with the in-memory store.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use nomailer_backend_imap::{Endpoint, Security};
+use nomailer_core::backend::mail::{
+    EmailChange, MailBackend, MailChanges, MailError, RemoteEmailId, SyncScope,
+};
+use nomailer_core::backend::submit::MailSubmission;
+use nomailer_core::model::{AccountId, EmailId, NewAccount};
+use nomailer_core::shell::{Clock, Random, Store};
+use nomailer_core::sync::sync_account;
+use nomailer_store_mem::MemStore;
+
+use crate::client::MAX_LINE;
+use crate::mock::{self, PASSWORD, Server, USER, message};
+use crate::{Leave, Pop3Account, Pop3Address, Pop3Settings};
+
+struct Rand;
+
+impl Random for Rand {
+    fn fill_bytes(&self, buf: &mut [u8]) {
+        buf.fill(7);
+    }
+}
+
+/// A clock the tests move by whole days.
+#[derive(Default)]
+struct Days(Cell<i64>);
+
+impl Clock for &Days {
+    fn now_unix_millis(&self) -> i64 {
+        20_000 * 86_400_000 + self.0.get() * 86_400_000 + 3_600_000
+    }
+
+    async fn sleep(&self, _duration: Duration) {}
+}
+
+type Account<'a> = Pop3Account<mock::Connector, Rand, &'a Days>;
+
+fn settings(leave: Leave, security: Security) -> Pop3Settings {
+    let endpoint = |host: &str, port| Endpoint {
+        host: host.into(),
+        port,
+        security,
+    };
+    Pop3Settings {
+        address: Pop3Address {
+            pop: endpoint("pop.example.test", 995),
+            smtp: Endpoint {
+                host: "smtp.example.test".into(),
+                port: 465,
+                security: Security::Tls,
+            },
+            address: USER.into(),
+            leave,
+        },
+        user: USER.into(),
+        password: PASSWORD.into(),
+        name: None,
+    }
+}
+
+async fn connect<'a>(server: &Server, days: &'a Days, leave: Leave) -> Account<'a> {
+    Pop3Account::connect(
+        server.connector(),
+        settings(leave, Security::Tls),
+        Rand,
+        days,
+    )
+    .await
+    .expect("connects")
+}
+
+fn store() -> (MemStore, AccountId) {
+    let store = MemStore::new();
+    let id = store
+        .create_account(&NewAccount {
+            name: USER.into(),
+            session_url: "pop3s://pop.example.test".into(),
+            username: USER.into(),
+        })
+        .expect("account");
+    (store, id)
+}
+
+/// One sync on a fresh connection, as the shell does it.
+async fn sync(
+    server: &Server,
+    store: &MemStore,
+    account: AccountId,
+    days: &Days,
+    leave: Leave,
+) -> Result<nomailer_core::sync::SyncReport, nomailer_core::sync::SyncError> {
+    let mut backend = connect(server, days, leave).await;
+    sync_account(&mut backend, store, account).await
+}
+
+fn inbox_ids(store: &MemStore, account: AccountId) -> Vec<EmailId> {
+    let inbox = store
+        .mailboxes(account)
+        .expect("mailboxes")
+        .into_iter()
+        .find(|m| m.remote_id.0 == "inbox")
+        .expect("inbox");
+    store
+        .emails_in_mailbox(inbox.id, nomailer_core::model::ListSort::default(), 0, 100)
+        .expect("list")
+        .into_iter()
+        .map(|e| e.id)
+        .collect()
+}
+
+fn remote(store: &MemStore, email: EmailId) -> String {
+    store
+        .email_locator(email)
+        .expect("locator")
+        .expect("exists")
+        .remote_id
+        .0
+}
+
+fn three() -> Server {
+    Server::with(&[
+        ("a1", message(1, "")),
+        ("b2", message(2, "")),
+        ("c3", message(3, "")),
+    ])
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_stls_is_refused_before_any_credentials_are_sent() {
+    let server = three();
+    server.lock().stls = false;
+    let days = Days::default();
+    let result = Pop3Account::connect(
+        server.connector(),
+        settings(Leave::Forever, Security::StartTls),
+        Rand,
+        &days,
+    )
+    .await;
+    assert!(matches!(result, Err(MailError::Unsupported(_))));
+    let commands = server.lock().commands.clone();
+    assert_eq!(commands, ["STLS"]);
+}
+
+#[tokio::test]
+async fn stls_comes_before_the_login() {
+    let server = three();
+    let days = Days::default();
+    let account = Pop3Account::connect(
+        server.connector(),
+        settings(Leave::Forever, Security::StartTls),
+        Rand,
+        &days,
+    )
+    .await;
+    assert!(account.is_ok());
+    assert_eq!(server.lock().commands, ["STLS", "USER", "PASS"]);
+}
+
+#[tokio::test]
+async fn refused_credentials_and_a_locked_mailbox_are_told_apart() {
+    let server = three();
+    let days = Days::default();
+    let mut wrong = settings(Leave::Forever, Security::Tls);
+    wrong.password = "wrong".into();
+    let result = Pop3Account::connect(server.connector(), wrong, Rand, &days).await;
+    assert!(matches!(result, Err(MailError::Authentication)));
+    server.lock().locked = true;
+    let result = Pop3Account::connect(
+        server.connector(),
+        settings(Leave::Forever, Security::Tls),
+        Rand,
+        &days,
+    )
+    .await;
+    assert!(matches!(result, Err(MailError::Network(_))));
+}
+
+/// The summary from `TOP n 0` cannot know about attachments; the download
+/// tells (card ux-18). A picture in the body does not count.
+#[tokio::test]
+async fn a_downloaded_message_with_a_file_gets_the_paperclip() {
+    let with_file = format!(
+        "From: sender@example.test\r\nTo: {}\r\nSubject: Report\r\n\
+Message-ID: <f1@example.test>\r\nDate: Mon, 02 Jan 2027 10:00:00 +0000\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+--m\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n\
+--m\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"r.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--m--\r\n",
+        crate::mock::USER
+    );
+    let with_picture = format!(
+        "From: sender@example.test\r\nTo: {}\r\nSubject: Picture\r\n\
+Message-ID: <f2@example.test>\r\nDate: Mon, 02 Jan 2027 09:00:00 +0000\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=r\r\n\r\n\
+--r\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:p@example.test\">\r\n\
+--r\r\nContent-Type: image/png\r\nContent-ID: <p@example.test>\r\n\
+Content-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n",
+        crate::mock::USER
+    );
+    let server = Server::with(&[
+        ("f1", with_file.into_bytes()),
+        ("f2", with_picture.into_bytes()),
+        ("p3", message(3, "")),
+    ]);
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let mut rows: Vec<(String, bool)> = inbox_ids(&store, account)
+        .into_iter()
+        .map(|id| {
+            let e = store.email(id).expect("email").expect("stored");
+            (e.subject.unwrap_or_default(), e.has_attachment)
+        })
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("Picture".to_owned(), false),
+            ("Report".to_owned(), true),
+            ("Synthetic 3".to_owned(), false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_first_sync_downloads_everything_and_the_second_only_what_is_new() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    let report = sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert!(report.full);
+    assert_eq!(report.stored, 3);
+    let ids = inbox_ids(&store, account);
+    assert_eq!(ids.len(), 3);
+    for id in &ids {
+        let raw = store.raw_body(*id).expect("body").expect("downloaded");
+        assert!(raw.starts_with(b"From: sender@example.test"));
+    }
+    let retrs = server.count("RETR");
+    assert_eq!(retrs, 3);
+    assert_eq!(server.uidls().len(), 3, "leave on server keeps them");
+
+    server.add("d4", message(4, ""));
+    let report = sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert!(!report.full);
+    assert_eq!(report.stored, 1);
+    assert_eq!(server.count("RETR"), retrs + 1, "only the new message");
+    assert_eq!(inbox_ids(&store, account).len(), 4);
+
+    // Counts come from the store, since the server reports none.
+    let inbox = store
+        .mailboxes(account)
+        .expect("mailboxes")
+        .into_iter()
+        .find(|m| m.remote_id.0 == "inbox")
+        .expect("inbox");
+    assert_eq!((inbox.total, inbox.unread), (Some(4), Some(4)));
+}
+
+#[tokio::test]
+async fn a_message_deleted_on_the_server_stays_here() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    server.remove("b2");
+    let report = sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert_eq!((report.stored, report.removed), (0, 0));
+    assert_eq!(inbox_ids(&store, account).len(), 3);
+    // Nothing comes back either: the vanished UIDL left the seen set only.
+    let state = store
+        .account(account)
+        .expect("account")
+        .expect("exists")
+        .mail_state;
+    assert!(state.is_some_and(|s| !s.contains("b2") && s.contains("a1")));
+}
+
+#[tokio::test]
+async fn a_message_deleted_here_does_not_come_back_from_a_server_that_keeps_it() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    store
+        .remove_emails(account, &[RemoteEmailId("u:a1".into())])
+        .expect("remove");
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert_eq!(inbox_ids(&store, account).len(), 2);
+    assert_eq!(server.count("RETR"), 3, "not downloaded again");
+}
+
+#[tokio::test]
+async fn without_leave_on_server_the_server_copies_go_after_they_are_stored() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::No)
+        .await
+        .expect("sync");
+    assert!(server.uidls().is_empty());
+    assert_eq!(inbox_ids(&store, account).len(), 3);
+    for id in inbox_ids(&store, account) {
+        assert!(store.raw_body(id).expect("body").is_some());
+    }
+}
+
+#[tokio::test]
+async fn leave_for_days_deletes_old_copies_only() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    let leave = Leave::Days(3);
+    sync(&server, &store, account, &days, leave)
+        .await
+        .expect("sync");
+    assert_eq!(server.uidls().len(), 3);
+    days.0.set(2);
+    server.add("d4", message(4, ""));
+    sync(&server, &store, account, &days, leave)
+        .await
+        .expect("sync");
+    assert_eq!(server.uidls().len(), 4, "nothing is three days old yet");
+    days.0.set(3);
+    sync(&server, &store, account, &days, leave)
+        .await
+        .expect("sync");
+    assert_eq!(server.uidls(), ["d4"], "the first three are three days old");
+    assert_eq!(inbox_ids(&store, account).len(), 4, "local copies stay");
+}
+
+#[tokio::test]
+async fn an_interrupted_download_resumes_without_duplicates_or_loss() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    server.lock().die_at_retr = Some(2);
+    let first = sync(&server, &store, account, &days, Leave::No).await;
+    assert!(matches!(
+        first,
+        Err(nomailer_core::sync::SyncError::Backend(MailError::Network(
+            _
+        )))
+    ));
+    assert_eq!(server.uidls().len(), 3, "nothing is deleted before the end");
+    let stored: Vec<_> = inbox_ids(&store, account)
+        .into_iter()
+        .filter(|id| store.raw_body(*id).expect("body").is_some())
+        .collect();
+    assert_eq!(stored.len(), 1);
+
+    // The user flags the message that did arrive; resuming must not undo it.
+    let kept = remote(&store, stored[0]);
+    store
+        .apply_email_change(
+            account,
+            &RemoteEmailId(kept.clone()),
+            &EmailChange::Keyword {
+                keyword: nomailer_core::backend::mail::Keyword::new("$flagged"),
+                set: true,
+            },
+        )
+        .expect("flag");
+
+    server.lock().die_at_retr = None;
+    let before = server.count("RETR");
+    let report = sync(&server, &store, account, &days, Leave::No)
+        .await
+        .expect("resumed");
+    assert_eq!(report.stored, 2);
+    assert_eq!(
+        server.count("RETR") - before,
+        2,
+        "the stored one is skipped"
+    );
+    assert!(server.uidls().is_empty());
+    let ids = inbox_ids(&store, account);
+    assert_eq!(ids.len(), 3);
+    for id in &ids {
+        assert!(store.raw_body(*id).expect("body").is_some());
+    }
+    let flagged = store
+        .email(stored[0])
+        .expect("email")
+        .expect("exists")
+        .keywords;
+    assert!(flagged.iter().any(|k| k.as_str() == "$flagged"));
+}
+
+#[tokio::test]
+async fn a_message_that_vanishes_before_it_is_fetched_is_dropped() {
+    let server = three();
+    server.lock().refuse_retr = vec!["b2".into()];
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let remotes: Vec<String> = inbox_ids(&store, account)
+        .into_iter()
+        .map(|id| remote(&store, id))
+        .collect();
+    assert_eq!(remotes.len(), 2);
+    assert!(!remotes.contains(&"u:b2".to_owned()));
+}
+
+#[tokio::test]
+async fn dot_stuffed_lines_come_back_as_they_were() {
+    let tricky = "Subject-like line\r\n.leading dot\r\n..two dots\r\n...\r\nlast\r\n";
+    let server = Server::with(&[("a1", message(1, tricky))]);
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let id = inbox_ids(&store, account)[0];
+    let raw = store.raw_body(id).expect("body").expect("downloaded");
+    assert_eq!(raw, message(1, tricky));
+}
+
+#[tokio::test]
+async fn a_huge_line_is_refused_and_nothing_is_deleted() {
+    let huge = "x".repeat(MAX_LINE + 10);
+    let server = Server::with(&[("a1", message(1, &huge)), ("b2", message(2, ""))]);
+    let (store, account) = store();
+    let days = Days::default();
+    let result = sync(&server, &store, account, &days, Leave::No).await;
+    assert!(matches!(
+        result,
+        Err(nomailer_core::sync::SyncError::Backend(
+            MailError::Protocol(_)
+        ))
+    ));
+    assert_eq!(server.uidls().len(), 2, "the server copies stay");
+    // The connection is closed after the error and used again by the next call.
+    let later = Days::default();
+    let mut backend = connect(&server, &later, Leave::No).await;
+    let second = backend.fetch_raw(&RemoteEmailId("u:b2".into())).await;
+    assert!(second.is_ok());
+}
+
+#[tokio::test]
+async fn flags_and_moves_stay_local_and_destroy_deletes_the_server_copy() {
+    let server = three();
+    let days = Days::default();
+    let mut backend = connect(&server, &days, Leave::Forever).await;
+    let connections = server.lock().connections;
+    let id = RemoteEmailId("u:b2".into());
+    backend
+        .change_email(
+            &id,
+            &EmailChange::Keyword {
+                keyword: nomailer_core::backend::mail::Keyword::new("$seen"),
+                set: true,
+            },
+        )
+        .await
+        .expect("flag");
+    assert_eq!(server.lock().connections, connections);
+    assert_eq!(server.count("DELE"), 0);
+
+    backend
+        .change_email(
+            &RemoteEmailId("l:sent@example.test".into()),
+            &EmailChange::Destroy,
+        )
+        .await
+        .expect("local copy");
+    assert_eq!(server.uidls().len(), 3);
+
+    backend
+        .change_email(&id, &EmailChange::Destroy)
+        .await
+        .expect("destroy");
+    assert_eq!(server.uidls(), ["a1", "c3"]);
+    // Gone already: still a success.
+    backend
+        .change_email(&id, &EmailChange::Destroy)
+        .await
+        .expect("again");
+}
+
+#[tokio::test]
+async fn a_delete_cut_off_by_the_network_is_finished_by_the_retry() {
+    // Before QUIT: nothing was deleted, the retry deletes. After QUIT: the
+    // server deleted, the answer was lost, and the retry finds the message
+    // gone. Either way the error is one the queue retries, and the retry
+    // succeeds with the message gone and nothing else touched.
+    for after in [false, true] {
+        let server = three();
+        let days = Days::default();
+        let mut backend = connect(&server, &days, Leave::Forever).await;
+        let id = RemoteEmailId("u:b2".into());
+        if after {
+            server.lock().die_after_quit = true;
+        } else {
+            server.lock().die_before_quit = true;
+        }
+        let first = backend.change_email(&id, &EmailChange::Destroy).await;
+        assert!(
+            first.as_ref().is_err_and(MailError::is_transient),
+            "after: {after}: {first:?}"
+        );
+        let expected: &[&str] = if after {
+            &["a1", "c3"]
+        } else {
+            &["a1", "b2", "c3"]
+        };
+        assert_eq!(server.uidls(), expected, "after: {after}");
+        backend
+            .change_email(&id, &EmailChange::Destroy)
+            .await
+            .expect("retry");
+        assert_eq!(server.uidls(), ["a1", "c3"], "after: {after}");
+    }
+}
+
+#[tokio::test]
+async fn the_account_declares_what_it_is() {
+    let server = three();
+    let days = Days::default();
+    let mut backend = connect(&server, &days, Leave::Forever).await;
+    assert!(backend.downloads_mail());
+    let caps = backend.capabilities().clone();
+    assert!(!caps.server_search && !caps.list_by_date && !caps.email_in_several_mailboxes);
+    let names: Vec<String> = backend
+        .list_mailboxes()
+        .await
+        .expect("mailboxes")
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["Inbox", "Drafts", "Sent", "Archive", "Junk", "Trash"]
+    );
+    let identities = backend.identities().await.expect("identities");
+    assert_eq!(identities[0].email, USER);
+    // The state of a fresh account is the empty set; another backend's is refused.
+    let state = backend
+        .current_state(&SyncScope::Account)
+        .await
+        .expect("state");
+    assert_eq!(state.0, "pop3:1:");
+    let other = nomailer_core::backend::mail::SyncToken("imap1:1:2:3".into());
+    assert!(matches!(
+        backend.changes(&SyncScope::Account, &other).await,
+        Err(MailError::InvalidReference(_))
+    ));
+}

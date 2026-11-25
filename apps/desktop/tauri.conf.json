@@ -1,0 +1,85 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "nomailer",
+  "version": "../../package.json",
+  "identifier": "com.vnappmob.nomailer",
+  "build": {
+    "frontendDist": "../../ui/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": {
+      "script": "npm run dev",
+      "cwd": "../../ui"
+    },
+    "beforeBuildCommand": {
+      "script": "npm run build",
+      "cwd": "../../ui"
+    }
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "nomailer",
+        "width": 1200,
+        "height": 780,
+        "minWidth": 760,
+        "minHeight": 480
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "style-src-elem": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https:",
+        "font-src": "'self' data:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'",
+        "style-src-attr": "'unsafe-inline'"
+      },
+      "freezePrototype": true
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJENEIwNUY5RDRGMkE1QjEKUldTeHBmTFUrUVZMdlpibllzeko3UUZpRmg0MThSL3ZmWS8vNktSTEtxR3Q3c0hSQ0lnNUR6V08K",
+      "endpoints": [
+        "https://github.com/vnappmob/nomailer/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "shortDescription": "Mail, calendar and contacts, JMAP-first",
+    "longDescription": "nomailer is an open-source client for mail, calendar and contacts. It is JMAP-first, also reads IMAP and POP3 accounts, and is designed to feel familiar to people coming from Outlook.",
+    "category": "Productivity",
+    "copyright": "Copyright (c) 2026 Kris Luu (VNAppMob). Licensed under the Apache License, Version 2.0.",
+    "publisher": "nomailer",
+    "homepage": "https://nomailer.vnappmob.com",
+    "license": "Apache-2.0",
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "entitlements": "entitlements.plist"
+    }
+  }
+}

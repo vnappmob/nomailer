@@ -1,0 +1,11 @@
+# A session that waits in the pool until it expires and is logged out.
+# Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: LOGOUT
+S: * BYE Logging out
+S: {tag} OK LOGOUT completed

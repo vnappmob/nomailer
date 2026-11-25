@@ -1,0 +1,23 @@
+# CONDSTORE without QRESYNC. Previous state: UIDVALIDITY 1700000001, UIDNEXT 8, HIGHESTMODSEQ 100.
+# No new message: the server answers `8:*` with the highest UID, 7, which must not count as created.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 CONDSTORE
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 8] Predicted next UID
+S: * OK [HIGHESTMODSEQ 120] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 8:*
+S: * SEARCH 7
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:7 (UID FLAGS) (CHANGEDSINCE 100)
+S: * 2 FETCH (UID 4 FLAGS (\Flagged) MODSEQ (110))
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:7 UNDELETED
+S: * SEARCH 1 4 7
+S: {tag} OK SEARCH completed

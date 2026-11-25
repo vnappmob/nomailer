@@ -1,0 +1,29 @@
+[package]
+name = "nomailer-backend-imap"
+description = "IMAP + SMTP adapter: the IMAP Mail backend, SMTP submission and the inbox watch (P5, D33)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomailer-core.workspace = true
+# IMAP client. It requires one async runtime feature for its I/O traits; the
+# Tauri shell already runs tokio, and async-std (the default) is deprecated.
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+futures-util = { version = "0.3.31", default-features = false }
+# Decodes RFC 2047 encoded words and References in IMAP header text; the
+# core already uses it, so it adds nothing to the tree.
+mail-parser = { version = "1.0.1", features = ["full_encoding"] }
+# The calendar and contacts trait takes JSON objects; already in the tree.
+serde_json = "1.0.154"
+# I/O traits for the IMAP library and the SMTP client; `time` for reply
+# timeouts and IDLE.
+tokio = { version = "1", default-features = false, features = ["io-util", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+nomailer-store-mem.workspace = true
+
+[lints]
+workspace = true

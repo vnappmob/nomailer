@@ -1,0 +1,12 @@
+{
+  "methodResponses": [
+    [
+      "Principal/getAvailability",
+      {
+        "list": []
+      },
+      "0"
+    ]
+  ],
+  "sessionState": "51ee9c23"
+}

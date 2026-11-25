@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-report-summary"
+description = "Enables the report_summary command without any pre-configured scope."
+commands.allow = ["report_summary"]
+
+[[permission]]
+identifier = "deny-report-summary"
+description = "Denies the report_summary command without any pre-configured scope."
+commands.deny = ["report_summary"]

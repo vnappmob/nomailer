@@ -1,0 +1,953 @@
+//! Read side of the Mail capability group.
+//!
+//! **Spike draft (card p0-09).** The trait is shaped so that a JMAP backend
+//! and an IMAP backend can both implement it:
+//!
+//! - Server ids are opaque strings owned by the backend. The store keeps them
+//!   as attributes of its own local ids (architecture invariant 6); the core
+//!   never parses them.
+//! - An email lists every mailbox it is in. A backend that cannot tell that
+//!   two copies are the same message reports them as two emails.
+//! - Sync state is an opaque token. Its scope (the whole account, or one
+//!   mailbox) and how precisely changes are reported are declared in
+//!   [`MailCapabilities`], so the sync engine branches on capabilities, never
+//!   on the protocol (invariant 5).
+//! - The trait performs no I/O of its own. A backend reaches the network
+//!   through whatever the shell gives it (the HTTP client for JMAP, a byte
+//!   stream for IMAP), so the trait itself stays portable to `wasm32`
+//!   (invariant 3).
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::future::Future;
+
+/// Server id of a mailbox, as the backend reports it. Opaque to the core.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RemoteMailboxId(pub String);
+
+/// Server id of an email, as the backend reports it. Opaque to the core.
+///
+/// It identifies one server object. It may stop being valid; the backend
+/// then reports [`ChangesOutcome::Reset`] for the affected scope.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RemoteEmailId(pub String);
+
+/// Opaque sync state. Only the backend that issued it can interpret it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncToken(pub String);
+
+/// Opaque position in a mailbox listing, issued by the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageCursor(pub String);
+
+/// What a mailbox is for, matching the roles in the data model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxRole {
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Junk,
+    Archive,
+}
+
+/// A mailbox as the server describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMailbox {
+    pub id: RemoteMailboxId,
+    /// Display name of this level only, without the parent's name.
+    pub name: String,
+    pub parent: Option<RemoteMailboxId>,
+    pub role: Option<MailboxRole>,
+    /// False for a mailbox that exists only to hold children.
+    pub can_hold_emails: bool,
+    /// Number of emails in the mailbox, if the server reports it.
+    pub total_emails: Option<u32>,
+    /// Number of emails without `$seen`, if the server reports it.
+    pub unread_emails: Option<u32>,
+    /// The user's rights and the folder's shares, when the backend reports
+    /// them (cards p4-16, p4-17).
+    pub access: Option<crate::share::MailboxAccess>,
+}
+
+/// A JMAP keyword, for example `$seen`. Stored in lower case.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Keyword(String);
+
+impl Keyword {
+    pub const SEEN: &'static str = "$seen";
+    pub const FLAGGED: &'static str = "$flagged";
+    pub const ANSWERED: &'static str = "$answered";
+    pub const DRAFT: &'static str = "$draft";
+    pub const FORWARDED: &'static str = "$forwarded";
+    pub const JUNK: &'static str = "$junk";
+    pub const NOT_JUNK: &'static str = "$notjunk";
+
+    /// Creates a keyword, normalising it to lower case.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(name.to_ascii_lowercase())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A sender or recipient as it appears in the message header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailAddress {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// The fields the message list needs, without the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailSummary {
+    pub id: RemoteEmailId,
+    /// Every mailbox this server object is in. At least one.
+    pub mailboxes: Vec<RemoteMailboxId>,
+    /// The `Message-ID` header without angle brackets. A hint for threading
+    /// and duplicate detection, never an identity: it can be missing,
+    /// repeated, or shared by distinct copies.
+    pub message_id: Option<String>,
+    /// The server's conversation id (JMAP `threadId`), if it has one. Opaque;
+    /// emails of one account with the same value belong to one conversation.
+    pub thread_id: Option<String>,
+    /// The parent chain for local threading, oldest first, without angle
+    /// brackets: the message ids of `References`, or the first message id of
+    /// `In-Reply-To` when `References` has none. Filled by backends without
+    /// server threads; empty otherwise.
+    pub references: Vec<String>,
+    pub subject: Option<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    /// When the server received the message, in seconds since the Unix epoch.
+    pub received_at: Option<i64>,
+    pub keywords: BTreeSet<Keyword>,
+    /// Size of the raw message in octets.
+    pub size: u64,
+    /// Short plain-text preview, if the server computes one.
+    pub preview: Option<String>,
+    /// Whether the server reports an attachment (JMAP `hasAttachment`).
+    pub has_attachment: bool,
+}
+
+/// Which page of a mailbox listing to return. Listings are ordered newest
+/// first by arrival.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRequest {
+    /// Maximum number of emails to return.
+    pub limit: u32,
+    /// Continue after this cursor; `None` starts at the newest email.
+    pub after: Option<PageCursor>,
+}
+
+/// One page of a mailbox listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailPage {
+    pub emails: Vec<EmailSummary>,
+    /// Cursor for the next page, or `None` if this is the last one.
+    pub next: Option<PageCursor>,
+    /// Number of emails in the mailbox, if known.
+    pub total: Option<u32>,
+}
+
+/// One page of a mailbox's ids, newest first (D49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdPage {
+    pub ids: Vec<RemoteEmailId>,
+    /// Cursor for the next page, or `None` when this page reached the
+    /// oldest email. Opaque to the core (D21).
+    pub next: Option<PageCursor>,
+    /// Number of ids from the cursor on, this page included, when the
+    /// server reports it.
+    pub total: Option<u32>,
+}
+
+/// How many emails a mailbox holds, counted the way
+/// [`MailBackend::list_ids`] lists them, and the sync state the count was
+/// taken at (D49, reconciliation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdCount {
+    pub count: u32,
+    /// The state of the mailbox's [`SyncScope`] when it was counted, in
+    /// the form [`MailBackend::current_state`] gives, when the backend can
+    /// tell it. A count is comparable with the store only at the state the
+    /// store was synced to.
+    pub state: Option<SyncToken>,
+}
+
+/// The unit that a [`SyncToken`] covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncScope {
+    /// Every email in the account.
+    Account,
+    /// The emails in one mailbox.
+    Mailbox(RemoteMailboxId),
+}
+
+/// Which [`SyncScope`] a backend tracks state for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncScopeKind {
+    /// One state for the account (JMAP).
+    Account,
+    /// One state per mailbox (IMAP).
+    PerMailbox,
+}
+
+/// How precisely [`MailBackend::changes`] reports what changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeTracking {
+    /// Created, updated and removed emails are listed exactly
+    /// (JMAP `changes`, IMAP QRESYNC).
+    Exact,
+    /// Created and updated emails are listed exactly; removals are reported
+    /// as the set of emails still present (IMAP CONDSTORE).
+    ExactExceptRemovals,
+    /// Created emails are listed; the newest of the other emails still
+    /// present (all of them, or a bounded number) are reported as possibly
+    /// updated, and removals as the present set (IMAP without CONDSTORE).
+    Scan,
+}
+
+/// What a mail backend can do. The sync engine and the UI branch on these
+/// values, never on the protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailCapabilities {
+    /// The account has more than one mailbox.
+    pub mailboxes: bool,
+    /// One server object can be in several mailboxes at once.
+    pub email_in_several_mailboxes: bool,
+    pub sync_scope: SyncScopeKind,
+    pub change_tracking: ChangeTracking,
+    /// Keywords other than the standard ones can be stored on the server.
+    pub custom_keywords: bool,
+    /// Mailbox ids survive a rename. When false, a renamed mailbox appears as
+    /// a removed one and a new one.
+    pub stable_mailbox_ids: bool,
+    /// [`EmailSummary::preview`] is filled in by the server.
+    pub server_preview: bool,
+    /// [`EmailSummary::thread_id`] is filled in by the server.
+    pub server_threads: bool,
+    /// [`MailBackend::search`] is implemented.
+    pub server_search: bool,
+    /// [`MailBackend::list_before`] is implemented.
+    pub list_by_date: bool,
+    /// [`MailBackend::list_ids`] is implemented: the backend can list every
+    /// id of a mailbox, so the sync engine fills each folder to the end in
+    /// the background (D49).
+    pub list_ids: bool,
+}
+
+/// How emails were removed since the previous state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    /// These emails are gone.
+    Listed(Vec<RemoteEmailId>),
+    /// The backend cannot list removals. These are all the emails in the
+    /// scope that existed at the previous state and still exist; any other
+    /// email the store holds for the scope, older than the previous state,
+    /// is gone.
+    AllExcept(Vec<RemoteEmailId>),
+}
+
+/// Changes in one scope since a sync state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    pub created: Vec<RemoteEmailId>,
+    /// Emails whose keywords or mailboxes may have changed. With
+    /// [`ChangeTracking::Scan`] these are the newest emails still present.
+    pub updated: Vec<RemoteEmailId>,
+    pub removed: Removed,
+    pub new_state: SyncToken,
+}
+
+/// Result of asking for changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangesOutcome {
+    Changes(Changes),
+    /// The previous state can no longer be used and every server id in the
+    /// scope may now refer to a different email (IMAP UIDVALIDITY changed,
+    /// JMAP `cannotCalculateChanges`). The store must resynchronise the
+    /// scope from `new_state` and match emails again.
+    Reset {
+        new_state: SyncToken,
+    },
+}
+
+/// Why a mail backend call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailError {
+    /// The server refused the credentials.
+    Authentication,
+    /// The connection failed or was lost.
+    Network(String),
+    /// The server answered with something the backend cannot use.
+    Protocol(String),
+    /// The id, cursor or token was not issued by this backend or is stale.
+    InvalidReference(String),
+    /// The backend does not support the request; callers should have checked
+    /// [`MailCapabilities`].
+    Unsupported(&'static str),
+    /// The requested object no longer exists on the server.
+    NotFound,
+    /// The server refused a write, for example an invalid address or a
+    /// sending identity it does not accept. Retrying does not help.
+    Rejected(String),
+    /// An earlier write's outcome cannot be determined any more, so the
+    /// write is not repeated automatically.
+    Unconfirmed,
+}
+
+impl MailError {
+    /// True when the same request may succeed later without any change:
+    /// the network or the server was unavailable.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Network(_))
+    }
+
+    /// The kind of failure, for the UI to decide on without reading text.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Authentication => ErrorKind::Auth,
+            Self::Network(_) => ErrorKind::Network,
+            Self::Protocol(_)
+            | Self::InvalidReference(_)
+            | Self::Unsupported(_)
+            | Self::NotFound
+            | Self::Rejected(_)
+            | Self::Unconfirmed => ErrorKind::Server,
+        }
+    }
+}
+
+/// What kind of failure a user-facing error is. See "Sign-in errors, stored
+/// passwords and refused changes" in the architecture document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    /// The server refused the credentials.
+    Auth,
+    /// The server could not be reached.
+    Network,
+    /// The server answered but refused or could not do the request.
+    Server,
+    /// The local store, the secret store, or anything else.
+    Other,
+}
+
+impl ErrorKind {
+    /// The name the bridge uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Network => "network",
+            Self::Server => "server",
+            Self::Other => "other",
+        }
+    }
+}
+
+impl fmt::Display for MailError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Authentication => f.write_str("the server refused the credentials"),
+            Self::Network(detail) => write!(f, "network error: {detail}"),
+            Self::Protocol(detail) => write!(f, "unexpected server response: {detail}"),
+            Self::InvalidReference(detail) => write!(f, "invalid or stale reference: {detail}"),
+            Self::Unsupported(what) => write!(f, "not supported by this backend: {what}"),
+            Self::NotFound => f.write_str("the object no longer exists on the server"),
+            Self::Rejected(detail) => write!(f, "the server refused the change: {detail}"),
+            Self::Unconfirmed => f.write_str("an earlier attempt may have completed"),
+        }
+    }
+}
+
+impl std::error::Error for MailError {}
+
+/// Read access to a mail account.
+///
+/// Methods take `&mut self` because a backend may hold one stateful
+/// connection (IMAP selects one mailbox at a time). A JMAP backend does not
+/// need it but loses nothing by it.
+pub trait MailBackend {
+    /// What this backend can do. Constant for the life of the connection.
+    fn capabilities(&self) -> &MailCapabilities;
+
+    /// Every mailbox in the account.
+    fn list_mailboxes(&mut self) -> impl Future<Output = Result<Vec<RemoteMailbox>, MailError>>;
+
+    /// A page of email summaries in a mailbox, newest first.
+    fn list_emails(
+        &mut self,
+        mailbox: &RemoteMailboxId,
+        page: &PageRequest,
+    ) -> impl Future<Output = Result<EmailPage, MailError>>;
+
+    /// Summaries of specific emails, for example after [`Self::changes`].
+    /// Emails that no longer exist are left out.
+    fn get_emails(
+        &mut self,
+        ids: &[RemoteEmailId],
+    ) -> impl Future<Output = Result<Vec<EmailSummary>, MailError>>;
+
+    /// The raw RFC 5322 message.
+    fn fetch_raw(&mut self, id: &RemoteEmailId)
+    -> impl Future<Output = Result<Vec<u8>, MailError>>;
+
+    /// The account's mailbox quota, or `None` when the server reports none
+    /// (no such capability, or no limit set). Called after a sync; a
+    /// failure is ignored by the caller.
+    fn quota(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<crate::model::QuotaUsage>, MailError>> {
+        async { Ok(None) }
+    }
+
+    /// An opaque fingerprint of the server mailbox this connection
+    /// reaches, which changes when the server ids the store keeps would no
+    /// longer be valid (card ux-41, D51): a JMAP backend gives its mail
+    /// account id, an IMAP backend the `UIDVALIDITY` of `INBOX`. `None`
+    /// when the backend has none (the default; POP3). Read after a sync and
+    /// when new settings are tested.
+    fn fingerprint(&mut self) -> impl Future<Output = Result<Option<String>, MailError>> {
+        async { Ok(None) }
+    }
+
+    /// Accounts of other users that this account's session lists (cards
+    /// p4-16, p4-17), read when the backend connected; the default is none.
+    fn shared_accounts(&self) -> Vec<crate::share::SharedAccount> {
+        Vec::new()
+    }
+
+    /// True when the server has a directory of principals to search and
+    /// can share folders, calendars and address books with them.
+    fn sharing_supported(&self) -> bool {
+        false
+    }
+
+    /// Principals whose name, address or description contains `text`, at
+    /// most `limit`. Fails with [`MailError::Rejected`] when the server
+    /// refuses directory searches.
+    fn search_principals(
+        &mut self,
+        _text: &str,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<crate::share::Principal>, MailError>> {
+        async { Err(MailError::Unsupported("searching the directory")) }
+    }
+
+    /// The server's whole directory (card p4-21): every principal, at most
+    /// `limit`, and whether that was all of them. Fails with
+    /// [`MailError::Unsupported`] when the server has no directory and
+    /// [`MailError::Rejected`] when it refuses to list it.
+    fn list_directory(
+        &mut self,
+        _limit: u32,
+    ) -> impl Future<Output = Result<(Vec<crate::share::Principal>, bool), MailError>> {
+        async { Err(MailError::Unsupported("listing the directory")) }
+    }
+
+    /// The principals with these ids that the server knows.
+    fn get_principals(
+        &mut self,
+        _ids: &[String],
+    ) -> impl Future<Output = Result<Vec<crate::share::Principal>, MailError>> {
+        async { Ok(Vec::new()) }
+    }
+
+    /// True when the server is only a place to download mail from (POP3):
+    /// the local store holds the only copy of every message, so the sync
+    /// engine fetches each new message's raw body together with its summary,
+    /// never removes a stored message because the server no longer lists
+    /// it, and tells the backend through [`Self::release_downloaded`] when
+    /// the bodies are safely stored. Constant for the life of the
+    /// connection. See "P6: POP3 account (early, D34)" in the architecture
+    /// document.
+    fn downloads_mail(&self) -> bool {
+        false
+    }
+
+    /// Called by the sync engine of a backend with [`Self::downloads_mail`]
+    /// at the end of every sync, after the raw bodies of `downloaded` are in
+    /// the store and before the new sync state is stored. The backend may
+    /// delete its server copies of them (and of any it has decided to
+    /// expire) and ends its session.
+    fn release_downloaded(
+        &mut self,
+        downloaded: &[RemoteEmailId],
+    ) -> impl Future<Output = Result<(), MailError>> {
+        let _ = downloaded;
+        async { Ok(()) }
+    }
+
+    /// The current state of a scope. Taken before an initial listing so that
+    /// changes made during the listing are picked up by the next
+    /// [`Self::changes`] call.
+    fn current_state(
+        &mut self,
+        scope: &SyncScope,
+    ) -> impl Future<Output = Result<SyncToken, MailError>>;
+
+    /// What changed in a scope since `since`. Applying the result must be
+    /// idempotent: an email created just before the new state was taken may
+    /// be reported again next time.
+    fn changes(
+        &mut self,
+        scope: &SyncScope,
+        since: &SyncToken,
+    ) -> impl Future<Output = Result<ChangesOutcome, MailError>>;
+
+    /// Up to `limit` summaries in a mailbox received at or before `before`
+    /// (seconds since the Unix epoch), newest first; `None` starts at the
+    /// newest email. Only when [`MailCapabilities::list_by_date`] is set.
+    fn list_before(
+        &mut self,
+        _mailbox: &RemoteMailboxId,
+        _before: Option<i64>,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<EmailSummary>, MailError>> {
+        async { Err(MailError::Unsupported("listing by date")) }
+    }
+
+    /// Up to `limit` ids of a mailbox, newest first, continuing after
+    /// `cursor` (`None` starts at the newest). A backend may return fewer
+    /// than `limit` per page without having reached the end; only
+    /// [`IdPage::next`] being `None` says it did. Fails with
+    /// [`MailError::InvalidReference`] for a cursor it cannot continue (a
+    /// stale one), after which the listing starts again at the newest. Only
+    /// when [`MailCapabilities::list_ids`] is set. See "Mail sync coverage"
+    /// in the architecture document (D49).
+    fn list_ids(
+        &mut self,
+        _mailbox: &RemoteMailboxId,
+        _cursor: Option<&PageCursor>,
+        _limit: u32,
+    ) -> impl Future<Output = Result<IdPage, MailError>> {
+        async { Err(MailError::Unsupported("listing ids")) }
+    }
+
+    /// The number of ids [`MailBackend::list_ids`] would list for a mailbox
+    /// now, and the state it was counted at, for the reconciliation check
+    /// (D49). Only when [`MailCapabilities::list_ids`] is set.
+    fn count_ids(
+        &mut self,
+        _mailbox: &RemoteMailboxId,
+    ) -> impl Future<Output = Result<IdCount, MailError>> {
+        async { Err(MailError::Unsupported("counting ids")) }
+    }
+
+    /// Up to `limit` summaries of emails matching the user's `text`, newest
+    /// first. Only when [`MailCapabilities::server_search`] is set.
+    fn search(
+        &mut self,
+        _text: &str,
+        _limit: u32,
+    ) -> impl Future<Output = Result<Vec<EmailSummary>, MailError>> {
+        async { Err(MailError::Unsupported("server search")) }
+    }
+}
+
+/// A change the user made to one email, as the operation queue sends it.
+/// Every variant is idempotent: applying it twice has the effect of
+/// applying it once. See the architecture document, "Mail MVP slice 3".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmailChange {
+    /// Sets or removes a keyword.
+    Keyword { keyword: Keyword, set: bool },
+    /// Removes the email from the mailboxes in `remove` and adds it to
+    /// `add`. With `replace`, every other membership is removed too.
+    Mailboxes {
+        remove: Vec<RemoteMailboxId>,
+        add: RemoteMailboxId,
+        replace: bool,
+    },
+    /// Deletes the email permanently.
+    Destroy,
+}
+
+impl EmailChange {
+    /// Applies the change to an email's keywords and memberships. Returns
+    /// false for [`EmailChange::Destroy`], which removes the email.
+    pub fn apply(
+        &self,
+        keywords: &mut BTreeSet<Keyword>,
+        mailboxes: &mut BTreeSet<RemoteMailboxId>,
+    ) -> bool {
+        match self {
+            Self::Keyword { keyword, set } => {
+                if *set {
+                    keywords.insert(keyword.clone());
+                } else {
+                    keywords.remove(keyword);
+                }
+                true
+            }
+            Self::Mailboxes {
+                remove,
+                add,
+                replace,
+            } => {
+                if *replace {
+                    mailboxes.clear();
+                } else {
+                    for m in remove {
+                        mailboxes.remove(m);
+                    }
+                }
+                mailboxes.insert(add.clone());
+                true
+            }
+            Self::Destroy => false,
+        }
+    }
+
+    /// Changes that undo this one locally, as far as that is possible
+    /// without the server; used only when the server's state cannot be
+    /// fetched after a refusal. Empty for [`EmailChange::Destroy`].
+    #[must_use]
+    pub fn undo(&self) -> Vec<Self> {
+        match self {
+            Self::Keyword { keyword, set } => vec![Self::Keyword {
+                keyword: keyword.clone(),
+                set: !set,
+            }],
+            Self::Mailboxes { remove, add, .. } => {
+                let mut undo = Vec::new();
+                for (i, back) in remove.iter().enumerate() {
+                    undo.push(Self::Mailboxes {
+                        remove: if i == 0 {
+                            vec![add.clone()]
+                        } else {
+                            Vec::new()
+                        },
+                        add: back.clone(),
+                        replace: false,
+                    });
+                }
+                undo
+            }
+            Self::Destroy => Vec::new(),
+        }
+    }
+}
+
+impl EmailChange {
+    /// True when the change names the mailbox `id`.
+    #[must_use]
+    pub fn names_mailbox(&self, id: &RemoteMailboxId) -> bool {
+        matches!(self, Self::Mailboxes { remove, add, .. } if add == id || remove.contains(id))
+    }
+
+    /// True when the change names a mailbox that exists only locally so far
+    /// (its id starts with `local:`).
+    #[must_use]
+    pub fn names_placeholder(&self) -> bool {
+        let local = |id: &RemoteMailboxId| id.0.starts_with("local:");
+        matches!(self, Self::Mailboxes { remove, add, .. } if local(add) || remove.iter().any(local))
+    }
+}
+
+/// A change the user made to a folder, as the operation queue sends it
+/// (card p4-19). Every variant is idempotent. See the architecture document,
+/// "P4: folder and list housekeeping".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailboxChange {
+    /// Gives the folder this name and parent (rename, move, and delete into
+    /// Deleted Items).
+    Update {
+        mailbox: RemoteMailboxId,
+        name: String,
+        parent: Option<RemoteMailboxId>,
+    },
+    /// Deletes the folders for good, in this order (deepest first), with
+    /// the mail that is only in them.
+    Destroy { mailboxes: Vec<RemoteMailboxId> },
+    /// Marks the folder's mail received before `before` (seconds since the
+    /// Unix epoch, exclusive) as read.
+    MarkRead {
+        mailbox: RemoteMailboxId,
+        before: i64,
+    },
+    /// Removes the folder's mail received before `before`: mail only in it
+    /// is deleted for good, other mail leaves it. Then deletes `children`,
+    /// deepest first.
+    Empty {
+        mailbox: RemoteMailboxId,
+        before: i64,
+        children: Vec<RemoteMailboxId>,
+    },
+    /// Shares the folder with `principal` with these rights, or stops
+    /// sharing it with `None` (cards p4-16, p4-17).
+    Share {
+        mailbox: RemoteMailboxId,
+        principal: String,
+        rights: Option<crate::share::Rights>,
+    },
+}
+
+impl MailboxChange {
+    /// Every folder the change names.
+    #[must_use]
+    pub fn mailboxes(&self) -> Vec<&RemoteMailboxId> {
+        match self {
+            Self::Update {
+                mailbox, parent, ..
+            } => std::iter::once(mailbox).chain(parent).collect(),
+            Self::Destroy { mailboxes } => mailboxes.iter().collect(),
+            Self::MarkRead { mailbox, .. } => vec![mailbox],
+            Self::Empty {
+                mailbox, children, ..
+            } => std::iter::once(mailbox).chain(children).collect(),
+            Self::Share { mailbox, .. } => vec![mailbox],
+        }
+    }
+
+    /// True when the change names a folder that exists only locally so far.
+    #[must_use]
+    pub fn names_placeholder(&self) -> bool {
+        self.mailboxes().iter().any(|m| m.0.starts_with("local:"))
+    }
+}
+
+/// Writes to emails: keywords, mailbox membership and deletion.
+pub trait MailChanges {
+    /// Applies `change` to the email on the server. Must be safe to repeat.
+    /// Fails with [`MailError::NotFound`] if the email no longer exists and
+    /// with [`MailError::Rejected`] if the server refuses the change.
+    fn change_email(
+        &mut self,
+        email: &RemoteEmailId,
+        change: &EmailChange,
+    ) -> impl Future<Output = Result<(), MailError>>;
+
+    /// Creates a mailbox named `name` under `parent` (at the top level when
+    /// `None`) and returns it. Fails with [`MailError::Rejected`] if the
+    /// server refuses, for example because the name is taken.
+    fn create_folder(
+        &mut self,
+        _name: &str,
+        _parent: Option<&RemoteMailboxId>,
+    ) -> impl Future<Output = Result<RemoteMailbox, MailError>> {
+        async { Err(MailError::Unsupported("creating folders")) }
+    }
+
+    /// Applies a folder change on the server (card p4-19). Must be safe to
+    /// repeat: a folder that is already gone counts as destroyed, and an
+    /// update that already took effect succeeds. Fails with
+    /// [`MailError::Rejected`] if the server refuses.
+    fn change_folder(
+        &mut self,
+        _change: &MailboxChange,
+    ) -> impl Future<Output = Result<(), MailError>> {
+        async { Err(MailError::Unsupported("changing folders")) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! An account-scoped, multi-mailbox backend in memory, standing in for
+    //! JMAP. It shows that the trait does not assume IMAP's per-mailbox
+    //! model; the IMAP side is tested in `nomailer-backend-imap`.
+
+    use super::*;
+
+    struct MemoryBackend {
+        caps: MailCapabilities,
+        emails: Vec<EmailSummary>,
+        state: u32,
+    }
+
+    fn summary(id: &str, mailboxes: &[&str]) -> EmailSummary {
+        EmailSummary {
+            id: RemoteEmailId(id.into()),
+            mailboxes: mailboxes
+                .iter()
+                .map(|m| RemoteMailboxId((*m).into()))
+                .collect(),
+            message_id: None,
+            thread_id: None,
+            references: Vec::new(),
+            subject: None,
+            from: Vec::new(),
+            to: Vec::new(),
+            received_at: None,
+            keywords: BTreeSet::new(),
+            size: 0,
+            preview: Some(String::new()),
+            has_attachment: false,
+        }
+    }
+
+    impl MailBackend for MemoryBackend {
+        fn capabilities(&self) -> &MailCapabilities {
+            &self.caps
+        }
+
+        async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_emails(
+            &mut self,
+            mailbox: &RemoteMailboxId,
+            page: &PageRequest,
+        ) -> Result<EmailPage, MailError> {
+            let emails: Vec<_> = self
+                .emails
+                .iter()
+                .filter(|e| e.mailboxes.contains(mailbox))
+                .take(page.limit as usize)
+                .cloned()
+                .collect();
+            Ok(EmailPage {
+                emails,
+                next: None,
+                total: None,
+            })
+        }
+
+        async fn get_emails(
+            &mut self,
+            ids: &[RemoteEmailId],
+        ) -> Result<Vec<EmailSummary>, MailError> {
+            Ok(self
+                .emails
+                .iter()
+                .filter(|e| ids.contains(&e.id))
+                .cloned()
+                .collect())
+        }
+
+        async fn fetch_raw(&mut self, _id: &RemoteEmailId) -> Result<Vec<u8>, MailError> {
+            Err(MailError::NotFound)
+        }
+
+        async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
+            match scope {
+                SyncScope::Account => Ok(SyncToken(self.state.to_string())),
+                SyncScope::Mailbox(_) => Err(MailError::Unsupported("per-mailbox state")),
+            }
+        }
+
+        async fn changes(
+            &mut self,
+            _scope: &SyncScope,
+            since: &SyncToken,
+        ) -> Result<ChangesOutcome, MailError> {
+            let new_state = SyncToken(self.state.to_string());
+            Ok(if since == &new_state {
+                ChangesOutcome::Changes(Changes {
+                    created: Vec::new(),
+                    updated: Vec::new(),
+                    removed: Removed::Listed(Vec::new()),
+                    new_state,
+                })
+            } else {
+                ChangesOutcome::Reset { new_state }
+            })
+        }
+    }
+
+    /// Polls a future that is ready on its first poll.
+    fn now<F: Future>(future: F) -> F::Output {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+        let mut future = pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("the in-memory backend never waits"),
+        }
+    }
+
+    #[test]
+    fn one_email_listed_in_two_mailboxes() {
+        let mut backend = MemoryBackend {
+            caps: MailCapabilities {
+                mailboxes: true,
+                email_in_several_mailboxes: true,
+                sync_scope: SyncScopeKind::Account,
+                change_tracking: ChangeTracking::Exact,
+                custom_keywords: true,
+                stable_mailbox_ids: true,
+                server_preview: true,
+                server_threads: true,
+                server_search: false,
+                list_by_date: false,
+                list_ids: false,
+            },
+            emails: vec![summary("e1", &["inbox", "project"])],
+            state: 7,
+        };
+        let page = PageRequest {
+            limit: 10,
+            after: None,
+        };
+        let inbox = now(backend.list_emails(&RemoteMailboxId("inbox".into()), &page)).unwrap();
+        let project = now(backend.list_emails(&RemoteMailboxId("project".into()), &page)).unwrap();
+        assert_eq!(inbox.emails[0].id, project.emails[0].id);
+        assert_eq!(inbox.emails[0].mailboxes.len(), 2);
+
+        let state = now(backend.current_state(&SyncScope::Account)).unwrap();
+        assert!(matches!(
+            now(backend.changes(&SyncScope::Account, &state)).unwrap(),
+            ChangesOutcome::Changes(_)
+        ));
+        assert!(matches!(
+            now(backend.changes(&SyncScope::Account, &SyncToken("1".into()))).unwrap(),
+            ChangesOutcome::Reset { .. }
+        ));
+    }
+
+    #[test]
+    fn changes_apply_and_undo() {
+        let m = |id: &str| RemoteMailboxId(id.into());
+        let mut keywords = BTreeSet::new();
+        let mut boxes: BTreeSet<_> = [m("inbox"), m("project")].into();
+        let flag = EmailChange::Keyword {
+            keyword: Keyword::new(Keyword::FLAGGED),
+            set: true,
+        };
+        assert!(flag.apply(&mut keywords, &mut boxes));
+        assert!(flag.apply(&mut keywords, &mut boxes));
+        assert_eq!(keywords.len(), 1);
+
+        let to_archive = EmailChange::Mailboxes {
+            remove: vec![m("inbox")],
+            add: m("archive"),
+            replace: false,
+        };
+        to_archive.apply(&mut keywords, &mut boxes);
+        assert_eq!(boxes, [m("archive"), m("project")].into());
+        for undo in to_archive.undo() {
+            undo.apply(&mut keywords, &mut boxes);
+        }
+        assert_eq!(boxes, [m("inbox"), m("project")].into());
+
+        let trash = EmailChange::Mailboxes {
+            remove: vec![m("inbox"), m("project")],
+            add: m("trash"),
+            replace: true,
+        };
+        trash.apply(&mut keywords, &mut boxes);
+        assert_eq!(boxes, [m("trash")].into());
+        for undo in trash.undo() {
+            undo.apply(&mut keywords, &mut boxes);
+        }
+        assert_eq!(boxes, [m("inbox"), m("project")].into());
+        assert!(!EmailChange::Destroy.apply(&mut keywords, &mut boxes));
+        assert!(EmailChange::Destroy.undo().is_empty());
+    }
+
+    #[test]
+    fn keywords_are_lower_case() {
+        assert_eq!(Keyword::new("$Seen").as_str(), Keyword::SEEN);
+    }
+}

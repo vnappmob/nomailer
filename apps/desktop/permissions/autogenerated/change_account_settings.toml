@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-account-settings"
+description = "Enables the change_account_settings command without any pre-configured scope."
+commands.allow = ["change_account_settings"]
+
+[[permission]]
+identifier = "deny-change-account-settings"
+description = "Denies the change_account_settings command without any pre-configured scope."
+commands.deny = ["change_account_settings"]

@@ -1,0 +1,4 @@
+# LOGIN refused with a temporary condition, not a wrong password.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} NO [UNAVAILABLE] Try again later

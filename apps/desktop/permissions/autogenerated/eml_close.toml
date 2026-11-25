@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-eml-close"
+description = "Enables the eml_close command without any pre-configured scope."
+commands.allow = ["eml_close"]
+
+[[permission]]
+identifier = "deny-eml-close"
+description = "Denies the eml_close command without any pre-configured scope."
+commands.deny = ["eml_close"]

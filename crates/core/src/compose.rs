@@ -1,0 +1,1550 @@
+//! Composing mail: sanitizing the editor's HTML, deriving its plain-text
+//! part, parsing recipient fields, and seeding replies and forwards.
+//!
+//! See the architecture document, "Mail MVP slice 2". Everything that goes
+//! into an outgoing message passes through a sanitizer here, including the
+//! quoted original (invariant 7).
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use mail_parser::{AddressList, MessageParser};
+
+use crate::backend::mail::EmailAddress;
+use crate::backend::submit::OutgoingAttachment;
+use crate::message::{MAX_BODY_PICTURE_BYTES, MAX_BODY_PICTURES_TOTAL, sanitize_html};
+use crate::model::Quote;
+use crate::shell::Random;
+
+/// Tags the composer may produce. Everything else is removed, keeping its
+/// text.
+const COMPOSER_TAGS: &[&str] = &[
+    "p",
+    "br",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "s",
+    "ul",
+    "ol",
+    "li",
+    "a",
+    "blockquote",
+    "h1",
+    "h2",
+    "h3",
+    "pre",
+    "code",
+    "hr",
+    "img",
+    "span",
+    "table",
+    "colgroup",
+    "col",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+];
+
+/// Largest picture, decoded, that the composer's HTML may carry (card
+/// p2-sig-01).
+pub const MAX_INLINE_IMAGE_BYTES: usize = 256 * 1024;
+
+/// Picture types a `data:` source may have, with the file extension of the
+/// inline part.
+const IMAGE_TYPES: &[(&str, &str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+];
+
+/// Sanitizes the editor's HTML with the composer's allow-list: links to web
+/// and mail addresses, pictures only from `data:` URLs of accepted types and
+/// size (nothing is ever fetched, invariant 7), text styles on `span`,
+/// alignment and indent on blocks, and simple tables (card p4-18). The
+/// output is a fragment. Pictures may be up to [`MAX_BODY_PICTURE_BYTES`]
+/// each and [`MAX_BODY_PICTURES_TOTAL`] together: the limits of a message
+/// body.
+#[must_use]
+pub fn sanitize_composed(html: &str) -> String {
+    sanitize_composed_with(html, MAX_BODY_PICTURE_BYTES)
+}
+
+/// Like [`sanitize_composed`] with a smaller limit for one picture: a
+/// signature's pictures are at most [`MAX_INLINE_IMAGE_BYTES`].
+#[must_use]
+pub fn sanitize_signature_html(html: &str) -> String {
+    sanitize_composed_with(html, MAX_INLINE_IMAGE_BYTES)
+}
+
+fn sanitize_composed_with(html: &str, max_picture: usize) -> String {
+    let total = Arc::new(AtomicUsize::new(0));
+    let mut builder = ammonia::Builder::empty();
+    builder
+        .tags(COMPOSER_TAGS.iter().copied().collect())
+        .add_tag_attributes("a", ["href"])
+        .add_tag_attributes("img", ["src", "alt", "width", "height"])
+        .add_tag_attributes("span", ["style"])
+        .add_tag_attributes("p", ["style"])
+        .add_tag_attributes("h1", ["style"])
+        .add_tag_attributes("h2", ["style"])
+        .add_tag_attributes("h3", ["style"])
+        .add_tag_attributes("li", ["style"])
+        .add_tag_attributes("table", ["style", "border", "cellpadding", "cellspacing"])
+        .add_tag_attributes("col", ["style"])
+        .add_tag_attributes("td", ["style", "colspan", "rowspan"])
+        .add_tag_attributes("th", ["style", "colspan", "rowspan"])
+        .url_schemes(HashSet::from(["http", "https", "mailto", "data"]))
+        .url_relative(ammonia::UrlRelative::Deny)
+        .link_rel(None)
+        .strip_comments(true)
+        .attribute_filter(
+            move |element, attribute, value| match (element, attribute) {
+                ("img", "src") => {
+                    let (_, data) = data_image_within(value, max_picture)?;
+                    let used = total.fetch_add(data.len(), Ordering::Relaxed) + data.len();
+                    (used <= MAX_BODY_PICTURES_TOTAL).then(|| value.into())
+                }
+                ("img", "width" | "height") => bounded_number(value, 1, 2000).map(Into::into),
+                ("table", "border" | "cellpadding" | "cellspacing") => {
+                    bounded_number(value, 0, 20).map(Into::into)
+                }
+                ("td" | "th", "colspan" | "rowspan") => {
+                    bounded_number(value, 1, 100).map(Into::into)
+                }
+                (element, "style") => filter_style(element, value).map(Into::into),
+                (_, "href") if has_scheme(value, "data") => None,
+                _ => Some(value.into()),
+            },
+        );
+    drop_images_without_source(&builder.clean(html).to_string())
+}
+
+/// A whole number within the bounds, written without signs or padding.
+fn bounded_number(value: &str, low: u32, high: u32) -> Option<String> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (low..=high).contains(n))
+        .map(|n| n.to_string())
+}
+
+fn has_scheme(url: &str, scheme: &str) -> bool {
+    url.trim_start()
+        .get(..scheme.len() + 1)
+        .is_some_and(|p| p.eq_ignore_ascii_case(&format!("{scheme}:")))
+}
+
+/// Reads a `data:` URL of an accepted picture: its content type and decoded
+/// bytes. `None` for any other URL, a type not in the list, bad base64 or a
+/// picture over [`MAX_BODY_PICTURE_BYTES`].
+#[must_use]
+pub fn data_image(url: &str) -> Option<(&'static str, Vec<u8>)> {
+    data_image_within(url, MAX_BODY_PICTURE_BYTES)
+}
+
+/// Like [`data_image`], with a limit of `max` decoded bytes.
+#[must_use]
+pub fn data_image_within(url: &str, max: usize) -> Option<(&'static str, Vec<u8>)> {
+    let url = url.trim();
+    if !has_scheme(url, "data") {
+        return None;
+    }
+    let (meta, payload) = url[5..].split_once(',')?;
+    let mut params = meta.split(';').map(str::trim);
+    let kind = params.next()?.to_ascii_lowercase();
+    let (content_type, _) = IMAGE_TYPES.iter().find(|(t, _)| *t == kind)?;
+    if !params.any(|p| p.eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    // Four characters carry three bytes; refuse before decoding a huge one.
+    if payload.len() / 4 * 3 > max + 3 {
+        return None;
+    }
+    let data = base64_decode(payload)?;
+    (!data.is_empty() && data.len() <= max).then_some((content_type, data))
+}
+
+/// Decodes base64, ignoring whitespace. `None` on any other character or a
+/// wrong length.
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    let mut padding = 0;
+    for c in input.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
+        }
+    }
+    (padding <= 2 && bits < 6).then_some(out)
+}
+
+/// Keeps only `color` and `font-size` with plain values from a `style`
+/// attribute; `None` when nothing is left.
+fn filter_style(element: &str, style: &str) -> Option<String> {
+    let mut kept = Vec::new();
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let lower = value.to_ascii_lowercase();
+        let ok = match (element, name.as_str()) {
+            ("span", "color" | "background-color") => is_plain_colour(&lower),
+            ("span", "font-size") => is_plain_size(&lower),
+            ("span", "font-family") => is_font_list(value),
+            ("p" | "h1" | "h2" | "h3" | "li", "text-align") => {
+                matches!(lower.as_str(), "left" | "center" | "right" | "justify")
+            }
+            ("p" | "h1" | "h2" | "h3" | "li", "margin-left") => is_pixels(&lower, 0, 400),
+            ("table", "border-collapse") => lower == "collapse",
+            ("table" | "col" | "td" | "th", "width" | "min-width") => is_pixels(&lower, 1, 2000),
+            _ => false,
+        };
+        if ok && !kept.iter().any(|(n, _): &(String, String)| *n == name) {
+            // Font names keep their case; everything else is lower case.
+            let value = if name == "font-family" {
+                value.to_owned()
+            } else {
+                lower
+            };
+            kept.push((name, value));
+        }
+    }
+    (!kept.is_empty()).then(|| {
+        kept.iter()
+            .map(|(n, v)| format!("{n}: {v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
+/// A list of font names: letters, digits, spaces, hyphens, quotes and
+/// commas, at most 200 characters, quotes balanced.
+fn is_font_list(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " -,'\"".contains(c))
+        && value.matches('"').count().is_multiple_of(2)
+        && value.matches('\'').count().is_multiple_of(2)
+}
+
+/// A whole number of pixels within the bounds, such as `40px`.
+fn is_pixels(value: &str, low: u32, high: u32) -> bool {
+    value
+        .strip_suffix("px")
+        .and_then(|n| bounded_number(n, low, high))
+        .is_some_and(|n| value.len() == n.len() + 2)
+}
+
+/// `#rgb`, `#rrggbb` or `rgb(r, g, b)` with numbers up to 255.
+fn is_plain_colour(value: &str) -> bool {
+    if let Some(hex) = value.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    value
+        .strip_prefix("rgb(")
+        .and_then(|v| v.strip_suffix(')'))
+        .is_some_and(|inner| {
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            parts.len() == 3 && parts.iter().all(|p| p.parse::<u8>().is_ok())
+        })
+}
+
+/// A number from 6 to 72 followed by `px` or `pt`.
+fn is_plain_size(value: &str) -> bool {
+    let Some(number) = value
+        .strip_suffix("px")
+        .or_else(|| value.strip_suffix("pt"))
+    else {
+        return false;
+    };
+    let digits_ok = !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && number.matches('.').count() <= 1;
+    digits_ok
+        && number
+            .parse::<f32>()
+            .is_ok_and(|n| (6.0..=72.0).contains(&n))
+}
+
+/// Removes `img` elements whose source the sanitizer dropped, so a remote or
+/// refused picture leaves nothing behind. The input is the sanitizer's
+/// output, in which `<` in text is escaped.
+fn drop_images_without_source(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let end = tag_end(after);
+        let tag = &after[..end.min(after.len())];
+        if attribute(tag, "src").is_some() {
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+        }
+        rest = after.get(end + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A sanitized fragment without its pictures: the version of a signature
+/// that a server keeps (card p2-sig-01).
+#[must_use]
+pub fn without_pictures(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        rest = after.get(tag_end(after) + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Replaces every `data:` picture in a sanitized body with a `cid:`
+/// reference and returns the pictures as inline parts. The Content-IDs are
+/// derived from `message_id`, so every attempt builds the same message; one
+/// picture used twice becomes one part.
+#[must_use]
+pub fn inline_images(html: &str, message_id: &str) -> (String, Vec<OutgoingAttachment>) {
+    let mut out = String::with_capacity(html.len());
+    let mut parts: Vec<(String, OutgoingAttachment)> = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<img") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let end = tag_end(after).min(after.len());
+        let tag = &after[..end];
+        out.push('<');
+        match image_source(tag) {
+            Some((start, len)) => {
+                let src = &tag[start..start + len];
+                let content_id = if let Some((_, part)) = parts.iter().find(|(s, _)| s == src) {
+                    part.content_id.clone().unwrap_or_default()
+                } else if let Some((content_type, data)) = data_image(src) {
+                    let n = parts.len() + 1;
+                    let ext = IMAGE_TYPES
+                        .iter()
+                        .find(|(t, _)| *t == content_type)
+                        .map_or("bin", |(_, e)| e);
+                    let content_id = format!("image{n}.{message_id}");
+                    parts.push((
+                        src.to_owned(),
+                        OutgoingAttachment {
+                            name: format!("image{n}.{ext}"),
+                            content_type: content_type.to_owned(),
+                            data,
+                            content_id: Some(content_id.clone()),
+                        },
+                    ));
+                    content_id
+                } else {
+                    String::new()
+                };
+                out.push_str(&tag[..start]);
+                if !content_id.is_empty() {
+                    out.push_str("cid:");
+                    out.push_str(&escape_html(&content_id));
+                }
+                out.push_str(&tag[start + len..]);
+            }
+            None => out.push_str(tag),
+        }
+        out.push('>');
+        rest = after.get(end + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    (out, parts.into_iter().map(|(_, p)| p).collect())
+}
+
+/// Where the double-quoted `src` value sits in a sanitized `img` tag.
+fn image_source(tag: &str) -> Option<(usize, usize)> {
+    let at = tag.find(" src=\"")? + " src=\"".len();
+    let len = tag[at..].find('"')?;
+    Some((at, len))
+}
+
+/// Wraps a sanitized body in a complete document for the `text/html` part.
+#[must_use]
+pub fn outgoing_html(body: &str, quote: Option<&Quote>) -> String {
+    let mut html = String::from("<!doctype html><html><head><meta charset=\"utf-8\"></head><body>");
+    html.push_str(body);
+    if let Some(quote) = quote {
+        html.push_str("<br>");
+        html.push_str(&quote.html);
+    }
+    html.push_str("</body></html>");
+    html
+}
+
+/// The `text/plain` part for a body and an optional quote.
+#[must_use]
+pub fn outgoing_text(body_html: &str, quote: Option<&Quote>) -> String {
+    let mut text = html_to_text(body_html);
+    if let Some(quote) = quote {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&quote.text);
+    }
+    text
+}
+
+// ---- plain text from sanitized HTML ----------------------------------------
+
+/// Converts HTML that went through [`sanitize_composed`] into plain text:
+/// paragraphs separated by blank lines, list items with `-` or numbers,
+/// block quotes with `>`, links followed by their address.
+///
+/// The input must be the sanitizer's output: well-formed, with `<` in text
+/// escaped. Other input gives readable but unspecified text.
+#[must_use]
+pub fn html_to_text(html: &str) -> String {
+    let mut w = TextWriter::default();
+    let mut rest = html;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('<') {
+            let end = tag_end(after);
+            w.tag(&after[..end]);
+            rest = after.get(end + 1..).unwrap_or_default();
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            w.text(&decode_entities(&rest[..end]));
+            rest = &rest[end..];
+        }
+    }
+    w.finish()
+}
+
+/// Index of the `>` that closes a tag, skipping quoted attribute values.
+fn tag_end(tag: &str) -> usize {
+    let mut quote: Option<char> = None;
+    for (i, c) in tag.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, '>') => return i,
+            _ => {}
+        }
+    }
+    tag.len()
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(semi) = rest.find(';').filter(|&j| j <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let name = &rest[1..semi];
+        let decoded = match name {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => name
+                .strip_prefix("#x")
+                .or_else(|| name.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| name.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value of attribute `name` in a start tag's text.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(i) = rest.find(name) {
+        let after = &rest[i + name.len()..];
+        let before_ok = rest[..i].ends_with(char::is_whitespace);
+        if before_ok && let Some(value) = after.trim_start().strip_prefix('=') {
+            let value = value.trim_start();
+            let (quote, body) = match value.chars().next() {
+                Some(q @ ('"' | '\'')) => (Some(q), &value[1..]),
+                _ => (None, value),
+            };
+            let end = match quote {
+                Some(q) => body.find(q).unwrap_or(body.len()),
+                None => body.find(char::is_whitespace).unwrap_or(body.len()),
+            };
+            return Some(decode_entities(&body[..end]));
+        }
+        rest = after;
+    }
+    None
+}
+
+#[derive(Default)]
+struct TextWriter {
+    out: String,
+    /// Line breaks owed before the next text: 1 newline, 2 blank line.
+    pending: u8,
+    /// Quote depth of the blank line owed, the shallowest seen since the
+    /// break was requested.
+    blank_depth: usize,
+    line_started: bool,
+    quote_depth: usize,
+    /// One entry per open list: the next number, or `None` for bullets.
+    lists: Vec<Option<u32>>,
+    marker: Option<String>,
+    pre: usize,
+    /// Open links: the address and where their text starts in `out`.
+    links: Vec<(Option<String>, usize)>,
+    /// Cells started in the current table row.
+    cells: usize,
+    /// Open table cells; paragraphs inside a cell do not break the line.
+    cell_depth: usize,
+}
+
+impl TextWriter {
+    fn brk(&mut self, n: u8) {
+        self.blank_depth = if self.pending == 0 {
+            self.quote_depth
+        } else {
+            self.blank_depth.min(self.quote_depth)
+        };
+        self.pending = self.pending.max(n);
+    }
+
+    fn quote_prefix(&self) -> String {
+        "> ".repeat(self.quote_depth)
+    }
+
+    fn start_line(&mut self) {
+        if self.line_started {
+            return;
+        }
+        if !self.out.is_empty() {
+            let prefix = "> ".repeat(self.blank_depth.min(self.quote_depth));
+            for _ in 1..self.pending.max(1) {
+                self.out.push('\n');
+                self.out.push_str(prefix.trim_end());
+            }
+            self.out.push('\n');
+        }
+        self.pending = 0;
+        self.out.push_str(&self.quote_prefix());
+        self.out
+            .push_str(&"   ".repeat(self.lists.len().saturating_sub(1)));
+        if let Some(marker) = self.marker.take() {
+            self.out.push_str(&marker);
+        }
+        self.line_started = true;
+    }
+
+    fn text(&mut self, s: &str) {
+        if self.pre > 0 {
+            for (i, line) in s.split('\n').enumerate() {
+                if i > 0 {
+                    self.line_started = false;
+                    self.pending = 1;
+                }
+                if !line.is_empty() {
+                    if self.pending > 0 {
+                        self.line_started = false;
+                    }
+                    self.start_line();
+                    self.out.push_str(line);
+                }
+            }
+            return;
+        }
+        let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let leading = s.starts_with(char::is_whitespace);
+        let trailing = s.ends_with(char::is_whitespace);
+        if collapsed.is_empty() {
+            if leading && self.line_started && self.pending == 0 && !self.out.ends_with(' ') {
+                self.out.push(' ');
+            }
+            return;
+        }
+        if self.pending > 0 {
+            self.line_started = false;
+        }
+        if self.line_started && leading && !self.out.ends_with([' ', '\t']) {
+            self.out.push(' ');
+        }
+        self.start_line();
+        self.out.push_str(&collapsed);
+        if trailing {
+            self.out.push(' ');
+        }
+    }
+
+    fn tag(&mut self, tag: &str) {
+        let closing = tag.starts_with('/');
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let in_list = !self.lists.is_empty();
+        match (name.as_str(), closing) {
+            ("br", _) => {
+                self.pending = (self.pending + 1).min(2);
+                self.line_started = false;
+                if self.pending == 1 && self.out.ends_with(' ') {
+                    self.out.pop();
+                }
+            }
+            ("p" | "div" | "h1" | "h2" | "h3", true) if self.cell_depth > 0 => self.text(" "),
+            ("p" | "div" | "h1" | "h2" | "h3", false) if self.cell_depth > 0 => {}
+            ("p" | "div" | "h1" | "h2" | "h3", _) => self.brk(if in_list { 1 } else { 2 }),
+            ("pre", false) => {
+                self.brk(2);
+                self.pre += 1;
+            }
+            ("pre", true) => {
+                self.pre = self.pre.saturating_sub(1);
+                self.brk(2);
+            }
+            ("blockquote", false) => {
+                self.brk(2);
+                self.quote_depth += 1;
+            }
+            ("blockquote", true) => {
+                self.brk(2);
+                self.quote_depth = self.quote_depth.saturating_sub(1);
+                self.blank_depth = self.blank_depth.min(self.quote_depth);
+            }
+            ("ul" | "ol", false) => {
+                self.brk(if in_list { 1 } else { 2 });
+                self.lists.push((name == "ol").then_some(1));
+            }
+            ("ul" | "ol", true) => {
+                self.lists.pop();
+                self.brk(if self.lists.is_empty() { 2 } else { 1 });
+            }
+            ("li", false) => {
+                self.brk(1);
+                self.marker = Some(match self.lists.last_mut() {
+                    Some(Some(n)) => {
+                        let marker = format!("{n}. ");
+                        *n += 1;
+                        marker
+                    }
+                    _ => "- ".into(),
+                });
+            }
+            ("li", true) => self.brk(1),
+            ("table", _) => {
+                self.brk(2);
+                self.cell_depth = 0;
+            }
+            ("tr", _) => {
+                self.brk(1);
+                self.cells = 0;
+                self.cell_depth = 0;
+            }
+            ("td" | "th", false) => {
+                if self.cells > 0 && self.line_started && self.pending == 0 {
+                    let trimmed = self.out.trim_end_matches(' ').len();
+                    self.out.truncate(trimmed);
+                    self.out.push('\t');
+                }
+                self.cells += 1;
+                self.cell_depth += 1;
+            }
+            ("td" | "th", true) => self.cell_depth = self.cell_depth.saturating_sub(1),
+            ("hr", _) => {
+                self.brk(2);
+                self.text("----");
+                self.brk(2);
+            }
+            ("img", _) => {
+                if let Some(alt) = attribute(tag, "alt").filter(|a| !a.trim().is_empty()) {
+                    self.text(&alt);
+                }
+            }
+            ("a", false) => {
+                let href = attribute(tag, "href");
+                self.links.push((href, self.out.len()));
+            }
+            ("a", true) => {
+                if let Some((Some(href), start)) = self.links.pop() {
+                    let label = self.out.get(start..).unwrap_or_default().trim().to_owned();
+                    let target = href.strip_prefix("mailto:").unwrap_or(&href);
+                    if !label.is_empty() && label != target && label != href {
+                        let _ = write!(self.out, " <{target}>");
+                    }
+                }
+            }
+            _ => {}
+        }
+        if self.pending > 0 && !matches!(name.as_str(), "a") {
+            let trimmed = self.out.trim_end_matches(' ').len();
+            self.out.truncate(trimmed);
+        }
+    }
+
+    fn finish(self) -> String {
+        let lines: Vec<&str> = self.out.lines().map(str::trim_end).collect();
+        lines.join("\n").trim().to_owned()
+    }
+}
+
+// ---- recipients --------------------------------------------------------------
+
+/// Why a recipient field could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressError {
+    /// The entry as the user typed it.
+    pub entry: String,
+}
+
+/// Parses a recipient field: addresses separated by commas or semicolons,
+/// each either `name@example.com` or `Name <name@example.com>`.
+///
+/// # Errors
+///
+/// Returns the first entry that is not a plausible address.
+pub fn parse_addresses(field: &str) -> Result<Vec<EmailAddress>, AddressError> {
+    let mut out = Vec::new();
+    let mut entry = String::new();
+    let mut quoted = false;
+    let mut angle = false;
+    for c in field.chars().chain([',']) {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                entry.push(c);
+            }
+            '<' if !quoted => {
+                angle = true;
+                entry.push(c);
+            }
+            '>' if !quoted => {
+                angle = false;
+                entry.push(c);
+            }
+            ',' | ';' if !quoted && !angle => {
+                let trimmed = entry.trim();
+                if !trimmed.is_empty() {
+                    out.push(parse_one(trimmed).ok_or_else(|| AddressError {
+                        entry: trimmed.to_owned(),
+                    })?);
+                }
+                entry.clear();
+            }
+            _ => entry.push(c),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_one(entry: &str) -> Option<EmailAddress> {
+    let (name, email) = match entry.rfind('<') {
+        Some(open) => {
+            let email = entry[open + 1..].strip_suffix('>')?.trim();
+            let name = entry[..open].trim().trim_matches('"').trim();
+            ((!name.is_empty()).then(|| name.to_owned()), email)
+        }
+        None => (None, entry),
+    };
+    valid_email(email).then(|| EmailAddress {
+        name,
+        email: email.to_owned(),
+    })
+}
+
+/// A deliberately loose check: one `@` with something on each side, no
+/// whitespace, no control or delimiter characters. The server decides the
+/// rest.
+#[must_use]
+pub fn valid_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && !email
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>,;:\"()[]\\".contains(c))
+}
+
+/// Formats addresses for a recipient field, the inverse of
+/// [`parse_addresses`].
+#[must_use]
+pub fn format_addresses(list: &[EmailAddress]) -> String {
+    list.iter()
+        .map(|a| match &a.name {
+            Some(name) if !name.trim().is_empty() => {
+                if name.contains([',', ';', '<', '>', '"']) {
+                    format!("\"{}\" <{}>", name.replace('"', ""), a.email)
+                } else {
+                    format!("{name} <{}>", a.email)
+                }
+            }
+            _ => a.email.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// ---- Message-ID ----------------------------------------------------------------
+
+/// A new `Message-ID` (without angle brackets): 128 random bits in hex, at
+/// the sender's domain.
+#[must_use]
+pub fn new_message_id<R: Random>(random: &R, sender: &str) -> String {
+    let mut bytes = [0u8; 16];
+    random.fill_bytes(&mut bytes);
+    let mut id = String::with_capacity(48);
+    for b in bytes {
+        let _ = write!(id, "{b:02x}");
+    }
+    let domain = sender
+        .rsplit_once('@')
+        .map(|(_, d)| d)
+        .filter(|d| !d.is_empty() && valid_email(&format!("x@{d}")))
+        .unwrap_or("nomailer.invalid");
+    format!("{id}@{domain}")
+}
+
+// ---- reply and forward -------------------------------------------------------
+
+/// How a new draft relates to an existing message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyMode {
+    Reply,
+    ReplyAll,
+    Forward,
+    /// A forward with the original attached as `message/rfc822` and not
+    /// quoted (card p4-22).
+    ForwardAttachment,
+}
+
+/// The fields of a reply or forward taken from the original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySeed {
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub subject: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    pub quote: Quote,
+}
+
+fn addresses(list: Option<&AddressList<'_>>) -> Vec<EmailAddress> {
+    list.map(|list| {
+        list.mailboxes()
+            .filter_map(|m| {
+                m.address().map(|email| EmailAddress {
+                    name: m.name().map(str::to_owned),
+                    email: email.to_owned(),
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Adds `prefix` (`Re` or `Fwd`) unless the subject already has it or one of
+/// `also`.
+fn prefixed(subject: &str, prefix: &str, also: &[&str]) -> String {
+    let trimmed = subject.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let has = std::iter::once(prefix)
+        .chain(also.iter().copied())
+        .any(|p| lower.starts_with(&format!("{}:", p.to_ascii_lowercase())));
+    if has {
+        trimmed.to_owned()
+    } else {
+        format!("{prefix}: {trimmed}")
+    }
+}
+
+/// Escapes text for HTML element content and attribute values.
+#[must_use]
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn text_to_html(text: &str) -> String {
+    escape_html(text.trim_end())
+        .replace("\r\n", "\n")
+        .replace('\n', "<br>")
+}
+
+fn address_line(list: &[EmailAddress]) -> String {
+    list.iter()
+        .map(|a| match &a.name {
+            Some(name) if !name.trim().is_empty() => format!("{name} <{}>", a.email),
+            _ => a.email.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Builds the recipients, subject, threading headers and quote of a reply or
+/// forward from the original raw message. `own` lists the user's own
+/// addresses, which reply all leaves out. Returns `None` if the original
+/// cannot be parsed.
+#[must_use]
+pub fn reply_seed(raw: &[u8], mode: ReplyMode, own: &[String]) -> Option<ReplySeed> {
+    let message = MessageParser::default().parse(raw)?;
+    let from = addresses(message.from().as_ref());
+    let reply_to = addresses(message.reply_to().as_ref());
+    let to = addresses(message.to().as_ref());
+    let cc = addresses(message.cc().as_ref());
+    let subject = message.subject().unwrap_or_default();
+    let date = message.date().map(|d| d.to_rfc822());
+
+    let mut references: Vec<String> = message
+        .references()
+        .map(|list| list.iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if references.is_empty() {
+        references = message
+            .in_reply_to()
+            .map(|list| list.iter().map(str::to_owned).collect())
+            .unwrap_or_default();
+    }
+    let message_id = message.message_id().map(str::to_owned);
+    if let Some(id) = &message_id
+        && !references.contains(id)
+    {
+        references.push(id.clone());
+    }
+
+    let own: HashSet<String> = own.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let mut seen = own.clone();
+    let mut keep = |list: Vec<EmailAddress>| -> Vec<EmailAddress> {
+        list.into_iter()
+            .filter(|a| seen.insert(a.email.to_ascii_lowercase()))
+            .collect()
+    };
+    let primary = if reply_to.is_empty() {
+        from.clone()
+    } else {
+        reply_to
+    };
+    let (seed_to, seed_cc) = match mode {
+        ReplyMode::Forward | ReplyMode::ForwardAttachment => (Vec::new(), Vec::new()),
+        ReplyMode::Reply => {
+            // Replying to one's own message goes to its recipients instead.
+            let mut to_list = keep(primary);
+            if to_list.is_empty() {
+                to_list = keep(to.clone());
+            }
+            (to_list, Vec::new())
+        }
+        ReplyMode::ReplyAll => {
+            let mut to_list = keep(primary);
+            to_list.extend(keep(to.clone()));
+            (to_list, keep(cc.clone()))
+        }
+    };
+
+    // The original body, sanitized like the reading pane, never raw.
+    let original_html = match message.body_html(0) {
+        Some(html) if is_html_part(&message) => sanitize_html(&html).0,
+        _ => text_to_html(&message.body_text(0).unwrap_or_default()),
+    };
+    let original_text = message
+        .body_text(0)
+        .map(|t| t.replace("\r\n", "\n"))
+        .unwrap_or_default();
+    let original_text = original_text.trim_end();
+
+    let sender = address_line(&from);
+    let quote = match mode {
+        ReplyMode::Reply | ReplyMode::ReplyAll => {
+            let intro = match &date {
+                Some(date) => format!("On {date}, {sender} wrote:"),
+                None => format!("{sender} wrote:"),
+            };
+            let quoted_text: String = original_text
+                .lines()
+                .map(|l| {
+                    if l.is_empty() {
+                        ">".to_owned()
+                    } else {
+                        format!("> {l}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Quote {
+                html: format!(
+                    "<p>{}</p><blockquote type=\"cite\" style=\"margin:0 0 0 0.8ex;\
+                     border-left:1px solid #ccc;padding-left:1ex\">{original_html}</blockquote>",
+                    escape_html(&intro)
+                ),
+                text: format!("{intro}\n{quoted_text}"),
+            }
+        }
+        ReplyMode::Forward | ReplyMode::ForwardAttachment => {
+            let mut lines = vec![
+                "---------- Forwarded message ----------".to_owned(),
+                format!("From: {sender}"),
+            ];
+            if let Some(date) = &date {
+                lines.push(format!("Date: {date}"));
+            }
+            lines.push(format!("Subject: {subject}"));
+            if !to.is_empty() {
+                lines.push(format!("To: {}", address_line(&to)));
+            }
+            if !cc.is_empty() {
+                lines.push(format!("Cc: {}", address_line(&cc)));
+            }
+            let header_html = lines
+                .iter()
+                .map(|l| escape_html(l))
+                .collect::<Vec<_>>()
+                .join("<br>");
+            Quote {
+                html: format!("<p>{header_html}</p><div>{original_html}</div>"),
+                text: format!("{}\n\n{original_text}", lines.join("\n")),
+            }
+        }
+    };
+
+    Some(ReplySeed {
+        to: seed_to,
+        cc: seed_cc,
+        subject: match mode {
+            ReplyMode::Forward | ReplyMode::ForwardAttachment => prefixed(subject, "Fwd", &["Fw"]),
+            _ => prefixed(subject, "Re", &[]),
+        },
+        in_reply_to: match mode {
+            ReplyMode::Forward | ReplyMode::ForwardAttachment => Vec::new(),
+            _ => message_id.into_iter().collect(),
+        },
+        references,
+        quote,
+    })
+}
+
+fn is_html_part(message: &mail_parser::Message<'_>) -> bool {
+    message
+        .html_body()
+        .next()
+        .is_some_and(|part| matches!(part.kind(), mail_parser::PartKind::Html))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_html_keeps_only_simple_formatting() {
+        let clean = sanitize_composed(
+            "<p style=\"color:red\" class=\"x\">Hi <strong>there</strong> <img src=\"https://t.example.net/x\">\
+             <a href=\"javascript:alert(1)\">bad</a> <a href=\"https://www.example.org/\" target=\"_blank\">ok</a></p>\
+             <script>alert(1)</script><ul><li><p>one</p></li></ul>",
+        );
+        assert_eq!(
+            clean,
+            "<p>Hi <strong>there</strong> <a>bad</a> <a href=\"https://www.example.org/\">ok</a></p>\
+             <ul><li><p>one</p></li></ul>"
+        );
+    }
+
+    #[test]
+    fn underline_survives_sanitizing_and_gives_plain_text() {
+        let clean =
+            sanitize_composed("<p>Call <u>before noon</u>, <u style=\"x:y\">please</u></p>");
+        assert_eq!(clean, "<p>Call <u>before noon</u>, <u>please</u></p>");
+        assert_eq!(html_to_text(&clean).trim(), "Call before noon, please");
+    }
+
+    #[test]
+    fn plain_text_of_editor_output() {
+        let html = sanitize_composed(
+            "<p>Hello <strong>Bob</strong>,</p><p>Two &amp; three &lt;tags&gt;</p>\
+             <ul><li><p>apples</p></li><li><p>pears</p><ol><li><p>green</p></li><li><p>red</p></li></ol></li></ul>\
+             <p>See <a href=\"https://www.example.org/x\">the site</a> or \
+             <a href=\"mailto:carol@example.org\">carol@example.org</a>.<br>Bye</p>\
+             <blockquote><p>quoted</p><p>twice</p></blockquote><p></p>",
+        );
+        assert_eq!(
+            html_to_text(&html),
+            "Hello Bob,\n\nTwo & three <tags>\n\n- apples\n- pears\n   1. green\n   2. red\n\n\
+             See the site <https://www.example.org/x> or carol@example.org.\nBye\n\n> quoted\n>\n> twice"
+        );
+    }
+
+    #[test]
+    fn plain_text_of_tiptap_output() {
+        // As TipTap 3 produced it in the composer, trailing paragraph included.
+        let html = sanitize_composed(
+            "<p>Hello <strong>Carol</strong>,</p><ul><li><p><a target=\"_blank\" \
+             rel=\"noopener noreferrer nofollow\" href=\"https://www.example.org/plan\">one</a></p></li>\
+             <li><p>two</p></li></ul><p></p>",
+        );
+        assert!(!html.contains("target") && !html.contains("rel="), "{html}");
+        assert_eq!(
+            html_to_text(&html),
+            "Hello Carol,\n\n- one <https://www.example.org/plan>\n- two"
+        );
+    }
+
+    #[test]
+    fn plain_text_of_preformatted_and_entities() {
+        assert_eq!(
+            html_to_text("<pre><code>a  b\n  c</code></pre><p>&#233;t&#xE9; x&nbsp;y &bogus;</p>"),
+            "a  b\n  c\n\n\u{e9}t\u{e9} x y &bogus;"
+        );
+    }
+
+    #[test]
+    fn recipient_fields() {
+        let parsed = parse_addresses(
+            "bob@example.org, \"Jones, Carol\" <carol@example.org>; Dan <dan@example.net>,",
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[1].name.as_deref(), Some("Jones, Carol"));
+        assert_eq!(parsed[1].email, "carol@example.org");
+        assert_eq!(parsed[2].name.as_deref(), Some("Dan"));
+        assert_eq!(parse_addresses("  ").unwrap(), Vec::new());
+        assert_eq!(
+            parse_addresses("bob@example.org, not an address")
+                .unwrap_err()
+                .entry,
+            "not an address"
+        );
+        assert!(parse_addresses("a@b\r\nBcc: x@y").is_err());
+        assert_eq!(
+            format_addresses(&parsed),
+            "bob@example.org, \"Jones, Carol\" <carol@example.org>, Dan <dan@example.net>"
+        );
+    }
+
+    struct Fixed;
+    impl Random for Fixed {
+        fn fill_bytes(&self, buf: &mut [u8]) {
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = u8::try_from(i).unwrap_or(0);
+            }
+        }
+    }
+
+    #[test]
+    fn message_ids_use_the_sender_domain() {
+        assert_eq!(
+            new_message_id(&Fixed, "alice@example.test"),
+            "000102030405060708090a0b0c0d0e0f@example.test"
+        );
+        assert!(new_message_id(&Fixed, "broken").ends_with("@nomailer.invalid"));
+    }
+
+    const ORIGINAL: &str = "From: \"Carol Jones\" <carol@example.org>\r\n\
+        To: alice@example.test, Bob <bob@example.net>\r\nCc: dan@example.net, ALICE@example.test\r\n\
+        Subject: Plans\r\nDate: Fri, 20 Nov 2026 09:00:00 +0000\r\n\
+        Message-ID: <m2@example.org>\r\nIn-Reply-To: <m1@example.org>\r\n\
+        References: <m0@example.org> <m1@example.org>\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/alternative; boundary=b\r\n\r\n\
+        --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nLine one\r\n\r\nLine <two>\r\n\
+        --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+        <p onclick=\"x()\">Line one</p><img src=\"https://t.example.net/p.gif\"><script>bad()</script>\r\n--b--\r\n";
+
+    #[test]
+    fn reply_threads_and_quotes_sanitized_original() {
+        let own = vec!["alice@example.test".to_owned()];
+        let seed = reply_seed(ORIGINAL.as_bytes(), ReplyMode::Reply, &own).unwrap();
+        assert_eq!(seed.subject, "Re: Plans");
+        assert_eq!(seed.to.len(), 1);
+        assert_eq!(seed.to[0].email, "carol@example.org");
+        assert!(seed.cc.is_empty());
+        assert_eq!(seed.in_reply_to, vec!["m2@example.org"]);
+        assert_eq!(
+            seed.references,
+            vec!["m0@example.org", "m1@example.org", "m2@example.org"]
+        );
+        let html = seed.quote.html.to_ascii_lowercase();
+        assert!(html.contains("<blockquote type=\"cite\""));
+        assert!(html.contains("line one"));
+        for bad in ["onclick", "<script", "bad()", "t.example.net"] {
+            assert!(!html.contains(bad), "{bad} survived: {html}");
+        }
+        assert!(seed.quote.text.starts_with("On Fri, 20 Nov 2026 09:00:00 +0000, Carol Jones <carol@example.org> wrote:\n> Line one\n>\n> Line <two>"), "{}", seed.quote.text);
+    }
+
+    #[test]
+    fn reply_all_drops_own_addresses_and_duplicates() {
+        let own = vec!["alice@example.test".to_owned()];
+        let seed = reply_seed(ORIGINAL.as_bytes(), ReplyMode::ReplyAll, &own).unwrap();
+        let to: Vec<&str> = seed.to.iter().map(|a| a.email.as_str()).collect();
+        let cc: Vec<&str> = seed.cc.iter().map(|a| a.email.as_str()).collect();
+        assert_eq!(to, vec!["carol@example.org", "bob@example.net"]);
+        assert_eq!(cc, vec!["dan@example.net"]);
+        assert_eq!(seed.subject, "Re: Plans");
+    }
+
+    #[test]
+    fn forward_keeps_references_without_in_reply_to() {
+        let seed = reply_seed(ORIGINAL.as_bytes(), ReplyMode::Forward, &[]).unwrap();
+        assert_eq!(seed.subject, "Fwd: Plans");
+        assert!(seed.to.is_empty() && seed.in_reply_to.is_empty());
+        assert_eq!(
+            seed.references.last().map(String::as_str),
+            Some("m2@example.org")
+        );
+        assert!(seed.quote.text.starts_with(
+            "---------- Forwarded message ----------\nFrom: Carol Jones <carol@example.org>"
+        ));
+        assert!(seed.quote.html.contains("Subject: Plans"));
+    }
+
+    #[test]
+    fn existing_prefixes_are_not_repeated() {
+        assert_eq!(prefixed("RE: x", "Re", &[]), "RE: x");
+        assert_eq!(prefixed("Fw: x", "Fwd", &["Fw"]), "Fw: x");
+        assert_eq!(prefixed("Re: x", "Fwd", &["Fw"]), "Fwd: Re: x");
+    }
+
+    #[test]
+    fn plain_text_original_is_escaped_in_the_quote() {
+        let raw = "From: carol@example.org\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\n<b>not html</b>\r\nnext\r\n";
+        let seed = reply_seed(raw.as_bytes(), ReplyMode::Reply, &[]).unwrap();
+        assert!(
+            seed.quote
+                .html
+                .contains("&lt;b&gt;not html&lt;/b&gt;<br>next"),
+            "{}",
+            seed.quote.html
+        );
+        assert_eq!(seed.in_reply_to, Vec::<String>::new());
+    }
+
+    #[test]
+    fn outgoing_parts_include_the_quote() {
+        let quote = Quote {
+            html: "<blockquote>q</blockquote>".into(),
+            text: "> q".into(),
+        };
+        let html = outgoing_html("<p>a</p>", Some(&quote));
+        assert!(html.starts_with("<!doctype html>") && html.contains("<p>a</p><br><blockquote>q"));
+        assert_eq!(outgoing_text("<p>a</p>", Some(&quote)), "a\n\n> q");
+        assert_eq!(outgoing_text("", Some(&quote)), "> q");
+    }
+
+    // ---- pictures and styles (card p2-sig-01) -----------------------------
+
+    /// A one-pixel PNG.
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn pixel_url() -> String {
+        format!("data:image/png;base64,{PIXEL}")
+    }
+
+    #[test]
+    fn data_pictures_are_kept_and_others_dropped() {
+        let html = format!(
+            "<p>A<img src=\"{}\" alt=\"Logo\" width=\"120\" height=\"40\" onerror=\"x()\"></p>\
+             <p><img src=\"https://tracker.example.test/p.gif\" alt=\"remote\">\
+             <img src=\"Sig_files/image001.png\" alt=\"relative\">\
+             <img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"svg\">\
+             <img src=\"cid:part@example.test\" alt=\"cid\"></p>",
+            pixel_url()
+        );
+        let clean = sanitize_composed(&html);
+        assert!(clean.contains(&pixel_url()), "{clean}");
+        assert!(clean.contains("alt=\"Logo\""));
+        assert!(clean.contains("width=\"120\""));
+        assert!(!clean.contains("onerror"));
+        for gone in ["tracker", "relative", "svg", "cid", "remote"] {
+            assert!(!clean.contains(gone), "{gone} in {clean}");
+        }
+        assert_eq!(clean.matches("<img").count(), 1, "{clean}");
+    }
+
+    #[test]
+    fn picture_size_attributes_must_be_plain_numbers() {
+        let html = format!(
+            "<img src=\"{}\" width=\"100%\" height=\"99999\">",
+            pixel_url()
+        );
+        let clean = sanitize_composed(&html);
+        assert!(
+            !clean.contains("width") && !clean.contains("height"),
+            "{clean}"
+        );
+    }
+
+    #[test]
+    fn oversized_pictures_are_dropped() {
+        let big = "A".repeat((MAX_INLINE_IMAGE_BYTES + 3) / 3 * 4 + 8);
+        let html = format!("<p>x<img src=\"data:image/png;base64,{big}\"></p>");
+        assert_eq!(sanitize_signature_html(&html), "<p>x</p>");
+        assert!(
+            data_image_within(
+                &format!("data:image/png;base64,{big}"),
+                MAX_INLINE_IMAGE_BYTES
+            )
+            .is_none()
+        );
+        // A message body takes larger pictures (p4-18), up to its own limit.
+        assert_eq!(sanitize_composed(&html), html);
+        let huge = "A".repeat((MAX_BODY_PICTURE_BYTES + 3) / 3 * 4 + 8);
+        let html = format!("<p>x<img src=\"data:image/png;base64,{huge}\"></p>");
+        assert_eq!(sanitize_composed(&html), "<p>x</p>");
+    }
+
+    #[test]
+    fn the_pictures_of_a_body_are_capped_together() {
+        let one = "A".repeat(MAX_BODY_PICTURE_BYTES / 3 * 4);
+        let html: String = (0..5)
+            .map(|_| format!("<img src=\"data:image/png;base64,{one}\">"))
+            .collect();
+        let clean = sanitize_composed(&format!("<p>{html}</p>"));
+        assert_eq!(clean.matches("<img").count(), 4);
+    }
+
+    #[test]
+    fn rich_formatting_is_kept() {
+        let html = "<p style=\"text-align: center; margin-left: 40px; color: red\">\
+            <span style=\"font-family: 'Times New Roman', Georgia, serif; font-size: 14pt; \
+            color: #c00000; background-color: #ffff00\">x</span></p>\
+            <h2 style=\"text-align: RIGHT\">h</h2><ul><li style=\"margin-left: 80px\">i</li></ul>";
+        assert_eq!(
+            sanitize_composed(html),
+            "<p style=\"text-align: center; margin-left: 40px\">\
+             <span style=\"font-family: 'Times New Roman', Georgia, serif; font-size: 14pt; \
+             color: #c00000; background-color: #ffff00\">x</span></p>\
+             <h2 style=\"text-align: right\">h</h2><ul><li style=\"margin-left: 80px\">i</li></ul>"
+        );
+    }
+
+    #[test]
+    fn the_editors_own_output_passes_unchanged_in_substance() {
+        // As WebKit serializes TipTap's document (seen in the e2e tests).
+        let html = "<p style=\"text-align: center; margin-left: 80px;\"><span style=\"color: rgb(192, 0, 0); \
+            font-size: 14pt; font-family: Georgia, serif; background-color: rgb(255, 255, 0);\">x</span></p>\
+            <table border=\"1\" cellpadding=\"6\" style=\"border-collapse: collapse; min-width: 75px;\">\
+            <colgroup><col style=\"min-width: 25px;\"></colgroup><tbody><tr>\
+            <th colspan=\"1\" rowspan=\"1\"><p>Time</p></th></tr></tbody></table>";
+        assert_eq!(
+            sanitize_composed(html),
+            "<p style=\"text-align: center; margin-left: 80px\"><span style=\"color: rgb(192, 0, 0); \
+             font-size: 14pt; font-family: Georgia, serif; background-color: rgb(255, 255, 0)\">x</span></p>\
+             <table border=\"1\" cellpadding=\"6\" style=\"border-collapse: collapse; min-width: 75px\">\
+             <colgroup><col style=\"min-width: 25px\"></colgroup><tbody><tr>\
+             <th colspan=\"1\" rowspan=\"1\"><p>Time</p></th></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn hostile_formatting_is_removed() {
+        for style in [
+            "font-family: x;background:url(https://t.example.net/x)",
+            "font-family: \"a\\\" b\"",
+            "font-family: url(https://t.example.net/f)",
+            "font-family: a</style>",
+            "text-align: expression(alert(1))",
+            "margin-left: 9999px",
+            "margin-left: -40px",
+            "margin-left: 4em",
+            "background-color: url(x)",
+            "position: fixed",
+        ] {
+            let clean = sanitize_composed(&format!(
+                "<p style=\"{style}\"><span style=\"{style}\">x</span></p>"
+            ));
+            assert!(!clean.contains("url("), "{style}: {clean}");
+            assert!(!clean.contains("expression"), "{style}: {clean}");
+            assert!(
+                !clean.contains("9999") && !clean.contains("-40") && !clean.contains("4em"),
+                "{style}: {clean}"
+            );
+            assert!(
+                !clean.contains("position") && !clean.contains("</style"),
+                "{style}: {clean}"
+            );
+        }
+        // Only `span` carries text styles; blocks carry only layout.
+        assert_eq!(
+            sanitize_composed(
+                "<p style=\"color: red\">a</p><span style=\"text-align: center\">b</span>"
+            ),
+            "<p>a</p><span>b</span>"
+        );
+    }
+
+    #[test]
+    fn simple_tables_are_kept() {
+        let html = "<table border=\"1\" cellpadding=\"6\" cellspacing=\"99\" \
+            style=\"border-collapse: collapse; min-width: 300px; position: absolute\" onclick=\"x\">\
+            <colgroup><col style=\"width: 120px\"></colgroup><tbody>\
+            <tr><th colspan=\"2\" style=\"min-width: 25px\">Head</th></tr>\
+            <tr><td rowspan=\"0\">a</td><td colspan=\"500\">b</td></tr></tbody></table>";
+        assert_eq!(
+            sanitize_composed(html),
+            "<table border=\"1\" cellpadding=\"6\" style=\"border-collapse: collapse; min-width: 300px\">\
+             <colgroup><col style=\"width: 120px\"></colgroup><tbody>\
+             <tr><th colspan=\"2\" style=\"min-width: 25px\">Head</th></tr>\
+             <tr><td>a</td><td>b</td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn tables_become_lines_of_tab_separated_cells() {
+        let html = "<p>Plan:</p><table><tbody><tr><th>Time</th><th>Task</th></tr>\
+            <tr><td>07:00</td><td>Shelving <b>aisle 3</b></td></tr>\
+            <tr><td><p>09:00</p></td><td></td></tr></tbody></table><p>Thanks</p>";
+        assert_eq!(
+            html_to_text(html),
+            "Plan:\n\nTime\tTask\n07:00\tShelving aisle 3\n09:00\n\nThanks"
+        );
+    }
+
+    #[test]
+    fn data_image_reads_type_and_bytes() {
+        let (kind, data) = data_image(&pixel_url()).unwrap();
+        assert_eq!(kind, "image/png");
+        assert_eq!(&data[..4], b"\x89PNG");
+        assert!(data_image("data:image/png,raw").is_none(), "not base64");
+        assert!(data_image("data:text/html;base64,PGI+").is_none());
+        assert!(data_image("data:image/png;base64,@@@@").is_none());
+        assert!(data_image("DATA:IMAGE/JPEG;BASE64,/9j/").is_some());
+    }
+
+    #[test]
+    fn data_urls_are_not_links() {
+        let clean = sanitize_composed(&format!("<a href=\"{}\">x</a>", pixel_url()));
+        assert_eq!(clean, "<a>x</a>");
+    }
+
+    #[test]
+    fn span_styles_keep_only_text_styles() {
+        let clean = sanitize_composed(
+            "<p><span style=\"color: #C00000; font-size: 14pt; background: url(https://x.test/a)\">a</span>\
+             <span style=\"color: rgb(0, 112, 192)\">b</span>\
+             <span style=\"color: expression(alert(1)); font-size: 900px\">c</span>\
+             <span style=\"font-family: Aptos; float: left\">d</span></p>",
+        );
+        assert_eq!(
+            clean,
+            "<p><span style=\"color: #c00000; font-size: 14pt\">a</span>\
+             <span style=\"color: rgb(0, 112, 192)\">b</span><span>c</span><span style=\"font-family: Aptos\">d</span></p>"
+        );
+        assert!(!sanitize_composed("<p style=\"color:red\">x</p>").contains("style"));
+    }
+
+    #[test]
+    fn plain_text_writes_the_picture_alt_text() {
+        let html = format!(
+            "<p><img src=\"{0}\" alt=\"Harbor Supplies\"><br>Minh<img src=\"{0}\"></p>",
+            pixel_url()
+        );
+        assert_eq!(
+            html_to_text(&sanitize_composed(&html)),
+            "Harbor Supplies\nMinh"
+        );
+    }
+
+    #[test]
+    fn inline_images_become_cid_parts_once_each() {
+        let body = sanitize_composed(&format!(
+            "<p>Hi</p><p><img src=\"{0}\" alt=\"a\"> <img src=\"{0}\" alt=\"b\"></p>\
+             <p>src=\"{0}\" as text</p>",
+            pixel_url()
+        ));
+        let (html, parts) = inline_images(&body, "m1@example.test");
+        assert_eq!(parts.len(), 1);
+        let part = &parts[0];
+        assert_eq!(part.content_id.as_deref(), Some("image1.m1@example.test"));
+        assert_eq!(part.content_type, "image/png");
+        assert_eq!(part.name, "image1.png");
+        assert_eq!(&part.data[..4], b"\x89PNG");
+        assert_eq!(
+            html.matches("src=\"cid:image1.m1@example.test\"").count(),
+            2
+        );
+        assert_eq!(
+            html.matches("data:image").count(),
+            1,
+            "text is left alone: {html}"
+        );
+        // The same input gives the same message on every attempt.
+        assert_eq!(inline_images(&body, "m1@example.test").0, html);
+    }
+
+    #[test]
+    fn a_body_without_pictures_is_unchanged() {
+        let body = "<p>Hello <b>there</b></p>";
+        let (html, parts) = inline_images(body, "m1@example.test");
+        assert_eq!(html, body);
+        assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn without_pictures_keeps_everything_else() {
+        let html = sanitize_composed(&format!(
+            "<p><img src=\"{}\" alt=\"a > b\"> <b>Alice</b></p>",
+            pixel_url()
+        ));
+        assert_eq!(without_pictures(&html), "<p> <b>Alice</b></p>");
+        assert_eq!(without_pictures("<p>x</p>"), "<p>x</p>");
+    }
+}

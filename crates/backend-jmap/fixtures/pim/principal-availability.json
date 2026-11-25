@@ -1,0 +1,35 @@
+{
+  "methodResponses": [
+    [
+      "Principal/getAvailability",
+      {
+        "list": [
+          {
+            "utcStart": "2027-03-12T09:00:00Z",
+            "utcEnd": "2027-03-12T10:00:00Z",
+            "busyStatus": "confirmed",
+            "event": null,
+            "accountId": null
+          },
+          {
+            "utcStart": "2027-03-12T13:00:00Z",
+            "utcEnd": "2027-03-12T14:00:00Z",
+            "busyStatus": "tentative",
+            "event": null,
+            "accountId": null
+          }
+        ]
+      },
+      "0"
+    ],
+    [
+      "error",
+      {
+        "type": "forbidden",
+        "description": "The administrator has disabled directory queries."
+      },
+      "1"
+    ]
+  ],
+  "sessionState": "51ee9c23"
+}

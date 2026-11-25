@@ -1,0 +1,22 @@
+# Submission with implicit TLS (port 465) and AUTH PLAIN. Synthetic.
+S: 220 smtp.example.test ESMTP ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test greets you
+S: 250-PIPELINING
+S: 250-SIZE 52428800
+S: 250-AUTH PLAIN LOGIN
+S: 250 8BITMIME
+C: AUTH PLAIN AGFsaWNlQGV4YW1wbGUudGVzdAB0ZXN0LXBhc3N3b3Jk
+S: 235 2.7.0 Authentication successful
+C: MAIL FROM:<alice@example.test>
+S: 250 2.1.0 Ok
+C: RCPT TO:<bob@example.test>
+S: 250 2.1.5 Ok
+C: RCPT TO:<carol@example.test>
+S: 250 2.1.5 Ok
+C: DATA
+S: 354 End data with <CR><LF>.<CR><LF>
+C: <data>
+S: 250 2.0.0 Ok: queued
+C: QUIT
+S: 221 2.0.0 Bye

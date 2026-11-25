@@ -1,0 +1,69 @@
+{
+  "methodResponses": [
+    [
+      "Principal/query",
+      {
+        "accountId": "c",
+        "queryState": "n",
+        "canCalculateChanges": true,
+        "position": 0,
+        "ids": [
+          "c",
+          "d",
+          "f",
+          "g",
+          "h"
+        ],
+        "total": 5
+      },
+      "0"
+    ],
+    [
+      "Principal/get",
+      {
+        "accountId": "c",
+        "state": "n",
+        "list": [
+          {
+            "id": "c",
+            "type": "individual",
+            "name": "Alice",
+            "email": "alice@example.test",
+            "description": null
+          },
+          {
+            "id": "d",
+            "type": "individual",
+            "name": "User 1",
+            "email": "user1@example.test",
+            "description": null
+          },
+          {
+            "id": "f",
+            "type": "individual",
+            "name": "User 2",
+            "email": "user2@example.test",
+            "description": null
+          },
+          {
+            "id": "g",
+            "type": "individual",
+            "name": "User 3",
+            "email": "user3@example.test",
+            "description": null
+          },
+          {
+            "id": "h",
+            "type": "individual",
+            "name": "Room A",
+            "email": "room-a@example.test",
+            "description": "Room A (synthetic room)"
+          }
+        ],
+        "notFound": []
+      },
+      "1"
+    ]
+  ],
+  "sessionState": "51ee9c23"
+}

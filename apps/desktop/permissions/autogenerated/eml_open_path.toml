@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-eml-open-path"
+description = "Enables the eml_open_path command without any pre-configured scope."
+commands.allow = ["eml_open_path"]
+
+[[permission]]
+identifier = "deny-eml-open-path"
+description = "Denies the eml_open_path command without any pre-configured scope."
+commands.deny = ["eml_open_path"]

@@ -1,0 +1,1 @@
+{"methodResponses":[["Email/query",{"accountId":"c","queryState":"sbq","canCalculateChanges":true,"position":4,"ids":["eaaaaaa"],"total":5},"0"],["Email/get",{"accountId":"c","state":"sbq","list":[{"id":"eaaaaaa","receivedAt":"2026-11-20T08:59:41Z"}],"notFound":[]},"1"]],"sessionState":"3e25b2a0"}

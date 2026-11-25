@@ -1,0 +1,30 @@
+# Local, non-public agent notes and settings
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
+# Per-checkout Cargo settings (local build directory, runner)
+/.cargo/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+
+# Build output
+/target
+node_modules/
+/ui/dist
+/ui/dist-web
+/ui/dist-e2e
+/ui/test-results
+/ui/playwright-report
+/ui/wasm-pkg
+/apps/desktop/gen
+
+# Website build output (site/, Astro)
+/site/dist
+/site/.astro
+.wrangler/

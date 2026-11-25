@@ -1,0 +1,3 @@
+S: * OK Test server ready
+C: LOGIN "user@example.org" "wrong-password"
+S: {tag} NO [AUTHENTICATIONFAILED] Authentication failed

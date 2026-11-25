@@ -1,0 +1,19 @@
+# IDLE on the inbox: a new message arrives, then the connection drops.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE MOVE UIDPLUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 9] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: IDLE
+S: + idling
+S: * 4 EXISTS
+C: DONE
+S: {tag} OK IDLE terminated
+C: IDLE
+S: + idling

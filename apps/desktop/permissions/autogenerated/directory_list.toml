@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-directory-list"
+description = "Enables the directory_list command without any pre-configured scope."
+commands.allow = ["directory_list"]
+
+[[permission]]
+identifier = "deny-directory-list"
+description = "Denies the directory_list command without any pre-configured scope."
+commands.deny = ["directory_list"]

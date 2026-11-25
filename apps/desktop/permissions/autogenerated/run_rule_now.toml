@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-run-rule-now"
+description = "Enables the run_rule_now command without any pre-configured scope."
+commands.allow = ["run_rule_now"]
+
+[[permission]]
+identifier = "deny-run-rule-now"
+description = "Denies the run_rule_now command without any pre-configured scope."
+commands.deny = ["run_rule_now"]

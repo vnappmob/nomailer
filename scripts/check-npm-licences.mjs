@@ -1,0 +1,81 @@
+// Licence check for the npm dependencies of the UI and of the repository root
+// (the Tauri CLI) (card p0-17).
+//
+// Reads ui/package-lock.json and package-lock.json, which record an SPDX `license` for every package,
+// so it needs no network and no extra tool. Run through scripts/ci.sh.
+//
+// Policy, kept in step with deny.toml for the Rust side:
+//  - an `A OR B` expression passes when at least one option is allowed;
+//  - an `A AND B` expression passes when every part is allowed;
+//  - a package with no licence field, or one that is not listed, fails;
+//  - MPL-2.0 is not on the general list. The packages in MPL_BUILD_ONLY are
+//    reviewed exceptions, accepted only while the lockfile marks them as
+//    development-only, that is, outside the application's runtime dependencies.
+//
+// Caveat: the lockfile's `dev` flag means "not needed at runtime of the package",
+// not "absent from the built bundle" (svelte is a dev dependency and is bundled).
+// The licences that may be bundled are all on the permissive list; the MPL-2.0
+// exceptions are tools Vite runs at build time and never copies into ui/dist.
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ALLOWED = new Set([
+  "Apache-2.0",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "0BSD",
+]);
+
+const MPL_BUILD_ONLY = /^lightningcss(-.+)?$/;
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const LOCKS = [
+  ["ui", join(root, "ui", "package-lock.json")],
+  ["root", join(root, "package-lock.json")],
+];
+
+function acceptable(expression) {
+  const text = expression.replace(/[()]/g, " ");
+  return text.split(/\s+OR\s+/).some((option) =>
+    option.split(/\s+AND\s+/).every((id) => ALLOWED.has(id.trim())),
+  );
+}
+
+const failures = [];
+const seen = new Map();
+let count = 0;
+
+for (const [project, lockPath] of LOCKS) {
+  const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+  for (const [path, pkg] of Object.entries(lock.packages ?? {})) {
+    if (path === "") continue; // the project itself
+    count += 1;
+    const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+    const where = `${project}: ${name}@${pkg.version} (${pkg.dev ? "build-time" : "runtime"})`;
+    const licence = pkg.license;
+    if (typeof licence !== "string" || licence === "") {
+      failures.push(`${where}: no licence recorded in package-lock.json`);
+      continue;
+    }
+    seen.set(licence, (seen.get(licence) ?? 0) + 1);
+    if (acceptable(licence)) continue;
+    if (licence === "MPL-2.0" && MPL_BUILD_ONLY.test(name.replace(/^@[^/]+\//, "")) && pkg.dev) continue;
+    failures.push(`${where}: licence "${licence}" is not on the allow-list`);
+  }
+}
+
+if (failures.length > 0) {
+  console.error("npm licence check failed:");
+  for (const line of failures) console.error(`  ${line}`);
+  console.error(
+    "Review the licence for compatibility with Apache-2.0 distribution (AGENTS.md, dependencies)." +
+      " To accept it, update ALLOWED or MPL_BUILD_ONLY in scripts/check-npm-licences.mjs after a decision-log entry.",
+  );
+  process.exit(1);
+}
+
+const summary = [...seen.entries()].map(([id, n]) => `${id} x${n}`).join(", ");
+console.log(`npm licences ok: ${count} packages (${summary})`);

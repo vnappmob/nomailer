@@ -1,0 +1,63 @@
+# QRESYNC server with LIST-STATUS and UNSELECT. A body is opened (INBOX is
+# selected), then a sync lists the folders with their status in one LIST
+# after UNSELECT; Sent's status is missing from the LIST and asked alone.
+# INBOX has not changed and is skipped once; Archive has. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 ENABLE CONDSTORE QRESYNC SPECIAL-USE LIST-STATUS UNSELECT
+S: {tag} OK CAPABILITY completed
+C: ENABLE QRESYNC
+S: * ENABLED QRESYNC
+S: {tag} OK ENABLE completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: * OK [HIGHESTMODSEQ 130] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 5 (UID BODY.PEEK[])
+S: * 4 FETCH (UID 5 BODY[] {#}
+L: Subject: synthetic
+L:
+L: Body.
+S: )
+S: {tag} OK FETCH completed
+C: UNSELECT
+S: {tag} OK Unselected
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 6 UNSEEN 2 UIDNEXT 10 UIDVALIDITY 1700000001 HIGHESTMODSEQ 130)
+S: * LIST (\HasNoChildren \Archive) "/" "Archive"
+S: * STATUS "Archive" (MESSAGES 3 UNSEEN 0 UIDNEXT 40 UIDVALIDITY 1700000009 HIGHESTMODSEQ 77)
+S: * LIST (\HasNoChildren \Sent) "/" "Sent"
+S: {tag} OK LIST completed
+C: STATUS "Sent" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)
+S: * STATUS "Sent" (MESSAGES 1 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000010 HIGHESTMODSEQ 5)
+S: {tag} OK STATUS completed
+# changes(INBOX) sends nothing; changes(Archive) asks.
+C: SELECT "Archive" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000009] UIDs valid
+S: * OK [UIDNEXT 40] Predicted next UID
+S: * OK [HIGHESTMODSEQ 77] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 39:*
+S: * SEARCH 39
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:38 (UID FLAGS) (CHANGEDSINCE 70 VANISHED)
+S: * 2 FETCH (UID 38 FLAGS (\Seen) MODSEQ (77))
+S: {tag} OK FETCH completed
+# The INBOX status was used once; the next changes(INBOX) selects.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: * OK [HIGHESTMODSEQ 130] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 10:*
+S: * SEARCH
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:9 (UID FLAGS) (CHANGEDSINCE 130 VANISHED)
+S: {tag} OK FETCH completed

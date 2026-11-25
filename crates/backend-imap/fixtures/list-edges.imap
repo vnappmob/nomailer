@@ -1,0 +1,26 @@
+# Plain server. Listing edge cases: a cursor from another UIDVALIDITY, a cursor
+# at UID 1 (nothing below it) and a page size of 0.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX"
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2 3 5
+S: {tag} OK SEARCH completed

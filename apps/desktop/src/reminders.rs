@@ -1,0 +1,524 @@
+//! Event reminders: the Reminders window and the system notifications.
+//!
+//! The core decides which alerts are due (`nomailer_core::pim::reminders`);
+//! this module only supplies the clock, checks it on a timer, and shows the
+//! result. A check runs every few seconds, also while the machine is offline,
+//! and gathers alerts that came due while the app was closed. Nothing here
+//! logs titles, locations or addresses.
+//!
+//! Follow-up reminders of flagged mail (card p4-23) share the window: the
+//! core lists those whose time has come (`nomailer_core::followup::due`),
+//! and Dismiss and Snooze change the message's keywords through the queue,
+//! so they apply on every device.
+//!
+//! The Reminders window loads the same UI with `?window=reminders`; its
+//! commands are granted in `capabilities/reminders.json`.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use nomailer_core::backend::pim::PimKind;
+use nomailer_core::followup::{self, FollowUpReminder};
+use nomailer_core::model::{AccountId, EmailId};
+use nomailer_core::pim::reminders::{self, Reminder, ReminderKey};
+use nomailer_core::pim::{ObjectId, PimStore};
+use nomailer_core::shell::{Clock, Store};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_notification::{Action, ActionType, NotificationExt};
+
+use crate::mail::{App, queue_error, store_error};
+use crate::platform::SystemClock;
+
+/// Label of the Reminders window.
+pub const WINDOW: &str = "reminders";
+
+/// Event sent to every window when the list of due reminders may have changed.
+pub const CHANGED: &str = "reminders-changed";
+
+/// Event sent to the main window to show an event.
+pub const OPEN: &str = "reminder-open";
+
+/// How often due alerts are looked for.
+const TICK: Duration = Duration::from_secs(10);
+
+/// The longest a snooze may be, in seconds.
+const MAX_SNOOZE_SECS: i64 = 7 * 24 * 3600;
+
+/// At most this many notifications are shown for one check; the Reminders
+/// window lists the rest.
+const NOTIFICATIONS: usize = 3;
+
+const ACTION_TYPE: &str = "reminder";
+
+type AppState<'a> = State<'a, Arc<App>>;
+
+/// Alerts already announced in this run, so that each is announced once;
+/// follow-ups by email and reminder time.
+#[derive(Default)]
+pub struct Announced(Mutex<HashSet<Announcement>>, Mutex<HashSet<(i64, i64)>>);
+
+type Announcement = (i64, ReminderKey, i64);
+
+/// What the Reminders window shows of one alert.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderDto {
+    account_id: i64,
+    event_id: i64,
+    /// `None` for an event that does not repeat.
+    recurrence_id: Option<String>,
+    alert: String,
+    /// When the alert was due, in milliseconds since the Unix epoch.
+    fire_at: i64,
+    start: i64,
+    end: i64,
+    all_day: bool,
+    title: String,
+    location: Option<String>,
+    calendar: Option<String>,
+    /// `followUp` for the reminder of a flagged message; absent for events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    /// The flagged message, for a follow-up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email_id: Option<i64>,
+    /// The message's sender, for a follow-up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender: Option<String>,
+    /// The follow-up's due date, `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: Option<String>,
+}
+
+/// Names one alert, as the UI got it from [`list_reminders`].
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderRef {
+    event_id: i64,
+    recurrence_id: Option<String>,
+    alert: String,
+    /// Milliseconds since the Unix epoch.
+    fire_at: i64,
+    /// For a snooze: when the alert shows again, in milliseconds.
+    until: Option<i64>,
+    /// Set for the follow-up reminder of a message; the other fields are
+    /// then ignored.
+    #[serde(default)]
+    email_id: Option<i64>,
+}
+
+fn key_of(r: &ReminderRef) -> ReminderKey {
+    ReminderKey {
+        object: ObjectId(r.event_id),
+        recurrence_id: r.recurrence_id.clone().unwrap_or_default(),
+        alert: r.alert.clone(),
+    }
+}
+
+fn zone() -> String {
+    iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_owned())
+}
+
+/// The alerts that are due, across the accounts, oldest first.
+fn collect(app: &App) -> Result<Vec<(AccountId, Reminder)>, String> {
+    let zone = zone();
+    let mut out = Vec::new();
+    for account in app.store.accounts().map_err(|e| store_error(&e))? {
+        let list = reminders::due(&app.store, &SystemClock, account.id, &zone)
+            .map_err(|e| store_error(&e))?;
+        out.extend(list.into_iter().map(|r| (account.id, r)));
+    }
+    out.sort_by(|a, b| (a.1.fire_at, &a.1.key).cmp(&(b.1.fire_at, &b.1.key)));
+    Ok(out)
+}
+
+fn dto(app: &App, account: AccountId, r: Reminder) -> ReminderDto {
+    let calendar = app
+        .store
+        .collections(account, PimKind::Calendar)
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .find(|c| r.collections.contains(&c.id))
+                .map(|c| c.name)
+        });
+    ReminderDto {
+        account_id: account.0,
+        event_id: r.key.object.0,
+        recurrence_id: (!r.key.recurrence_id.is_empty()).then(|| r.key.recurrence_id.clone()),
+        alert: r.key.alert,
+        fire_at: r.fire_at.saturating_mul(1000),
+        start: r.start.saturating_mul(1000),
+        end: r.end.saturating_mul(1000),
+        all_day: r.all_day,
+        title: r.title,
+        location: r.location,
+        calendar,
+        kind: None,
+        email_id: None,
+        sender: None,
+        due: None,
+    }
+}
+
+/// The follow-up reminders that are due, across the accounts.
+fn follow_ups(app: &App) -> Result<Vec<FollowUpReminder>, String> {
+    followup::due(&app.store, None, SystemClock.now_unix_millis()).map_err(|e| store_error(&e))
+}
+
+fn follow_up_dto(r: FollowUpReminder) -> ReminderDto {
+    let at = r.remind_at.saturating_mul(1000);
+    ReminderDto {
+        account_id: r.account.0,
+        event_id: 0,
+        recurrence_id: None,
+        alert: "followup".to_owned(),
+        fire_at: at,
+        start: at,
+        end: at,
+        all_day: false,
+        title: r.subject.unwrap_or_default(),
+        location: None,
+        calendar: None,
+        kind: Some("followUp"),
+        email_id: Some(r.email.0),
+        sender: r
+            .from
+            .into_iter()
+            .next()
+            .map(|a| a.name.filter(|n| !n.trim().is_empty()).unwrap_or(a.email)),
+        due: r.due,
+    }
+}
+
+/// How many reminders of either kind are due.
+fn count(app: &App) -> Result<usize, String> {
+    Ok(collect(app)?.len() + follow_ups(app)?.len())
+}
+
+/// The alerts that are due now. Read by the Reminders window.
+#[tauri::command]
+pub fn list_reminders(app: AppState<'_>) -> Result<Vec<ReminderDto>, String> {
+    let mut list: Vec<ReminderDto> = collect(&app)?
+        .into_iter()
+        .map(|(account, r)| dto(&app, account, r))
+        .collect();
+    list.extend(follow_ups(&app)?.into_iter().map(follow_up_dto));
+    list.sort_by_key(|r| r.fire_at);
+    Ok(list)
+}
+
+/// Dismisses alerts: they do not show again unless the event changes.
+#[tauri::command]
+pub fn dismiss_reminders(
+    handle: AppHandle,
+    app: AppState<'_>,
+    items: Vec<ReminderRef>,
+) -> Result<(), String> {
+    for r in &items {
+        if let Some(email) = r.email_id {
+            followup::dismiss(&app.store, &SystemClock, EmailId(email))
+                .map_err(|e| queue_error(&e))?;
+            app.wake_queue();
+            continue;
+        }
+        reminders::dismiss(&app.store, &key_of(r), r.fire_at.div_euclid(1000))
+            .map_err(|e| store_error(&e))?;
+    }
+    changed(&handle, &app);
+    Ok(())
+}
+
+/// Hides alerts until the time each names.
+#[tauri::command]
+pub fn snooze_reminders(
+    handle: AppHandle,
+    app: AppState<'_>,
+    items: Vec<ReminderRef>,
+) -> Result<(), String> {
+    let now = SystemClock.now_unix_millis().div_euclid(1000);
+    for r in &items {
+        let until = r
+            .until
+            .ok_or_else(|| "Choose how long to snooze.".to_owned())?
+            .div_euclid(1000)
+            .clamp(now, now + MAX_SNOOZE_SECS);
+        if let Some(email) = r.email_id {
+            followup::snooze(&app.store, &SystemClock, EmailId(email), until)
+                .map_err(|e| queue_error(&e))?;
+            app.wake_queue();
+            continue;
+        }
+        reminders::snooze(&app.store, &key_of(r), r.fire_at.div_euclid(1000), until)
+            .map_err(|e| store_error(&e))?;
+    }
+    changed(&handle, &app);
+    Ok(())
+}
+
+/// Opens the Reminders window with whatever is due, or tells that nothing is.
+#[tauri::command]
+pub fn show_reminders(handle: AppHandle, app: AppState<'_>) -> Result<usize, String> {
+    let count = count(&app)?;
+    if count > 0 {
+        open_window(&handle, count);
+        if let Some(window) = handle.get_webview_window(WINDOW) {
+            let _ = window.set_focus();
+        }
+    }
+    Ok(count)
+}
+
+/// Shows an event, or the message of a follow-up, in the main window.
+#[tauri::command]
+pub fn open_reminder_item(handle: AppHandle, item: ReminderRef) -> Result<(), String> {
+    let main = handle
+        .get_webview_window("main")
+        .ok_or_else(|| "The main window is closed.".to_owned())?;
+    let _ = main.unminimize();
+    main.show().map_err(|e| e.to_string())?;
+    main.set_focus().map_err(|e| e.to_string())?;
+    handle
+        .emit_to(
+            "main",
+            OPEN,
+            serde_json::json!({
+                "eventId": item.event_id,
+                "recurrenceId": item.recurrence_id,
+                "emailId": item.email_id,
+            }),
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// Tells the windows the list changed, updates the window title and closes
+/// the window when nothing is due.
+fn changed(handle: &AppHandle, app: &App) {
+    let count = count(app).unwrap_or(0);
+    if let Some(window) = handle.get_webview_window(WINDOW) {
+        if count == 0 {
+            let _ = window.close();
+        } else {
+            let _ = window.set_title(&title(count));
+        }
+    }
+    let _ = handle.emit(CHANGED, count);
+}
+
+fn title(count: usize) -> String {
+    if count == 1 {
+        "1 Reminder".to_owned()
+    } else {
+        format!("{count} Reminders")
+    }
+}
+
+/// Opens the Reminders window without taking the focus from what the user is
+/// doing, or shows it if it is open already.
+fn open_window(handle: &AppHandle, count: usize) {
+    if let Some(window) = handle.get_webview_window(WINDOW) {
+        let _ = window.set_title(&title(count));
+        let _ = window.show();
+        return;
+    }
+    let builder = WebviewWindowBuilder::new(
+        handle,
+        WINDOW,
+        WebviewUrl::App("index.html?window=reminders".into()),
+    )
+    .title(title(count))
+    .inner_size(600.0, 420.0)
+    .min_inner_size(480.0, 320.0)
+    .focused(false)
+    .on_download(crate::native::on_download);
+    let _ = builder.build();
+}
+
+/// The snooze choices of a system notification: action id, label, minutes
+/// (0 means "when it starts").
+const SNOOZES: &[(&str, &str, i64)] = &[
+    ("snooze-5", "Snooze 5 minutes", 5),
+    ("snooze-10", "Snooze 10 minutes", 10),
+    ("snooze-start", "Snooze until it starts", 0),
+    ("snooze-60", "Snooze 1 hour", 60),
+];
+
+fn register_actions(handle: &AppHandle) {
+    let mut actions: Vec<Action> = SNOOZES
+        .iter()
+        .map(|(id, label, _)| Action::builder(*id, *label).build())
+        .collect();
+    actions.push(Action::builder("dismiss", "Dismiss").build());
+    let kind = ActionType::builder(ACTION_TYPE).actions(actions).build();
+    let _ = handle.notification().register_action_types(vec![kind]);
+}
+
+/// Handles a click on a reminder notification: Dismiss, a snooze choice, or
+/// the notification itself (shows the Reminders window).
+fn on_action(handle: &AppHandle, performed: &tauri_plugin_notification::ActionPerformed) {
+    let Some(notification) = performed.notification() else {
+        return;
+    };
+    let extra = notification.extra();
+    let (Some(event), Some(alert), Some(fire)) = (
+        extra.get("eventId").and_then(serde_json::Value::as_i64),
+        extra.get("alert").and_then(serde_json::Value::as_str),
+        extra.get("fireAt").and_then(serde_json::Value::as_i64),
+    ) else {
+        return;
+    };
+    let item = ReminderRef {
+        event_id: event,
+        recurrence_id: extra
+            .get("recurrenceId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+        alert: alert.to_owned(),
+        fire_at: fire,
+        until: None,
+        email_id: None,
+    };
+    let Some(app) = handle.try_state::<Arc<App>>() else {
+        return;
+    };
+    let id = performed.action_id();
+    let now = SystemClock.now_unix_millis();
+    if id == "dismiss" {
+        let _ = reminders::dismiss(&app.store, &key_of(&item), fire.div_euclid(1000));
+    } else if let Some((_, _, minutes)) = SNOOZES.iter().find(|(a, _, _)| *a == id) {
+        let start = extra
+            .get("start")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(now);
+        let until = if *minutes == 0 {
+            start.max(now)
+        } else {
+            now + minutes * 60_000
+        };
+        let _ = reminders::snooze(
+            &app.store,
+            &key_of(&item),
+            fire.div_euclid(1000),
+            until.div_euclid(1000),
+        );
+    } else {
+        // A click on the notification: show what is due.
+        let count = count(&app).unwrap_or(0);
+        if count > 0 {
+            open_window(handle, count);
+        }
+        return;
+    }
+    changed(handle, &app);
+}
+
+/// Announces follow-up reminders that came due since the last check, with
+/// a notification each (no actions: the window has them); `true` when one
+/// was new.
+fn announce_follow_ups(
+    handle: &AppHandle,
+    announced: &Announced,
+    due: &[FollowUpReminder],
+) -> bool {
+    let mut seen = announced.1.lock().unwrap_or_else(PoisonError::into_inner);
+    let current: HashSet<(i64, i64)> = due.iter().map(|r| (r.email.0, r.remind_at)).collect();
+    let fresh: Vec<&FollowUpReminder> = due
+        .iter()
+        .filter(|r| !seen.contains(&(r.email.0, r.remind_at)))
+        .collect();
+    *seen = current;
+    drop(seen);
+    for r in fresh.iter().take(NOTIFICATIONS) {
+        let _ = handle
+            .notification()
+            .builder()
+            .title(r.subject.as_deref().unwrap_or("(no subject)"))
+            .body("Follow up")
+            .show();
+    }
+    !fresh.is_empty()
+}
+
+fn announce(handle: &AppHandle, app: &App, due: &[(AccountId, Reminder)]) {
+    let Some(announced) = handle.try_state::<Announced>() else {
+        return;
+    };
+    let follow = follow_ups(app).unwrap_or_default();
+    if announce_follow_ups(handle, &announced, &follow) {
+        let total = due.len() + follow.len();
+        open_window(handle, total);
+        let _ = handle.emit(CHANGED, total);
+    }
+    let mut seen = announced.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let current: HashSet<Announcement> = due
+        .iter()
+        .map(|(a, r)| (a.0, r.key.clone(), r.snoozed_until.unwrap_or(r.fire_at)))
+        .collect();
+    let fresh: Vec<&(AccountId, Reminder)> = due
+        .iter()
+        .filter(|(a, r)| {
+            !seen.contains(&(a.0, r.key.clone(), r.snoozed_until.unwrap_or(r.fire_at)))
+        })
+        .collect();
+    *seen = current;
+    drop(seen);
+    if fresh.is_empty() {
+        return;
+    }
+    for (_, r) in fresh.iter().take(NOTIFICATIONS) {
+        let when = describe_when(r);
+        let body = match &r.location {
+            Some(l) => format!("{when} · {l}"),
+            None => when,
+        };
+        let _ = handle
+            .notification()
+            .builder()
+            .title(&r.title)
+            .body(body)
+            .action_type_id(ACTION_TYPE)
+            .extra("eventId", r.key.object.0)
+            .extra("recurrenceId", r.key.recurrence_id.clone())
+            .extra("alert", r.key.alert.clone())
+            .extra("fireAt", r.fire_at.saturating_mul(1000))
+            .extra("start", r.start.saturating_mul(1000))
+            .show();
+    }
+    let total = due.len() + follow.len();
+    open_window(handle, total);
+    let _ = handle.emit(CHANGED, total);
+}
+
+/// "In 15 minutes", "Now" or "4 hours ago", from the alert to the start.
+fn describe_when(r: &Reminder) -> String {
+    let now = SystemClock.now_unix_millis().div_euclid(1000);
+    let minutes = (r.start - now).div_euclid(60);
+    match minutes {
+        m if m >= 120 => format!("In {} hours", m / 60),
+        m if m >= 60 => "In 1 hour".to_owned(),
+        m if m > 1 => format!("In {m} minutes"),
+        1 => "In 1 minute".to_owned(),
+        0 => "Now".to_owned(),
+        m if m > -60 => format!("Started {} minutes ago", -m),
+        m => format!("Started {} hours ago", -m / 60),
+    }
+}
+
+/// Starts the check that announces due alerts.
+pub fn start(handle: AppHandle, app: Arc<App>) {
+    register_actions(&handle);
+    let for_actions = handle.clone();
+    let _ = handle
+        .notification()
+        .on_action(move |performed| on_action(&for_actions, performed));
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(TICK);
+            if let Ok(due) = collect(&app) {
+                announce(&handle, &app, &due);
+            }
+        }
+    });
+}
