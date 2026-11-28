@@ -473,6 +473,13 @@ No mockup was made; these reuse existing parts (see "Shared mailboxes, calendars
 - **Follow-up menu.** The flag button and the context menu "Follow up" submenu: Today, Tomorrow, This week, Next week, No date, Custom…, a separator, Mark complete and Clear flag. A flagged row shows the due date beside the flag ("Due Fri"), in `--danger` when overdue; a completed one shows a check in `--text-tertiary`. Custom… is a dialog with a date field and an optional reminder date and time.
 - **Reminders window.** Follow-up reminders share the table with event reminders, with a flag icon in `--flag` instead of the calendar icon and the message's subject and sender on the second line.
 
+### Snooze and pin (card ux-56, D61)
+
+- **Snooze menu.** "Snooze" in the message context menu and on the command bar (clock icon) opens a submenu: Later today, Tomorrow, This weekend, Next week, each with its time as the hint on the right ("15:00", "Sat 09:00"), then a separator and "Choose a date…". Later today is left out from 18:00, This weekend on Saturday and Sunday. "Choose a date…" opens a small dialog, "Snooze until", with a hint line, one date and time field (the `DateTimeField` of the follow-up dialog) and Cancel and Snooze; a time in the past shows "Choose a time in the future." in `--danger` and disables Snooze. After snoozing, a notice says "Snoozed until Tue 08:00."
+- **Snoozed folder.** The account's Snoozed folder sits among the user's folders, by name, with the clock icon when the server gives it the `snoozed` role. Its rows show "Until Tue 08:00" (or "Until 15:00" today, "Until 3 Dec" further ahead) in `--text-secondary` before the date. "Unsnooze" in the context menu brings a message back to the Inbox at once, with the notice "Moved back to the Inbox."
+- **Pin.** "Pin" and "Unpin" in the context menu and on the command bar (pin icon; the button shows pressed for a pinned message). A pinned row shows a 12 px pin mark in `--accent` among the state icons before the date, and pinned rows come first in the folder's list, in the list's order; there is no separate heading.
+- **Desktop notification.** "Back from snooze: <sender>" with the subject as the body; a click opens the message in the Inbox.
+
 ### Directory, rooms and event fields (card p4-21)
 
 No mockup was made; these reuse existing parts (see "Directory, rooms and event fields" in the architecture document).
