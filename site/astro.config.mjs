@@ -6,15 +6,18 @@ import starlight from "@astrojs/starlight";
 export default defineConfig({
   site: "https://nomailer.vnappmob.com",
   // Pages load when a link is hovered, so moving around the docs feels instant.
+  // The page "Moving from Outlook" became "Migrating to nomailer" (D60); keep the old address working.
+  redirects: { "/docs/moving-from-outlook/": "/docs/migrating/" },
   prefetch: { prefetchAll: true, defaultStrategy: "hover" },
   integrations: [
     starlight({
       title: "nomailer",
-      description: "Docs for nomailer, an open-source mail, calendar and contacts client.",
+      description: "Docs for nomailer, an open-standards, open-source client for mail, calendar and contacts.",
       logo: { src: "./src/assets/icon.svg", alt: "nomailer" },
       favicon: "/favicon.png",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/vnappmob/nomailer" }],
       editLink: { baseUrl: "https://github.com/vnappmob/nomailer/edit/main/site/" },
+      components: { Footer: "./src/components/DocsFooter.astro" },
       customCss: ["./src/styles/docs.css"],
       // The site has its own 404 page (public/404.html).
       disable404Route: true,

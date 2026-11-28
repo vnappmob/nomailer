@@ -72,6 +72,9 @@
   import RepairAccount from "./RepairAccount.svelte";
 
   /** How often the mail pages read the state of a save from the store; a local query. */
+  /** The trademark notice; the site footer, the docs and the README carry the same text. */
+  const TRADEMARKS =
+    "Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. nomailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.";
   const POLL_MS = 3000;
   /** localStorage key: the account the mail pages show. A convenience only. */
   const ACCOUNT_KEY = "settingsAccount";
@@ -124,7 +127,7 @@
       items: [
         { page: "notifications", label: "Notifications", icon: "bell" },
         { page: "privacy", label: "Privacy", icon: "shield" },
-        { page: "import", label: "Import from Outlook", icon: "import" },
+        { page: "import", label: "Import data files", icon: "import" },
         { page: "diagnostics", label: "Diagnostics", icon: "pulse" },
         { page: "about", label: "About nomailer", icon: "info" },
       ],
@@ -1550,13 +1553,13 @@
           </div>
           <div class="row">
             <div class="text">
-              <span class="label">Ribbon</span>
+              <span class="label">Toolbar</span>
               <span class="desc">Simplified shows one row of smaller buttons.</span>
             </div>
             <Segmented
-              label="Ribbon"
+              label="Toolbar"
               value={prefs.commandBar}
-              options={[{ value: "ribbon", label: "Classic ribbon" }, { value: "simplified", label: "Simplified" }]}
+              options={[{ value: "ribbon", label: "Classic toolbar" }, { value: "simplified", label: "Simplified" }]}
               onchange={(v) => setPref("commandBar", v)}
             />
           </div>
@@ -1890,9 +1893,9 @@
       {:else if page === "import"}
         <div class="head">
           <div>
-            <h1>Import from Outlook</h1>
+            <h1>Import data files</h1>
             <p class="lead">
-              Copy mail, calendar items and contacts from an Outlook data file (.pst) into an account. The import runs in the background,
+              Copy mail, calendar items and contacts from an Outlook data file (.pst) into an account; calendars and contacts also come from .ics, .vcf and CSV files. The import runs in the background,
               can be stopped and resumes where it stopped.
             </p>
           </div>
@@ -1902,7 +1905,7 @@
           <div class="row">
             <div class="text">
               <span class="label">Calendar or contacts from a file</span>
-              <span class="desc">Add events from an .ics file, or contacts from a .vcf file or an Outlook CSV export.</span>
+              <span class="desc">Add events from an .ics file, or contacts from a .vcf file or a CSV file (Outlook's contact export, for example).</span>
             </div>
             <button disabled={mailAccounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
           </div>
@@ -1921,7 +1924,7 @@
         </section>
       {:else if page === "about"}
         <h1>About nomailer</h1>
-        <p class="lead">An open-source client for mail, calendar and contacts, licensed under Apache-2.0.</p>
+        <p class="lead">An open-source client for mail, calendar and contacts, built on JMAP and licensed under Apache-2.0.</p>
         <section class="section">
           <div class="row">
             <div class="text">
@@ -1987,6 +1990,7 @@
           {#if licenceNote}<p class="row desc" role="status">{licenceNote}</p>{/if}
           {/if}
         </section>
+        <p class="desc trademarks">{TRADEMARKS}</p>
       {/if}
     </main>
   {/if}
@@ -2216,6 +2220,10 @@
   }
   .label {
     color: var(--text);
+  }
+  .trademarks {
+    margin-top: 16px;
+    max-width: 640px;
   }
   .desc {
     color: var(--text-tertiary);

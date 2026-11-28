@@ -15,7 +15,7 @@ test("a page title finds the page first", () => {
 });
 
 test("a setting is found by its label and by a related word", () => {
-  assert.equal(searchSettings("ribbon")[0].title, "Ribbon");
+  assert.equal(searchSettings("ribbon")[0].title, "Toolbar");
   assert.equal(searchSettings("simplified")[0].page, "appearance");
   assert.equal(searchSettings("dock")[0].page, "notifications");
   assert.equal(searchSettings("rename")[0].page, "accounts");

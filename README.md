@@ -1,8 +1,8 @@
 # nomailer
 
-An open-source, cross-platform client for mail, calendar and contacts. JMAP-first, with IMAP and POP3 support planned, and designed to feel familiar to people coming from Outlook.
+An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring. It runs on macOS, with Windows and Linux previews.
 
-> **Status: first public release, 0.1.1 (D54). macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The desktop app can add a JMAP account from an email address, read mail in a conversation view, compose, reply, forward and send it with drafts and attachments, mark it read or flagged, move or delete it, and search it locally and on the server. It updates from the server's push stream, supports several accounts and notifications, and queues changes while offline. Early versions of several P2 items exist: shortcuts, context menu and drag and drop, signatures, rules stored as Sieve, automatic replies, a log with an exportable problem report, and mail import from Outlook PST files. Calendars and contacts sync into the local store; the desktop app has a Contacts module (address books, groups, create, edit, delete), a contact card for a message sender and recipient autocomplete in the composer; an early Calendar module shows day, week and month views, edits events including recurring ones, sends meeting invitations, updates and cancellations with a scheduling assistant for free/busy, and shows invitations in the reading pane, where answers and proposals of a new time are sent to the organizer. Published calendars (`webcal:` or `https:` addresses) can be subscribed to read-only, as accounts without mail. Not yet done: calendar and contact import from PST, a tested Windows build, contact import from vCard and CSV, invitation round trips tested with Outlook and Google Calendar, and, in the web client, Settings, automatic replies and rules. See the [roadmap](docs/03-roadmap.md) for the status of each item. Dates are targets and will change.
+> **Status: current release 0.1.3; the first public release was 0.1.1 (D54). macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The desktop app can add a JMAP account from an email address, read mail in a conversation view, compose, reply, forward and send it with drafts and attachments, mark it read or flagged, move or delete it, and search it locally and on the server. It updates from the server's push stream, supports several accounts and notifications, and queues changes while offline. Early versions of several P2 items exist: shortcuts, context menu and drag and drop, signatures, rules stored as Sieve, automatic replies, a log with an exportable problem report, and mail import from Outlook PST files, with calendars and contacts from PST files and from `.ics`, `.vcf` and CSV files. Calendars and contacts sync into the local store; the desktop app has a Contacts module (address books, groups, create, edit, delete), a contact card for a message sender and recipient autocomplete in the composer; an early Calendar module shows day, week and month views, edits events including recurring ones, sends meeting invitations, updates and cancellations with a scheduling assistant for free/busy, and shows invitations in the reading pane, where answers and proposals of a new time are sent to the organizer. Published calendars (`webcal:` or `https:` addresses) can be subscribed to read-only, as accounts without mail. The web client reads, searches, composes and sends mail and has the Settings pages it can back, including automatic replies and rules. Not yet done: a tested Windows build, and invitation round trips tested with Outlook and Google Calendar. See the [roadmap](docs/03-roadmap.md) for the status of each item. Dates are targets and will change.
 
 ## Download
 
@@ -32,8 +32,10 @@ The commands in full, including the opt-in tests against a test server, are in [
 
 ## Goals
 
-- **Nothing is lost.** Import mail, calendars and contacts from Outlook PST files.
-- **It feels familiar.** Three-pane layout, Outlook-style shortcuts, drag and drop, separate compose windows, signatures and rules.
+- **Open standards.** JMAP first, with IMAP and POP3; JSCalendar, JSContact, iCalendar, vCard and Sieve instead of private formats.
+- **Your server, your data.** A client only: it works with a server you host yourself, such as Stalwart, and keeps your mail, calendars and contacts there, as an alternative to Exchange-based mail and calendaring.
+- **Nothing is lost.** Import mail, calendars and contacts from PST data files (as Outlook writes them), `.ics`, `.vcf` and CSV files.
+- **Familiar workflows.** Three-pane layout, keyboard shortcuts business users already know, drag and drop, separate compose windows, signatures and rules.
 - **It is fast.** Offline-first: the UI reads from a local store and syncs in the background.
 - **One core, several shells.** A shared Rust core powers the desktop app and the web client, and later mobile.
 
@@ -47,7 +49,7 @@ The commands in full, including the opt-in tests against a test server, are in [
 | Migration | PST import, `.ics`, `.vcf` and CSV import |
 | Platforms | macOS, Windows, web |
 
-IMAP + SMTP, CalDAV and CardDAV, POP3, Linux packages and mobile apps are planned after 1.0. Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
+IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDAV and CardDAV, Linux packages and mobile apps are planned after 1.0. Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
 
 ## Building an app bundle (macOS)
 
@@ -66,15 +68,15 @@ IMAP + SMTP, CalDAV and CardDAV, POP3, Linux packages and mobile apps are planne
 
 ## Roadmap
 
-| Phase | Scope | Target |
+| Phase | Scope | Target end |
 |---|---|---|
-| P0 | Foundations and technical spikes | December 2026 |
-| P1 | JMAP mail MVP on macOS | February 2027 |
-| P2 | Outlook migration and familiarity | April 2027 |
-| P3 | Calendar, contacts and Windows | May 2027 |
-| P4 | Web client and **1.0** | February 2027 |
-| P5 | IMAP + SMTP adapter | August 2027 |
-| P6 | Basic POP3 | September 2027 |
+| P0 | Foundations and technical spikes | 2026-12-06 |
+| P1 | JMAP mail MVP on macOS | 2026-12-20 |
+| P2 | Migration and familiar workflows | 2027-01-10 |
+| P3 | Calendar, contacts and Windows | 2027-02-07 |
+| P4 | Web client and **1.0** | 2027-02-28 |
+| P5 | IMAP + SMTP adapter | 2027-08-22 |
+| P6 | Basic POP3 | 2027-09-05 |
 | P7 | Mobile | Late 2027 |
 
 See the [full roadmap](docs/03-roadmap.md) for deliverables and exit criteria.
@@ -84,7 +86,7 @@ See the [full roadmap](docs/03-roadmap.md) for deliverables and exit criteria.
 - [Vision and scope](docs/01-vision-and-scope.md)
 - [Architecture](docs/02-architecture.md)
 - [Roadmap](docs/03-roadmap.md)
-- [Moving from Outlook](docs/04-moving-from-outlook.md)
+- [Moving to nomailer](docs/04-moving-from-outlook.md)
 - [Risks and decisions](docs/05-risks-and-decisions.md)
 - [Design system](docs/06-design-system.md)
 - [Deploying the web client](docs/07-deploying-the-web-client.md)
@@ -97,4 +99,4 @@ The project has published its first release and continues with the roadmap (D22,
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
-Outlook is a trademark of Microsoft Corporation. nomailer is not affiliated with or endorsed by Microsoft.
+Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. nomailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.

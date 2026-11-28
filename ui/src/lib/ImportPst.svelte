@@ -174,8 +174,8 @@
 <svelte:window onkeydown={key} />
 
 <div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Import from Outlook">
-    <h2>Import from Outlook (.pst)</h2>
+  <div class="dialog" role="dialog" aria-modal="true" aria-label="Import a data file">
+    <h2>Import a data file (.pst)</h2>
 
     {#if job}
       <p class="muted">

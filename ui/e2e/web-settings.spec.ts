@@ -50,7 +50,7 @@ test("Settings open in a dialog with only the pages the web client backs, and Es
   await expect(page.getByRole("button", { name: "More", exact: true })).toBeVisible();
   // PST import is desktop only: the More menu leaves it out.
   await page.getByRole("button", { name: "More", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: "Import from Outlook…" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Import data files…" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   const dialog = await openSettings(page);
@@ -58,7 +58,7 @@ test("Settings open in a dialog with only the pages the web client backs, and Es
   for (const shown of ["Accounts", "Appearance", "Signatures", "Automatic replies", "Rules", "Diagnostics", "About nomailer"]) {
     await expect(nav.getByRole("button", { name: shown, exact: true })).toBeVisible();
   }
-  for (const hidden of ["General", "Notifications", "Privacy", "Import from Outlook"]) {
+  for (const hidden of ["General", "Notifications", "Privacy", "Import data files"]) {
     await expect(nav.getByRole("button", { name: hidden, exact: true })).toHaveCount(0);
   }
   // The settings search leaves the hidden pages out too.

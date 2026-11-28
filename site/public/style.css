@@ -76,6 +76,11 @@ h3 {
 .muted {
   color: var(--muted);
 }
+.muted.small {
+  font-size: 0.8em;
+  max-width: 60rem;
+  margin-inline: auto;
+}
 /* Outline icons (src/components/Icon.astro), the app's stroke style, in the accent colour. */
 .icon {
   display: block;

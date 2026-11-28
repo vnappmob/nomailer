@@ -1,11 +1,11 @@
 ---
 title: Keyboard shortcuts
-description: Outlook-style keys for mail, calendar and the composer.
+description: Keyboard shortcuts for mail, calendar and the composer.
 sidebar:
   order: 4
 ---
 
-The shortcuts follow Outlook's where the platform allows. Message keys work on the selected message when you are not typing in a field.
+The shortcuts follow the conventions of Outlook, which many business users know, where the platform allows. Message keys work on the selected message when you are not typing in a field.
 
 ## Mail
 

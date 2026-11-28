@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-nomailer is an open-source client for mail, calendar and contacts. It is built on JMAP, reaches IMAP and POP3 servers too, and is laid out the way people coming from Outlook expect: folders on the left, the message list, the reading pane on the right.
+nomailer is an open-source client for mail, calendar and contacts. It is built on JMAP, reaches IMAP and POP3 servers too, and uses a plain three-pane layout: folders on the left, the message list, the reading pane on the right. It is a self-hostable, open-standards alternative to Exchange-based mail and calendaring.
 
 ## 1. Install
 
@@ -27,8 +27,8 @@ The first time you open the app, it asks for an account. Type your email address
 
 - Mail, Calendar and Contacts are on the rail at the left (<kbd>Cmd</kbd>+<kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> on macOS; <kbd>Ctrl</kbd> elsewhere).
 - Everything you see is read from a copy on your computer, so the app opens fast and keeps working without a connection. Changes you make offline are sent when you're back online.
-- The keyboard shortcuts follow Outlook's: [Keyboard shortcuts](/docs/shortcuts/).
-- Coming from Outlook with old mail in PST files? See [Moving from Outlook](/docs/moving-from-outlook/).
+- The keyboard shortcuts are the ones business users already know: [Keyboard shortcuts](/docs/shortcuts/).
+- Moving over from another client, or with old mail in PST files? See [Migrating to nomailer](/docs/migrating/).
 
 ## Updates
 

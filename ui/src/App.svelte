@@ -2961,7 +2961,7 @@
       // PST import is desktop only; the web client's Settings leave the page out.
       ...(bridge?.settings.hiddenPages.includes("import")
         ? []
-        : [{ label: "Import from Outlook…", onselect: choose(() => openSettings("import")) }]),
+        : [{ label: "Import data files…", onselect: choose(() => openSettings("import")) }]),
       { label: "Save problem report…", onselect: choose(() => openSettings("diagnostics")) },
       ...(bridge?.oauth?.hasAccount() ? [oauthItem(choose)] : []),
       { label: "Settings…", hint: IS_MAC ? "⌘," : "Ctrl+,", onselect: choose(() => openSettings()) },
