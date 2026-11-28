@@ -4,6 +4,7 @@
   import Icon from "./Icon.svelte";
   import RemoteNotice from "./RemoteNotice.svelte";
   import { autoHeight } from "./autoHeight";
+  import BodyLoading from "./BodyLoading.svelte";
   import { addressLabel, initials, longDate, readingDate, shortDate } from "./format";
   import { stackOf } from "./mailview";
   import { watchImages, type ImageChoice } from "./remoteImages";
@@ -167,7 +168,7 @@
         {#if error}
           <p role="alert" class="state">{error}</p>
         {:else if !message}
-          <p class="state muted">Loading the message…</p>
+          {#key rowId}<BodyLoading />{/key}
         {:else if message.html}
           <RemoteNotice {message} failed={failedImages} compact onchoose={(c) => void showImages(c)} onsettings={onprivacy} />
           <!-- The reader's frame (invariant 7, D36, D37): sanitized in the core, no scripts; never add `allow-scripts`. -->
@@ -262,7 +263,12 @@
   .actions .clear {
     margin-left: auto;
   }
+  /* The stack comes first on the screen and the shown message last, while the
+     message stays first in reading and Tab order (column-reverse only changes
+     how the three parts are laid out). */
   .pile {
+    display: flex;
+    flex-direction: column-reverse;
     padding: var(--space-5) var(--space-6) var(--space-6);
   }
   /* The reader's message card (ux-46); it lies on top of the stack. */
@@ -345,23 +351,24 @@
     padding: var(--space-4) var(--space-5) var(--space-5);
     border-top: 1px solid var(--line);
   }
-  .muted {
-    color: var(--text-tertiary);
-  }
-  /* The other messages peek out from under the shown one like a pile of
-     letters: each 4 px narrower on each side than the one above it. */
+  /* The other messages sit above the shown one like a pile of letters, the
+     first of them next to it and each further one 4 px narrower on each side
+     than the one below it. The list is laid out in reverse, so the DOM order
+     (list order, nearest first) is also the reading order. */
   .stack {
+    display: flex;
+    flex-direction: column-reverse;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .stack li {
     position: relative;
-    margin: calc(-1 * var(--space-3)) calc(var(--level) * var(--space-2)) 0;
+    margin: 0 calc(var(--level) * var(--space-2)) calc(-1 * var(--space-3));
     background: var(--surface);
     border: 1px solid var(--line);
-    border-top: 0;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    border-bottom: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     box-shadow: var(--shadow-1);
   }
   .card {
@@ -371,7 +378,7 @@
     width: 100%;
     height: auto;
     min-height: 0;
-    padding: calc(var(--space-3) + var(--space-4)) var(--space-4) var(--space-3);
+    padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--space-4));
     border: 0;
     border-radius: inherit;
     background: transparent;
@@ -426,7 +433,7 @@
     font-size: var(--text-sm);
   }
   .more {
-    margin: var(--space-4) 0 0;
+    margin: 0 0 var(--space-4);
     text-align: center;
     color: var(--text-tertiary);
     font-size: var(--text-sm);

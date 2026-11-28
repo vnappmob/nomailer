@@ -386,8 +386,21 @@
   .quick button.on {
     color: var(--flag);
   }
+  /* The frame of the focused row is a pseudo-element drawn after the hairline
+     (::before), so the hairline never cuts it; an outline would be painted
+     under the positioned hairline. */
   .row:focus-visible {
-    outline-offset: -2px;
+    outline: none;
+  }
+  .row:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    border: 2px solid var(--focus);
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 1;
   }
   .mark {
     position: absolute;

@@ -13,6 +13,7 @@
   import Thread from "./Thread.svelte";
   import { bodyPictureCount, bodyPictureToggle, listedAttachments } from "./attachmentList";
   import { autoHeight } from "./autoHeight";
+  import BodyLoading from "./BodyLoading.svelte";
   import RemoteNotice from "./RemoteNotice.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
   import { fileKind, fileSize, longDate } from "./format";
@@ -325,7 +326,7 @@
       {#if error}
         <p role="alert" class="error">{error}</p>
       {:else if loading || !message}
-        <p class="muted">Loading the message…</p>
+        {#key row.id}<BodyLoading />{/key}
       {:else}
         {#if receiptBar}
           <div class="notice receipt" class:warn={receipt.warn} role="region" aria-label="Read receipt">
@@ -617,7 +618,9 @@
      message of a conversation (ux-46). Not `overflow: hidden`: the contact
      card opens over its edge; the body rounds its own bottom corners. */
   .message-card {
-    flex: none;
+    /* Fills what is left of the pane from the start (ux-55), so the card does
+       not grow when the body arrives; a taller message grows it past the pane. */
+    flex: 1 0 auto;
     margin: 0 var(--space-6) var(--space-6);
     background: var(--surface);
     border: 1px solid var(--line);
@@ -705,7 +708,6 @@
   .delayed .report-icon {
     color: var(--sun-text);
   }
-  .muted,
   .error {
     margin: 0;
     padding: var(--space-4) var(--space-5) var(--space-5);

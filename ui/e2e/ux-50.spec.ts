@@ -52,7 +52,7 @@ const loads = (page: Page) =>
 const writes = (page: Page) =>
   page.evaluate(() => (window.__nomailerStub?.calls as Recorded[]).filter((c) => /^set(Read|Seen)|Read$/.test(c.method)).length);
 
-test("the message added last is shown in full, the others are stacked under it", async ({ page }) => {
+test("the message added last is shown in full, the others are stacked above it", async ({ page }) => {
   await nineRows(page);
   const rows = page.locator("button.row");
   await rows.nth(0).click();
