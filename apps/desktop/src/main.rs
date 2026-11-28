@@ -16,6 +16,7 @@ mod calendar;
 mod categories;
 mod chrome;
 mod commands;
+mod conditions;
 mod config;
 mod connector;
 mod contacts;
@@ -65,6 +66,8 @@ mod dev_server_password_test;
 mod dev_server_pim_blobs_test;
 #[cfg(test)]
 mod dev_server_pop3_test;
+#[cfg(test)]
+mod dev_server_prefetch_test;
 #[cfg(test)]
 mod dev_server_push_pim_test;
 #[cfg(test)]

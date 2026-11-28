@@ -1334,6 +1334,7 @@ pub async fn load_message_shown(
     show_now: bool,
 ) -> Result<Shown, String> {
     if let Some(raw) = app.store.raw_body(email).map_err(|e| store_error(&e))? {
+        opened(app, email);
         return render_for(app, email, &raw, show_now);
     }
     let locator = app
@@ -1344,9 +1345,14 @@ pub async fn load_message_shown(
     let started = Instant::now();
     let account = account(app, locator.account)?;
     let mut backend = connect(app, &account).await?;
-    let raw = raw_message(&mut backend, &app.store, email)
-        .await
-        .map_err(|e| sync_error(&e))?;
+    let raw = raw_message(
+        &mut backend,
+        &app.store,
+        email,
+        crate::platform::unix_seconds(),
+    )
+    .await
+    .map_err(|e| sync_error(&e))?;
     crate::logging::debug(
         "timing",
         &format!(
@@ -1355,40 +1361,17 @@ pub async fn load_message_shown(
             started.elapsed().as_millis()
         ),
     );
+    opened(app, email);
     render_for(app, email, &raw, show_now)
 }
 
-/// Stores the bodies of the newest Inbox messages that have none yet
-/// (card p5-06), after a sync, so that opening them reads the store only.
-/// Best effort: a failure is logged and the next sync tries again.
-pub async fn prefetch_bodies(app: &App, id: AccountId) {
-    let started = Instant::now();
-    let Ok(account) = account(app, id) else {
-        return;
-    };
-    let Ok(mut backend) = connect(app, &account).await else {
-        return;
-    };
-    match nomailer_core::sync::prefetch_bodies(
-        &mut backend,
-        &app.store,
-        id,
-        nomailer_core::sync::Prefetch::default(),
-    )
-    .await
-    {
-        Ok(stored) => crate::logging::debug(
-            "timing",
-            &format!(
-                "account {}: prefetched {stored} bodies in {} ms",
-                id.0,
-                started.elapsed().as_millis()
-            ),
-        ),
-        Err(e) => {
-            crate::logging::warn("sync", &format!("account {}: prefetch failed: {e:?}", id.0))
-        }
-    }
+/// Records that the reader opened a message, for the eviction order of the
+/// body cache (D49). Best effort: a failure only affects which body is
+/// evicted first.
+fn opened(app: &App, email: EmailId) {
+    let _ = app
+        .store
+        .set_body_opened(email, crate::platform::unix_seconds());
 }
 
 /// Logs out IMAP sessions that waited too long; called by the queue
@@ -1481,9 +1464,14 @@ pub async fn raw(app: &App, email: EmailId) -> Result<Vec<u8>, String> {
         .ok_or("The message no longer exists.")?;
     let account = account(app, locator.account)?;
     let mut backend = connect(app, &account).await?;
-    raw_message(&mut backend, &app.store, email)
-        .await
-        .map_err(|e| sync_error(&e))
+    raw_message(
+        &mut backend,
+        &app.store,
+        email,
+        crate::platform::unix_seconds(),
+    )
+    .await
+    .map_err(|e| sync_error(&e))
 }
 
 /// The bytes of an event attachment (card p4-22): from the store, or

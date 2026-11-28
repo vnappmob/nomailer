@@ -1,0 +1,38 @@
+# Several bodies in one call (card ux-35): one UID FETCH per mailbox, UIDs in
+# ascending order. UID 9 was expunged; an id of an older UIDVALIDITY of
+# Archive is not asked for. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.org" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed
+C: SELECT "INBOX"
+S: * 8 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 5,7,9 (UID BODY.PEEK[])
+S: * 4 FETCH (UID 5 BODY[] {#}
+L: Subject: five
+L:
+L: Fifth.
+S: )
+S: * 6 FETCH (UID 7 BODY[] {#}
+L: Subject: seven
+L:
+L: Seventh.
+S: )
+S: {tag} OK FETCH completed
+C: SELECT "Archive"
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000002] UIDs valid
+S: * OK [UIDNEXT 4] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 3 (UID BODY.PEEK[])
+S: * 2 FETCH (UID 3 BODY[] {#}
+L: Subject: archived
+L:
+L: Archived.
+S: )
+S: {tag} OK FETCH completed

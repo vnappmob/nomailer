@@ -10,9 +10,9 @@
 //! where needed, tidies separators, and then calls `WKWebView`'s own
 //! implementation.
 //!
-//! This is the only Objective-C in the shell, and the only `unsafe` code; the
-//! workspace denies `unsafe_code`, so it is allowed here alone, with the
-//! reason at each use.
+//! The workspace denies `unsafe_code`; it is allowed in this module, with
+//! the reason at each use, and otherwise only in the macOS part of
+//! `conditions.rs` (card ux-35).
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;

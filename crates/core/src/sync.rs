@@ -210,8 +210,10 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
             };
             match backend.fetch_raw(&summary.id).await {
                 Ok(raw) => {
-                    store.set_raw_body(email, &raw)?;
-                    store.set_body_text(email, &crate::message::search_text(&raw))?;
+                    // The sync has no clock; a downloading account's bodies
+                    // are never evicted (D49), so the time only records
+                    // when the message arrived.
+                    store_body(store, email, &raw, summary.received_at.unwrap_or(0))?;
                     // The summary comes from the header alone; the paperclip
                     // of the list needs the whole message (card ux-18).
                     let attached = crate::attachment::has_attachment(&raw);
@@ -707,7 +709,8 @@ pub(crate) async fn store_summaries<B: MailBackend, S: Store>(
 }
 
 /// Returns an email's raw message, from the store or, on first open, from
-/// the server; a fetched message is stored.
+/// the server; a fetched message is stored as fetched at `now` (Unix
+/// seconds), with its search text.
 ///
 /// # Errors
 ///
@@ -716,79 +719,26 @@ pub async fn raw_message<B: MailBackend, S: Store>(
     backend: &mut B,
     store: &S,
     email: EmailId,
+    now: i64,
 ) -> Result<Vec<u8>, SyncError> {
     if let Some(raw) = store.raw_body(email)? {
         return Ok(raw);
     }
     let locator = store.email_locator(email)?.ok_or(SyncError::NotFound)?;
     let raw = backend.fetch_raw(&locator.remote_id).await?;
-    store.set_raw_body(email, &raw)?;
-    store.set_body_text(email, &crate::message::search_text(&raw))?;
+    store_body(store, email, &raw, now)?;
     Ok(raw)
 }
 
-/// How much [`prefetch_bodies`] fetches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Prefetch {
-    /// Only the newest this many emails of the Inbox are looked at.
-    pub newest: u32,
-    /// An email larger than this, by the server's size, is left for the
-    /// user to open.
-    pub max_size: u64,
-    /// Octets fetched at most in one run.
-    pub budget: u64,
-}
-
-impl Default for Prefetch {
-    fn default() -> Self {
-        Self {
-            newest: 20,
-            max_size: 256 * 1024,
-            budget: 4 * 1024 * 1024,
-        }
-    }
-}
-
-/// Stores the bodies of the newest Inbox emails that have none yet, within
-/// `limits`, so that opening them reads the store only (card p5-06). Run by
-/// the shell after a sync. Returns how many bodies were stored. An email
-/// the server no longer has is skipped; another backend error ends the run,
-/// and the next one tries again.
-///
-/// # Errors
-///
-/// Fails if the backend or the store fails.
-pub async fn prefetch_bodies<B: MailBackend, S: Store>(
-    backend: &mut B,
+/// Stores a fetched raw message with its search text.
+pub(crate) fn store_body<S: Store>(
     store: &S,
-    account: AccountId,
-    limits: Prefetch,
-) -> Result<usize, SyncError> {
-    let Some(inbox) = store
-        .mailboxes(account)?
-        .into_iter()
-        .find(|m| m.role == Some(MailboxRole::Inbox))
-    else {
-        return Ok(0);
-    };
-    let mut spent: u64 = 0;
-    let mut stored = 0;
-    for (email, size) in store.emails_without_body(inbox.id, limits.newest, limits.max_size)? {
-        if spent.saturating_add(size) > limits.budget {
-            continue;
-        }
-        match raw_message(backend, store, email).await {
-            Ok(raw) => {
-                // The server's size where it gave one, else what came.
-                let got = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-                spent = spent.saturating_add(size.max(got));
-                stored += 1;
-            }
-            Err(SyncError::NotFound | SyncError::Backend(MailError::NotFound)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(stored)
+    email: EmailId,
+    raw: &[u8],
+    now: i64,
+) -> Result<(), StoreError> {
+    store.set_raw_body(email, raw, now)?;
+    store.set_body_text(email, &crate::message::search_text(raw))
 }
 
 /// Reads the account's mailbox quota and stores it (card p4-15): the shell

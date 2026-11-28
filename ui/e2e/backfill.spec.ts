@@ -80,6 +80,17 @@ test("the end of a folder being downloaded shows its progress, not Load older", 
       ),
     )
     .toContain(1);
+  // Reaching the end of the folder says so, so its download goes on even
+  // while the background is paused (card ux-35).
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window.__nomailerStub?.calls ?? []).some(
+          (c) => c.method === "focusMailbox" && c.args[0] === 1 && c.args[1] === true,
+        ),
+      ),
+    )
+    .toBe(true);
 
   // Two more messages reach the store: the list goes on, the count moves.
   await page.evaluate((e) => {

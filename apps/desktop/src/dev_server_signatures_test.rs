@@ -90,7 +90,7 @@ fn dev_server_signatures() {
                 .into_iter()
                 .find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&env.tag)))
                 .ok_or("not in the inbox")?;
-            let raw = raw_message(&mut env.backend, &env.store, received.id)
+            let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
                 .await
                 .map_err(|e| format!("{e:?}"))?;
             let rendered = render(&raw);
@@ -227,7 +227,7 @@ fn dev_server_signature_images() {
                 .into_iter()
                 .find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&env.tag)))
                 .ok_or("not in the inbox")?;
-            let raw = raw_message(&mut env.backend, &env.store, received.id)
+            let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
                 .await
                 .map_err(|e| format!("{e:?}"))?;
             let parsed = mail_parser::MessageParser::default()

@@ -67,7 +67,11 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 # Filtering WKWebView's context menu (`native/platform_mac.rs`); both are
 # already in the tree through wry (MIT).
 objc2 = "0.6.4"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+# `NSProcessInfo` for Low Power Mode (`conditions.rs`, card ux-35).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSProcessInfo"] }
+# The update handler of the Network framework's path monitor, a block
+# (`conditions.rs`, card ux-35); already in the tree through wry (MIT).
+block2 = "0.6.2"
 # Marking files written from mail with the quarantine attribute, so
 # Gatekeeper checks them when they are opened (`files::write_untrusted`);
 # already in the tree through the updater's `tar` (MIT OR Apache-2.0).

@@ -27,11 +27,15 @@ use nomailer_core::model::{
 use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
-use nomailer_core::shell::persistence::{StoreError, ThreadingLookup, ThreadingRow};
+use nomailer_core::shell::persistence::{
+    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
+    ThreadingRow,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 mod attachments;
 mod auto_replies;
+mod bodies;
 mod changes;
 mod folders;
 mod import;
@@ -409,6 +413,13 @@ UPDATE accounts SET colour = ((SELECT count(*) FROM accounts AS older WHERE olde
     r"
 ALTER TABLE accounts ADD COLUMN server_fingerprint TEXT;
 ALTER TABLE accounts ADD COLUMN pending_secret INTEGER NOT NULL DEFAULT 0;
+",
+    // Version 23: the body cache (card ux-35, D49, slice 3). When eviction
+    // had to remove bodies inside the body window, mail received at or
+    // before this time is no longer prefetched (the window is in effect
+    // shorter); cleared when the window or the limit changes.
+    r"
+ALTER TABLE accounts ADD COLUMN body_cut INTEGER;
 ",
 ];
 
@@ -1647,46 +1658,43 @@ impl Store for SqliteStore {
 
     fn emails_without_body(
         &self,
-        mailbox: MailboxId,
-        newest: u32,
-        max_size: u64,
-    ) -> Result<Vec<(EmailId, u64)>, StoreError> {
-        let conn = self.conn()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT n.id, n.size FROM (
-                     SELECT e.id, e.size, e.received_at FROM email_mailboxes m
-                     JOIN emails e ON e.id = m.email_id
-                     WHERE m.mailbox_id = ?1
-                     ORDER BY e.received_at DESC, e.id DESC LIMIT ?2
-                 ) n
-                 WHERE n.size <= ?3 AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.email_id = n.id)
-                 ORDER BY n.received_at DESC, n.id DESC",
-            )
-            .map_err(err)?;
-        let max = i64::try_from(max_size).unwrap_or(i64::MAX);
-        stmt.query_map(params![mailbox.0, newest, max], |r| {
-            Ok((
-                EmailId(r.get(0)?),
-                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
-            ))
-        })
-        .map_err(err)?
-        .collect::<Result<_, _>>()
-        .map_err(err)
+        account: AccountId,
+        query: &BodyQuery,
+    ) -> Result<Vec<BodyCandidate>, StoreError> {
+        bodies::emails_without_body(&*self.conn()?, account, query)
     }
 
-    fn set_raw_body(&self, email: EmailId, raw: &[u8]) -> Result<(), StoreError> {
-        self.conn()?
-            .execute(
-                "INSERT INTO bodies (email_id, raw, size, fetched_at)
-                 VALUES (?1, ?2, length(?2), CAST(strftime('%s', 'now') AS INTEGER))
-                 ON CONFLICT (email_id) DO UPDATE SET raw = excluded.raw, size = excluded.size,
-                                                      fetched_at = excluded.fetched_at",
-                params![email.0, raw],
-            )
-            .map_err(err)?;
-        Ok(())
+    fn body_policy(&self, account: AccountId) -> Result<BodyPolicy, StoreError> {
+        bodies::body_policy(&*self.conn()?, account)
+    }
+
+    fn set_body_policy(
+        &self,
+        account: AccountId,
+        window_months: u32,
+        cache_mb: u64,
+    ) -> Result<(), StoreError> {
+        bodies::set_body_policy(&*self.conn()?, account, window_months, cache_mb)
+    }
+
+    fn set_body_cut(&self, account: AccountId, cut: Option<i64>) -> Result<(), StoreError> {
+        bodies::set_body_cut(&*self.conn()?, account, cut)
+    }
+
+    fn body_usage(&self, account: AccountId) -> Result<u64, StoreError> {
+        bodies::body_usage(&*self.conn()?, account)
+    }
+
+    fn evict_bodies(&self, account: AccountId, eviction: &Eviction) -> Result<Evicted, StoreError> {
+        bodies::evict_bodies(&mut *self.conn()?, account, eviction)
+    }
+
+    fn set_raw_body(&self, email: EmailId, raw: &[u8], fetched_at: i64) -> Result<(), StoreError> {
+        bodies::set_raw_body(&*self.conn()?, email, raw, fetched_at)
+    }
+
+    fn set_body_opened(&self, email: EmailId, at: i64) -> Result<(), StoreError> {
+        bodies::set_body_opened(&*self.conn()?, email, at)
     }
 
     fn set_has_attachment(&self, email: EmailId, value: bool) -> Result<(), StoreError> {
@@ -2642,8 +2650,13 @@ mod tests {
             store.raw_body(EmailId(1)).unwrap().as_deref(),
             Some(&b"Hello"[..])
         );
+        // Version 23: no cut yet, so the defaults apply.
+        assert_eq!(
+            store.body_policy(AccountId(1)).unwrap(),
+            nomailer_core::shell::persistence::BodyPolicy::default()
+        );
         // A body stored after the upgrade records its size too.
-        store.set_raw_body(EmailId(1), b"Hello again").unwrap();
+        store.set_raw_body(EmailId(1), b"Hello again", 1).unwrap();
         let size: i64 = store
             .conn()
             .unwrap()
@@ -2654,6 +2667,94 @@ mod tests {
         assert_eq!(size, 11);
         drop(store);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Eviction removes the raw message only: the summary and the body's
+    /// searchable text stay, so offline search still finds an evicted
+    /// message (D49, "Body cache and eviction").
+    #[test]
+    fn evicted_bodies_stay_searchable() {
+        use nomailer_core::backend::mail::{EmailSummary, RemoteEmailId, RemoteMailboxId};
+        use nomailer_core::shell::persistence::Eviction;
+        let store = SqliteStore::open_in_memory().unwrap();
+        let account = store
+            .create_account(&NewAccount {
+                name: "a@example.test".into(),
+                session_url: "https://example.test/jmap".into(),
+                username: "a@example.test".into(),
+            })
+            .unwrap();
+        store
+            .replace_mailboxes(
+                account,
+                &[nomailer_core::backend::mail::RemoteMailbox {
+                    access: None,
+                    id: RemoteMailboxId("a".into()),
+                    name: "Inbox".into(),
+                    parent: None,
+                    role: Some(MailboxRole::Inbox),
+                    can_hold_emails: true,
+                    total_emails: Some(1),
+                    unread_emails: Some(1),
+                }],
+            )
+            .unwrap();
+        store
+            .upsert_emails(
+                account,
+                &[EmailSummary {
+                    id: RemoteEmailId("e1".into()),
+                    mailboxes: vec![RemoteMailboxId("a".into())],
+                    message_id: None,
+                    thread_id: None,
+                    references: Vec::new(),
+                    subject: Some("Minutes".into()),
+                    from: Vec::new(),
+                    to: Vec::new(),
+                    received_at: Some(10),
+                    keywords: Default::default(),
+                    size: 40,
+                    preview: None,
+                    has_attachment: false,
+                }],
+            )
+            .unwrap();
+        let email = store
+            .email_by_remote(account, &RemoteEmailId("e1".into()))
+            .unwrap()
+            .unwrap();
+        let raw = b"Subject: Minutes\r\n\r\nzanzibar budget\r\n";
+        store.set_raw_body(email, raw, 1).unwrap();
+        store
+            .set_body_text(email, &nomailer_core::message::search_text(raw))
+            .unwrap();
+        let found = || {
+            store
+                .search_emails(
+                    account,
+                    Some("\"zanzibar\"*"),
+                    &SearchFilters::default(),
+                    10,
+                )
+                .unwrap()
+                .len()
+        };
+        assert_eq!(found(), 1);
+        let r = store
+            .evict_bodies(
+                account,
+                &Eviction {
+                    target: 0,
+                    window_start: Some(1_000),
+                    in_window_before: None,
+                    keep: &[],
+                },
+            )
+            .unwrap();
+        assert_eq!((r.count, r.usage), (1, 0));
+        assert_eq!(store.raw_body(email).unwrap(), None);
+        assert_eq!(found(), 1, "the search text is kept");
+        assert!(store.email(email).unwrap().is_some(), "the summary is kept");
     }
 
     /// Schema version 19 with two accounts, upgraded to 20 (card ux-38,

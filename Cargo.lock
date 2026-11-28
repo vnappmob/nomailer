@@ -2978,6 +2978,7 @@ dependencies = [
 name = "nomailer-desktop"
 version = "0.1.1"
 dependencies = [
+ "block2",
  "drag",
  "getrandom 0.3.4",
  "hickory-resolver",

@@ -1570,8 +1570,9 @@
       if (more.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
         if (backfills(currentMailbox) && !bridge.backfillOnScroll) {
           // The folder is downloaded in the background (D49): reaching its
-          // end puts it first, and its rows come with `mail-coverage`.
-          await bridge.focusMailbox(id);
+          // end puts it first, even while the background is paused, and its
+          // rows come with `mail-coverage`.
+          await bridge.focusMailbox(id, true);
         } else {
           // Without a background download (the web client, D49 slice 5) the
           // page comes now; the folder's counts follow it.

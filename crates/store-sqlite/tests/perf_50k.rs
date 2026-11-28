@@ -189,7 +189,7 @@ fn build(path: &Path, names: &[&str], emails: &[EmailSummary], r: &mut Report) -
             .unwrap()
             .unwrap();
         let raw = raw_message(i);
-        store.set_raw_body(id, &raw).unwrap();
+        store.set_raw_body(id, &raw, 0).unwrap();
         store
             .set_body_text(id, &message::search_text(&raw))
             .unwrap();
@@ -727,7 +727,7 @@ fn perf_50k() {
                 .upsert_emails(account, &[fresh.clone(), changed.clone()])
                 .unwrap();
             let id = store.email_by_remote(account, &fresh.id).unwrap().unwrap();
-            store.set_raw_body(id, &raw).unwrap();
+            store.set_raw_body(id, &raw, 0).unwrap();
             store
                 .set_body_text(id, &message::search_text(&raw))
                 .unwrap();

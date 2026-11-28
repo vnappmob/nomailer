@@ -1059,10 +1059,12 @@ where
             }
             // BODY.PEEK leaves \Seen unchanged.
             let fetched = self.fetch(&[r.uid], "(UID BODY.PEEK[])").await?;
+            // Not the first answer for the UID: an unsolicited FETCH of its
+            // flags may come before the body.
             let body = fetched
                 .iter()
-                .find(|f| f.uid == Some(r.uid))
-                .and_then(Fetch::body)
+                .filter(|f| f.uid == Some(r.uid))
+                .find_map(Fetch::body)
                 .map(<[u8]>::to_vec);
             match body {
                 Some(body) => return Ok(body),
@@ -1071,6 +1073,63 @@ where
                 None => return Err(MailError::NotFound),
             }
         }
+    }
+
+    /// One `UID FETCH … BODY.PEEK[]` per mailbox of the batch (card ux-35);
+    /// the caller keeps a batch within its byte limit by the sizes the
+    /// server reported, so the limit is not checked again here.
+    async fn fetch_raws(
+        &mut self,
+        ids: &[RemoteEmailId],
+        _max_bytes: u64,
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        // By mailbox, in the order each mailbox first appears.
+        type Group = (String, u32, Vec<(u32, RemoteEmailId)>);
+        let mut groups: Vec<Group> = Vec::new();
+        for id in ids {
+            let r = EmailRef::decode(id)?;
+            match groups
+                .iter_mut()
+                .find(|(m, v, _)| *m == r.mailbox && *v == r.uid_validity)
+            {
+                Some((_, _, uids)) => uids.push((r.uid, id.clone())),
+                None => groups.push((r.mailbox, r.uid_validity, vec![(r.uid, id.clone())])),
+            }
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        for (mailbox, wanted_validity, mut wanted) in groups {
+            loop {
+                let (uid_validity, selected_now) = self.ensure_selected(&mailbox).await?;
+                if uid_validity != wanted_validity {
+                    break;
+                }
+                let mut uids: Vec<u32> = wanted.iter().map(|(uid, _)| *uid).collect();
+                uids.sort_unstable();
+                uids.dedup();
+                // BODY.PEEK leaves \Seen unchanged.
+                let fetched = self.fetch(&uids, "(UID BODY.PEEK[])").await?;
+                wanted.retain(|(uid, id)| {
+                    match fetched
+                        .iter()
+                        .filter(|f| f.uid == Some(*uid))
+                        .find_map(Fetch::body)
+                    {
+                        Some(body) => {
+                            out.push((id.clone(), body.to_vec()));
+                            false
+                        }
+                        None => true,
+                    }
+                });
+                // A server may announce a new message only on SELECT, as in
+                // `fetch_raw`; what is still missing after it is gone.
+                if wanted.is_empty() || selected_now {
+                    break;
+                }
+                self.forget_selection();
+            }
+        }
+        Ok(out)
     }
 
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
@@ -1739,6 +1798,28 @@ mod tests {
         assert!(first.ends_with(b"First.\r\n"));
         let second = b.fetch_raw(&id(1_700_000_001, 6, "INBOX")).await.unwrap();
         assert!(second.ends_with(b"Second.\r\n"));
+        assert!(stream.remaining().is_empty());
+    }
+
+    /// Bodies for the prefetch (card ux-35): one `UID FETCH` per mailbox; a
+    /// message gone from the server and an id of an older `UIDVALIDITY` are
+    /// left out without an error.
+    #[tokio::test]
+    async fn raw_messages_are_fetched_per_mailbox() {
+        let (mut b, stream) = open(include_str!("../fixtures/fetch-raws.imap")).await;
+        let ids = [
+            id(1_700_000_001, 7, "INBOX"),
+            id(1_700_000_002, 3, "Archive"),
+            id(1_700_000_001, 5, "INBOX"),
+            id(1_700_000_001, 9, "INBOX"),
+            id(1_600_000_000, 4, "Archive"),
+        ];
+        let got = b.fetch_raws(&ids, 8 * 1024 * 1024).await.unwrap();
+        let found: Vec<&RemoteEmailId> = got.iter().map(|(id, _)| id).collect();
+        // In the order asked within each mailbox.
+        assert_eq!(found, vec![&ids[0], &ids[2], &ids[1]]);
+        assert!(got[0].1.ends_with(b"Seventh.\r\n"));
+        assert!(got[2].1.ends_with(b"Archived.\r\n"));
         assert!(stream.remaining().is_empty());
     }
 

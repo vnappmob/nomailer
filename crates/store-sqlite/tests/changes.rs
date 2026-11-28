@@ -796,7 +796,7 @@ fn local_search_finds_subjects_addresses_and_bodies() {
     assert_eq!(env.search("alice").len(), 3);
     assert!(env.search("zanzibar").is_empty());
     let e1 = env.id("e1");
-    now(raw_message(&mut env.server, &env.store, e1)).unwrap();
+    now(raw_message(&mut env.server, &env.store, e1, 0)).unwrap();
     assert_eq!(env.search("zanzibar"), ["Quarterly report"]);
     for hostile in [
         "\"",

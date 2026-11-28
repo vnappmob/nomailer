@@ -62,7 +62,7 @@ fn dev_server_reply_chain_is_one_conversation() {
                 .unwrap()
                 .latest
                 .id;
-            let raw = raw_message(&mut env.backend, &env.store, latest)
+            let raw = raw_message(&mut env.backend, &env.store, latest, 0)
                 .await
                 .unwrap();
             let reply = queue::create_reply(

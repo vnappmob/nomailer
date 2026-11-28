@@ -72,6 +72,88 @@ pub struct ThreadingLookup {
     pub subjects: Vec<SubjectWindow>,
 }
 
+/// Which emails [`Store::emails_without_body`] returns: those of one account
+/// without a stored body, for the body prefetch (card ux-35, D49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyQuery {
+    /// Only emails received at or after this time (Unix seconds); an email
+    /// without a time is then left out. `None` for any time.
+    pub received_since: Option<i64>,
+    /// An email is left out unless it is in at least one mailbox whose role
+    /// is not one of these (it may also be in one that is).
+    pub skip_roles: Vec<crate::backend::mail::MailboxRole>,
+    /// Only emails of at most this many octets by the server's size.
+    pub max_size: u64,
+    /// At most this many emails, newest first.
+    pub limit: u32,
+}
+
+/// One email [`Store::emails_without_body`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyCandidate {
+    pub email: EmailId,
+    /// The size the server reported, in octets.
+    pub size: u64,
+    pub received_at: Option<i64>,
+}
+
+/// An account's body window and cache limit (D49), with how far the
+/// prefetch may go back once the limit forced it to stop. A linked account
+/// has its parent's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyPolicy {
+    /// Bodies are prefetched for mail of the last this many months; 0 for
+    /// all mail.
+    pub window_months: u32,
+    /// The most the bodies of the account and its linked accounts may take,
+    /// in MiB.
+    pub cache_mb: u64,
+    /// Set when eviction had to remove bodies inside the window: mail
+    /// received at or before this time (Unix seconds) is no longer
+    /// prefetched, so the window is in effect shorter. Cleared when the
+    /// window or the limit changes.
+    pub cut: Option<i64>,
+}
+
+impl Default for BodyPolicy {
+    fn default() -> Self {
+        Self {
+            window_months: 3,
+            cache_mb: 2048,
+            cut: None,
+        }
+    }
+}
+
+/// What [`Store::evict_bodies`] removes (D49, "Body cache and eviction").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Eviction<'a> {
+    /// Remove bodies until the group's bodies take at most this many
+    /// octets, or nothing more may be removed.
+    pub target: u64,
+    /// Mail received before this time (Unix seconds) is outside the body
+    /// window; `None` when the window is all mail.
+    pub window_start: Option<i64>,
+    /// Bodies inside the window are removed only if their email was
+    /// received before this time; `None` allows any. Bodies outside the
+    /// window are removed first in any case.
+    pub in_window_before: Option<i64>,
+    /// Never removed: the bodies of emails with a queued change.
+    pub keep: &'a [EmailId],
+}
+
+/// What [`Store::evict_bodies`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Evicted {
+    pub count: usize,
+    pub freed: u64,
+    /// The newest receipt time among the removed bodies inside the window,
+    /// if any were removed there.
+    pub newest_in_window: Option<i64>,
+    /// What the group's bodies take afterwards, in octets.
+    pub usage: u64,
+}
+
 /// Durable storage for the data model. The UI reads only from it.
 ///
 /// Implementations must not store secrets (invariant 8).
@@ -323,24 +405,63 @@ pub trait Store {
     /// asking). It goes when the email is removed.
     fn show_images(&self, email: EmailId) -> Result<(), StoreError>;
 
-    /// Stores the raw message of an email.
-    fn set_raw_body(&self, email: EmailId, raw: &[u8]) -> Result<(), StoreError>;
+    /// Stores the raw message of an email, fetched at `fetched_at` (Unix
+    /// seconds), with its size. The time the body was last opened is
+    /// cleared.
+    fn set_raw_body(&self, email: EmailId, raw: &[u8], fetched_at: i64) -> Result<(), StoreError>;
+
+    /// Records that the reader opened an email at `at` (Unix seconds), for
+    /// the eviction order of the body cache (D49). Does nothing when its
+    /// body is not stored.
+    fn set_body_opened(&self, email: EmailId, at: i64) -> Result<(), StoreError>;
 
     /// Records whether an email has a file attached, for backends whose
     /// summaries cannot tell and whose sync downloads the whole message
     /// (POP3, card ux-18). An unknown email is ignored.
     fn set_has_attachment(&self, email: EmailId, value: bool) -> Result<(), StoreError>;
 
-    /// Among the `newest` newest emails of a mailbox, those whose raw
-    /// message is not stored and whose size from the server is at most
-    /// `max_size` octets, newest first, with that size. For body prefetch
-    /// (card p5-06).
+    /// The account's emails whose raw message is not stored, as `query`
+    /// selects them, newest first. For the body prefetch (card ux-35, D49).
     fn emails_without_body(
         &self,
-        mailbox: MailboxId,
-        newest: u32,
-        max_size: u64,
-    ) -> Result<Vec<(EmailId, u64)>, StoreError>;
+        account: AccountId,
+        query: &BodyQuery,
+    ) -> Result<Vec<BodyCandidate>, StoreError>;
+
+    /// The body window and cache limit of an account; a linked account has
+    /// its parent's. Defaults for an unknown account.
+    fn body_policy(&self, account: AccountId) -> Result<BodyPolicy, StoreError>;
+
+    /// Sets the body window and cache limit of an account (a linked
+    /// account's parent's), and clears the cut, so that the prefetch starts
+    /// again. Unknown accounts are ignored.
+    fn set_body_policy(
+        &self,
+        account: AccountId,
+        window_months: u32,
+        cache_mb: u64,
+    ) -> Result<(), StoreError>;
+
+    /// Records the cut of [`BodyPolicy::cut`] on the account (a linked
+    /// account's parent).
+    fn set_body_cut(&self, account: AccountId, cut: Option<i64>) -> Result<(), StoreError>;
+
+    /// The octets the stored bodies of an account and of every account
+    /// linked to the same parent take (D40, D49).
+    fn body_usage(&self, account: AccountId) -> Result<u64, StoreError>;
+
+    /// Removes stored bodies of an account and of every account linked to
+    /// the same parent, in one transaction, until they take at most
+    /// `eviction.target` octets (D49): first bodies of mail received before
+    /// the window (or with no time), least recently opened first (one never
+    /// opened counts as opened when fetched); then bodies inside the
+    /// window, oldest received first, only of mail received before
+    /// `in_window_before`. Never removed: bodies of emails in a Drafts
+    /// mailbox and of the emails in `keep`. Only the raw message goes; the
+    /// summary and the searchable text stay. The caller never asks for an
+    /// account that downloads its mail (POP3), whose store holds the only
+    /// copy.
+    fn evict_bodies(&self, account: AccountId, eviction: &Eviction) -> Result<Evicted, StoreError>;
 
     // Identities, drafts and the operation queue (slice 2). Every method
     // that changes a draft and the queue together does so in one

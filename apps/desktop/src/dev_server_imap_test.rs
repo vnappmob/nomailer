@@ -177,7 +177,7 @@ fn dev_server_imap_sync_send_change_and_idle() {
             find(&store, account, MailboxRole::Drafts, &subject).is_none(),
             "the draft is gone"
         );
-        let raw = raw_message(&mut backend, &store, email).await.unwrap();
+        let raw = raw_message(&mut backend, &store, email, 0).await.unwrap();
         assert!(String::from_utf8_lossy(&raw).contains(&message_id));
 
         // Flag, then move to Trash, then delete for good.

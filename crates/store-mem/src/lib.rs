@@ -30,7 +30,10 @@ use nomailer_core::model::{
 use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
-use nomailer_core::shell::persistence::{StoreError, ThreadingLookup, ThreadingRow};
+use nomailer_core::shell::persistence::{
+    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
+    ThreadingRow,
+};
 
 mod pim;
 
@@ -117,6 +120,13 @@ impl EmailRow {
     }
 }
 
+/// A stored raw message with the times the body cache orders by (D49).
+struct Body {
+    raw: Vec<u8>,
+    fetched_at: i64,
+    opened_at: Option<i64>,
+}
+
 #[derive(Clone)]
 struct StoredAttachment {
     draft: DraftId,
@@ -133,7 +143,10 @@ struct State {
     mailbox_states: HashMap<MailboxId, String>,
     emails: BTreeMap<EmailId, EmailRow>,
     by_remote: HashMap<(AccountId, RemoteEmailId), EmailId>,
-    bodies: HashMap<EmailId, Vec<u8>>,
+    bodies: HashMap<EmailId, Body>,
+    /// Body window, cache limit and cut of root accounts (D49); defaults
+    /// for an account not here.
+    body_policies: HashMap<AccountId, BodyPolicy>,
     /// Emails the reader chose "Show images" for.
     images_shown: HashSet<EmailId>,
     identities: BTreeMap<IdentityId, Identity>,
@@ -577,6 +590,37 @@ impl State {
     }
 
     /// Emails in a mailbox, newest first.
+    /// The account whose body settings apply: a linked account's parent.
+    fn body_root(&self, account: AccountId) -> AccountId {
+        self.accounts
+            .get(&account)
+            .and_then(|a| a.parent)
+            .unwrap_or(account)
+    }
+
+    /// The root and its linked accounts, which share a body cache.
+    fn body_group(&self, root: AccountId) -> HashSet<AccountId> {
+        self.accounts
+            .values()
+            .filter(|a| a.id == root || a.parent == Some(root))
+            .map(|a| a.id)
+            .chain([root])
+            .collect()
+    }
+
+    fn body_usage(&self, root: AccountId) -> u64 {
+        let group = self.body_group(root);
+        self.bodies
+            .iter()
+            .filter(|(id, _)| {
+                self.emails
+                    .get(id)
+                    .is_some_and(|e| group.contains(&e.account))
+            })
+            .map(|(_, b)| b.raw.len() as u64)
+            .sum()
+    }
+
     fn in_mailbox(&self, mailbox: MailboxId) -> Vec<(EmailId, &EmailRow)> {
         let mut list: Vec<_> = self
             .emails
@@ -822,6 +866,7 @@ impl Store for MemStore {
         }
         self.with(|s| {
             s.accounts.remove(&account);
+            s.body_policies.remove(&account);
             s.principals.remove(&account);
             s.listed.remove(&account);
             s.directories.remove(&account);
@@ -1393,7 +1438,7 @@ impl Store for MemStore {
     }
 
     fn raw_body(&self, email: EmailId) -> Result<Option<Vec<u8>>, StoreError> {
-        self.with(|s| s.bodies.get(&email).cloned())
+        self.with(|s| s.bodies.get(&email).map(|b| b.raw.clone()))
     }
 
     fn images_shown(&self, email: EmailId) -> Result<bool, StoreError> {
@@ -1410,24 +1455,164 @@ impl Store for MemStore {
 
     fn emails_without_body(
         &self,
-        mailbox: MailboxId,
-        newest: u32,
-        max_size: u64,
-    ) -> Result<Vec<(EmailId, u64)>, StoreError> {
+        account: AccountId,
+        query: &BodyQuery,
+    ) -> Result<Vec<BodyCandidate>, StoreError> {
         self.with(|s| {
-            s.in_mailbox(mailbox)
-                .into_iter()
-                .take(newest as usize)
-                .filter(|(id, e)| e.size <= max_size && !s.bodies.contains_key(id))
-                .map(|(id, e)| (id, e.size))
+            let mut list: Vec<(EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(id, e)| {
+                    e.account == account
+                        && e.size <= query.max_size
+                        && query
+                            .received_since
+                            .is_none_or(|since| e.received_at.is_some_and(|at| at >= since))
+                        && !s.bodies.contains_key(id)
+                        && e.mailboxes.iter().any(|m| {
+                            s.mailboxes.get(m).is_some_and(|m| {
+                                m.role.is_none_or(|r| !query.skip_roles.contains(&r))
+                            })
+                        })
+                })
+                .map(|(id, e)| (*id, e))
+                .collect();
+            list.sort_by_key(|(id, e)| std::cmp::Reverse(e.key(*id)));
+            list.into_iter()
+                .take(query.limit as usize)
+                .map(|(id, e)| BodyCandidate {
+                    email: id,
+                    size: e.size,
+                    received_at: e.received_at,
+                })
                 .collect()
         })
     }
 
-    fn set_raw_body(&self, email: EmailId, raw: &[u8]) -> Result<(), StoreError> {
+    fn body_policy(&self, account: AccountId) -> Result<BodyPolicy, StoreError> {
+        self.with(|s| {
+            let root = s.body_root(account);
+            s.body_policies.get(&root).copied().unwrap_or_default()
+        })
+    }
+
+    fn set_body_policy(
+        &self,
+        account: AccountId,
+        window_months: u32,
+        cache_mb: u64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            let root = s.body_root(account);
+            if s.accounts.contains_key(&root) {
+                s.body_policies.insert(
+                    root,
+                    BodyPolicy {
+                        window_months,
+                        cache_mb,
+                        cut: None,
+                    },
+                );
+            }
+        })
+    }
+
+    fn set_body_cut(&self, account: AccountId, cut: Option<i64>) -> Result<(), StoreError> {
+        self.with(|s| {
+            let root = s.body_root(account);
+            if s.accounts.contains_key(&root) {
+                s.body_policies.entry(root).or_default().cut = cut;
+            }
+        })
+    }
+
+    fn body_usage(&self, account: AccountId) -> Result<u64, StoreError> {
+        self.with(|s| s.body_usage(s.body_root(account)))
+    }
+
+    fn evict_bodies(&self, account: AccountId, eviction: &Eviction) -> Result<Evicted, StoreError> {
+        self.with(|s| {
+            let root = s.body_root(account);
+            let group = s.body_group(root);
+            let mut usage = s.body_usage(root);
+            let mut done = Evicted::default();
+            if usage > eviction.target {
+                let drafts = |e: &EmailRow| {
+                    e.mailboxes.iter().any(|m| {
+                        s.mailboxes
+                            .get(m)
+                            .is_some_and(|m| m.role == Some(MailboxRole::Drafts))
+                    })
+                };
+                let mut outside = Vec::new();
+                let mut inside = Vec::new();
+                for (id, body) in &s.bodies {
+                    let Some(e) = s.emails.get(id) else { continue };
+                    if !group.contains(&e.account) || drafts(e) || eviction.keep.contains(id) {
+                        continue;
+                    }
+                    let size = body.raw.len() as u64;
+                    match e.received_at {
+                        Some(at) if eviction.window_start.is_none_or(|w| at >= w) => {
+                            if eviction.in_window_before.is_none_or(|b| at < b) {
+                                inside.push(((at, *id), size));
+                            }
+                        }
+                        at => outside
+                            .push(((body.opened_at.unwrap_or(body.fetched_at), at, *id), size)),
+                    }
+                }
+                outside.sort_unstable();
+                inside.sort_unstable();
+                let order = outside
+                    .into_iter()
+                    .map(|((_, _, id), size)| (id, size, None))
+                    .chain(
+                        inside
+                            .into_iter()
+                            .map(|((at, id), size)| (id, size, Some(at))),
+                    );
+                let mut gone = Vec::new();
+                for (id, size, in_window) in order {
+                    if usage <= eviction.target {
+                        break;
+                    }
+                    gone.push(id);
+                    usage = usage.saturating_sub(size);
+                    done.count += 1;
+                    done.freed = done.freed.saturating_add(size);
+                    if in_window.is_some() {
+                        done.newest_in_window = done.newest_in_window.max(in_window);
+                    }
+                }
+                for id in gone {
+                    s.bodies.remove(&id);
+                }
+            }
+            done.usage = usage;
+            done
+        })
+    }
+
+    fn set_raw_body(&self, email: EmailId, raw: &[u8], fetched_at: i64) -> Result<(), StoreError> {
         self.with(|s| {
             if s.emails.contains_key(&email) {
-                s.bodies.insert(email, raw.to_vec());
+                s.bodies.insert(
+                    email,
+                    Body {
+                        raw: raw.to_vec(),
+                        fetched_at,
+                        opened_at: None,
+                    },
+                );
+            }
+        })
+    }
+
+    fn set_body_opened(&self, email: EmailId, at: i64) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(body) = s.bodies.get_mut(&email) {
+                body.opened_at = Some(at);
             }
         })
     }

@@ -126,6 +126,6 @@ pub fn message(app: &App, account: AccountId, raw: &[u8]) -> EmailId {
         .emails_by_remote(account, &[RemoteEmailId("e1".into())])
         .unwrap()[0]
         .id;
-    app.store.set_raw_body(email, raw).unwrap();
+    app.store.set_raw_body(email, raw, 0).unwrap();
     email
 }

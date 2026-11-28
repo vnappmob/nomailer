@@ -236,10 +236,13 @@ fn dev_server_imap_bench() {
             &format!("open new message (cached before: {cached})"),
             start.elapsed(),
         );
-        // As the app does after a sync: the newest Inbox bodies.
+        // As the background thread does after a sync: the backfill and
+        // the bodies within the window, until nothing is left (D49).
         let start = Instant::now();
-        mail::prefetch_bodies(&app, id).await;
-        line("prefetch bodies", start.elapsed());
+        crate::backfill::run_to_done(&app, id, Duration::from_secs(1))
+            .await
+            .unwrap();
+        line("background backfill and prefetch", start.elapsed());
 
         queue::set_keyword(&app.store, &SystemClock, email, Keyword::FLAGGED, true).unwrap();
         line("queue run: flag + sync", queue_run(&app, id).await);

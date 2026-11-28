@@ -100,7 +100,7 @@ fn dev_server_remote_images() {
                     problems.push(format!("{key}: not in the store after a sync"));
                     continue;
                 };
-                let raw = raw_message(&mut env.backend, &env.store, email)
+                let raw = raw_message(&mut env.backend, &env.store, email, 0)
                     .await
                     .map_err(|e| format!("{e:?}"))?;
                 let open = |s: &Stored, show: bool| {

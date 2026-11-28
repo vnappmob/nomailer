@@ -206,7 +206,8 @@ export const nativeBridge: CoreBridge = {
   blockSender: (accountId, address) => invoke<void>("block_sender", { accountId, address }),
   unblockSender: (accountId, address) => invoke<void>("unblock_sender", { accountId, address }),
   loadOlder: (mailboxId) => invoke<OlderReport>("load_older", { mailboxId }),
-  focusMailbox: (mailboxId) => invoke<void>("focus_mailbox", { mailboxId }),
+  focusMailbox: (mailboxId, atEnd) =>
+    invoke<void>("focus_mailbox", { mailboxId, atEnd: atEnd ?? false }),
   onMailCoverage: (handler) => listen<MailCoverage>("mail-coverage", (event) => handler(event.payload)),
   getAutoReplies: (accountId) => invoke<AutoReplies>("get_auto_replies", { accountId }),
   setAutoReplies: (accountId, fields) => invoke<void>("set_auto_replies", { accountId, fields }),

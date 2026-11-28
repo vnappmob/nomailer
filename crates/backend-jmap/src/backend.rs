@@ -816,6 +816,63 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
             .await
     }
 
+    /// One `Email/get` of the blob ids for every `maxObjectsInGet` ids,
+    /// then one download per message (card ux-35).
+    async fn fetch_raws(
+        &mut self,
+        ids: &[RemoteEmailId],
+        max_bytes: u64,
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        let per_get = self
+            .client
+            .session()
+            .max_objects_in_get
+            .and_then(|m| usize::try_from(m).ok())
+            .unwrap_or(ids.len())
+            .max(1);
+        let mut out = Vec::with_capacity(ids.len());
+        let mut received: u64 = 0;
+        for chunk in ids.chunks(per_get) {
+            if received >= max_bytes {
+                break;
+            }
+            let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
+            let args =
+                json!({ "accountId": self.account(), "ids": asked, "properties": ["blobId"] });
+            let mut results = self.client.call(&[("Email/get", args)]).await?;
+            let value = expect_ok(results.remove(0), "Email/get")?;
+            let blobs: HashMap<&str, &str> = value
+                .get("list")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((e.get("id")?.as_str()?, e.get("blobId")?.as_str()?)))
+                .collect();
+            // In the order asked, which is the caller's (newest first).
+            for id in chunk {
+                if received >= max_bytes {
+                    break;
+                }
+                let Some(blob) = blobs.get(id.0.as_str()) else {
+                    continue;
+                };
+                match self
+                    .client
+                    .download(blob, "message.eml", "message/rfc822")
+                    .await
+                {
+                    Ok(raw) => {
+                        received = received.saturating_add(raw.len() as u64);
+                        out.push((id.clone(), raw));
+                    }
+                    Err(MailError::NotFound) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
         if *scope != SyncScope::Account {
             return Err(MailError::Unsupported("per-mailbox sync state"));

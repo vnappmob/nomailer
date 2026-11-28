@@ -304,9 +304,12 @@ export interface CoreBridge {
   loadOlder(mailboxId: number): Promise<OlderReport>;
   /**
    * The folder the list shows, or null; the background download of message
-   * lists takes it first (D49). Never reaches the server itself.
+   * lists takes it first (D49). `atEnd` when the user scrolled to the end of
+   * it while it is incomplete: its download then goes on even while Low
+   * Power Mode or a metered network pauses the background (card ux-35).
+   * Never reaches the server itself.
    */
-  focusMailbox(mailboxId: number | null): Promise<void>;
+  focusMailbox(mailboxId: number | null, atEnd?: boolean): Promise<void>;
   /** Calls `handler` after each page of the background download of message lists (D49). */
   onMailCoverage(handler: (event: MailCoverage) => void): Promise<() => void>;
   /**

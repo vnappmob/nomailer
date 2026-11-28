@@ -407,6 +407,14 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
         read!(self, |b| b.fetch_raw(id).await)
     }
 
+    async fn fetch_raws(
+        &mut self,
+        ids: &[RemoteEmailId],
+        max_bytes: u64,
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        read!(self, |b| b.fetch_raws(ids, max_bytes).await)
+    }
+
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
         read!(self, |b| b.current_state(scope).await)
     }

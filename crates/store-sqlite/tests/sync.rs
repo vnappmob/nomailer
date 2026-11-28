@@ -297,7 +297,7 @@ fn reset_drops_emails_and_lists_again() {
         )
         .unwrap()[0]
         .id;
-    store.set_raw_body(e1, b"old").unwrap();
+    store.set_raw_body(e1, b"old", 0).unwrap();
 
     backend.emails = vec![email("x9", &["a"], 50, true)];
     backend.state = "s9".into();
@@ -363,8 +363,8 @@ fn bodies_are_fetched_once() {
         )
         .unwrap()[0]
         .id;
-    let first = now(raw_message(&mut backend, &store, id)).unwrap();
-    let second = now(raw_message(&mut backend, &store, id)).unwrap();
+    let first = now(raw_message(&mut backend, &store, id, 0)).unwrap();
+    let second = now(raw_message(&mut backend, &store, id, 0)).unwrap();
     assert_eq!(first, second);
     assert_eq!(backend.fetched, [RemoteEmailId("e2".into())]);
 }
