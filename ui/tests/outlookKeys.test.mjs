@@ -117,27 +117,27 @@ test("Select all takes every loaded row and keeps the anchor", () => {
 test("Shift+Down and Shift+Up extend from the open row and shrink back", () => {
   const none = { ids: [], anchor: 12 };
   const down = extendSelection(order, none, 12, 1);
-  assert.deepEqual(down, { selection: { ids: [12, 13], anchor: 12 }, lead: 13 });
+  assert.deepEqual(down, { selection: { ids: [12, 13], anchor: 12, last: 13 }, lead: 13 });
   const down2 = extendSelection(order, down.selection, 12, 1);
-  assert.deepEqual(down2, { selection: { ids: [12, 13, 14], anchor: 12 }, lead: 14 });
+  assert.deepEqual(down2, { selection: { ids: [12, 13, 14], anchor: 12, last: 14 }, lead: 14 });
   // At the end of the list nothing changes.
   assert.equal(extendSelection(order, down2.selection, 12, 1), null);
   // Up shrinks towards the anchor, then grows past it.
   const back = extendSelection(order, down2.selection, 12, -1);
-  assert.deepEqual(back, { selection: { ids: [12, 13], anchor: 12 }, lead: 13 });
+  assert.deepEqual(back, { selection: { ids: [12, 13], anchor: 12, last: 13 }, lead: 13 });
   const one = extendSelection(order, back.selection, 12, -1);
-  assert.deepEqual(one, { selection: { ids: [12], anchor: 12 }, lead: 12 });
+  assert.deepEqual(one, { selection: { ids: [12], anchor: 12, last: 12 }, lead: 12 });
   const up = extendSelection(order, { ids: [], anchor: 12 }, 12, -1);
-  assert.deepEqual(up, { selection: { ids: [11, 12], anchor: 12 }, lead: 11 });
+  assert.deepEqual(up, { selection: { ids: [11, 12], anchor: 12, last: 11 }, lead: 11 });
   const up2 = extendSelection(order, up.selection, 12, -1);
-  assert.deepEqual(up2, { selection: { ids: [10, 11, 12], anchor: 12 }, lead: 10 });
+  assert.deepEqual(up2, { selection: { ids: [10, 11, 12], anchor: 12, last: 10 }, lead: 10 });
   assert.equal(extendSelection(order, up2.selection, 12, -1), null);
 });
 
 test("Shift+arrow after a Shift-click extends from the click's anchor", () => {
   // Shift-click from 11 to 13: anchor 11, moving end 13.
   const r = extendSelection(order, { ids: [11, 12, 13], anchor: 11 }, 11, 1);
-  assert.deepEqual(r, { selection: { ids: [11, 12, 13, 14], anchor: 11 }, lead: 14 });
+  assert.deepEqual(r, { selection: { ids: [11, 12, 13, 14], anchor: 11, last: 14 }, lead: 14 });
   // Nothing open and nothing selected: nothing to extend.
   assert.equal(extendSelection(order, { ids: [], anchor: null }, null, 1), null);
 });

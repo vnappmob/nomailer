@@ -151,7 +151,7 @@
   import RoleIcon from "./lib/RoleIcon.svelte";
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
   import { trackRowDrag } from "./lib/rowDrag";
-  import { clickSelection, emptyList, isMulti, readPlan, summaryNames, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
+  import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
     PANE_LIMITS,
     STEP,
@@ -1433,7 +1433,7 @@
     listLoading = false;
     if (selection.ids.length > 0) {
       const kept = selection.ids.filter((id) => emails.some((e) => e.id === id));
-      if (kept.length !== selection.ids.length) selection = { ids: kept, anchor: selection.anchor };
+      if (kept.length !== selection.ids.length) selection = { ...selection, ids: kept };
     }
     if (selected) {
       const id = selected.id;
@@ -3785,9 +3785,15 @@
             {/if}
             {#if multi}
               <SelectionSummary
-                count={selection.ids.length}
-                senders={summaryNames(selectedRows.map((r) => (r.from[0] ? addressLabel(r.from[0]) : "")))}
+                {bridge}
+                rows={selectedRows}
+                shown={shownInSelection(selection)}
                 accounts={selectedAccounts.map((id) => ({ name: accounts.find((a) => a.id === id)?.name ?? "", style: accountColourStyle(accounts, id) }))}
+                accountStyle={view !== null ? (id) => accountColourStyle(accounts, id) : undefined}
+                senderImages={prefs.senderImages}
+                zoom={prefs.textZoom}
+                {imagesEpoch}
+                onprivacy={() => void bridge?.openSettings("privacy")}
                 {canArchive}
                 canDelete={currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts"}
                 allUnread={selectedRows.every((r) => r.unread || (r.unreadCount ?? 0) > 0)}

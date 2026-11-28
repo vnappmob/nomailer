@@ -50,7 +50,7 @@ export function extendSelection(
   const to = at + dir;
   if (to < 0 || to >= order.length) return null;
   const [a, b] = [Math.min(from, to), Math.max(from, to)];
-  return { selection: { ids: order.slice(a, b + 1), anchor }, lead: order[to]! };
+  return { selection: { ids: order.slice(a, b + 1), anchor, last: order[to]! }, lead: order[to]! };
 }
 
 /**

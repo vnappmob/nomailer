@@ -42,6 +42,12 @@ export interface Selection {
   ids: number[];
   /** The row a Shift-click extends from. */
   anchor: number | null;
+  /**
+   * The row the user added last (Cmd-click, the end of a Shift-click or
+   * Shift+arrow), shown in full by the selection pane (ux-50). Missing when
+   * nothing says which, as after Select all.
+   */
+  last?: number | null;
 }
 
 /**
@@ -63,13 +69,35 @@ export function clickSelection(
     const to = order.indexOf(clicked);
     if (to < 0) return null;
     const [a, b] = from < 0 ? [to, to] : [Math.min(from, to), Math.max(from, to)];
-    return { ids: order.slice(a, b + 1), anchor: selection.anchor ?? current ?? clicked };
+    return { ids: order.slice(a, b + 1), anchor: selection.anchor ?? current ?? clicked, last: clicked };
   }
   const has = base.includes(clicked);
   const next = has ? base.filter((id) => id !== clicked) : [...base, clicked];
   const set = new Set(next);
-  return { ids: order.filter((id) => set.has(id)), anchor: clicked };
+  // Taking a row out keeps the row shown before, unless it was this one.
+  const last = has ? (selection.last !== clicked ? (selection.last ?? null) : null) : clicked;
+  return { ids: order.filter((id) => set.has(id)), anchor: clicked, last };
 }
+
+/**
+ * The selected row the selection pane shows in full (ux-50): the row added
+ * last, else the anchor, else the first selected row in list order.
+ */
+export function shownInSelection(selection: Selection): number | null {
+  const { ids, last, anchor } = selection;
+  if (last != null && ids.includes(last)) return last;
+  if (anchor !== null && ids.includes(anchor)) return anchor;
+  return ids[0] ?? null;
+}
+
+/** The cards the selection pane stacks under the shown row: at most `cap`, in list order, and how many more there are. */
+export function stackOf<T extends { id: number }>(rows: readonly T[], shown: number | null, cap = STACK_CAP): { cards: T[]; more: number } {
+  const others = rows.filter((r) => r.id !== shown);
+  return { cards: others.slice(0, cap), more: Math.max(0, others.length - cap) };
+}
+
+/** How many cards the selection pane draws before "and n more" (ux-50). */
+export const STACK_CAP = 5;
 
 /** Whether the selection should replace the reading pane with the summary. */
 export function isMulti(selection: Selection): boolean {
@@ -83,15 +111,6 @@ export function readPlan(delay: MarkReadDelay): ReadPlan {
   if (delay < 0) return { kind: "never" };
   if (delay === 0) return { kind: "now" };
   return { kind: "after", ms: delay * 1000 };
-}
-
-/** The sender names of the selected rows for the summary: "A, B and C", with "and N more" past three. */
-export function summaryNames(names: readonly string[]): string {
-  const unique = [...new Set(names.filter((n) => n.length > 0))];
-  if (unique.length === 0) return "";
-  if (unique.length === 1) return unique[0]!;
-  if (unique.length <= 3) return `${unique.slice(0, -1).join(", ")} and ${unique[unique.length - 1]}`;
-  return `${unique.slice(0, 3).join(", ")} and ${unique.length - 3} more`;
 }
 
 /** What the message list shows when it has no rows (ux-01; "Empty and loading states" in docs/06). */
