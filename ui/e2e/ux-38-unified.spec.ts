@@ -156,9 +156,9 @@ test("All accounts lists the views with counts of the own accounts only", async 
   // Every folder outside Junk, Deleted Items, Sent and Drafts: 5 + 2 + 4 + 3.
   await expect(unified(page).getByRole("button", { name: /Unread/ })).toContainText("14");
   await expect(unified(page).getByRole("button", { name: /Flagged/ })).toHaveText("Flagged");
-  // The section sits between Favourites and Search folders.
+  // Search folders has no row to show (Flagged is left out while All accounts is), so the section is hidden (D56).
   const sections = await pane(page).locator("button.section").allTextContents();
-  expect(sections).toEqual(["Favourites", "All accounts", "Search folders"]);
+  expect(sections).toEqual(["Favourites", "All accounts"]);
 });
 
 test("All Inboxes lists every own account's Inbox with account marks", async ({ page }) => {

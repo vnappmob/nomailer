@@ -3451,6 +3451,7 @@
                     {/if}
                   </div>
                 {/if}
+                {#if searchRows.length > 0}
                 <div class="favourites">
                   <button
                     class="section"
@@ -3492,6 +3493,7 @@
                     </ul>
                   {/if}
                 </div>
+                {/if}
               {/if}
               {#each paneAccounts(accounts, filter) as a (a.id)}
                 {@const current = a.id === account?.id}

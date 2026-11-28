@@ -168,6 +168,16 @@ test("under the rail filter only the filtered account's entries show, views hidd
   await expect(favourites(page).locator("[data-folder]")).toHaveCount(5);
 });
 
+test("Search folders is hidden while it has no row", async ({ page }) => {
+  await accounts(page);
+  await page.goto("/");
+  await expect(pane(page).locator("button.section", { hasText: "All accounts" })).toBeVisible();
+  await expect(pane(page).locator("button.section", { hasText: "Search folders" })).toHaveCount(0);
+  // Under a filter the account's own Flagged brings it back.
+  await rail(page).getByRole("group", { name: "Accounts" }).getByRole("button").first().click();
+  await expect(pane(page).locator("button.section", { hasText: "Search folders" })).toHaveCount(1);
+});
+
 test("Search folders list every account's searches; one of another account runs there", async ({ page }) => {
   await accounts(page);
   await page.addInitScript(() => {
