@@ -5,6 +5,7 @@ members = [
   "crates/backend-imap",
   "crates/backend-pop3",
   "crates/backend-jmap",
+  "crates/backend-ics",
   "crates/import-pst",
   "crates/store-sqlite",
   "crates/store-mem",
@@ -28,6 +29,7 @@ publish = false
 [workspace.dependencies]
 nomailer-core = { path = "crates/core" }
 nomailer-backend-jmap = { path = "crates/backend-jmap" }
+nomailer-backend-ics = { path = "crates/backend-ics" }
 nomailer-backend-imap = { path = "crates/backend-imap" }
 nomailer-backend-pop3 = { path = "crates/backend-pop3" }
 nomailer-store-sqlite = { path = "crates/store-sqlite" }

@@ -1,0 +1,39 @@
+# The core must stay portable to wasm32: threads, the filesystem, sockets,
+# processes, wall-clock time and randomness are reached only through the traits
+# in `src/shell`. These entries make clippy reject direct use. The list is a
+# guard against common mistakes, not a proof of portability; scripts/ci.sh also
+# checks the core's dependency tree.
+disallowed-types = [
+    { path = "std::time::Instant", reason = "use shell::Clock" },
+    { path = "std::time::SystemTime", reason = "use shell::Clock" },
+    { path = "std::fs::File", reason = "use a shell trait" },
+    { path = "std::fs::OpenOptions", reason = "use a shell trait" },
+    { path = "std::net::TcpStream", reason = "use shell::HttpClient" },
+    { path = "std::net::TcpListener", reason = "use a shell trait" },
+    { path = "std::net::UdpSocket", reason = "use a shell trait" },
+    { path = "std::process::Command", reason = "the core does not start processes" },
+    { path = "std::thread::Builder", reason = "the core is single-threaded and runtime-agnostic" },
+]
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "the core is single-threaded and runtime-agnostic" },
+    { path = "std::thread::scope", reason = "the core is single-threaded and runtime-agnostic" },
+    { path = "std::thread::sleep", reason = "use shell::Clock; blocking sleep is unavailable on wasm32" },
+    { path = "std::fs::read", reason = "use a shell trait" },
+    { path = "std::fs::read_to_string", reason = "use a shell trait" },
+    { path = "std::fs::write", reason = "use a shell trait" },
+    { path = "std::fs::read_dir", reason = "use a shell trait" },
+    { path = "std::fs::create_dir", reason = "use a shell trait" },
+    { path = "std::fs::create_dir_all", reason = "use a shell trait" },
+    { path = "std::fs::remove_file", reason = "use a shell trait" },
+    { path = "std::fs::remove_dir_all", reason = "use a shell trait" },
+    { path = "std::fs::rename", reason = "use a shell trait" },
+    { path = "std::fs::copy", reason = "use a shell trait" },
+    { path = "std::fs::metadata", reason = "use a shell trait" },
+    { path = "std::env::var", reason = "configuration comes from the shell" },
+    { path = "std::env::var_os", reason = "configuration comes from the shell" },
+    { path = "std::env::vars", reason = "configuration comes from the shell" },
+]
+
+# AGENTS.md forbids `unwrap` and `expect` outside tests; tests may use them.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -1,0 +1,22 @@
+[package]
+name = "nomailer-backend-ics"
+description = "Read-only calendar subscriptions (published iCalendar files) for nomailer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomailer-core.workspace = true
+# Events are JSCalendar JSON; the sync state is a small JSON object.
+serde_json = "1.0.154"
+# The sync state of a feed without an ETag is a SHA-256 of its body. Already
+# in the tree (version 0.10.9); pure Rust, builds for wasm32.
+sha2 = "0.10.9"
+
+
+[dev-dependencies]
+nomailer-store-mem.workspace = true
+
+[lints]
+workspace = true

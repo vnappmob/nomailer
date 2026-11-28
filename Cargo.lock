@@ -2928,6 +2928,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nomailer-backend-ics"
+version = "0.1.2"
+dependencies = [
+ "nomailer-core",
+ "nomailer-store-mem",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "nomailer-backend-imap"
 version = "0.1.2"
 dependencies = [
