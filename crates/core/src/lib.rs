@@ -42,6 +42,7 @@ pub mod share;
 pub mod shell;
 pub mod snooze;
 pub mod sync;
+pub mod templates;
 pub mod thread;
 pub mod unified;
 

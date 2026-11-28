@@ -609,6 +609,11 @@ pub enum OperationKind {
         text: String,
         html: String,
     },
+    /// File a template or quick text on the server (card ux-57). Reads the
+    /// item's latest state when it runs.
+    SaveTemplate(crate::templates::TemplateId),
+    /// Remove the server copy of a deleted template or quick text.
+    DeleteTemplate { remote: RemoteEmailId },
     /// Replace the account's rules script. The rules are already stored
     /// locally. A script of another program is replaced only when the user
     /// agreed.
@@ -651,6 +656,8 @@ impl OperationKind {
                 | Self::CreateMailbox { .. }
                 | Self::SetAutoReplies(_)
                 | Self::SetSignature { .. }
+                | Self::SaveTemplate(_)
+                | Self::DeleteTemplate { .. }
                 | Self::SetRules { .. }
                 | Self::SaveObject { .. }
                 | Self::SaveCollection(_)
@@ -680,6 +687,8 @@ impl OperationKind {
             | Self::CreateMailbox { .. }
             | Self::SetAutoReplies(_)
             | Self::SetSignature { .. }
+            | Self::SaveTemplate(_)
+            | Self::DeleteTemplate { .. }
             | Self::SetRules { .. }
             | Self::SaveObject { .. }
             | Self::SaveCollection(_)

@@ -18,6 +18,7 @@ mod pim;
 mod push;
 mod settings;
 mod shell;
+mod templates;
 
 use nomailer_core::backend::mail::Keyword;
 use nomailer_core::compose::ReplyMode;

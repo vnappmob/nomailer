@@ -2,7 +2,7 @@
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
   import { Editor, type JSONContent } from "@tiptap/core";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -44,6 +44,9 @@
   } from "./fromAccounts";
 
   import SendLater from "./SendLater.svelte";
+  import SaveAsTemplate from "./SaveAsTemplate.svelte";
+  import TemplateMenu from "./TemplateMenu.svelte";
+  import { bodyForTemplate, findTrigger, mergeAddresses } from "./templates";
   import { undoReleaseTime } from "./sendLater";
   import { loadPrefs } from "./prefs";
   import { shouldWarn } from "./attachReminder";
@@ -163,6 +166,115 @@
   /** Bumped on every editor transaction, so toolbar states re-render. */
   let editorVersion = $state(0);
   let linkInput = $state<string | null>(null);
+
+  // ---- templates and quick text (card ux-57, D62) --------------------------------
+
+  /** The account's templates and quick text, read again each time a menu opens. */
+  let templateItems = $state<Template[]>([]);
+  let templateMenu = $state<Template["kind"] | null>(null);
+  let savingAsTemplate = $state(false);
+  let saveAsBusy = $state(false);
+  let saveAsError = $state<string | null>(null);
+
+  async function loadTemplates(): Promise<void> {
+    const a = accountId;
+    try {
+      const state = await bridge.getTemplates(a);
+      if (a === accountId) templateItems = state.templates;
+    } catch {
+      templateItems = [];
+    }
+  }
+
+  $effect(() => {
+    void accountId;
+    void loadTemplates();
+  });
+
+  async function openTemplateMenu(kind: Template["kind"]) {
+    if (templateMenu === kind) {
+      templateMenu = null;
+      return;
+    }
+    await loadTemplates();
+    templateMenu = kind;
+  }
+
+  /** A template: the text at the cursor, the subject if there is none yet, the recipients added. */
+  function insertTemplate(item: Template) {
+    templateMenu = null;
+    if (!editor) return;
+    if (item.kind === "template") {
+      if (item.subject !== "" && subject.trim() === "") subject = item.subject;
+      to = mergeAddresses(to, item.to);
+      cc = mergeAddresses(cc, item.cc);
+      bcc = mergeAddresses(bcc, item.bcc);
+      if (item.cc !== "" || item.bcc !== "") showCopies = true;
+    }
+    editor.chain().focus().insertContent(item.html).run();
+    changed();
+  }
+
+  /** What typing a trigger and a space inserts. */
+  const triggerText = $derived(
+    new Map(
+      templateItems
+        .filter((t) => t.kind === "quick-text" && t.trigger)
+        .map((t) => [(t.trigger ?? "").toLowerCase(), t] as const),
+    ),
+  );
+
+  /** A trigger typed before this space becomes its quick text. */
+  function expandTrigger(from: number, text: string): boolean {
+    if (!editor || text !== " " || triggerText.size === 0) return false;
+    const place = editor.state.doc.resolve(from);
+    const before = place.parent.textBetween(0, place.parentOffset, undefined, "\ufffc");
+    const hit = findTrigger(before, [...triggerText.keys()]);
+    const item = hit === null ? undefined : triggerText.get(hit.toLowerCase());
+    if (!hit || !item) return false;
+    editor.chain().focus().deleteRange({ from: from - hit.length, to: from }).insertContent(item.html).run();
+    changed();
+    return true;
+  }
+
+  /** The body as the message holds it now, without the signature this composer inserted. */
+  function bodyWithoutSignature(): string {
+    if (!editor) return "";
+    const content = editor.getJSON().content ?? [];
+    const at = inserted ? findRun(content, inserted) : -1;
+    if (!inserted || at < 0) return bodyForTemplate(editor.getHTML());
+    const scratch = new Editor({
+      injectCSS: false,
+      extensions: editorExtensions(),
+      content: { type: "doc", content: [...content.slice(0, at), ...content.slice(at + inserted.length)] },
+    });
+    const html = bodyForTemplate(scratch.getHTML());
+    scratch.destroy();
+    return html;
+  }
+
+  async function saveAsTemplate(name: string) {
+    saveAsBusy = true;
+    saveAsError = null;
+    try {
+      await bridge.saveTemplate(accountId, null, {
+        kind: "template",
+        name: name.trim(),
+        subject,
+        html: bodyWithoutSignature(),
+        to,
+        cc,
+        bcc,
+        trigger: null,
+      });
+      savingAsTemplate = false;
+      status = "Saved as a template";
+    } catch (e) {
+      saveAsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      saveAsBusy = false;
+    }
+  }
 
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -311,6 +423,7 @@
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
+        handleTextInput: (_view, from, _to, text) => expandTrigger(from, text),
       },
       onUpdate: () => changed(),
       onTransaction: () => {
@@ -594,6 +707,10 @@
     } else if (action === "saveDraft") {
       event.preventDefault();
       void saveNow();
+    } else if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j") {
+      // Quick text (card ux-57); Mod+Shift+J is Justify.
+      event.preventDefault();
+      void openTemplateMenu("quick-text");
     } else if (action === "closeComposer" && escapeCloses && (!event.defaultPrevented || inEditor(event.target))) {
       // Escape closes what is open inside first (the suggestions, the link
       // field and the Send menu prevent or stop it themselves), then the
@@ -856,6 +973,19 @@
       }}
     />
     <button title="Insert a table" aria-label="Insert a table" onclick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} disabled={inTable()}><Icon name="table" /></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <span class="menu-wrap">
+      <button class:on={templateMenu === "template"} aria-haspopup="dialog" aria-expanded={templateMenu === "template"} title="Insert template" aria-label="Insert template" onclick={() => void openTemplateMenu("template")} disabled={busy || draft.sending}><Icon name="template" />Template</button>
+      {#if templateMenu === "template"}
+        <TemplateMenu items={templateItems} kind="template" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+      {/if}
+    </span>
+    <span class="menu-wrap">
+      <button class:on={templateMenu === "quick-text"} aria-haspopup="dialog" aria-expanded={templateMenu === "quick-text"} title="Quick text ({MOD}+J)" aria-label="Quick text" onclick={() => void openTemplateMenu("quick-text")} disabled={busy || draft.sending}><Icon name="quickText" />Quick text</button>
+      {#if templateMenu === "quick-text"}
+        <TemplateMenu items={templateItems} kind="quick-text" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+      {/if}
+    </span>
     {#if inTable()}
       <span class="tool-sep" aria-hidden="true"></span>
       <button title="Add a row below" aria-label="Add row" onclick={() => editor?.chain().focus().addRowAfter().run()}>Add row</button>
@@ -952,6 +1082,7 @@
       {/if}
     </span>
     <button onclick={attach} disabled={busy || draft.sending} title="Attach files"><Icon name="attach" />Attach</button>
+    <button class="quiet" onclick={() => { saveAsError = null; savingAsTemplate = true; }} disabled={busy || draft.sending} title="Keep this message as a template"><Icon name="template" />Save as template</button>
     <button class="quiet danger" onclick={discard} disabled={busy}><Icon name="trash" />Discard</button>
     {#if onpopout}
       <button class="quiet" onclick={() => void popOut()} disabled={busy} title="Open in a window of its own"><Icon name="popout" />Pop out</button>
@@ -962,6 +1093,16 @@
     {#if status}<span class="muted status">{status}</span>{/if}
   </div>
 </section>
+
+{#if savingAsTemplate}
+  <SaveAsTemplate
+    initial={subject.trim()}
+    error={saveAsError}
+    busy={saveAsBusy}
+    onsave={(name) => void saveAsTemplate(name)}
+    oncancel={() => (savingAsTemplate = false)}
+  />
+{/if}
 
 {#if sendLater}
   <SendLater limit={holdLimit} onschedule={(at) => void send(at)} oncancel={() => (sendLater = false)} />
@@ -982,6 +1123,10 @@
     border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent);
     padding: 0 var(--space-2);
     min-width: 0;
+  }
+  .menu-wrap {
+    position: relative;
+    display: inline-flex;
   }
   .send-menu {
     position: absolute;

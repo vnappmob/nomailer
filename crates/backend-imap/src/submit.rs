@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use nomailer_core::backend::mail::{MailError, MailboxRole, RemoteMailboxId};
+use nomailer_core::backend::mail::{MailError, MailboxRole, RemoteEmailId, RemoteMailboxId};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::backend::{ImapMailBackend, write_error};
@@ -115,6 +115,46 @@ where
             other => other?,
         };
         self.remove_uids(&uids).await
+    }
+
+    /// Files a template message (card ux-57, D62) in the `Templates`
+    /// folder, creating the folder when it is missing, and returns the
+    /// id of the copy just appended. UIDs only grow, so the highest copy
+    /// with the message's `Message-ID` is the new one. Only `\Seen` is
+    /// set: the header marks the message, and a server need not accept a
+    /// flag of its own.
+    pub(crate) async fn file_template(&mut self, raw: &[u8]) -> Result<RemoteEmailId, MailError> {
+        let message_id = nomailer_core::message::identity(raw)
+            .0
+            .ok_or_else(|| MailError::InvalidReference("a template without a Message-ID".into()))?;
+        let found = nomailer_core::backend::MailBackend::list_mailboxes(self)
+            .await?
+            .into_iter()
+            .find(nomailer_core::templates::is_folder);
+        let folder = match found {
+            Some(folder) => folder.id,
+            None => {
+                nomailer_core::backend::MailChanges::create_folder(
+                    self,
+                    nomailer_core::templates::FOLDER_NAME,
+                    None,
+                )
+                .await?
+                .id
+            }
+        };
+        self.append(&folder, "(\\Seen)", raw).await?;
+        let (uid_validity, uids) = self.copies(&folder, &message_id, false).await?;
+        let newest = uids
+            .last()
+            .copied()
+            .ok_or_else(|| MailError::Protocol("the server did not keep the template".into()))?;
+        Ok(EmailRef {
+            mailbox: folder.0,
+            uid_validity,
+            uid: newest,
+        }
+        .encode())
     }
 
     /// The server id of the mailbox with `role`, from a fresh `LIST`.

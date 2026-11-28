@@ -775,6 +775,11 @@ fn operation_row(r: &Row<'_>) -> rusqlite::Result<Operation> {
             .and_then(|a| serde_json::from_str::<Value>(a).ok())
             .and_then(|a| crate::signatures::parse_operation(&a))
             .ok_or_else(invalid)?,
+        (crate::templates::SAVE | crate::templates::DELETE, _) => args
+            .as_deref()
+            .and_then(|a| serde_json::from_str::<Value>(a).ok())
+            .and_then(|a| crate::templates::parse_operation(&kind, &a))
+            .ok_or_else(invalid)?,
         (crate::rules::SET, _) => args
             .as_deref()
             .and_then(|a| serde_json::from_str::<Value>(a).ok())

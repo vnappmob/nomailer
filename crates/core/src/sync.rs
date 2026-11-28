@@ -118,7 +118,7 @@ pub async fn sync_account<B: MailBackend, S: Store>(
     }
     let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
 
-    let mailboxes = backend.list_mailboxes().await?;
+    let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
     store.replace_mailboxes(account, &mailboxes)?;
     let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
 
@@ -257,7 +257,7 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
     account: AccountId,
 ) -> Result<SyncReport, SyncError> {
     store.account(account)?.ok_or(SyncError::NotFound)?;
-    let mailboxes = backend.list_mailboxes().await?;
+    let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
     store.replace_mailboxes(account, &mailboxes)?;
     let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
     let mut report = SyncReport::default();
@@ -692,20 +692,60 @@ pub(crate) async fn store_summaries<B: MailBackend, S: Store>(
     known: &mut HashSet<RemoteMailboxId>,
     summaries: &[EmailSummary],
 ) -> Result<(), SyncError> {
+    // Templates and quick text (card ux-57) are mail on the server but not
+    // mail for the user: they are read by `templates::sync` alone.
+    let marked = |e: &EmailSummary| {
+        e.keywords
+            .iter()
+            .any(|k| k.as_str() == crate::templates::KEYWORD)
+    };
+    let mut hidden: HashSet<RemoteMailboxId> = HashSet::new();
     if summaries
         .iter()
+        .filter(|e| !marked(e))
         .flat_map(|e| &e.mailboxes)
         .any(|m| !known.contains(m))
     {
-        let fresh = backend.list_mailboxes().await?;
+        let all = backend.list_mailboxes().await?;
+        hidden = all
+            .iter()
+            .filter(|m| crate::templates::is_folder(m))
+            .map(|m| m.id.clone())
+            .collect();
+        let fresh = visible_mailboxes(all);
         store.replace_mailboxes(account, &fresh)?;
         *known = fresh.into_iter().map(|m| m.id).collect();
+        known.extend(hidden.iter().cloned());
     }
+    let shown: Vec<EmailSummary>;
+    let summaries = if summaries.iter().any(|e| {
+        marked(e) || (!e.mailboxes.is_empty() && e.mailboxes.iter().all(|m| hidden.contains(m)))
+    }) {
+        shown = summaries
+            .iter()
+            .filter(|e| {
+                !marked(e)
+                    && (e.mailboxes.is_empty() || !e.mailboxes.iter().all(|m| hidden.contains(m)))
+            })
+            .cloned()
+            .collect();
+        &shown[..]
+    } else {
+        summaries
+    };
     store.upsert_emails(account, summaries)?;
     if !backend.capabilities().server_threads {
         crate::thread::thread_pending(store, account)?;
     }
     Ok(())
+}
+
+/// The mailboxes the user sees: without the folder that holds templates
+/// and quick text.
+pub(crate) fn visible_mailboxes(all: Vec<RemoteMailbox>) -> Vec<RemoteMailbox> {
+    all.into_iter()
+        .filter(|m| !crate::templates::is_folder(m))
+        .collect()
 }
 
 /// Returns an email's raw message, from the store or, on first open, from

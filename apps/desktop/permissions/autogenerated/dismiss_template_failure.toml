@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-template-failure"
+description = "Enables the dismiss_template_failure command without any pre-configured scope."
+commands.allow = ["dismiss_template_failure"]
+
+[[permission]]
+identifier = "deny-dismiss-template-failure"
+description = "Denies the dismiss_template_failure command without any pre-configured scope."
+commands.deny = ["dismiss_template_failure"]

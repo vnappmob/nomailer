@@ -68,6 +68,12 @@ declare module "nomailer-wasm" {
   export function getSignatureState(accountId: number): Json;
   export function setSignature(accountId: number, identityId: number, html: string, reply?: string): Json;
   export function dismissSignatureFailure(accountId: number): Json;
+  export function getTemplates(accountId: number): Json;
+  export function saveTemplate(accountId: number, templateId: number | undefined, input: string): Json;
+  export function deleteTemplate(templateId: number): Json;
+  export function dismissTemplateFailure(accountId: number): Json;
+  export function exportTemplate(templateId: number): { name: string; data: Uint8Array };
+  export function importTemplate(accountId: number, data: Uint8Array): Json;
   export function setRead(emailId: number, read: boolean): Json;
   export function setFlagged(emailId: number, flagged: boolean): Json;
   export function moveEmail(emailId: number, fromMailboxId: number | undefined, toMailboxId: number): Json;

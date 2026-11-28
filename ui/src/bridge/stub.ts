@@ -28,6 +28,8 @@ import type {
   Contact,
   ContactRow,
   CoreBridge,
+  Template,
+  TemplateInput,
   Draft,
   EmailRow,
   Identity,
@@ -586,6 +588,27 @@ const answers: Record<string, Answer> = {
     if (reply) identity.replySignature = structuredClone(reply) as Identity["replySignature"];
     return undefined;
   },
+  // Templates and quick text (card ux-57): kept in the page, so a composer
+  // opened later sees what Settings saved. Tests override any of these.
+  getTemplates: () => ({ templates: structuredClone(templates), pending: [], error: null }),
+  saveTemplate: (accountId: unknown, templateId: unknown, input: unknown) => {
+    const fields = input as TemplateInput;
+    const existing = templates.find((t) => t.id === templateId);
+    if (existing) {
+      Object.assign(existing, fields, { updated: Date.now() });
+      return existing.id;
+    }
+    const id = Math.max(0, ...templates.map((t) => t.id)) + 1;
+    templates.push({ id, accountId: Number(accountId), ...fields, updated: Date.now() });
+    return id;
+  },
+  deleteTemplate: (templateId: unknown) => {
+    const at = templates.findIndex((t) => t.id === templateId);
+    if (at >= 0) templates.splice(at, 1);
+    return undefined;
+  },
+  exportTemplate: "Template.eml",
+  importTemplates: { imported: 1, skipped: 0 },
   getRules: { supported: true, rules: [], foreign: null, folders: [], blocked: [], pending: false, error: null },
   folderDeletion: "deletedItems",
   deleteMailbox: "deletedItems",
@@ -674,6 +697,36 @@ const properties: Record<string, unknown> = {
 };
 
 const listeners = new Map<string, Set<(payload: unknown) => void>>();
+
+/** The synthetic templates and quick text of the stub account. */
+const templates: Template[] = [
+  {
+    id: 1,
+    accountId: 1,
+    kind: "template",
+    name: "Weekly status",
+    subject: "Status for the week",
+    html: "<p>Hello team,</p><p>Here is the status for this week.</p>",
+    to: "team@example.test",
+    cc: "",
+    bcc: "",
+    trigger: null,
+    updated: 1_700_000_000_000,
+  },
+  {
+    id: 2,
+    accountId: 1,
+    kind: "quick-text",
+    name: "Thanks",
+    subject: "",
+    html: "<p>Thank you for your message. I will reply shortly.</p>",
+    to: "",
+    cc: "",
+    bcc: "",
+    trigger: ";ty",
+    updated: 1_700_000_000_000,
+  },
+];
 
 const state: StubState = {
   calls: [],

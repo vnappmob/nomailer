@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command), enabling the mail commands of the macOS menu bar (`set_menu_state`), files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), and dragging the window by its title bar. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command), enabling the mail commands of the macOS menu bar (`set_menu_state`), templates and quick text for the inline composer, files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), and dragging the window by its title bar. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "main"
   ],
@@ -34,6 +34,8 @@
     "allow-allow-images-from",
     "allow-allow-images-from-domain",
     "allow-list-identities",
+    "allow-get-templates",
+    "allow-save-template",
     "allow-create-draft",
     "allow-create-reply",
     "allow-load-draft",

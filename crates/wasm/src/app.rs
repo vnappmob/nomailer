@@ -570,6 +570,8 @@ pub async fn sync(app: &Rc<App>, id: AccountId) -> Result<SyncReport, Failure> {
         // Likewise for the automatic reply settings and the rules.
         let _ = queue::sync_auto_replies(&mut backend, &app.store, id).await;
         let _ = queue::sync_rules(&mut backend, &app.store, &BrowserClock, id).await;
+        // And for templates and quick text (card ux-57).
+        let _ = nomailer_core::templates::sync(&mut backend, &app.store, id).await;
         app.remember_scheduling(id, &backend);
         app.remember_delayed_send(id, &backend);
         app.remember_delivery_receipts(id, &backend);

@@ -243,6 +243,25 @@ pub trait MailSubmission {
         async { Err(MailError::Unsupported("signatures")) }
     }
 
+    /// Whether the account keeps templates and quick text on the server
+    /// (card ux-57, D62). When false the core keeps them only in the local
+    /// store.
+    fn templates_supported(&self) -> bool {
+        false
+    }
+
+    /// Files a complete message in the account's `Templates` folder
+    /// (`templates::FOLDER_NAME`), creating the folder when it does not
+    /// exist, and returns its id. The message is stored as given; a backend
+    /// that can mark it with the keyword `templates::KEYWORD` does.
+    fn add_template(
+        &mut self,
+        raw: &[u8],
+    ) -> impl Future<Output = Result<RemoteEmailId, MailError>> {
+        let _ = raw;
+        async { Err(MailError::Unsupported("templates")) }
+    }
+
     /// A checkpoint to persist before the first write on a draft.
     fn checkpoint(&mut self) -> impl Future<Output = Result<WriteCheckpoint, MailError>>;
 

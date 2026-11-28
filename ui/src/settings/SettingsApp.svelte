@@ -22,6 +22,10 @@
     type SettingsPage,
     type SettingsTopic,
     type SignatureState,
+    type Template,
+    type TemplateInput,
+    type TemplateKind,
+    type TemplatesState,
     type UpdateChannel,
     type UpdateOffer,
     type UpdateProgress,
@@ -39,6 +43,8 @@
   import Rules from "../lib/Rules.svelte";
   import Segmented from "../lib/Segmented.svelte";
   import Signatures from "../lib/Signatures.svelte";
+  import TemplateEditor from "../lib/TemplateEditor.svelte";
+  import { ofKind, preview } from "../lib/templates";
   import Switch from "../lib/Switch.svelte";
   import { loadPlacement } from "../lib/signature";
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
@@ -117,6 +123,7 @@
       group: "Mail",
       items: [
         { page: "signatures", label: "Signatures", icon: "signature" },
+        { page: "templates", label: "Templates", icon: "template" },
         { page: "auto-replies", label: "Automatic replies", icon: "clock" },
         { page: "rules", label: "Rules", icon: "rules" },
         { page: "categories", label: "Categories", icon: "tag" },
@@ -256,6 +263,11 @@
   let autoReplies = $state<AutoRepliesState | null>(null);
   let rulesState = $state<RulesState | null>(null);
   let editingSignatures = $state(false);
+  /** Templates and quick text of the chosen account (card ux-57, D62), the sheet that edits one, and the one asked about deleting. */
+  let templatesState = $state<TemplatesState>({ templates: [], pending: [], error: null });
+  let editingTemplate = $state<{ kind: TemplateKind; existing: Template | null } | null>(null);
+  let deletingTemplate = $state<number | null>(null);
+  let templateNote = $state<string | null>(null);
   let editingAutoReplies = $state(false);
   let editingRules = $state(false);
   let reporting = $state(false);
@@ -278,7 +290,9 @@
     NAV.map((g) => ({ ...g, items: g.items.filter((i) => !hiddenPages.has(i.page)) })).filter((g) => g.items.length > 0),
   );
   const shownHits = $derived(hits.filter((h) => !hiddenPages.has(h.page)));
-  const mailPage = $derived(page === "signatures" || page === "auto-replies" || page === "rules" || page === "categories");
+  const mailPage = $derived(
+    page === "signatures" || page === "templates" || page === "auto-replies" || page === "rules" || page === "categories",
+  );
   /** The chosen account's master list of categories (card p4-23). */
   let categoryList = $state<CategoryDef[]>([]);
 
@@ -298,7 +312,7 @@
 
   /** An inner dialog or field that Escape closes first. */
   const innerOpen = $derived(
-    adding || removing !== null || renaming !== null || passwordFor !== null || changingSettings !== null || repairing !== null || editingSignatures || editingAutoReplies ||
+    adding || removing !== null || renaming !== null || passwordFor !== null || changingSettings !== null || repairing !== null || editingSignatures || editingTemplate !== null || editingAutoReplies ||
       editingRules || reporting || importing || importingFile,
   );
 
@@ -792,15 +806,17 @@
     if (!bridge || accountId === null || !mailPage) return;
     const id = accountId;
     try {
-      const [ids, sigs, replies, rules, categories] = await Promise.all([
+      const [ids, sigs, replies, rules, categories, kept] = await Promise.all([
         bridge.listIdentities(id),
         bridge.getSignatureState(id),
         bridge.getAutoReplies(id),
         bridge.getRules(id),
         bridge.getCategoryList(id),
+        bridge.getTemplates(id),
       ]);
       if (accountId !== id) return;
       categoryList = categories;
+      templatesState = kept;
       identities = ids;
       signatureState = sigs;
       autoReplies = replies;
@@ -809,6 +825,47 @@
     } catch {
       // The next poll tries again.
     }
+  }
+
+  async function saveTemplate(input: TemplateInput) {
+    if (accountId === null || !editingTemplate) return;
+    await bridge!.saveTemplate(accountId, editingTemplate.existing?.id ?? null, input);
+    editingTemplate = null;
+    await loadMail();
+    await notifyChanged("mail");
+  }
+
+  async function removeTemplate(id: number) {
+    deletingTemplate = null;
+    await act(async () => {
+      await bridge!.deleteTemplate(id);
+      await loadMail();
+      await notifyChanged("mail");
+    });
+  }
+
+  async function exportTemplate(id: number) {
+    templateNote = null;
+    await act(async () => {
+      const name = await bridge!.exportTemplate(id);
+      if (name) templateNote = `Saved ${name}.`;
+    });
+  }
+
+  async function importTemplates() {
+    if (accountId === null) return;
+    const id = accountId;
+    templateNote = null;
+    await act(async () => {
+      const done = await bridge!.importTemplates(id);
+      if (!done) return;
+      templateNote =
+        done.imported === 0
+          ? "No template was imported. Choose message files (.eml) with some text in them."
+          : `Imported ${done.imported}${done.skipped > 0 ? `; ${done.skipped} could not be used` : ""}.`;
+      await loadMail();
+      await notifyChanged("mail");
+    });
   }
 
   async function mailSaved() {
@@ -1700,6 +1757,59 @@
             <p class="row desc">{account ? "Loading…" : "Add an account first."}</p>
           {/each}
         </section>
+      {:else if page === "templates"}
+        <div class="head">
+          <div>
+            <h1>Templates</h1>
+            <p class="lead">Messages and short pieces of text you use again. They are kept on the server, so every device and the web client have them.</p>
+          </div>
+          <div class="head-actions">
+            <button disabled={!account} onclick={() => void importTemplates()}>Import…</button>
+            <button disabled={!account} onclick={() => (editingTemplate = { kind: "quick-text", existing: null })}>New quick text…</button>
+            <button class="primary" disabled={!account} onclick={() => (editingTemplate = { kind: "template", existing: null })}>New template…</button>
+          </div>
+        </div>
+        {@render accountPicker()}
+        {#if templatesState.error}
+          <p class="notice note">
+            Not saved: {templatesState.error}
+            <button class="link" onclick={() => void act(async () => { await bridge!.dismissTemplateFailure(accountId!); await loadMail(); })}>Dismiss</button>
+          </p>
+        {:else if templatesState.pending.length > 0}
+          <p class="notice note">Saving to the server…</p>
+        {/if}
+        {#if templateNote}
+          <p class="notice note" role="status">{templateNote}</p>
+        {/if}
+        {#each [{ kind: "template", title: "Templates", hint: "Insert template, in the composer, adds the text, the subject and the recipients." }, { kind: "quick-text", title: "Quick text", hint: "Quick text is inserted at the cursor from a menu (Ctrl or Cmd+J) or by typing its trigger and a space." }] as group (group.kind)}
+          <h2 class="group-title">{group.title}</h2>
+          <section class="section" aria-label={group.title}>
+            {#each ofKind(templatesState.templates, group.kind as TemplateKind) as item (item.id)}
+              <div class="row" data-testid="template-row">
+                <div class="text">
+                  <span class="label">{item.name}{#if item.trigger} <kbd>{item.trigger}</kbd>{/if}</span>
+                  <span class="desc">{item.kind === "template" && item.subject ? `${item.subject} — ` : ""}{preview(item.html, 90)}</span>
+                </div>
+                {#if templatesState.pending.includes(item.id)}<span class="desc">Saving…</span>{/if}
+                {#if deletingTemplate === item.id}
+                  <span class="desc">Delete it?</span>
+                  <button class="danger" onclick={() => void removeTemplate(item.id)}>Delete</button>
+                  <button onclick={() => (deletingTemplate = null)}>Keep</button>
+                {:else}
+                  <button onclick={() => (editingTemplate = { kind: item.kind, existing: item })}>Edit…</button>
+                  <button onclick={() => void exportTemplate(item.id)}>Export…</button>
+                  <button onclick={() => (deletingTemplate = item.id)}>Delete…</button>
+                {/if}
+              </div>
+            {:else}
+              <p class="row desc">{account ? "None yet." : "Add an account first."}</p>
+            {/each}
+          </section>
+          <p class="hint">{group.hint}</p>
+        {/each}
+        <p class="hint">
+          They are stored as messages in a folder named Templates on the server, which nomailer does not show with your mail. An account that keeps no mail on a server (POP3) keeps them on this computer only.
+        </p>
       {:else if page === "auto-replies"}
         <div class="head">
           <div>
@@ -2006,6 +2116,14 @@
     ondismiss={() => void act(async () => { await bridge!.dismissSignatureFailure(accountId!); await loadMail(); })}
   />
 {/if}
+{#if editingTemplate}
+  <TemplateEditor
+    kind={editingTemplate.kind}
+    existing={editingTemplate.existing}
+    onsave={saveTemplate}
+    oncancel={() => (editingTemplate = null)}
+  />
+{/if}
 {#if editingAutoReplies && autoReplies?.supported}
   <AutoReplies
     current={autoReplies}
@@ -2168,6 +2286,23 @@
   }
   .page > :global(*) {
     max-width: 760px;
+  }
+  .head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+  .group-title {
+    margin: var(--space-5) 0 var(--space-2);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+  }
+  .label kbd {
+    margin-left: var(--space-2);
+    font-size: var(--text-xs);
+    font-weight: 400;
+    color: var(--text-tertiary);
   }
   .head {
     display: flex;

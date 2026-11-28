@@ -89,6 +89,9 @@ macro_rules! conformance {
             rules_run_on_stored_mail_through_the_queue,
             identities_keep_server_order_and_drop_with_the_server,
             signature_saves_replace_each_other_and_survive_a_refresh,
+            templates_are_stored_queued_replaced_and_deleted,
+            templates_follow_the_server_without_losing_waiting_edits,
+            templates_go_with_their_account,
             reply_signatures_are_local_and_survive_a_refresh,
             local_signatures_show_while_the_server_keeps_their_version,
             auto_reply_saves_replace_each_other,
@@ -2009,6 +2012,111 @@ pub fn identities_keep_server_order_and_drop_with_the_server<S: Store>(store: &S
         .unwrap();
     assert_eq!(store.identities(account).unwrap().len(), 1);
     assert_eq!(store.draft(draft).unwrap().unwrap().content.identity, None);
+}
+
+fn template_item(account: AccountId, uid: &str, name: &str) -> nomailer_core::templates::Template {
+    use nomailer_core::templates::{Template, TemplateId, TemplateKind};
+    Template {
+        id: TemplateId(0),
+        account,
+        uid: uid.to_owned(),
+        kind: TemplateKind::Template,
+        name: name.to_owned(),
+        subject: "Subject".to_owned(),
+        html: "<p>Body</p>".to_owned(),
+        to: vec![EmailAddress {
+            name: Some("Ann".to_owned()),
+            email: "ann@example.test".to_owned(),
+        }],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        trigger: None,
+        remote_id: None,
+        updated: 10,
+    }
+}
+
+pub fn templates_are_stored_queued_replaced_and_deleted<S: Store>(store: &S) {
+    use nomailer_core::templates::TemplateKind;
+    let account = account(store);
+    let id = store
+        .queue_template(&template_item(account, "u1", "Beta"), 1)
+        .unwrap();
+    let mut quick = template_item(account, "u2", "alpha");
+    quick.kind = TemplateKind::QuickText;
+    quick.trigger = Some(";a".to_owned());
+    store.queue_template(&quick, 2).unwrap();
+    // Templates before quick text, each by name without regard to case.
+    let list = store.templates(account).unwrap();
+    assert_eq!(
+        list.iter().map(|t| t.uid.as_str()).collect::<Vec<_>>(),
+        ["u1", "u2"]
+    );
+    assert_eq!(list[0].to[0].email, "ann@example.test");
+    assert_eq!(list[1].trigger.as_deref(), Some(";a"));
+    assert_eq!(
+        store.template_by_uid(account, "u1").unwrap().unwrap().id,
+        id
+    );
+    assert_eq!(kinds(store, account), ["other", "other"]);
+    // A second save of the same item replaces the row and the waiting save.
+    let mut edited = template_item(account, "u1", "Beta 2");
+    edited.updated = 20;
+    assert_eq!(store.queue_template(&edited, 3).unwrap(), id);
+    assert_eq!(store.templates(account).unwrap().len(), 2);
+    assert_eq!(store.template(id).unwrap().unwrap().name, "Beta 2");
+    let saves: Vec<_> = store
+        .operations(account)
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.kind == OperationKind::SaveTemplate(id))
+        .collect();
+    assert_eq!(saves.len(), 1);
+    // The server copy is recorded; deleting then queues its removal.
+    store
+        .set_template_remote(id, Some(&RemoteEmailId("e1".to_owned())))
+        .unwrap();
+    store.queue_template_delete(id, 4).unwrap();
+    assert!(store.template(id).unwrap().is_none());
+    let ops = store.operations(account).unwrap();
+    assert!(
+        !ops.iter()
+            .any(|o| o.kind == OperationKind::SaveTemplate(id))
+    );
+    assert!(ops.iter().any(|o| o.kind
+        == OperationKind::DeleteTemplate {
+            remote: RemoteEmailId("e1".to_owned())
+        }));
+    // An item that never reached the server queues no removal.
+    let other = store.template_by_uid(account, "u2").unwrap().unwrap().id;
+    let before = store.operations(account).unwrap().len();
+    store.queue_template_delete(other, 5).unwrap();
+    assert_eq!(store.operations(account).unwrap().len(), before - 1);
+    // Deleting twice is harmless.
+    store.queue_template_delete(other, 6).unwrap();
+}
+
+pub fn templates_follow_the_server_without_losing_waiting_edits<S: Store>(store: &S) {
+    let account = account(store);
+    let mut item = template_item(account, "u1", "From server");
+    item.remote_id = Some(RemoteEmailId("e1".to_owned()));
+    let id = store.save_template_row(&item).unwrap();
+    // A row read from the server queues nothing.
+    assert!(store.operations(account).unwrap().is_empty());
+    item.name = "Newer".to_owned();
+    assert_eq!(store.save_template_row(&item).unwrap(), id);
+    assert_eq!(store.template(id).unwrap().unwrap().name, "Newer");
+    store.remove_template_row(id).unwrap();
+    assert!(store.templates(account).unwrap().is_empty());
+}
+
+pub fn templates_go_with_their_account<S: Store>(store: &S) {
+    let account = account(store);
+    store
+        .queue_template(&template_item(account, "u1", "One"), 1)
+        .unwrap();
+    store.delete_account(account).unwrap();
+    assert!(store.templates(account).unwrap().is_empty());
 }
 
 pub fn signature_saves_replace_each_other_and_survive_a_refresh<S: Store>(store: &S) {

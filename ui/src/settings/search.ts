@@ -10,6 +10,7 @@ export type SettingsPageId =
   | "general"
   | "appearance"
   | "signatures"
+  | "templates"
   | "auto-replies"
   | "rules"
   | "categories"
@@ -36,6 +37,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   general: "General",
   appearance: "Appearance",
   signatures: "Signatures",
+  templates: "Templates",
   "auto-replies": "Automatic replies",
   rules: "Rules",
   categories: "Categories",
@@ -74,6 +76,7 @@ export const INDEX: readonly SearchEntry[] = [
   setting("appearance", "Show messages as conversations", "threads group replies"),
   setting("appearance", "Show sender images in the message list", "avatar initials"),
   page("signatures", "signature sign-off picture logo replies forwards import outlook"),
+  page("templates", "template quick text snippet canned response boilerplate reuse insert trigger"),
   page("auto-replies", "out of office vacation away"),
   page("rules", "filter move flag server rules"),
   page("categories", "tags labels colours colors"),

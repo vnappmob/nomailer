@@ -451,3 +451,58 @@ fn stored_emails_without_a_thread_id_get_one_on_the_next_sync() {
     let rows = store.conversations_in_mailbox(inbox, 0, 10).unwrap();
     assert_eq!((rows.len(), rows[0].count), (1, 2));
 }
+
+/// Card ux-57 (D62): the folder that holds templates and quick text, and
+/// the messages in it, never reach the mail store.
+#[test]
+fn the_templates_folder_and_its_messages_stay_out_of_the_mail_store() {
+    let (store, account) = setup();
+    let mut backend = Scripted::new();
+    backend.mailboxes.push(mailbox("t", "Templates", None));
+    let mut marked = email("t1", &["t"], 150, true);
+    marked
+        .keywords
+        .insert(Keyword::new(nomailer_core::templates::KEYWORD));
+    // A message of another program in the same folder, and one that is
+    // marked but also in the Inbox.
+    let unmarked = email("t2", &["t"], 160, true);
+    backend.emails.extend([marked, unmarked]);
+    now(sync_account(&mut backend, &store, account)).unwrap();
+    let names: Vec<_> = store
+        .mailboxes(account)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(names, ["Inbox", "Projects"]);
+    // Incremental: both are created on the server after the first sync.
+    backend.emails.push(email("t3", &["t"], 170, false));
+    let mut marked_later = email("t4", &["t"], 180, false);
+    marked_later
+        .keywords
+        .insert(Keyword::new(nomailer_core::templates::KEYWORD));
+    backend.emails.push(marked_later);
+    backend.changes.push_back(ChangesOutcome::Changes(Changes {
+        created: ["t3", "t4"].map(|i| RemoteEmailId(i.into())).to_vec(),
+        updated: Vec::new(),
+        removed: Removed::Listed(Vec::new()),
+        new_state: SyncToken("s2".into()),
+    }));
+    now(sync_account(&mut backend, &store, account)).unwrap();
+    for hidden in ["t1", "t2", "t3", "t4"] {
+        assert!(
+            store
+                .email_by_remote(account, &RemoteEmailId(hidden.into()))
+                .unwrap()
+                .is_none(),
+            "{hidden} reached the mail store"
+        );
+    }
+    let names: Vec<_> = store
+        .mailboxes(account)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(names, ["Inbox", "Projects"]);
+}

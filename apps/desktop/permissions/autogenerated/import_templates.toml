@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-templates"
+description = "Enables the import_templates command without any pre-configured scope."
+commands.allow = ["import_templates"]
+
+[[permission]]
+identifier = "deny-import-templates"
+description = "Denies the import_templates command without any pre-configured scope."
+commands.deny = ["import_templates"]

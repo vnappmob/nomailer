@@ -938,6 +938,8 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     let _ = queue::sync_auto_replies(&mut backend, &app.store, id).await;
     // And for the rules.
     let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
+    // And for templates and quick text (card ux-57).
+    let _ = nomailer_core::templates::sync(&mut backend, &app.store, id).await;
     remember_scheduling(app, id, &backend);
     remember_backfill(app, id, &backend);
     remember_modules(app, id, &backend);
