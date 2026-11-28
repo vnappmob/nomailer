@@ -112,7 +112,16 @@
   import SearchFilterRow from "./lib/SearchFilterRow.svelte";
   import SearchPim from "./lib/SearchPim.svelte";
   import { PIM_SEARCH_DELAY_MS, anyHits, noPimResults } from "./lib/pimSearch";
-  import { favouriteFolders, loadFavourites, saveFavourites, toggleFavourite } from "./lib/favourites";
+  import {
+    type Favourite,
+    isFavourite,
+    loadFavourites,
+    migrateFavourites,
+    saveFavourites,
+    shownFavourites,
+    toggleFavourite,
+    withoutRemovedAccounts,
+  } from "./lib/favourites";
   import { dateRange, filtersActive, searchWords, type DatePreset } from "./lib/searchFilters";
   import AskDialog from "./lib/AskDialog.svelte";
   import ShareDialog from "./lib/ShareDialog.svelte";
@@ -133,6 +142,7 @@
     nameProblem,
     saveListSort,
     saveSavedSearches,
+    shownSearchFolders,
     savedSearch,
     subtree,
     type SavedSearch,
@@ -341,8 +351,11 @@
   /** The menu of the More command. */
   let moreMenu = $state<{ x: number; y: number } | null>(null);
   /** The message being dragged to a folder, and the folder it is over. */
-  /** Favourite folder ids of the open account, in the order added (card p2-18). */
-  let favouriteIds = $state<number[]>([]);
+  /** The device's favourites, in the order added (card p2-18; across accounts since ux-42, D56). */
+  let favouriteList = $state<Favourite[]>([]);
+  let favouritesRead = false;
+  /** The context menu of a row of the All accounts section (a favourite to add or remove). */
+  let viewMenu = $state<{ x: number; y: number; name: UnifiedName } | null>(null);
   let favouritesOpen = $state(true);
   /** The "All accounts" section of the folder pane is expanded (D50). */
   let unifiedOpen = $state(true);
@@ -474,14 +487,37 @@
   let searchSerial = 0;
 
   $effect(() => {
-    favouriteIds = account ? loadFavourites(() => localStorage, account.id) : [];
     savedSearches = account ? loadSavedSearches(() => localStorage, account.id) : [];
   });
 
+  // The device's favourites are read once the accounts are known, which also
+  // joins the old per-account lists; entries of removed accounts then drop out (D56).
+  $effect(() => {
+    if (accounts.length === 0) return;
+    if (!favouritesRead) {
+      favouritesRead = true;
+      favouriteList = migrateFavourites(
+        () => localStorage,
+        paneAccounts(accounts, null).map((a) => a.id),
+      );
+    }
+    const kept = withoutRemovedAccounts(
+      favouriteList,
+      accounts.map((a) => a.id),
+    );
+    if (kept !== favouriteList) {
+      favouriteList = kept;
+      saveFavourites(() => localStorage, kept);
+    }
+  });
+
+  function toggleFavouriteEntry(f: Favourite) {
+    favouriteList = toggleFavourite(favouriteList, f);
+    saveFavourites(() => localStorage, favouriteList);
+  }
+
   function toggleFolderFavourite(id: number) {
-    if (!account) return;
-    favouriteIds = toggleFavourite(favouriteIds, id);
-    saveFavourites(() => localStorage, account.id, favouriteIds);
+    if (account) toggleFavouriteEntry({ account: account.id, folder: id });
   }
 
   /** Rows are conversations: in a folder and in All Inboxes; Unread and Flagged list messages. */
@@ -494,7 +530,19 @@
     unifiedCounts(account && mailboxes.length > 0 ? { ...folderSets, [account.id]: mailboxes } : folderSets, included),
   );
   const tree = $derived(mailboxTree(mailboxes));
-  const favourites = $derived(favouriteFolders(favouriteIds, mailboxes));
+  /** The accounts the folder pane shows: all, or the filtered one with its linked accounts (D53). */
+  const shownAccounts = $derived(paneAccounts(accounts, filter));
+  /** Favourites and Search folders span the accounts shown; view entries only where the All accounts section is (D56). */
+  const favouriteRows = $derived(shownFavourites(favouriteList, shownAccounts, foldersOf, showUnified && filter === null));
+  const searchRows = $derived(
+    shownSearchFolders(
+      shownAccounts,
+      (id) => (id === account?.id ? savedSearches : loadSavedSearches(() => localStorage, id)),
+      showUnified && filter === null,
+    ),
+  );
+  /** Rows carry their account (colour bar, name) with two or more accounts. */
+  const markRows = $derived(accounts.length > 1);
   const highlightWords = $derived(searched === null ? [] : searchWords(searched));
   const currentMailbox = $derived(mailboxes.find((m) => m.id === mailboxId) ?? null);
   const archiveId = $derived(mailboxes.find((m) => m.role === "archive")?.id ?? null);
@@ -2213,7 +2261,7 @@
     if (!isMenuAction(action) || !bridge) return;
     // The shell enables only what applies, but the state may have changed since.
     if (!menuEnabled.includes(action)) return;
-    if (menu || moreMenu || folderMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
     if (action === "openFile") {
       void openEmlFile();
       return;
@@ -2315,7 +2363,7 @@
       return;
     }
     // The context menu handles its own keys.
-    if (menu || moreMenu || folderMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
     // The Settings dialog handles its own keys, Escape included.
     if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
     if (regionsKey(e)) return;
@@ -2909,7 +2957,7 @@
   const folderMenuItems = $derived.by((): MenuItem[] => {
     if (!folderMenu) return [];
     const m = folderMenu.mailbox;
-    const pinned = favouriteIds.includes(m.id);
+    const pinned = account ? isFavourite(favouriteList, { account: account.id, folder: m.id }) : false;
     const choose = (work: () => void) => () => {
       folderMenu = null;
       work();
@@ -3042,6 +3090,20 @@
     void search(s.text);
   }
 
+  /** Opens an account at its Inbox, for a row of another account's search (D56). */
+  async function openAccountAtInbox(a: Account) {
+    await openAccount(a, foldersOf(a.id).find((m) => m.role === "inbox")?.id ?? null);
+  }
+
+  /** A row of Search folders: the account's search runs on that account. */
+  async function openSaved(a: Account, s: SavedSearch) {
+    if (a.id !== account?.id) {
+      await openAccountAtInbox(a);
+      savedSearches = loadSavedSearches(() => localStorage, a.id);
+    }
+    runSaved(s);
+  }
+
   function storeSaved(list: SavedSearch[]) {
     savedSearches = list;
     if (account) saveSavedSearches(() => localStorage, account.id, list);
@@ -3066,6 +3128,20 @@
       },
     };
   }
+
+  const viewMenuItems = $derived.by((): MenuItem[] => {
+    if (!viewMenu) return [];
+    const name = viewMenu.name;
+    return [
+      {
+        label: isFavourite(favouriteList, { view: name }) ? "Remove from Favourites" : "Add to Favourites",
+        onselect: () => {
+          viewMenu = null;
+          toggleFavouriteEntry({ view: name });
+        },
+      },
+    ];
+  });
 
   const savedMenuItems = $derived.by((): MenuItem[] => {
     if (!savedMenu) return [];
@@ -3156,10 +3232,43 @@
   }
 </script>
 
-{#snippet folder(m: Mailbox, depth: number, owner: Account | null = account)}
+{#snippet viewRow(name: UnifiedName, pinned: boolean)}
+  {@const v = UNIFIED_VIEWS.find((x) => x.name === name)}
+  {#if v}
+    {@const n = name === "inboxes" ? viewCounts.inboxes : name === "unread" ? viewCounts.unread : 0}
+    <button
+      data-folder
+      data-view={name}
+      data-pinned={pinned ? "" : undefined}
+      tabindex={view === name ? 0 : -1}
+      class:active={view === name && searched === null}
+      style:padding-left="0.8rem"
+      onclick={() => void selectView(name)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        viewMenu = { x: e.clientX, y: e.clientY, name };
+      }}
+      onkeydown={(e) => {
+        if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+          e.preventDefault();
+          const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          viewMenu = { x: box.left + 24, y: box.bottom, name };
+        }
+      }}
+      ><span class="label"><Icon name={v.icon} size={14} /><span class="name">{v.label}</span></span
+      >{#if n > 0}<span class="count" class:plain={name === "unread"}>{n}</span>{/if}</button
+    >
+  {/if}
+{/snippet}
+
+{#snippet folder(m: Mailbox, depth: number, owner: Account | null = account, tag = false)}
   {@const mine = owner !== null && owner.id === account?.id}
+  {@const mark = tag && markRows && owner !== null}
   <button
     data-folder={m.id}
+    class:marked={mark}
+    style={mark && owner ? accountColourStyle(accounts, owner.id) : undefined}
+    title={mark && owner ? `${owner.name} · ${owner.username}` : undefined}
     tabindex={m.id === mailboxId ? 0 : -1}
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
@@ -3201,7 +3310,7 @@
   >
     <span class="label"
       ><RoleIcon role={m.role} /><span class="name">{m.name}</span
-      >{#if m.readOnly}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}</span
+      >{#if mark && owner}<span class="of-account" data-of-account>{owner.name}</span>{/if}{#if m.readOnly}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}</span
     >
     {#if m.unread}
       <span class="count">{m.unread}</span>
@@ -3311,8 +3420,14 @@
                   >
                   {#if favouritesOpen}
                     <ul aria-label="Favourites">
-                      {#each favourites as m (m.id)}
-                        <li>{@render folder(m, 0)}</li>
+                      {#each favouriteRows as f ("view" in f ? `v:${f.view}` : `${f.account.id}:${f.folder.id}`)}
+                        <li>
+                          {#if "view" in f}
+                            {@render viewRow(f.view, true)}
+                          {:else}
+                            {@render folder(f.folder, 0, f.account, true)}
+                          {/if}
+                        </li>
                       {:else}
                         <li class="muted hint">Right-click a folder and choose Add to Favourites.</li>
                       {/each}
@@ -3330,19 +3445,7 @@
                     {#if unifiedOpen}
                       <ul aria-label="All accounts">
                         {#each UNIFIED_VIEWS as v (v.name)}
-                          {@const n = v.name === "inboxes" ? viewCounts.inboxes : v.name === "unread" ? viewCounts.unread : 0}
-                          <li>
-                            <button
-                              data-folder
-                              data-view={v.name}
-                              tabindex={view === v.name ? 0 : -1}
-                              class:active={view === v.name && searched === null}
-                              style:padding-left="0.8rem"
-                              onclick={() => void selectView(v.name)}
-                              ><span class="label"><Icon name={v.icon} size={14} /><span class="name">{v.label}</span></span
-                              >{#if n > 0}<span class="count" class:plain={v.name === "unread"}>{n}</span>{/if}</button
-                            >
-                          </li>
+                          <li>{@render viewRow(v.name, false)}</li>
                         {/each}
                       </ul>
                     {/if}
@@ -3357,19 +3460,32 @@
                   >
                   {#if searchesOpen}
                     <ul aria-label="Search folders">
-                      {#each savedSearches as s (s.id)}
+                      {#each searchRows as r (`${r.account.id}:${r.search.id}`)}
+                        {@const s = r.search}
+                        {@const mark = markRows}
                         <li>
                           <button
                             data-folder
+                            data-search={s.id}
+                            data-account-of={r.account.id}
                             tabindex="-1"
-                            class:active={activeSaved === s.id && searched !== null}
+                            class="search-folder"
+                            class:marked={mark}
+                            class:active={activeSaved === s.id && r.account.id === account?.id && searched !== null}
                             style:padding-left="0.8rem"
-                            onclick={() => runSaved(s)}
-                            oncontextmenu={(e) => {
+                            style={mark ? accountColourStyle(accounts, r.account.id) : undefined}
+                            title={mark ? `${r.account.name} · ${r.account.username}` : undefined}
+                            onclick={() => void openSaved(r.account, s)}
+                            oncontextmenu={async (e) => {
                               e.preventDefault();
-                              savedMenu = { x: e.clientX, y: e.clientY, search: s };
+                              const at = { x: e.clientX, y: e.clientY };
+                              // Its actions act on its own account, so it opens first (D56).
+                              if (r.account.id !== account?.id) await openAccountAtInbox(r.account);
+                              savedMenu = { ...at, search: s };
                             }}
-                            ><span class="label"><Icon name={s.id === "flagged" ? "flag" : "search"} size={14} /><span class="name">{s.name}</span></span></button
+                            ><span class="label"><Icon name={s.id === "flagged" ? "flag" : "search"} size={14} /><span class="name">{s.name}</span
+                              >{#if mark}<span class="of-account" data-of-account>{r.account.name}</span>{/if}</span
+                            ></button
                           >
                         </li>
                       {/each}
@@ -3858,6 +3974,9 @@
 {/if}
 {#if sortMenu}
   <ContextMenu x={sortMenu.x} y={sortMenu.y} items={sortItems} label="Sort by" onclose={() => (sortMenu = null)} />
+{/if}
+{#if viewMenu}
+  <ContextMenu x={viewMenu.x} y={viewMenu.y} items={viewMenuItems} label="View actions" onclose={() => (viewMenu = null)} />
 {/if}
 {#if savedMenu}
   <ContextMenu x={savedMenu.x} y={savedMenu.y} items={savedMenuItems} label="Saved search actions" onclose={() => (savedMenu = null)} />
@@ -4394,6 +4513,29 @@
   }
   .favourites {
     margin-bottom: var(--space-3);
+  }
+  /* A favourite or search folder of an account, with two or more accounts: its colour as a 3 px bar and its name (D56). */
+  .marked {
+    position: relative;
+  }
+  .marked::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--acct);
+  }
+  .of-account {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
   }
   .favourites ul {
     list-style: none;

@@ -228,3 +228,21 @@ export function emptyQuestion(m: Mailbox, subfolders: number): { title: string; 
     action: "Empty folder",
   };
 }
+
+/**
+ * The Search folders section across accounts (card ux-42, D56): the saved
+ * searches of the accounts shown, in their order, each with its account.
+ * `hideFlagged` leaves out the built-in Flagged of every account, as the
+ * All accounts section's Flagged covers them.
+ */
+export function shownSearchFolders<A extends { id: number }>(
+  shown: readonly A[],
+  searchesOf: (accountId: number) => readonly SavedSearch[],
+  hideFlagged: boolean,
+): { account: A; search: SavedSearch }[] {
+  return shown.flatMap((account) =>
+    searchesOf(account.id)
+      .filter((s) => !(hideFlagged && s.id === FLAGGED.id))
+      .map((search) => ({ account, search })),
+  );
+}

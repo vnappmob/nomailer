@@ -84,7 +84,8 @@ async function sharedAccount(page: Page) {
 test("a shared mailbox is a tree of its own, marked Shared, with read-only folders locked", async ({ page }) => {
   await sharedAccount(page);
   await page.goto("/");
-  const team = page.getByRole("button", { name: /Team Mailbox/ });
+  // The account's header; Search folders rows also carry the account's name (D56).
+  const team = page.locator("button.account", { hasText: /Team Mailbox/ });
   await expect(team).toBeVisible();
   await expect(team.locator(".shared-pill")).toHaveText("Shared");
   await team.click();
