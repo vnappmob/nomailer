@@ -18,6 +18,11 @@ impl Clock for SystemClock {
     }
 }
 
+/// The time now in Unix seconds, for the body cache (D49).
+pub fn unix_seconds() -> i64 {
+    SystemClock.now_unix_millis().div_euclid(1000)
+}
+
 /// The operating system's random source.
 pub struct OsRandom;
 

@@ -1,19 +1,20 @@
-//! Runs the core's header backfill in the background (card ux-33, D49).
+//! Runs the core's background work on mail (cards ux-33 and ux-35, D49):
+//! the header backfill and the body prefetch with the body cache's limit.
 //!
-//! One thread takes one page per account in turn through
-//! [`nomailer_core::sync::backfill_step`], under the same lock as a sync,
-//! so a sync, a server search or Load older never interleaves with a page.
-//! The core decides what to list; this module only paces it, waits while
-//! the account cannot be reached, and tells the UI how far each folder has
-//! come. See "Mail sync coverage" in the architecture document.
+//! One thread takes one step per account in turn through
+//! [`nomailer_core::prefetch::Background::step`], under the same lock as a
+//! sync, so a sync or a server search never interleaves with a step. The
+//! core decides what to list or fetch and in which order, and what the power
+//! and network conditions allow; this module only paces it (four times
+//! slower on battery), waits while the account cannot be reached or the
+//! conditions pause it, and tells the UI how far each folder has come. See
+//! "Mail sync coverage" in the architecture document.
 //!
 //! The same thread checks complete folders against the server after each
 //! sync of an account and repairs a folder whose counts differ, a page at a
 //! time ([`nomailer_core::reconcile`], card ux-34).
-//!
-//! The pause on Low Power Mode and metered networks, and the slower pace on
-//! battery, come with the body prefetch (a later slice); until then the
-//! backfill runs whatever the conditions.
+//! Those checks and repairs wait while the conditions pause background
+//! work, as the backfill does.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -22,19 +23,28 @@ use std::time::{Duration, Instant};
 
 use nomailer_core::backend::mail::ErrorKind;
 use nomailer_core::model::{AccountId, MailboxId};
+use nomailer_core::prefetch::{self, Background, Pace, Step};
 use nomailer_core::reconcile::{self, CheckMemo, Repair, RepairStep};
 use nomailer_core::shell::Store;
-use nomailer_core::sync::{BackfillStep, SyncError, backfill_step};
+use nomailer_core::sync::SyncError;
 use serde::Serialize;
 
 use crate::backend::AccountBackend;
+use crate::conditions::SystemConditions;
 use crate::logging;
 use crate::mail::{self, App};
 
-/// Time between two rounds of pages. A page is at most two JMAP requests
-/// (the ids, then the summaries the store lacks), so one round a second
-/// keeps each account at most at 120 background requests a minute.
+/// Time between two rounds of steps. A backfill page is at most two JMAP
+/// requests (the ids, then the summaries the store lacks), and a batch of
+/// bodies one JMAP request and its downloads or one IMAP `UID FETCH`, so one
+/// round a second keeps each account at about 120 background requests a
+/// minute for the backfill.
 const PAGE_INTERVAL: Duration = Duration::from_secs(1);
+/// On battery the background goes at a quarter of the rate (D49).
+const SLOW_INTERVAL: Duration = Duration::from_secs(4);
+/// While the conditions pause the background, how often they are read
+/// again, so it resumes soon after they end.
+const CONDITIONS_POLL: Duration = Duration::from_secs(30);
 /// Longest wait while nothing is left to do, so a folder the server added
 /// without a sync waking the thread is still filled.
 const IDLE: Duration = Duration::from_secs(300);
@@ -56,11 +66,19 @@ pub struct CoverageDto {
     pub done: bool,
 }
 
-/// The running backfill: the folder the user has open and the way to wake
-/// the thread.
+/// The running backfill: the folder the user has open, whether the user
+/// scrolled to its end, and the way to wake the thread.
 struct Backfill {
-    focus: Mutex<Option<MailboxId>>,
+    focus: Mutex<Focus>,
     wake: Mutex<Sender<Wake>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Focus {
+    open: Option<MailboxId>,
+    /// The user reached the end of the open folder while it is incomplete:
+    /// its backfill runs even while the conditions pause the background.
+    demanded: bool,
 }
 
 /// Why the thread was woken.
@@ -81,13 +99,14 @@ pub fn start(app: Arc<App>) {
     let (wake, woken) = mpsc::channel();
     if BACKFILL
         .set(Backfill {
-            focus: Mutex::new(None),
+            focus: Mutex::new(Focus::default()),
             wake: Mutex::new(wake),
         })
         .is_err()
     {
         return;
     }
+    crate::conditions::start();
     std::thread::spawn(move || run(&app, &woken));
 }
 
@@ -106,23 +125,31 @@ fn send(why: Wake) {
     }
 }
 
-/// The folder the user has open, which the backfill takes first (D49).
-pub fn focus(mailbox: Option<MailboxId>) {
+/// The folder the user has open, which the backfill takes first (D49);
+/// `at_end` when the user scrolled to the end of it, so that its backfill
+/// runs even while the conditions pause the background.
+pub fn focus(mailbox: Option<MailboxId>, at_end: bool) {
     if let Some(b) = BACKFILL.get() {
         if let Ok(mut focus) = b.focus.lock() {
-            if *focus == mailbox {
+            let next = Focus {
+                open: mailbox,
+                demanded: mailbox.is_some()
+                    && (at_end || (focus.demanded && focus.open == mailbox)),
+            };
+            if *focus == next {
                 return;
             }
-            *focus = mailbox;
+            *focus = next;
         }
         send(Wake::Focus);
     }
 }
 
-fn focused() -> Option<MailboxId> {
+fn focused() -> Focus {
     BACKFILL
         .get()
-        .and_then(|b| b.focus.lock().ok().and_then(|f| *f))
+        .and_then(|b| b.focus.lock().ok().map(|f| *f))
+        .unwrap_or_default()
 }
 
 /// Why an account is left alone for now, and the checks and repairs it
@@ -145,6 +172,10 @@ struct Idle {
     repairs: HashMap<AccountId, VecDeque<MailboxId>>,
     /// The repair in progress, per account.
     repairing: HashMap<AccountId, Repair>,
+    /// The core's background state, per account.
+    work: HashMap<AccountId, Background>,
+    /// Waiting for the conditions to allow background work.
+    held: HashSet<AccountId>,
 }
 
 impl Idle {
@@ -154,6 +185,9 @@ impl Idle {
                 self.settled.remove(&id);
                 self.paused.remove(&id);
                 self.check_due.insert(id);
+                if let Some(work) = self.work.get_mut(&id) {
+                    work.synced();
+                }
             }
             // The open folder may be one still to fill.
             Wake::Focus => self.settled.clear(),
@@ -179,6 +213,9 @@ fn run(app: &App, woken: &Receiver<Wake>) {
         let now = Instant::now();
         let accounts = app.store.accounts().unwrap_or_default();
         let mut worked = false;
+        // Read once per round; the core decides what they mean.
+        let pace = prefetch::pace(&SystemConditions);
+        idle.held.clear();
         for account in accounts {
             let id = account.id;
             // Only accounts whose last sync found a backend that lists ids
@@ -190,7 +227,7 @@ fn run(app: &App, woken: &Receiver<Wake>) {
             {
                 continue;
             }
-            let reconciling = idle.has_reconcile_work(id);
+            let reconciling = idle.has_reconcile_work(id) && !matches!(pace, Pace::Paused(_));
             if !reconciling && idle.settled.contains(&id) {
                 continue;
             }
@@ -199,8 +236,9 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                     .block_on(reconcile_step(app, id, &mut idle, &mut backends))
                     .map(|()| None)
             } else {
+                let work = idle.work.entry(id).or_default();
                 tauri::async_runtime::handle()
-                    .block_on(page(app, id, &mut backends))
+                    .block_on(step(app, id, work, &mut backends))
                     .map(Some)
             };
             match result {
@@ -212,12 +250,18 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                         backends.remove(&id);
                     }
                 }
-                Ok(Some(BackfillStep::More { mailbox, .. })) => {
+                Ok(Some(Step::Backfill { mailbox, .. })) => {
                     worked = true;
                     announce(app, id, mailbox);
                 }
-                Ok(Some(BackfillStep::Done | BackfillStep::Waiting)) => {
+                Ok(Some(Step::Bodies { .. })) => worked = true,
+                Ok(Some(Step::Done | Step::Waiting)) => {
                     idle.settled.insert(id);
+                    backends.remove(&id);
+                }
+                Ok(Some(Step::Paused(_))) => {
+                    // No connection is kept while the conditions last.
+                    idle.held.insert(id);
                     backends.remove(&id);
                 }
                 Err(Failure::Unsupported) => {
@@ -244,14 +288,24 @@ fn run(app: &App, woken: &Receiver<Wake>) {
             }
         }
         let wait = if worked {
-            PAGE_INTERVAL
+            if pace == Pace::Slow {
+                SLOW_INTERVAL
+            } else {
+                PAGE_INTERVAL
+            }
         } else {
-            // Until the first pause ends, or the idle wait.
+            // Until the first pause ends, the conditions are read again, or
+            // the idle wait.
+            let limit = if idle.held.is_empty() {
+                IDLE
+            } else {
+                CONDITIONS_POLL
+            };
             idle.paused
                 .values()
                 .filter_map(|until| until.checked_duration_since(Instant::now()))
                 .min()
-                .map_or(IDLE, |d| d.min(IDLE))
+                .map_or(limit, |d| d.min(limit))
         };
         match woken.recv_timeout(wait) {
             Ok(why) => {
@@ -400,30 +454,42 @@ enum Failure {
 // future is driven by `block_on` on the backfill thread, never on the
 // async executor.
 #[allow(clippy::await_holding_lock)]
-async fn page(
+async fn step(
     app: &App,
     id: AccountId,
+    work: &mut Background,
     backends: &mut HashMap<AccountId, AccountBackend>,
-) -> Result<BackfillStep, Failure> {
+) -> Result<Step, Failure> {
     let _guard = app.sync_lock.lock().map_err(|_| Failure::Other {
         kind: ErrorKind::Other,
         message: "an earlier sync failed unexpectedly".into(),
     })?;
-    // A connection is kept between pages, so a JMAP page costs no session
+    // A connection is kept between steps, so a JMAP page costs no session
     // request and an IMAP listing is searched once; it is dropped after a
-    // failure or when the account is done.
+    // failure, while the conditions pause the account, or when it is done.
     let backend = backend_for(app, id, backends).await?;
     let started = Instant::now();
-    let step = backfill_step(backend, &app.store, id, focused()).await;
+    let focus = focused();
+    let demanded = focus.open.filter(|_| focus.demanded);
+    let step = work
+        .step(
+            backend,
+            &app.store,
+            id,
+            focus.open,
+            demanded,
+            &SystemConditions,
+            crate::platform::unix_seconds(),
+        )
+        .await;
     match step {
         Ok(step) => {
-            if let BackfillStep::More {
-                mailbox,
-                stored,
-                done,
-            } = step
-            {
-                logging::debug(
+            match step {
+                Step::Backfill {
+                    mailbox,
+                    stored,
+                    done,
+                } => logging::debug(
                     "timing",
                     &format!(
                         "account {}: backfill page of mailbox {} in {} ms (stored={stored} done={done})",
@@ -431,11 +497,69 @@ async fn page(
                         mailbox.0,
                         started.elapsed().as_millis()
                     ),
-                );
+                ),
+                Step::Bodies {
+                    stored,
+                    bytes,
+                    evicted,
+                } => logging::debug(
+                    "timing",
+                    &format!(
+                        "account {}: prefetched {stored} bodies ({bytes} octets) in {} ms, evicted {evicted}",
+                        id.0,
+                        started.elapsed().as_millis()
+                    ),
+                ),
+                Step::Paused(reason) => logging::debug(
+                    "backfill",
+                    &format!("account {}: paused by the conditions ({reason:?})", id.0),
+                ),
+                Step::Done | Step::Waiting => {}
             }
             Ok(step)
         }
         Err(e) => Err(failure(&e)),
+    }
+}
+
+/// Runs the account's background work until nothing is left, for the
+/// opt-in tests: the same steps as the thread, `pace` apart, without the
+/// conditions. Returns the bodies stored and evicted.
+#[cfg(test)]
+pub async fn run_to_done(
+    app: &App,
+    id: AccountId,
+    pace: Duration,
+) -> Result<(usize, usize), String> {
+    let mut backend = mail::connect_account(app, id)
+        .await
+        .map_err(|e| e.message)?;
+    let mut work = Background::new();
+    let (mut bodies, mut evicted) = (0, 0);
+    loop {
+        match work
+            .step(
+                &mut backend,
+                &app.store,
+                id,
+                None,
+                None,
+                &nomailer_core::shell::UnknownConditions,
+                crate::platform::unix_seconds(),
+            )
+            .await
+            .map_err(|e| format!("{e}"))?
+        {
+            Step::Bodies {
+                stored, evicted: e, ..
+            } => {
+                bodies += stored;
+                evicted += e;
+            }
+            Step::Backfill { .. } => {}
+            Step::Done | Step::Waiting | Step::Paused(_) => return Ok((bodies, evicted)),
+        }
+        tokio::time::sleep(pace).await;
     }
 }
 

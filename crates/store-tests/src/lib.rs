@@ -36,14 +36,14 @@ use nomailer_core::model::{
     QuotaUsage, Quote, ReceiptRequests, ReplySignature, RulesScript, SearchFilters, SortKey,
 };
 use nomailer_core::pim::PimStore;
+use nomailer_core::prefetch::{Background, PauseReason, Step};
 use nomailer_core::queue;
 use nomailer_core::reconcile::{self, CheckMemo, Repair, RepairReport, RepairStep};
 use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::shell::persistence::{BodyPolicy, BodyQuery, Eviction};
+use nomailer_core::shell::{BackgroundConditions, UnknownConditions};
 use nomailer_core::shell::{Clock, Store};
-use nomailer_core::sync::{
-    BackfillStep, Prefetch, backfill_order, backfill_step, prefetch_bodies, raw_message,
-    sync_account,
-};
+use nomailer_core::sync::{BackfillStep, backfill_order, backfill_step, raw_message, sync_account};
 
 /// Generates one `#[test]` per check, each with a store made by `$make`.
 #[macro_export]
@@ -72,7 +72,9 @@ macro_rules! conformance {
             emails_without_thread_are_listed,
             raw_bodies_are_kept,
             shown_images_are_remembered_per_email,
-            emails_without_body_are_listed_newest_first,
+            emails_without_body_follow_the_query,
+            body_policy_is_kept_on_the_parent,
+            eviction_follows_the_designed_order,
             email_changes_adjust_counts,
             queued_keyword_changes_replace_waiting_ones,
             operations_move_through_their_states,
@@ -105,7 +107,11 @@ macro_rules! conformance {
             backfilled_pages_keep_queued_changes,
             reconciliation_finds_an_id_the_second_cursor_skipped,
             repair_removes_what_the_server_lost_and_keeps_what_a_listing_skipped,
-            prefetch_stores_the_newest_inbox_bodies_within_limits,
+            background_work_follows_the_designed_order,
+            prefetch_keeps_the_cache_within_its_limit,
+            prefetch_skips_what_the_server_no_longer_has_until_a_sync,
+            paused_conditions_leave_only_the_demanded_folder,
+            downloading_accounts_have_no_background_work,
             per_mailbox_sync_keeps_a_state_per_mailbox,
             a_scan_refetches_only_the_stored_window,
             threading_rows_are_selected_by_id_reference_thread_and_subject,
@@ -482,7 +488,7 @@ pub fn emails_are_removed_and_cleared<S: Store>(store: &S) {
         )
         .unwrap();
     let e1 = store.emails_by_remote(account, &[rid("e1")]).unwrap()[0].id;
-    store.set_raw_body(e1, b"raw").unwrap();
+    store.set_raw_body(e1, b"raw", 0).unwrap();
     store
         .remove_emails(account, &[rid("e1"), rid("gone")])
         .unwrap();
@@ -1171,8 +1177,8 @@ pub fn raw_bodies_are_kept<S: Store>(store: &S) {
         .unwrap();
     let id = store.emails_by_remote(account, &[rid("e1")]).unwrap()[0].id;
     assert!(store.raw_body(id).unwrap().is_none());
-    store.set_raw_body(id, b"first").unwrap();
-    store.set_raw_body(id, b"second").unwrap();
+    store.set_raw_body(id, b"first", 0).unwrap();
+    store.set_raw_body(id, b"second", 0).unwrap();
     assert_eq!(store.raw_body(id).unwrap().as_deref(), Some(&b"second"[..]));
     store.set_body_text(id, "second").unwrap();
 }
@@ -1207,44 +1213,235 @@ pub fn shown_images_are_remembered_per_email<S: Store>(store: &S) {
     assert!(!store.images_shown(first).unwrap());
 }
 
-pub fn emails_without_body_are_listed_newest_first<S: Store>(store: &S) {
-    let account = with_mailboxes(store);
-    let mut big = email("e4", &["a"], Some(4), false);
+/// The emails the body prefetch asks for (card ux-35, D49): without a
+/// body, within the size, received since the time given, in at least one
+/// folder that is not skipped, newest first, of the account only.
+pub fn emails_without_body_follow_the_query<S: Store>(store: &S) {
+    let account = account(store);
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("a", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("h", "Projects", None),
+                mailbox("j", "Junk", Some(MailboxRole::Junk)),
+                mailbox("t", "Deleted Items", Some(MailboxRole::Trash)),
+            ],
+        )
+        .unwrap();
+    let mut big = email("e5", &["a"], Some(50), false);
     big.size = 5_000;
     store
         .upsert_emails(
             account,
             &[
-                email("e1", &["a"], Some(1), false),
-                email("e2", &["a"], Some(2), false),
-                email("e3", &["a"], Some(3), false),
+                email("e1", &["a"], Some(10), false),
+                email("e2", &["h"], Some(20), false),
+                email("e3", &["j"], Some(30), false),
+                email("e4", &["t", "a"], Some(40), false),
                 big,
-                email("e5", &["h"], Some(5), false),
+                email("e6", &["a"], None, false),
+                email("e7", &["a"], Some(60), false),
             ],
         )
         .unwrap();
-    let inbox = local(store, account, "a");
-    let rows = store
-        .emails_in_mailbox(inbox, nomailer_core::model::ListSort::default(), 0, 10)
+    let other = account_named(store, "bob@example.test");
+    store
+        .replace_mailboxes(other, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    store
+        .upsert_emails(other, &[email("e8", &["a"], Some(70), false)])
         .unwrap();
     let id = |remote: &str| {
-        let subject = format!("Subject {remote}");
-        rows.iter()
-            .find(|e| e.subject.as_deref() == Some(subject.as_str()))
+        store
+            .email_by_remote(account, &rid(remote))
             .unwrap()
-            .id
+            .unwrap()
     };
-    store.set_raw_body(id("e3"), b"raw").unwrap();
-    // e4 is too big, e3 has its body, e5 is in another folder.
+    store.set_raw_body(id("e7"), b"raw", 1).unwrap();
+    let query = |since: Option<i64>, limit: u32| {
+        store
+            .emails_without_body(
+                account,
+                &BodyQuery {
+                    received_since: since,
+                    skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
+                    max_size: 1_000,
+                    limit,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                assert_eq!(c.size, 100);
+                c.email
+            })
+            .collect::<Vec<_>>()
+    };
+    // e3 is only in Junk, e5 is too big, e7 has its body, e8 is another
+    // account's; e4 is in Deleted Items and the Inbox.
+    assert_eq!(query(None, 10), [id("e4"), id("e2"), id("e1"), id("e6")]);
+    // An email without a time is left out once a time is asked for.
+    assert_eq!(query(Some(15), 10), [id("e4"), id("e2")]);
+    assert_eq!(query(None, 1), [id("e4")]);
+    let candidate = store
+        .emails_without_body(
+            account,
+            &BodyQuery {
+                received_since: Some(40),
+                skip_roles: Vec::new(),
+                max_size: 1_000,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(candidate.len(), 1);
+    assert_eq!(candidate[0].received_at, Some(40));
+}
+
+fn account_named<S: Store>(store: &S, name: &str) -> AccountId {
+    store
+        .create_account(&NewAccount {
+            name: name.into(),
+            session_url: "http://127.0.0.1:18080/.well-known/jmap".into(),
+            username: name.into(),
+        })
+        .unwrap()
+}
+
+fn linked_account<S: Store>(store: &S, parent: AccountId) -> AccountId {
+    store
+        .replace_linked_accounts(
+            parent,
+            &[nomailer_core::model::LinkedAccount {
+                remote_account: "c".into(),
+                name: "Team".into(),
+                owner_email: None,
+            }],
+        )
+        .unwrap()[0]
+}
+
+/// The body window and limit live on the parent; a linked account reads
+/// and writes its parent's; a new window or limit clears the cut (D49).
+pub fn body_policy_is_kept_on_the_parent<S: Store>(store: &S) {
+    let parent = account(store);
+    let linked = linked_account(store, parent);
+    assert_eq!(store.body_policy(parent).unwrap(), BodyPolicy::default());
     assert_eq!(
-        store.emails_without_body(inbox, 10, 1_000).unwrap(),
-        [(id("e2"), 100), (id("e1"), 100)]
+        BodyPolicy::default(),
+        BodyPolicy {
+            window_months: 3,
+            cache_mb: 2048,
+            cut: None
+        }
     );
-    // Only the three newest are looked at.
-    assert_eq!(
-        store.emails_without_body(inbox, 3, 1_000).unwrap(),
-        [(id("e2"), 100)]
-    );
+    store.set_body_cut(linked, Some(500)).unwrap();
+    assert_eq!(store.body_policy(parent).unwrap().cut, Some(500));
+    store.set_body_policy(linked, 12, 512).unwrap();
+    let expected = BodyPolicy {
+        window_months: 12,
+        cache_mb: 512,
+        cut: None,
+    };
+    assert_eq!(store.body_policy(parent).unwrap(), expected);
+    assert_eq!(store.body_policy(linked).unwrap(), expected);
+    // Another account keeps its own.
+    let other = account_named(store, "bob@example.test");
+    assert_eq!(store.body_policy(other).unwrap(), BodyPolicy::default());
+}
+
+/// Eviction (D49): first outside the window, least recently opened first
+/// (never opened counts as opened when fetched), across the account and its
+/// linked accounts; then inside the window, oldest received first and only
+/// before the given time; never Drafts or emails with a queued change; down
+/// to the target and no further.
+pub fn eviction_follows_the_designed_order<S: Store>(store: &S) {
+    let parent = account(store);
+    store
+        .replace_mailboxes(
+            parent,
+            &[
+                mailbox("a", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("d", "Drafts", Some(MailboxRole::Drafts)),
+            ],
+        )
+        .unwrap();
+    let linked = linked_account(store, parent);
+    store
+        .replace_mailboxes(linked, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    // (id, account, folder, received, fetched, opened)
+    type Row<'a> = (&'a str, AccountId, &'a str, Option<i64>, i64, Option<i64>);
+    let rows: [Row; 10] = [
+        ("o1", parent, "a", Some(10), 100, None),
+        ("o2", parent, "a", Some(20), 50, Some(300)),
+        ("o3", parent, "a", Some(30), 200, None),
+        ("o4", parent, "a", None, 400, None),
+        ("l1", linked, "a", Some(15), 150, None),
+        ("i1", parent, "a", Some(1_100), 10, None),
+        ("i2", parent, "a", Some(1_200), 10, None),
+        ("i3", parent, "a", Some(1_300), 10, None),
+        ("d1", parent, "d", Some(5), 1, None),
+        ("k1", parent, "a", Some(6), 1, None),
+    ];
+    let mut ids = std::collections::HashMap::new();
+    for (remote, account, folder, received, fetched, opened) in rows {
+        store
+            .upsert_emails(account, &[email(remote, &[folder], received, false)])
+            .unwrap();
+        let id = store
+            .email_by_remote(account, &rid(remote))
+            .unwrap()
+            .unwrap();
+        store.set_raw_body(id, &[b'x'; 100], fetched).unwrap();
+        if let Some(at) = opened {
+            store.set_body_opened(id, at).unwrap();
+        }
+        ids.insert(remote, id);
+    }
+    let has = |remote: &str| store.raw_body(ids[remote]).unwrap().is_some();
+    let keep = [ids["k1"]];
+    let evict = |target: u64, before: Option<i64>| {
+        store
+            .evict_bodies(
+                linked,
+                &Eviction {
+                    target,
+                    window_start: Some(1_000),
+                    in_window_before: before,
+                    keep: &keep,
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(store.body_usage(parent).unwrap(), 1_000);
+    assert_eq!(store.body_usage(linked).unwrap(), 1_000);
+
+    let r = evict(1_000, None);
+    assert_eq!((r.count, r.freed, r.usage), (0, 0, 1_000));
+
+    let r = evict(700, Some(1_250));
+    assert_eq!((r.count, r.freed, r.usage), (3, 300, 700));
+    assert_eq!(r.newest_in_window, None);
+    assert!(!has("o1") && !has("l1") && !has("o3"));
+    assert!(has("o2") && has("o4"));
+
+    let r = evict(200, Some(1_250));
+    assert_eq!((r.count, r.usage), (4, 300));
+    assert_eq!(r.newest_in_window, Some(1_200));
+    assert!(!has("o2") && !has("o4") && !has("i1") && !has("i2"));
+    assert!(has("i3"), "received after the time given");
+
+    let r = evict(0, None);
+    assert_eq!((r.count, r.usage), (1, 200));
+    assert!(!has("i3"));
+    assert!(has("d1") && has("k1"), "Drafts and queued changes stay");
+    assert_eq!(store.body_usage(parent).unwrap(), 200);
+
+    // A body fetched again counts as never opened, fetched now.
+    store.set_raw_body(ids["o1"], &[b'x'; 50], 2_000).unwrap();
+    assert_eq!(store.body_usage(parent).unwrap(), 250);
 }
 
 pub fn email_changes_adjust_counts<S: Store>(store: &S) {
@@ -2426,7 +2623,7 @@ pub fn sync_stores_and_updates_mail<S: Store>(store: &S) {
         ["Subject e2"]
     );
     let e3 = store.emails_by_remote(account, &[rid("e3")]).unwrap()[0].id;
-    let raw = now(raw_message(&mut backend, store, e3)).unwrap();
+    let raw = now(raw_message(&mut backend, store, e3, 0)).unwrap();
     assert_eq!(store.raw_body(e3).unwrap(), Some(raw));
 }
 
@@ -3136,70 +3333,416 @@ pub fn repair_removes_what_the_server_lost_and_keeps_what_a_listing_skipped<S: S
     );
 }
 
-pub fn prefetch_stores_the_newest_inbox_bodies_within_limits<S: Store>(store: &S) {
+/// 2026-11-28T00:00:00Z, the time the prefetch tests run at.
+const NOW: i64 = 1_795_824_000;
+const DAY: i64 = 86_400;
+
+/// A backend for the body prefetch (card ux-35): lists ids as [`Paged`]
+/// does and returns bodies as large as each email's size, recording every
+/// `fetch_raws` call.
+struct Fetching {
+    paged: Paged,
+    batches: Vec<Vec<RemoteEmailId>>,
+    /// Ids the server no longer has bodies for.
+    gone: Vec<RemoteEmailId>,
+    downloads: bool,
+}
+
+impl Fetching {
+    fn new(emails: Vec<EmailSummary>) -> Self {
+        Self {
+            paged: Paged::new(emails, 10),
+            batches: Vec::new(),
+            gone: Vec::new(),
+            downloads: false,
+        }
+    }
+
+    fn body(&self, id: &RemoteEmailId) -> Option<Vec<u8>> {
+        if self.gone.contains(id) {
+            return None;
+        }
+        let e = self.paged.inner.emails.iter().find(|e| &e.id == id)?;
+        let mut raw = format!("Subject: {}\r\n\r\n", id.0).into_bytes();
+        raw.resize(usize::try_from(e.size).unwrap(), b'x');
+        Some(raw)
+    }
+}
+
+impl MailBackend for Fetching {
+    fn capabilities(&self) -> &MailCapabilities {
+        self.paged.capabilities()
+    }
+
+    fn downloads_mail(&self) -> bool {
+        self.downloads
+    }
+
+    async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {
+        self.paged.list_mailboxes().await
+    }
+
+    async fn list_emails(
+        &mut self,
+        mailbox: &RemoteMailboxId,
+        page: &PageRequest,
+    ) -> Result<EmailPage, MailError> {
+        self.paged.list_emails(mailbox, page).await
+    }
+
+    async fn get_emails(&mut self, ids: &[RemoteEmailId]) -> Result<Vec<EmailSummary>, MailError> {
+        self.paged.get_emails(ids).await
+    }
+
+    async fn fetch_raw(&mut self, id: &RemoteEmailId) -> Result<Vec<u8>, MailError> {
+        self.body(id).ok_or(MailError::NotFound)
+    }
+
+    async fn fetch_raws(
+        &mut self,
+        ids: &[RemoteEmailId],
+        _max_bytes: u64,
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        self.batches.push(ids.to_vec());
+        Ok(ids
+            .iter()
+            .filter_map(|id| Some((id.clone(), self.body(id)?)))
+            .collect())
+    }
+
+    async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
+        self.paged.current_state(scope).await
+    }
+
+    async fn changes(
+        &mut self,
+        scope: &SyncScope,
+        since: &SyncToken,
+    ) -> Result<ChangesOutcome, MailError> {
+        self.paged.changes(scope, since).await
+    }
+
+    async fn list_ids(
+        &mut self,
+        mailbox: &RemoteMailboxId,
+        cursor: Option<&PageCursor>,
+        limit: u32,
+    ) -> Result<IdPage, MailError> {
+        self.paged.list_ids(mailbox, cursor, limit).await
+    }
+
+    async fn count_ids(&mut self, mailbox: &RemoteMailboxId) -> Result<IdCount, MailError> {
+        self.paged.count_ids(mailbox).await
+    }
+}
+
+/// Conditions given by the test.
+struct Conditions {
+    low_power: Option<bool>,
+}
+
+impl BackgroundConditions for Conditions {
+    fn low_power(&self) -> Option<bool> {
+        self.low_power
+    }
+    fn on_battery(&self) -> Option<bool> {
+        None
+    }
+    fn constrained_network(&self) -> Option<bool> {
+        None
+    }
+    fn expensive_network(&self) -> Option<bool> {
+        None
+    }
+}
+
+fn sized(id: &str, mailboxes: &[&str], received_at: i64, size: u64) -> EmailSummary {
+    let mut e = email(id, mailboxes, Some(received_at), false);
+    e.size = size;
+    e
+}
+
+fn step<S: Store>(
+    work: &mut Background,
+    backend: &mut Fetching,
+    store: &S,
+    account: AccountId,
+    focus: Option<MailboxId>,
+) -> Step {
+    now(work.step(
+        backend,
+        store,
+        account,
+        focus,
+        None,
+        &UnknownConditions,
+        NOW,
+    ))
+    .unwrap()
+}
+
+/// Steps until the account is done, at most `max` times.
+fn run_to_done<S: Store>(
+    work: &mut Background,
+    backend: &mut Fetching,
+    store: &S,
+    account: AccountId,
+    max: usize,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for _ in 0..max {
+        let s = step(work, backend, store, account, None);
+        steps.push(s);
+        if s == Step::Done {
+            return steps;
+        }
+    }
+    panic!("not done after {max} steps: {steps:?}");
+}
+
+/// Marks every folder of the account as not listed yet, as after the
+/// upgrade to schema version 19, since the scripted first sync lists every
+/// folder to the end.
+fn unlisted<S: Store>(store: &S, account: AccountId) {
+    for m in store.mailboxes(account).unwrap() {
+        store.set_mailbox_backfill(m.id, None, false).unwrap();
+    }
+}
+
+fn body_of<S: Store>(store: &S, account: AccountId, remote: &str) -> bool {
+    let id = store
+        .email_by_remote(account, &rid(remote))
+        .unwrap()
+        .unwrap();
+    store.raw_body(id).unwrap().is_some()
+}
+
+/// The order of work of D49: the Inbox's (or the open folder's) header
+/// backfill; bodies of the last 7 days; the other folders' backfill;
+/// bodies within the window; then nothing. Junk-only and Deleted Items-only
+/// mail, mail outside the window and mail over 5 MB are not prefetched.
+pub fn background_work_follows_the_designed_order<S: Store>(store: &S) {
     let account = account(store);
-    let mut big = email("e4", &["a"], Some(400), false);
-    big.size = 500_000;
-    let mut backend = Scripted {
-        caps: MailCapabilities {
-            mailboxes: true,
-            email_in_several_mailboxes: true,
-            sync_scope: SyncScopeKind::Account,
-            change_tracking: ChangeTracking::Exact,
-            custom_keywords: true,
-            stable_mailbox_ids: true,
-            server_preview: true,
-            server_threads: false,
-            server_search: false,
-            list_by_date: true,
-            list_ids: false,
-        },
-        mailboxes: vec![
-            mailbox("a", "Inbox", Some(MailboxRole::Inbox)),
-            mailbox("h", "Projects", None),
-        ],
-        emails: vec![
-            email("e1", &["a"], Some(100), true),
-            email("e2", &["a"], Some(200), false),
-            email("e3", &["a"], Some(300), false),
-            big,
-            email("e5", &["h"], Some(500), false),
-        ],
-        changes: VecDeque::new(),
-    };
+    let mut backend = Fetching::new(vec![
+        sized("i1", &["a"], NOW - DAY, 1_000),
+        sized("i2", &["a"], NOW - 10 * DAY, 1_000),
+        sized("i3", &["a"], NOW - 200 * DAY, 1_000),
+        sized("i4", &["a"], NOW - 2 * DAY, 6 * 1024 * 1024),
+        sized("s1", &["s"], NOW - 2 * DAY, 1_000),
+        sized("p1", &["p"], NOW - 20 * DAY, 1_000),
+        sized("t1", &["t"], NOW - DAY, 1_000),
+    ]);
     now(sync_account(&mut backend, store, account)).unwrap();
-    let has_body = |remote: &str| {
-        let id = store.emails_by_remote(account, &[rid(remote)]).unwrap()[0].id;
-        store.raw_body(id).unwrap().is_some()
-    };
-    // Each email is 100 octets by the server's size: the budget allows one.
-    let tight = Prefetch {
-        newest: 3,
-        max_size: 1_000,
-        budget: 150,
-    };
-    assert_eq!(
-        now(prefetch_bodies(&mut backend, store, account, tight)).unwrap(),
-        1
+    unlisted(store, account);
+    let mut work = Background::new();
+    let inbox = local(store, account, "a");
+    let projects = local(store, account, "p");
+
+    // The open folder comes first, then the Inbox.
+    let first = step(&mut work, &mut backend, store, account, Some(projects));
+    assert!(
+        matches!(first, Step::Backfill { mailbox, done: true, .. } if mailbox == projects),
+        "{first:?} {projects:?}"
     );
-    assert!(has_body("e3"));
-    let roomy = Prefetch {
-        budget: 1_000,
-        ..tight
+    let second = step(&mut work, &mut backend, store, account, None);
+    assert!(matches!(second, Step::Backfill { mailbox, done: true, .. } if mailbox == inbox));
+    // Bodies of the last 7 days, newest first, before the other folders.
+    let third = step(&mut work, &mut backend, store, account, None);
+    assert_eq!(
+        third,
+        Step::Bodies {
+            stored: 2,
+            bytes: 2_000,
+            evicted: 0
+        }
+    );
+    assert_eq!(backend.batches, [vec![rid("i1"), rid("s1")]]);
+    // Sent and Deleted Items are listed next.
+    for _ in 0..2 {
+        assert!(matches!(
+            step(&mut work, &mut backend, store, account, None),
+            Step::Backfill { done: true, .. }
+        ));
+    }
+    // Then the rest of the window.
+    let rest = step(&mut work, &mut backend, store, account, None);
+    assert!(matches!(rest, Step::Bodies { stored: 2, .. }), "{rest:?}");
+    assert_eq!(backend.batches[1], [rid("i2"), rid("p1")]);
+    assert_eq!(
+        step(&mut work, &mut backend, store, account, None),
+        Step::Done
+    );
+    assert!(!body_of(store, account, "i3"), "outside the window");
+    assert!(!body_of(store, account, "i4"), "over 5 MB");
+    assert!(!body_of(store, account, "t1"), "only in Deleted Items");
+    // A stored body is searchable as one opened would be.
+    let i1 = store.email_by_remote(account, &rid("i1")).unwrap().unwrap();
+    assert!(
+        store
+            .raw_body(i1)
+            .unwrap()
+            .unwrap()
+            .starts_with(b"Subject: i1")
+    );
+}
+
+/// The cache stays within its limit (D49): a batch is cut to what fits;
+/// with the window full the prefetch stops at a cut instead of evicting
+/// newer bodies; a body opened outside the window is evicted first; new
+/// mail evicts the oldest body inside the window, which is not fetched
+/// again.
+pub fn prefetch_keeps_the_cache_within_its_limit<S: Store>(store: &S) {
+    let account = account(store);
+    let size = 300_000;
+    let mut backend = Fetching::new(vec![
+        sized("n1", &["a"], NOW - DAY, size),
+        sized("n2", &["a"], NOW - 2 * DAY, size),
+        sized("n3", &["a"], NOW - 3 * DAY, size),
+        sized("n4", &["a"], NOW - 4 * DAY, size),
+        sized("n5", &["a"], NOW - 5 * DAY, size),
+        sized("old", &["a"], NOW - 400 * DAY, size),
+    ]);
+    now(sync_account(&mut backend, store, account)).unwrap();
+    // 1 MiB: three bodies fit.
+    store.set_body_policy(account, 3, 1).unwrap();
+    let limit = 1024 * 1024;
+    let mut work = Background::new();
+    run_to_done(&mut work, &mut backend, store, account, 20);
+    assert_eq!(backend.batches, [vec![rid("n1"), rid("n2"), rid("n3")]]);
+    assert!(store.body_usage(account).unwrap() <= limit);
+    assert!(!body_of(store, account, "n4") && !body_of(store, account, "n5"));
+    assert_eq!(store.body_policy(account).unwrap().cut, Some(NOW - 4 * DAY));
+
+    // The user opens an old message: over the limit, it goes first.
+    let old = store
+        .email_by_remote(account, &rid("old"))
+        .unwrap()
+        .unwrap();
+    now(raw_message(&mut backend, store, old, NOW)).unwrap();
+    store.set_body_opened(old, NOW).unwrap();
+    assert!(store.body_usage(account).unwrap() > limit);
+    let s = step(&mut work, &mut backend, store, account, None);
+    assert!(matches!(s, Step::Bodies { evicted: 1, .. }), "{s:?}");
+    assert!(!body_of(store, account, "old"));
+    assert!(body_of(store, account, "n3"));
+
+    // New mail: the oldest body inside the window makes room for it.
+    let n0 = sized("n0", &["a"], NOW - 3_600, size);
+    backend.paged.inner.emails.push(n0.clone());
+    store.upsert_emails(account, &[n0]).unwrap();
+    run_to_done(&mut work, &mut backend, store, account, 20);
+    assert!(body_of(store, account, "n0") && body_of(store, account, "n1"));
+    assert!(body_of(store, account, "n2"));
+    assert!(!body_of(store, account, "n3"), "evicted for newer mail");
+    assert_eq!(store.body_policy(account).unwrap().cut, Some(NOW - 3 * DAY));
+    assert_eq!(backend.batches.len(), 2, "n3 is not fetched again");
+    assert!(store.body_usage(account).unwrap() <= limit);
+}
+
+/// A message the server no longer returns is not asked for again until the
+/// next sync, so the background does not spin on it.
+pub fn prefetch_skips_what_the_server_no_longer_has_until_a_sync<S: Store>(store: &S) {
+    let account = account(store);
+    let mut backend = Fetching::new(vec![
+        sized("n1", &["a"], NOW - DAY, 100),
+        sized("n2", &["a"], NOW - 2 * DAY, 100),
+    ]);
+    now(sync_account(&mut backend, store, account)).unwrap();
+    backend.gone.push(rid("n1"));
+    let mut work = Background::new();
+    run_to_done(&mut work, &mut backend, store, account, 20);
+    assert_eq!(backend.batches, [vec![rid("n1"), rid("n2")]]);
+    assert!(body_of(store, account, "n2") && !body_of(store, account, "n1"));
+    work.synced();
+    backend.gone.clear();
+    run_to_done(&mut work, &mut backend, store, account, 20);
+    assert_eq!(backend.batches[1], [rid("n1")]);
+    assert!(body_of(store, account, "n1"));
+}
+
+/// Under Low Power Mode nothing runs but the backfill of the folder the user
+/// scrolled to the end of (D49, "Throttling").
+pub fn paused_conditions_leave_only_the_demanded_folder<S: Store>(store: &S) {
+    let account = account(store);
+    let mut backend = Fetching::new(vec![
+        sized("n1", &["a"], NOW - DAY, 100),
+        sized("p1", &["p"], NOW - DAY, 100),
+    ]);
+    now(sync_account(&mut backend, store, account)).unwrap();
+    unlisted(store, account);
+    let projects = local(store, account, "p");
+    let low = Conditions {
+        low_power: Some(true),
     };
-    assert_eq!(
-        now(prefetch_bodies(&mut backend, store, account, roomy)).unwrap(),
-        1
-    );
-    // e4 is too big, e1 is older than the three newest, e5 is not in the
-    // Inbox.
-    assert!(has_body("e2"));
-    assert!(!has_body("e4") && !has_body("e1") && !has_body("e5"));
-    assert_eq!(
-        now(prefetch_bodies(&mut backend, store, account, roomy)).unwrap(),
-        0
-    );
-    assert_eq!(Prefetch::default().max_size, 256 * 1024);
+    let mut work = Background::new();
+    let paused = now(work.step(&mut backend, store, account, None, None, &low, NOW)).unwrap();
+    assert_eq!(paused, Step::Paused(PauseReason::LowPower));
+    assert!(backend.paged.listed.is_empty() && backend.batches.is_empty());
+    let demanded = now(work.step(
+        &mut backend,
+        store,
+        account,
+        Some(projects),
+        Some(projects),
+        &low,
+        NOW,
+    ))
+    .unwrap();
+    assert!(matches!(demanded, Step::Backfill { mailbox, done: true, .. } if mailbox == projects));
+    // Complete now: paused again.
+    let again = now(work.step(
+        &mut backend,
+        store,
+        account,
+        Some(projects),
+        Some(projects),
+        &low,
+        NOW,
+    ))
+    .unwrap();
+    assert_eq!(again, Step::Paused(PauseReason::LowPower));
+    assert!(backend.batches.is_empty());
+    // Unknown counts as no.
+    let off = Conditions { low_power: None };
+    assert!(matches!(
+        now(work.step(&mut backend, store, account, None, None, &off, NOW)).unwrap(),
+        Step::Backfill { .. }
+    ));
+}
+
+/// An account that downloads its mail (POP3) has no background work, and
+/// its bodies, the only copy, are never evicted (D49).
+pub fn downloading_accounts_have_no_background_work<S: Store>(store: &S) {
+    let account = account(store);
+    let mut backend = Fetching::new(vec![sized("n1", &["a"], NOW - DAY, 100)]);
+    backend.downloads = true;
+    store
+        .replace_mailboxes(account, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    store.set_mail_state(account, Some("s1")).unwrap();
+    store
+        .upsert_emails(account, &[sized("n1", &["a"], NOW - 400 * DAY, 100)])
+        .unwrap();
+    let n1 = store.email_by_remote(account, &rid("n1")).unwrap().unwrap();
+    store.set_raw_body(n1, &[b'x'; 100], 0).unwrap();
+    store.set_body_policy(account, 1, 0).unwrap();
+    let before = store.body_usage(account).unwrap();
+    let mut work = Background::new();
+    assert!(matches!(
+        now(work.step(
+            &mut backend,
+            store,
+            account,
+            None,
+            None,
+            &UnknownConditions,
+            NOW
+        )),
+        Err(nomailer_core::sync::SyncError::Unsupported(_))
+    ));
+    assert_eq!(before, 100);
+    assert_eq!(store.body_usage(account).unwrap(), before);
+    assert!(backend.batches.is_empty());
 }
 
 pub fn per_mailbox_sync_keeps_a_state_per_mailbox<S: Store>(store: &S) {

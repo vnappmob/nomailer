@@ -10,6 +10,7 @@
 //! Async methods return plain futures without a `Send` bound and do not name
 //! an executor, so the core does not depend on any async runtime.
 
+pub mod conditions;
 pub mod dns;
 pub mod http;
 pub mod log;
@@ -18,6 +19,7 @@ pub mod random;
 pub mod secrets;
 pub mod time;
 
+pub use conditions::{BackgroundConditions, UnknownConditions};
 pub use dns::Dns;
 pub use http::HttpClient;
 pub use log::{Level, Log, NoLog};

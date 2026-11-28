@@ -104,7 +104,7 @@ fn dev_server_attachments_round_trip() {
             .into_iter()
             .find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&env.tag)))
             .unwrap();
-        let raw = raw_message(&mut env.backend, &env.store, received.id)
+        let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
             .await
             .unwrap();
         let listed = attachment::list(&raw);

@@ -119,7 +119,7 @@ fn dev_server_files() {
         println!("folder holds {in_folder} messages after the import and a repeat");
         // Bodies fetched the way a first open would, so the writer reads the store.
         for item in &listed {
-            raw_message(&mut env.backend, &env.store, item.id)
+            raw_message(&mut env.backend, &env.store, item.id, 0)
                 .await
                 .unwrap();
         }

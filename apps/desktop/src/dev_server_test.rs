@@ -53,7 +53,9 @@ fn dev_server_initial_and_incremental_sync() {
             .emails_in_mailbox(inbox.id, nomailer_core::model::ListSort::default(), 0, 1)
             .unwrap()
             .remove(0);
-        let raw = raw_message(&mut backend, &store, newest.id).await.unwrap();
+        let raw = raw_message(&mut backend, &store, newest.id, 0)
+            .await
+            .unwrap();
         assert!(render(&raw).text.is_some());
     });
 }

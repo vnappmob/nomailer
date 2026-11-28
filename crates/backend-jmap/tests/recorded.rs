@@ -287,6 +287,70 @@ fn raw_message_download() {
     );
 }
 
+/// Several bodies for the prefetch (card ux-35): one `Email/get` of the blob
+/// ids, then the downloads in the order asked; an id the server no longer
+/// has is left out. Synthetic response in the shape of `email-get-blob.json`.
+#[test]
+fn raw_messages_in_one_get() {
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    http.push(
+        200,
+        br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b2","id":"e2"},{"blobId":"b1","id":"e1"}],"notFound":["e3"]},"0"]],"sessionState":"e6a7c6e2"}"#,
+    );
+    http.push(200, b"Subject: one\r\n\r\nfirst");
+    http.push(200, b"Subject: three\r\n\r\nsecond");
+    let ids: Vec<RemoteEmailId> = ["e1", "e3", "e2"]
+        .iter()
+        .map(|i| RemoteEmailId((*i).into()))
+        .collect();
+    let got = now(backend.fetch_raws(&ids, 8 * 1024 * 1024)).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            (ids[0].clone(), b"Subject: one\r\n\r\nfirst".to_vec()),
+            (ids[2].clone(), b"Subject: three\r\n\r\nsecond".to_vec()),
+        ]
+    );
+    let sent = http.sent.borrow();
+    assert_eq!(sent.len(), 4, "the session, one get and two downloads");
+    drop(sent);
+    assert_eq!(
+        http.body(1)["methodCalls"][0][1]["ids"],
+        serde_json::json!(["e1", "e3", "e2"])
+    );
+    let sent = http.sent.borrow();
+    assert!(
+        sent[2].url.contains("/jmap/download/c/b1/"),
+        "{}",
+        sent[2].url
+    );
+    assert!(
+        sent[3].url.contains("/jmap/download/c/b2/"),
+        "{}",
+        sent[3].url
+    );
+}
+
+/// Once `max_bytes` octets came, the rest is left for the next call.
+#[test]
+fn raw_messages_stop_at_the_byte_limit() {
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    http.push(
+        200,
+        br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"},{"blobId":"b2","id":"e2"}],"notFound":[]},"0"]],"sessionState":"e6a7c6e2"}"#,
+    );
+    http.push(200, b"0123456789");
+    let ids: Vec<RemoteEmailId> = ["e1", "e2"]
+        .iter()
+        .map(|i| RemoteEmailId((*i).into()))
+        .collect();
+    let got = now(backend.fetch_raws(&ids, 10)).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(http.sent.borrow().len(), 3);
+}
+
 #[test]
 fn current_state() {
     let http = Scripted::default();

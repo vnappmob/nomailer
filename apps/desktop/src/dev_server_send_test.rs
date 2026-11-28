@@ -353,7 +353,7 @@ fn dev_server_drafts_send_reply_forward() {
             .into_iter()
             .find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&env.tag)))
             .unwrap();
-        let raw = raw_message(&mut env.backend, &env.store, received.id)
+        let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
             .await
             .unwrap();
         let raw_text = String::from_utf8_lossy(&raw);

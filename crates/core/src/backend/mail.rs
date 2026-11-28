@@ -399,6 +399,38 @@ pub trait MailBackend {
     fn fetch_raw(&mut self, id: &RemoteEmailId)
     -> impl Future<Output = Result<Vec<u8>, MailError>>;
 
+    /// Several raw messages at once, for the body prefetch (card ux-35,
+    /// D49). The caller chooses `ids` so that their sizes as the server
+    /// reported them add up to at most `max_bytes`; an implementation that
+    /// fetches one at a time stops before the next one once it received
+    /// `max_bytes` octets. Messages the server no longer has are left out;
+    /// the others come in any order with their ids. The default calls
+    /// [`Self::fetch_raw`] for each id.
+    fn fetch_raws(
+        &mut self,
+        ids: &[RemoteEmailId],
+        max_bytes: u64,
+    ) -> impl Future<Output = Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError>> {
+        async move {
+            let mut out = Vec::with_capacity(ids.len());
+            let mut received: u64 = 0;
+            for id in ids {
+                if received >= max_bytes {
+                    break;
+                }
+                match self.fetch_raw(id).await {
+                    Ok(raw) => {
+                        received = received.saturating_add(raw.len() as u64);
+                        out.push((id.clone(), raw));
+                    }
+                    Err(MailError::NotFound) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(out)
+        }
+    }
+
     /// The account's mailbox quota, or `None` when the server reports none
     /// (no such capability, or no limit set). Called after a sync; a
     /// failure is ignored by the caller.

@@ -1,0 +1,267 @@
+//! The body cache (card ux-35, D49): which emails lack a body, the body
+//! window and limit of each account, and eviction. See "Body cache and
+//! eviction" in the architecture document.
+
+use nomailer_core::model::{AccountId, EmailId};
+use nomailer_core::shell::persistence::{
+    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{err, role_to_str};
+
+/// The account whose body settings apply: a linked account's parent.
+fn root(conn: &Connection, account: AccountId) -> Result<i64, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT coalesce(parent_id, id) FROM accounts WHERE id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or(account.0))
+}
+
+/// The accounts that share a body cache: the root and its linked accounts.
+const GROUP: &str = "SELECT id FROM accounts WHERE id = ?1 OR parent_id = ?1";
+
+pub(crate) fn set_raw_body(
+    conn: &Connection,
+    email: EmailId,
+    raw: &[u8],
+    fetched_at: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO bodies (email_id, raw, size, fetched_at, opened_at)
+         VALUES (?1, ?2, length(?2), ?3, NULL)
+         ON CONFLICT (email_id) DO UPDATE SET raw = excluded.raw, size = excluded.size,
+                                              fetched_at = excluded.fetched_at,
+                                              opened_at = NULL",
+        params![email.0, raw, fetched_at],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub(crate) fn set_body_opened(
+    conn: &Connection,
+    email: EmailId,
+    at: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE bodies SET opened_at = ?2 WHERE email_id = ?1",
+        params![email.0, at],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub(crate) fn emails_without_body(
+    conn: &Connection,
+    account: AccountId,
+    query: &BodyQuery,
+) -> Result<Vec<BodyCandidate>, StoreError> {
+    let skip: Vec<&str> = query.skip_roles.iter().map(|r| role_to_str(*r)).collect();
+    let skip = serde_json::to_string(&skip).map_err(err)?;
+    let max = i64::try_from(query.max_size).unwrap_or(i64::MAX);
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT e.id, e.size, e.received_at FROM emails e
+             WHERE e.account_id = ?1
+               AND (?2 IS NULL OR e.received_at >= ?2)
+               AND e.size <= ?3
+               AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.email_id = e.id)
+               AND EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
+                           WHERE m.email_id = e.id
+                             AND (x.role IS NULL
+                                  OR x.role NOT IN (SELECT value FROM json_each(?4))))
+             ORDER BY e.received_at DESC, e.id DESC
+             LIMIT ?5",
+        )
+        .map_err(err)?;
+    stmt.query_map(
+        params![account.0, query.received_since, max, skip, query.limit],
+        |r| {
+            Ok(BodyCandidate {
+                email: EmailId(r.get(0)?),
+                size: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                received_at: r.get(2)?,
+            })
+        },
+    )
+    .map_err(err)?
+    .collect::<Result<_, _>>()
+    .map_err(err)
+}
+
+pub(crate) fn body_policy(conn: &Connection, account: AccountId) -> Result<BodyPolicy, StoreError> {
+    let root = root(conn, account)?;
+    Ok(conn
+        .query_row(
+            "SELECT body_window_months, body_cache_mb, body_cut FROM accounts WHERE id = ?1",
+            [root],
+            |r| {
+                Ok(BodyPolicy {
+                    window_months: u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                    cache_mb: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    cut: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(err)?
+        .unwrap_or_default())
+}
+
+pub(crate) fn set_body_policy(
+    conn: &Connection,
+    account: AccountId,
+    window_months: u32,
+    cache_mb: u64,
+) -> Result<(), StoreError> {
+    let root = root(conn, account)?;
+    conn.execute(
+        "UPDATE accounts SET body_window_months = ?2, body_cache_mb = ?3, body_cut = NULL
+         WHERE id = ?1",
+        params![
+            root,
+            window_months,
+            i64::try_from(cache_mb).unwrap_or(i64::MAX)
+        ],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub(crate) fn set_body_cut(
+    conn: &Connection,
+    account: AccountId,
+    cut: Option<i64>,
+) -> Result<(), StoreError> {
+    let root = root(conn, account)?;
+    conn.execute(
+        "UPDATE accounts SET body_cut = ?2 WHERE id = ?1",
+        params![root, cut],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+fn usage_of(conn: &Connection, root: i64) -> Result<u64, StoreError> {
+    let sum: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT coalesce(sum(coalesce(b.size, length(b.raw))), 0)
+                 FROM bodies b JOIN emails e ON e.id = b.email_id
+                 WHERE e.account_id IN ({GROUP})"
+            ),
+            [root],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    Ok(u64::try_from(sum).unwrap_or(0))
+}
+
+pub(crate) fn body_usage(conn: &Connection, account: AccountId) -> Result<u64, StoreError> {
+    usage_of(conn, root(conn, account)?)
+}
+
+/// A body the eviction may remove: the email, the body's size, when the
+/// email was received, and whether that is inside the window.
+type Evictable = (i64, u64, Option<i64>, bool);
+
+/// Bodies the eviction may remove, in its order: first outside the window,
+/// least recently opened first; then inside it, oldest received first.
+fn evictable(
+    conn: &Connection,
+    root: i64,
+    eviction: &Eviction,
+) -> Result<Vec<Evictable>, StoreError> {
+    // Bodies of emails in a Drafts folder are never evicted.
+    let common = format!(
+        "FROM bodies b JOIN emails e ON e.id = b.email_id
+         WHERE e.account_id IN ({GROUP})
+           AND NOT EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
+                           WHERE m.email_id = b.email_id AND x.role = 'drafts')"
+    );
+    let outside = format!(
+        "SELECT b.email_id, coalesce(b.size, length(b.raw)), e.received_at {common}
+           AND (e.received_at IS NULL OR (?2 IS NOT NULL AND e.received_at < ?2))
+         ORDER BY coalesce(b.opened_at, b.fetched_at, 0), e.received_at, b.email_id"
+    );
+    let inside = format!(
+        "SELECT b.email_id, coalesce(b.size, length(b.raw)), e.received_at {common}
+           AND e.received_at IS NOT NULL
+           AND (?2 IS NULL OR e.received_at >= ?2)
+           AND (?3 IS NULL OR e.received_at < ?3)
+         ORDER BY e.received_at, b.email_id"
+    );
+    let mut out = Vec::new();
+    for (sql, in_window) in [(outside, false), (inside, true)] {
+        let mut stmt = conn.prepare(&sql).map_err(err)?;
+        let mapped = |r: &rusqlite::Row<'_>| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?,
+                in_window,
+            ))
+        };
+        // Each query names only the parameters it uses.
+        let rows = if in_window {
+            stmt.query_map(
+                params![root, eviction.window_start, eviction.in_window_before],
+                mapped,
+            )
+        } else {
+            stmt.query_map(params![root, eviction.window_start], mapped)
+        }
+        .map_err(err)?;
+        for row in rows {
+            let row = row.map_err(err)?;
+            if !eviction.keep.contains(&EmailId(row.0)) {
+                out.push(row);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn evict_bodies(
+    conn: &mut Connection,
+    account: AccountId,
+    eviction: &Eviction,
+) -> Result<Evicted, StoreError> {
+    let tx = conn.transaction().map_err(err)?;
+    let root = root(&tx, account)?;
+    let mut usage = usage_of(&tx, root)?;
+    let mut done = Evicted {
+        usage,
+        ..Evicted::default()
+    };
+    if usage <= eviction.target {
+        return Ok(done);
+    }
+    let candidates = evictable(&tx, root, eviction)?;
+    {
+        let mut delete = tx
+            .prepare("DELETE FROM bodies WHERE email_id = ?1")
+            .map_err(err)?;
+        for (email, size, received_at, in_window) in candidates {
+            if usage <= eviction.target {
+                break;
+            }
+            delete.execute([email]).map_err(err)?;
+            usage = usage.saturating_sub(size);
+            done.count += 1;
+            done.freed = done.freed.saturating_add(size);
+            if in_window {
+                done.newest_in_window = done.newest_in_window.max(received_at);
+            }
+        }
+    }
+    tx.commit().map_err(err)?;
+    done.usage = usage;
+    Ok(done)
+}

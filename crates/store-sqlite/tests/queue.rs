@@ -1773,7 +1773,7 @@ fn stored(env: &Env, id: &str, raw: &[u8]) -> nomailer_core::model::EmailId {
         .email_by_remote(env.account, &RemoteEmailId(id.into()))
         .unwrap()
         .unwrap();
-    env.store.set_raw_body(email, raw).unwrap();
+    env.store.set_raw_body(email, raw, 0).unwrap();
     email
 }
 

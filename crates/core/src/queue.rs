@@ -2360,8 +2360,7 @@ fn store_sent_copy<S: Store>(
     };
     store.upsert_emails(account, std::slice::from_ref(&summary))?;
     if let Some(email) = store.email_by_remote(account, &id)? {
-        store.set_raw_body(email, raw)?;
-        store.set_body_text(email, &crate::message::search_text(raw))?;
+        crate::sync::store_body(store, email, raw, now_millis.div_euclid(1000))?;
     }
     Ok(())
 }

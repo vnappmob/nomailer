@@ -225,11 +225,9 @@ impl Host for AppHost<'_> {
         self.tell(outcome);
         // The account sync brings calendars and contacts up to date too;
         // the UI reads `mail-changed` as covering them.
+        // Bodies are prefetched by the background thread, which the sync
+        // woke (card ux-35, D49).
         let _ = self.handle.emit(MAIL_CHANGED, self.id.0);
-        if synced {
-            // After the UI was told, so it never delays the message list.
-            block_on(mail::prefetch_bodies(self.app, self.id));
-        }
     }
 
     fn open(&self) -> Result<Stream, OpenError> {

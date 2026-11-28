@@ -329,7 +329,7 @@ fn dev_server_imap_compat() {
 
         let t = Instant::now();
         let body = match email {
-            Some(e) => raw_message(&mut backend, &store, e)
+            Some(e) => raw_message(&mut backend, &store, e, 0)
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|raw| {

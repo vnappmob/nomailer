@@ -1043,8 +1043,8 @@ pub fn list_mailboxes(app: AppState<'_>, account_id: i64) -> Result<Vec<MailboxD
 /// The folder the user has open, which the header backfill takes first
 /// (D49); `None` when the list shows something else.
 #[tauri::command]
-pub fn focus_mailbox(mailbox_id: Option<i64>) {
-    crate::backfill::focus(mailbox_id.map(MailboxId));
+pub fn focus_mailbox(mailbox_id: Option<i64>, at_end: Option<bool>) {
+    crate::backfill::focus(mailbox_id.map(MailboxId), at_end.unwrap_or(false));
 }
 
 #[tauri::command]
@@ -1196,12 +1196,8 @@ pub async fn sync_account(
     let report = blocking_checked(move || {
         let report = block_on(mail::sync_checked(&app, AccountId(account_id)))?;
         mail::wake_account(&app, AccountId(account_id));
-        // Bodies of the newest Inbox messages, in the background so the
-        // sync's answer is not delayed (card p5-06).
-        let later = Arc::clone(&app);
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            block_on(mail::prefetch_bodies(&later, AccountId(account_id)));
-        }));
+        // Bodies are prefetched by the background thread, which the sync
+        // woke (card ux-35, D49).
         Ok(report)
     })
     .await?;

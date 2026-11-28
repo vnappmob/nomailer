@@ -652,9 +652,14 @@ pub async fn raw(app: &Rc<App>, email: EmailId) -> Result<Vec<u8>, String> {
         .map_err(|e| store_error(&e))?
         .ok_or("The message no longer exists.")?;
     let mut backend = connect(app, locator.account).await?;
-    raw_message(&mut backend, &app.store, email)
-        .await
-        .map_err(|e| sync_error(&e))
+    raw_message(
+        &mut backend,
+        &app.store,
+        email,
+        BrowserClock.now_unix_millis().div_euclid(1000),
+    )
+    .await
+    .map_err(|e| sync_error(&e))
 }
 
 /// Creates a reply or forward draft, fetching the original if needed.

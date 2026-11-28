@@ -28,6 +28,7 @@ pub mod mime;
 pub mod model;
 pub mod mute;
 pub mod pim;
+pub mod prefetch;
 pub mod push;
 pub mod queue;
 pub mod receipts;

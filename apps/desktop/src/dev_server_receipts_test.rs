@@ -224,7 +224,7 @@ async fn leftovers(sender: &mut Env, reader: &Env) {
     sender.cleanup().await;
     let mut ids = Vec::new();
     for e in inbox(sender).await {
-        let raw = raw_message(&mut sender.backend, &sender.store, e.id)
+        let raw = raw_message(&mut sender.backend, &sender.store, e.id, 0)
             .await
             .unwrap();
         if String::from_utf8_lossy(&raw).contains("nomailer test")
@@ -294,7 +294,7 @@ fn dev_server_receipts() {
             .await
             .expect("the message reaches the second account");
         eprintln!("receipts: delivered after {:?}", start.elapsed());
-        let raw = raw_message(&mut reader.backend, &reader.store, received)
+        let raw = raw_message(&mut reader.backend, &reader.store, received, 0)
             .await
             .unwrap();
         let item = reader.store.email(received).unwrap().unwrap();
@@ -357,7 +357,7 @@ fn dev_server_receipts() {
                 if e.received_at.is_some_and(|t| t < started_at - 60) || !checked.insert(e.id) {
                     continue;
                 }
-                let raw = raw_message(&mut sender.backend, &sender.store, e.id)
+                let raw = raw_message(&mut sender.backend, &sender.store, e.id, 0)
                     .await
                     .unwrap();
                 if !String::from_utf8_lossy(&raw).contains(&sender.tag) {
