@@ -68,7 +68,11 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 # already in the tree through wry (MIT).
 objc2 = "0.6.4"
 # `NSProcessInfo` for Low Power Mode (`conditions.rs`, card ux-35).
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSProcessInfo", "NSURL", "NSError"] }
+# Opening an attachment with `NSWorkspace` and bringing the application to the
+# front (`files::open_with_system`, card ux-52); already in the tree through
+# wry (MIT).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSWorkspace", "NSRunningApplication"] }
 # The update handler of the Network framework's path monitor, a block
 # (`conditions.rs`, card ux-35); already in the tree through wry (MIT).
 block2 = "0.6.2"

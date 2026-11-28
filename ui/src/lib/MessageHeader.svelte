@@ -12,6 +12,7 @@
   import { categoryStyle, type ShownCategory } from "./categories";
   import { addressLabel, addressList, initials, longDate, readingDate, senderTint } from "./format";
   import { safeImageSrc } from "./safeImage";
+  import { recipientView } from "./recipientCollapse";
   import SenderCard from "./SenderCard.svelte";
 
   let {
@@ -48,6 +49,10 @@
   } = $props();
 
   let cardOpen = $state(false);
+  /** Which long recipient fields the user expanded (card ux-52). */
+  let expanded = $state({ to: false, cc: false });
+  const toView = $derived(recipientView(to, expanded.to));
+  const ccView = $derived(recipientView(cc, expanded.cc));
   /** The sender's contact photo, as a `data:` URI (card p4-22). */
   let photo = $state<string | null>(null);
 
@@ -70,6 +75,19 @@
       .catch(() => undefined);
   });
 </script>
+
+{#snippet more(field: "to" | "cc", name: string, hidden: number, total: number)}
+  {" "}<button
+    class="more"
+    aria-expanded={expanded[field]}
+    aria-label={expanded[field] ? `Show fewer recipients in ${name}` : `Show ${hidden} more recipients in ${name}`}
+    title={`${total} recipients`}
+    onclick={(e) => {
+      e.stopPropagation();
+      expanded[field] = !expanded[field];
+    }}>{expanded[field] ? "Show less" : `and ${hidden} more`}</button
+  >
+{/snippet}
 
 <div class="message-head" class:images={senderImages}>
   {#if senderImages}
@@ -102,8 +120,16 @@
     </div>
     {#if to.length > 0 || cc.length > 0}
       <div class="recipients selectable">
-        {#if to.length > 0}<span><span class="label">To</span> {addressList(to)}</span>{/if}
-        {#if cc.length > 0}<span><span class="label">Cc</span> {addressList(cc)}</span>{/if}
+        {#if to.length > 0}
+          <span
+            ><span class="label">To</span> {addressList(toView.shown)}{#if toView.collapsible}{@render more("to", "To", toView.hidden, to.length)}{/if}</span
+          >
+        {/if}
+        {#if cc.length > 0}
+          <span
+            ><span class="label">Cc</span> {addressList(ccView.shown)}{#if ccView.collapsible}{@render more("cc", "Cc", ccView.hidden, cc.length)}{/if}</span
+          >
+        {/if}
       </div>
     {/if}
     {#if tags.length > 0}
@@ -211,6 +237,20 @@
   }
   .label {
     color: var(--text-tertiary);
+  }
+  .more {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--accent-soft-text);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .more:hover:not(:disabled) {
+    background: none;
   }
   .when {
     margin-left: auto;
