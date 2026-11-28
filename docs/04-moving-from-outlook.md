@@ -94,8 +94,9 @@ These apply to any server migration and are listed so that operators can warn us
 - Outlook with a POP3 account set to leave mail on the server may download all messages again, because message identifiers change.
 - Client-side rules in Outlook keep working only while Outlook is running; recreating them on the server is recommended.
 
-In nomailer, an account follows a change of server without being removed (planned before 1.0, card ux-41; see [Changing an account's settings](02-architecture.md#changing-an-accounts-settings-card-ux-41-d51)):
+In nomailer, an account follows a change of server without being removed (card ux-41, on desktop; see [Changing an account's settings](02-architecture.md#changing-an-accounts-settings-card-ux-41-d51)):
 
 - A new host name, port or security setting for the same mailbox only reconnects; nothing is downloaded again.
 - A mailbox moved to another server, or reached through another protocol (for example IMAP to JMAP), is downloaded again after a confirmation. The account keeps its name, colour, signatures, drafts and Outbox; pending read and flag changes are made again on the new server, and moves or deletions that cannot be matched safely are listed as not made.
-- Mail of a POP3 account, which exists only on the computer, is never deleted: after a switch to a server that keeps mail, it stays in local folders "On this computer" and can be uploaded to the server later.
+- Mail of a POP3 account, which exists only on the computer, is never deleted: after a switch to a server that keeps mail, it stays in local folders "On this computer" and can be uploaded to the server at the switch or later ("Upload to server…", or by dragging messages onto a server folder). Local copies that the server also holds can be removed after a confirmation.
+- A POP3 account moved to another POP3 server keeps its mail in "On this computer" and downloads either only new mail or everything on the new server, without storing a message twice.
