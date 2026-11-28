@@ -24,9 +24,12 @@ qa.note(JSON.stringify(out));
 // Show images: the message opens again with its remote image allowed.
 await qa.press("Show images");
 await qa.wait(() => !qa.q("p.notice.blocked"), "the notice to go");
-const again = await qa.frame("article.reader iframe.body");
-const shownBanner = await qa.wait(() => again.querySelector("img[alt=Banner][src^='https:']"), "the remote image");
-const policy = again.querySelector("meta[http-equiv=Content-Security-Policy]").content;
+// The frame's document is read again on every poll: until the new srcdoc
+// commits, the frame still holds the blocked one.
+await qa.frame("article.reader iframe.body");
+const current = () => qa.q("article.reader iframe.body").contentDocument;
+await qa.wait(() => current().querySelector("img[alt=Banner][src^='https:']"), "the remote image", 15000);
+const policy = current().querySelector("meta[http-equiv=Content-Security-Policy]").content;
 out.policyAfter = policy;
 qa.note(JSON.stringify(out));
 const problems = [];
