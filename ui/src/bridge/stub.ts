@@ -17,6 +17,7 @@ import { toBridgeError } from "./errors";
 import type {
   Account,
   AccountSettingsForm,
+  RepairReport,
   ConnectionSettings,
   ServerCheck,
   SettingsTestReport,
@@ -415,9 +416,37 @@ function passedTest(settings: ConnectionSettings): SettingsTestReport {
   return { servers, verdict: "same", movedBecause: null, gained: [], lost: [], passed: true };
 }
 
+/** Repair of account 1 against a domain that publishes other servers (card ux-41, slice 2). */
+const repairReport: RepairReport = {
+  address: "pilot@example.test",
+  servers: [
+    { role: "incoming", protocol: "IMAP", host: "imap.example.test", port: 993, security: "tls", signedIn: true, kind: null, message: null },
+    { role: "outgoing", protocol: "SMTP", host: "smtp.example.test", port: 465, security: "tls", signedIn: true, kind: null, message: null },
+  ],
+  signedIn: true,
+  found: {
+    settings: {
+      ...accountForm.settings,
+      incoming: { host: "mail.example.test", port: 993, security: "tls" },
+      outgoing: { host: "smtp.example.test", port: 587, security: "starttls" },
+    },
+    via: "the autoconfig file of example.test",
+  },
+  tried: [],
+  outcome: "differs",
+  rows: [
+    { key: "kind", current: "IMAP", found: "IMAP", differs: false },
+    { key: "server", current: "imap.example.test", found: "mail.example.test", differs: true },
+    { key: "security", current: "993 \u00b7 tls", found: "993 \u00b7 tls", differs: false },
+    { key: "outgoing", current: "smtp.example.test", found: "smtp.example.test", differs: false },
+    { key: "outgoingSecurity", current: "465 \u00b7 tls", found: "587 \u00b7 starttls", differs: true },
+  ],
+};
+
 const answers: Record<string, Answer> = {
   coreVersion: "0.0.0-e2e",
   accountSettings: accountForm,
+  repairAccount: repairReport,
   testAccountSettings: (_id: unknown, settings: unknown) => passedTest(settings as ConnectionSettings),
   changeAccountSettings: (_id: unknown, settings: unknown) => ({ saved: true, report: passedTest(settings as ConnectionSettings) }),
   listAccounts: accounts,

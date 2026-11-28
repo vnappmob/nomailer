@@ -1,0 +1,130 @@
+/**
+ * Card ux-41, slice 2 (D51): "Repair…" in Settings, Accounts. Discovery for
+ * the account's address next to its current settings, the comparison, and
+ * "Use these settings" opening the change form with the found values (the
+ * user still tests and saves). Against the stub bridge, whose account 1 is
+ * an IMAP account. See "Repair" in docs/02-architecture.md.
+ */
+import { expect, test, type Page } from "@playwright/test";
+
+type Recorded = { method: string; args: unknown[] };
+
+const argsOf = (page: Page, method: string) =>
+  page.evaluate(
+    (m) => (window.__nomailerStub?.calls as Recorded[]).filter((c) => c.method === m).map((c) => c.args),
+    method,
+  );
+
+async function openRepair(page: Page) {
+  await page.goto("/?window=settings#accounts");
+  await page.getByRole("button", { name: "More actions for Test account" }).click();
+  await page.getByRole("menuitem", { name: "Repair…" }).click();
+  const sheet = page.getByRole("dialog", { name: "Check server settings" });
+  await expect(sheet).toBeVisible();
+  return sheet;
+}
+
+test("Repair shows the sign-in, the table with the differing rows marked, and Use these settings fills the form", async ({ page }) => {
+  const sheet = await openRepair(page);
+  await expect(sheet.locator("[data-repair-signin=ok]")).toContainText("Signed in with your current settings");
+  await expect(sheet.locator("[data-repair-outcome=differs]")).toContainText("example.test publishes different settings.");
+  await expect(sheet.locator("[data-repair-row=server]")).toHaveAttribute("data-differs", "true");
+  await expect(sheet.locator("[data-repair-row=server]")).toContainText("imap.example.test");
+  await expect(sheet.locator("[data-repair-row=server]")).toContainText("mail.example.test");
+  await expect(sheet.locator("[data-repair-row=kind]")).toHaveAttribute("data-differs", "false");
+  await expect(sheet.locator("[data-repair-row=outgoingSecurity]")).toContainText("587 · STARTTLS");
+  await expect(sheet.locator("[data-repair-row=via]")).toContainText("autoconfig file of example.test");
+  // Repair changes nothing and tests nothing by itself.
+  expect(await argsOf(page, "repairAccount")).toEqual([[1]]);
+  expect(await argsOf(page, "testAccountSettings")).toEqual([]);
+  expect(await argsOf(page, "changeAccountSettings")).toEqual([]);
+
+  await sheet.getByRole("button", { name: "Use these settings" }).click();
+  const form = page.getByRole("dialog", { name: "Server settings" });
+  await expect(form).toBeVisible();
+  await expect(page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host")).toHaveValue("mail.example.test");
+  await expect(page.getByRole("group", { name: /^Outgoing/ }).getByLabel("Port")).toHaveValue("587");
+  // The stored settings drive the hints, and Save still waits for a test.
+  await expect(form.locator("[data-was=incoming]")).toHaveText("Was imap.example.test");
+  await expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(await argsOf(page, "testAccountSettings")).toEqual([]);
+  await form.getByRole("button", { name: "Test" }).click();
+  await expect(form.locator("[data-test-result=same]")).toBeVisible();
+  const [[, tested]] = (await argsOf(page, "testAccountSettings")) as [[number, { incoming: { host: string } }]];
+  expect(tested.incoming.host).toBe("mail.example.test");
+});
+
+test("a match, a JMAP offer and nothing found each say so", async ({ page }) => {
+  const base = {
+    address: "pilot@example.test",
+    servers: [],
+    signedIn: true,
+    found: null,
+    tried: [] as string[],
+    rows: [],
+  };
+  const cases: [string, object, string, string | null][] = [
+    ["match", { ...base, outcome: "match" }, "Your settings match what example.test publishes.", null],
+    ["jmap", { ...base, outcome: "jmap" }, "example.test now offers a JMAP server.", null],
+    ["none", { ...base, outcome: "none", tried: ["https://example.test/.well-known/jmap: not found"] }, "example.test publishes no settings.", "not found"],
+  ];
+  for (const [outcome, report, title, tried] of cases) {
+    await page.addInitScript((r) => {
+      window.__nomailerStubOverrides = { repairAccount: r };
+    }, report);
+    const sheet = await openRepair(page);
+    await expect(sheet.locator(`[data-repair-outcome=${outcome}]`)).toContainText(title);
+    await expect(sheet.getByRole("button", { name: /Use these settings|Switch to JMAP/ })).toHaveCount(0);
+    if (tried) await expect(sheet.locator("details")).toContainText(tried);
+  }
+});
+
+test("a failed sign-in with the current settings is shown with what to do, and Change settings opens the form", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__nomailerStubOverrides = {
+      repairAccount: {
+        address: "pilot@example.test",
+        servers: [
+          { role: "incoming", protocol: "IMAP", host: "imap.example.test", port: 993, security: "tls", signedIn: false, kind: "network", message: "Can't reach imap.example.test on port 993. Check the host name and port." },
+        ],
+        signedIn: false,
+        found: null,
+        tried: [],
+        outcome: "none",
+        rows: [],
+      },
+    };
+  });
+  const sheet = await openRepair(page);
+  await expect(sheet.locator("[data-repair-signin=failed]")).toContainText("Signing in with your current settings fails");
+  await expect(sheet.locator("[data-repair-signin=failed]")).toContainText("Can't reach imap.example.test on port 993");
+  await sheet.getByRole("button", { name: "Change settings…" }).click();
+  await expect(page.getByRole("dialog", { name: "Server settings" })).toBeVisible();
+  await expect(page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host")).toHaveValue("imap.example.test");
+});
+
+test("the change form links to Repair, and a lookup that cannot run says why", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__nomailerStubOverrides = {
+      repairAccount: () => {
+        throw new Error("This account has no email address to look up. Use Change account settings instead.");
+      },
+    };
+  });
+  await page.goto("/?window=settings#server-1");
+  const form = page.getByRole("dialog", { name: "Server settings" });
+  await form.getByRole("button", { name: "Repair…" }).click();
+  const sheet = page.getByRole("dialog", { name: "Check server settings" });
+  await expect(sheet.getByRole("alert")).toContainText("no email address to look up");
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect(sheet).toHaveCount(0);
+});
+
+test("the web client does not offer Repair", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__nomailerStubProps = { "settings.hidden": ["account-settings"] };
+  });
+  await page.goto("/?window=settings#accounts");
+  await page.getByRole("button", { name: "More actions for Test account" }).click();
+  await expect(page.getByRole("menuitem", { name: "Repair…" })).toHaveCount(0);
+});

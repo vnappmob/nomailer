@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-repair-account"
+description = "Enables the repair_account command without any pre-configured scope."
+commands.allow = ["repair_account"]
+
+[[permission]]
+identifier = "deny-repair-account"
+description = "Denies the repair_account command without any pre-configured scope."
+commands.deny = ["repair_account"]

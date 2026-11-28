@@ -198,6 +198,7 @@ export const bridge: CoreBridge = {
   // Changing an account's settings is desktop only (D51); the page hides it.
   accountSettings: notYet("Changing account settings"),
   testAccountSettings: notYet("Changing account settings"),
+  repairAccount: notYet("Repairing account settings"),
   changeAccountSettings: notYet("Changing account settings"),
   setDefaultAccount: notYet("The default account"),
   // The web client asks per message and keeps no trust list (D52).

@@ -98,6 +98,7 @@ fn main() {
             "update_password",
             "account_settings",
             "test_account_settings",
+            "repair_account",
             "change_account_settings",
             "search_local",
             "search_server",

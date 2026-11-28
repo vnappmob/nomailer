@@ -34,14 +34,20 @@
     bridge,
     account,
     colour,
+    initial = null,
     onsaved,
+    onrepair,
     oncancel,
   }: {
     bridge: CoreBridge;
     account: Account;
     /** The account's colour, 1 to 8, for the dot beside its name. */
     colour: number | null;
+    /** Settings to start from instead of the stored ones, found by Repair (slice 2); the stored ones still drive the "Was …" hints. */
+    initial?: ConnectionSettings | null;
     onsaved: () => void;
+    /** Opens Repair for the account (slice 2). */
+    onrepair: () => void;
     oncancel: () => void;
   } = $props();
 
@@ -79,7 +85,7 @@
       const got = await bridge.accountSettings(account.id);
       stored = got.settings;
       kinds = got.kinds;
-      form = structuredClone(got.settings);
+      form = structuredClone($state.snapshot(initial) ?? got.settings);
     } catch (e) {
       loadError = e instanceof Error ? e.message : String(e);
     }
@@ -352,6 +358,7 @@
     </div>
 
     <div class="sft">
+      <button type="button" class="repair" data-repair-link onclick={onrepair} disabled={busy !== null}>Repair…</button>
       {#if !canSave}
         <span class="why">{failed ? "Your account keeps its current settings." : "Test the new settings before saving."}</span>
       {/if}
@@ -630,8 +637,10 @@
     border-top: 1px solid var(--line);
     background: var(--surface-sunken);
   }
-  .why {
+  .repair {
     margin-right: auto;
+  }
+  .why {
     font-size: var(--text-sm);
     color: var(--text-tertiary);
   }

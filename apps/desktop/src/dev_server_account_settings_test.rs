@@ -7,6 +7,10 @@
 //! local ids, nothing downloaded again by the next sync), then changes them
 //! back. Against the JMAP server, a wrong typed password must also fail the
 //! test and change nothing.
+//! Each test also runs Repair (slice 2) on the account first: the sign-in
+//! with the current settings and the lookup of the address's published
+//! settings (no password is sent to anything found), which must change
+//! nothing.
 //! Prints booleans, counts and verdicts only; never a host, user name or
 //! password. Sends no mail and writes nothing to the server. An empty
 //! mailbox is decided by the server fingerprint alone. Ignored by
@@ -188,6 +192,31 @@ async fn wrong_password_changes_nothing(
 
 /// The same server address in another form: an explicit port 443 and the
 /// well-known path, which the server resolves to the same session.
+/// Repair (slice 2) for the account: signs in with its current settings and
+/// looks up what its address publishes. Prints the outcome and counts only
+/// (never a host or an address); checks that signing in works, that
+/// every row it reports is one of the known keys, and that nothing was
+/// changed.
+async fn repair_step(app: &App, id: AccountId, label: &str) {
+    let before = app.store.account(id).unwrap().unwrap().session_url;
+    let report = account_settings::repair(app, id).await.unwrap();
+    println!(
+        "{label}: repair signed_in={} servers={} outcome={} found={} rows={} differing={} tried={}",
+        report.signed_in,
+        report.servers.len(),
+        report.outcome,
+        report.found.is_some(),
+        report.rows.len(),
+        report.rows.iter().filter(|r| r.differs).count(),
+        report.tried.len()
+    );
+    assert!(report.signed_in, "{label}: the current settings sign in");
+    assert_eq!(report.rows.is_empty(), report.found.is_none());
+    assert!(["match", "differs", "jmap", "none"].contains(&report.outcome));
+    let after = app.store.account(id).unwrap().unwrap().session_url;
+    assert_eq!(before, after, "{label}: repair changed the settings");
+}
+
 fn equivalent_jmap(url: &str) -> String {
     let rest = url.trim_end_matches('/');
     let (scheme, host_path) = rest.split_once("://").unwrap_or(("https", rest));
@@ -227,6 +256,7 @@ fn dev_server_account_settings_jmap() {
                 stored_messages(&app, id).len()
             );
             assert!(fingerprint.is_some_and(|f| f.starts_with("jmap1:")));
+            repair_step(&app, id, "jmap").await;
             let original = account_settings::form(&app, id).unwrap().settings;
             let mut changed = original.clone();
             changed.server = equivalent_jmap(&url);
@@ -276,6 +306,7 @@ fn dev_server_account_settings_imap() {
                 stored_messages(&app, id).len()
             );
             assert!(fingerprint.is_some_and(|f| f.starts_with("imap1:")));
+            repair_step(&app, id, "imap").await;
             let original = account_settings::form(&app, id).unwrap().settings;
             // Another valid combination on the same servers: STARTTLS on 143
             // for IMAP and the other submission port for SMTP (both kept

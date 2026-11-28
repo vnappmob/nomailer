@@ -835,6 +835,19 @@ pub async fn test_account_settings(
     .await
 }
 
+/// Repair (card ux-41, slice 2): looks up the settings the account's email
+/// domain publishes, without credentials, while signing in with the current
+/// settings, and compares the two. Writes nothing.
+#[tauri::command]
+pub async fn repair_account(
+    app: AppState<'_>,
+    account_id: i64,
+) -> Result<crate::account_settings::RepairReport, FailureDto> {
+    let app = Arc::clone(&app);
+    blocking_checked(move || block_on(crate::account_settings::repair(&app, AccountId(account_id))))
+        .await
+}
+
 /// Tests the form's settings again and saves them when they reach the same
 /// mailbox (card ux-41, slice 1); then reconnects: push restarts, waiting
 /// changes are retried and a sync starts. Nothing is downloaded again.

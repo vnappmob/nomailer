@@ -292,3 +292,48 @@ test("the verdict says what Save does, or why it is not offered yet", () => {
   );
   assert.deepEqual(capabilityLines(r), []);
 });
+
+// ---- Repair (slice 2) ----
+
+import { addressDomain, repairValue, repairVerdict, visibleRows } from "../src/lib/accountSettings.ts";
+
+const report = (outcome) => ({
+  address: "pilot@example.test",
+  servers: [],
+  signedIn: true,
+  found: null,
+  tried: [],
+  outcome,
+  rows: [],
+});
+
+test("repair: the domain and the shown values", () => {
+  assert.equal(addressDomain("pilot@example.test"), "example.test");
+  assert.equal(repairValue("993 · tls"), "993 · SSL/TLS");
+  assert.equal(repairValue("587 · starttls"), "587 · STARTTLS");
+  assert.equal(repairValue("443 · https"), "443 · HTTPS");
+  assert.equal(repairValue("imap.example.test"), "imap.example.test");
+});
+
+test("repair: the verdict and its button by outcome", () => {
+  assert.deepEqual(
+    [repairVerdict(report("match")).title, repairVerdict(report("match")).action],
+    ["Your settings match what example.test publishes.", null],
+  );
+  assert.equal(repairVerdict(report("differs")).title, "example.test publishes different settings.");
+  assert.equal(repairVerdict(report("differs")).action, "Use these settings");
+  assert.equal(repairVerdict(report("jmap")).title, "example.test now offers a JMAP server.");
+  assert.equal(repairVerdict(report("jmap")).action, "Switch to JMAP…");
+  assert.equal(repairVerdict(report("none")).title, "example.test publishes no settings.");
+  assert.equal(repairVerdict(report("none")).action, null);
+});
+
+test("repair: a row empty on both sides is left out", () => {
+  const dash = "—";
+  const rows = [
+    { key: "kind", current: "JMAP", found: "JMAP", differs: false },
+    { key: "outgoing", current: dash, found: dash, differs: false },
+    { key: "outgoingSecurity", current: dash, found: "587 · starttls", differs: true },
+  ];
+  assert.deepEqual(visibleRows(rows).map((r) => r.key), ["kind", "outgoingSecurity"]);
+});

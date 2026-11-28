@@ -44,7 +44,7 @@
   import { IS_MAC } from "../lib/shortcuts";
   import { setWeekStart } from "../calendar/dates";
   import CategoryList from "../lib/CategoryList.svelte";
-  import type { CategoryDef } from "../bridge";
+  import type { CategoryDef, ConnectionSettings } from "../bridge";
   import { fileSize } from "../lib/format";
   import { quotaAdvice } from "../lib/quota";
   import { longDate } from "../lib/format";
@@ -66,6 +66,7 @@
   import { rovingToolbar } from "../lib/roving";
   import { accountPageTarget, passwordFailure, passwordTarget, serverTarget } from "../lib/syncStatus";
   import ChangeAccountSettings from "./ChangeAccountSettings.svelte";
+  import RepairAccount from "./RepairAccount.svelte";
 
   /** How often the mail pages read the state of a save from the store; a local query. */
   const POLL_MS = 3000;
@@ -226,6 +227,10 @@
 
   /** The account whose "Change account settings" sheet is open (card ux-41, D51). */
   let changingSettings = $state<number | null>(null);
+  /** Found settings Repair filled into the change form (card ux-41, slice 2), or null for the stored ones. */
+  let changePrefill = $state<ConnectionSettings | null>(null);
+  /** The account whose Repair is open. */
+  let repairing = $state<number | null>(null);
   let settingsNote = $state<string | null>(null);
 
   let adding = $state(false);
@@ -278,7 +283,7 @@
 
   /** An inner dialog or field that Escape closes first. */
   const innerOpen = $derived(
-    adding || removing !== null || renaming !== null || passwordFor !== null || changingSettings !== null || editingSignatures || editingAutoReplies ||
+    adding || removing !== null || renaming !== null || passwordFor !== null || changingSettings !== null || repairing !== null || editingSignatures || editingAutoReplies ||
       editingRules || reporting || importing || importingFile,
   );
 
@@ -492,15 +497,31 @@
     passwordNote = null;
   }
 
-  function openServerSettings(id: number) {
+  function openServerSettings(id: number, prefill: ConnectionSettings | null = null) {
     settingsNote = null;
+    repairing = null;
+    changePrefill = prefill;
     changingSettings = id;
   }
 
   function closeServerSettings() {
     const id = changingSettings;
     changingSettings = null;
+    changePrefill = null;
     if (id !== null) void focusAfter(`[data-server-settings="${id}"]`);
+  }
+
+  function openRepair(id: number) {
+    settingsNote = null;
+    changingSettings = null;
+    changePrefill = null;
+    repairing = id;
+  }
+
+  function closeRepair() {
+    const id = repairing;
+    repairing = null;
+    if (id !== null) void focusAfter(`[data-account-menu="${id}"]`);
   }
 
   /** New settings were saved; the account reconnects and the list is read again. */
@@ -639,6 +660,9 @@
       disabled: passwordFor === a.id,
       onselect: run(() => openPassword(a.id)),
     });
+    if (!hiddenControls.has("account-settings")) {
+      items.push({ label: "Repair…", onselect: run(() => openRepair(a.id)) });
+    }
     if (accounts.length > 1) {
       if (!hiddenControls.has("default-account")) {
         items.push({ label: "Set as default", disabled: a.isDefault, onselect: run(() => void chooseDefault(a.id)) });
@@ -1269,8 +1293,23 @@
               {bridge}
               account={target}
               colour={accountColour(accounts, target.id)}
+              initial={changePrefill}
               onsaved={() => void serverSettingsSaved(target)}
+              onrepair={() => openRepair(target.id)}
               oncancel={closeServerSettings}
+            />
+          {/if}
+        {/if}
+        {#if repairing !== null && bridge}
+          {@const target = accounts.find((x) => x.id === repairing)}
+          {#if target}
+            <RepairAccount
+              {bridge}
+              account={target}
+              colour={accountColour(accounts, target.id)}
+              onuse={(found) => openServerSettings(target.id, found)}
+              onchange={() => openServerSettings(target.id)}
+              onclose={closeRepair}
             />
           {/if}
         {/if}
