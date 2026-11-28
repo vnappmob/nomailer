@@ -238,7 +238,7 @@ fn run(app: &App, woken: &Receiver<Wake>) {
             } else {
                 let work = idle.work.entry(id).or_default();
                 tauri::async_runtime::handle()
-                    .block_on(step(app, id, work, &mut backends))
+                    .block_on(step(app, id, work, pace, &mut backends))
                     .map(Some)
             };
             match result {
@@ -458,8 +458,16 @@ async fn step(
     app: &App,
     id: AccountId,
     work: &mut Background,
+    pace: Pace,
     backends: &mut HashMap<AccountId, AccountBackend>,
 ) -> Result<Step, Failure> {
+    let focus = focused();
+    let demanded = focus.open.filter(|_| focus.demanded);
+    // Paused with no folder the user waits for: no connection at all, so a
+    // pause costs no request (the core would answer `Paused` anyway).
+    if let (Pace::Paused(reason), None) = (pace, demanded) {
+        return Ok(Step::Paused(reason));
+    }
     let _guard = app.sync_lock.lock().map_err(|_| Failure::Other {
         kind: ErrorKind::Other,
         message: "an earlier sync failed unexpectedly".into(),
@@ -469,8 +477,6 @@ async fn step(
     // failure, while the conditions pause the account, or when it is done.
     let backend = backend_for(app, id, backends).await?;
     let started = Instant::now();
-    let focus = focused();
-    let demanded = focus.open.filter(|_| focus.demanded);
     let step = work
         .step(
             backend,

@@ -42,6 +42,11 @@ const SKIP_ROLES: [MailboxRole; 2] = [MailboxRole::Junk, MailboxRole::Trash];
 /// Emails asked of the store per step; a batch takes the newest that fit.
 const CANDIDATES: u32 = 200;
 
+/// At most this many messages in one batch, whatever their sizes: a step
+/// holds the account's sync lock, and JMAP downloads one blob at a time, so
+/// a sync of new mail waits for at most this many downloads.
+pub const BATCH_COUNT: usize = 25;
+
 const MIB: u64 = 1024 * 1024;
 const DAY: i64 = 86_400;
 
@@ -128,8 +133,12 @@ pub enum Step {
 #[derive(Debug, Default)]
 pub struct Background {
     /// Emails a fetch did not return (removed on the server since the last
-    /// sync): not asked for again until [`Self::synced`].
+    /// sync), or whose fetch alone failed: not asked for again until
+    /// [`Self::synced`].
     gone: HashSet<EmailId>,
+    /// The last batch failed: the next one is a single message, so one
+    /// message the server cannot give does not hold up the rest.
+    narrow: bool,
 }
 
 impl Background {
@@ -247,6 +256,7 @@ impl Background {
             .into_iter()
             .flatten()
             .max();
+        let asked = CANDIDATES.saturating_add(u32::try_from(self.gone.len()).unwrap_or(u32::MAX));
         let candidates: Vec<BodyCandidate> = store
             .emails_without_body(
                 account,
@@ -254,11 +264,13 @@ impl Background {
                     received_since: since,
                     skip_roles: SKIP_ROLES.to_vec(),
                     max_size: MAX_PREFETCH_SIZE,
-                    limit: CANDIDATES,
+                    limit: asked,
                 },
             )?
             .into_iter()
-            .filter(|c| !self.gone.contains(&c.email))
+            // Mail without a time cannot be placed against the window or
+            // the cut; it is fetched when opened.
+            .filter(|c| c.received_at.is_some() && !self.gone.contains(&c.email))
             .collect();
         let idle = |evicted: usize| {
             (evicted > 0).then_some(Step::Bodies {
@@ -272,8 +284,11 @@ impl Background {
         };
         let mut batch: Vec<BodyCandidate> = Vec::new();
         let mut bytes: u64 = 0;
+        let most = if self.narrow { 1 } else { BATCH_COUNT };
         for c in &candidates {
-            if !batch.is_empty() && bytes.saturating_add(c.size) > BATCH_BYTES {
+            if !batch.is_empty()
+                && (bytes.saturating_add(c.size) > BATCH_BYTES || batch.len() >= most)
+            {
                 break;
             }
             batch.push(*c);
@@ -283,15 +298,11 @@ impl Background {
             // Room comes first from mail outside the window, then from
             // mail inside it that is older than the whole batch: the
             // prefetch never evicts a body newer than one it fetches.
-            let older_than = if batch.iter().any(|c| c.received_at.is_none()) {
-                i64::MIN
-            } else {
-                batch
-                    .iter()
-                    .filter_map(|c| c.received_at)
-                    .min()
-                    .unwrap_or(i64::MIN)
-            };
+            let older_than = batch
+                .iter()
+                .filter_map(|c| c.received_at)
+                .min()
+                .unwrap_or(i64::MIN);
             let r = evict(
                 store,
                 account,
@@ -339,7 +350,21 @@ impl Background {
             }
         }
         let max_bytes = BATCH_BYTES.max(bytes);
-        let got = backend.fetch_raws(&ids, max_bytes).await?;
+        let got = match backend.fetch_raws(&ids, max_bytes).await {
+            Ok(got) => got,
+            Err(e) => {
+                // Retried one message at a time; a single message that
+                // fails is left until the next sync.
+                if batch.len() == 1 {
+                    self.gone.insert(batch[0].email);
+                    self.narrow = false;
+                } else {
+                    self.narrow = true;
+                }
+                return Err(e.into());
+            }
+        };
+        self.narrow = false;
         let mut stored = 0;
         let mut received: u64 = 0;
         for (id, raw) in got {

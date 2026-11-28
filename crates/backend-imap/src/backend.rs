@@ -1059,10 +1059,12 @@ where
             }
             // BODY.PEEK leaves \Seen unchanged.
             let fetched = self.fetch(&[r.uid], "(UID BODY.PEEK[])").await?;
+            // Not the first answer for the UID: an unsolicited FETCH of its
+            // flags may come before the body.
             let body = fetched
                 .iter()
-                .find(|f| f.uid == Some(r.uid))
-                .and_then(Fetch::body)
+                .filter(|f| f.uid == Some(r.uid))
+                .find_map(Fetch::body)
                 .map(<[u8]>::to_vec);
             match body {
                 Some(body) => return Ok(body),
@@ -1109,8 +1111,8 @@ where
                 wanted.retain(|(uid, id)| {
                     match fetched
                         .iter()
-                        .find(|f| f.uid == Some(*uid))
-                        .and_then(Fetch::body)
+                        .filter(|f| f.uid == Some(*uid))
+                        .find_map(Fetch::body)
                     {
                         Some(body) => {
                             out.push((id.clone(), body.to_vec()));

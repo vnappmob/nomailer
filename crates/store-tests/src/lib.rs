@@ -3345,6 +3345,8 @@ struct Fetching {
     batches: Vec<Vec<RemoteEmailId>>,
     /// Ids the server no longer has bodies for.
     gone: Vec<RemoteEmailId>,
+    /// A batch with one of these fails with a server error.
+    failing: Vec<RemoteEmailId>,
     downloads: bool,
 }
 
@@ -3354,6 +3356,7 @@ impl Fetching {
             paged: Paged::new(emails, 10),
             batches: Vec::new(),
             gone: Vec::new(),
+            failing: Vec::new(),
             downloads: false,
         }
     }
@@ -3404,6 +3407,9 @@ impl MailBackend for Fetching {
         _max_bytes: u64,
     ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
         self.batches.push(ids.to_vec());
+        if ids.iter().any(|id| self.failing.contains(id)) {
+            return Err(MailError::Network("HTTP 500".into()));
+        }
         Ok(ids
             .iter()
             .filter_map(|id| Some((id.clone(), self.body(id)?)))
@@ -3658,6 +3664,43 @@ pub fn prefetch_skips_what_the_server_no_longer_has_until_a_sync<S: Store>(store
     run_to_done(&mut work, &mut backend, store, account, 20);
     assert_eq!(backend.batches[1], [rid("n1")]);
     assert!(body_of(store, account, "n1"));
+
+    // A message whose download fails: the batch fails, the next tries one
+    // message, and that one is left until the next sync, so it does not
+    // hold up the others.
+    for (id, at) in [("f1", NOW - 3_600), ("f2", NOW - 7_200)] {
+        let e = sized(id, &["a"], at, 100);
+        backend.paged.inner.emails.push(e.clone());
+        store.upsert_emails(account, &[e]).unwrap();
+    }
+    backend.failing.push(rid("f1"));
+    backend.batches.clear();
+    let failed = now(work.step(
+        &mut backend,
+        store,
+        account,
+        None,
+        None,
+        &UnknownConditions,
+        NOW,
+    ));
+    assert!(failed.is_err());
+    let failed = now(work.step(
+        &mut backend,
+        store,
+        account,
+        None,
+        None,
+        &UnknownConditions,
+        NOW,
+    ));
+    assert!(failed.is_err());
+    run_to_done(&mut work, &mut backend, store, account, 20);
+    assert_eq!(
+        backend.batches,
+        [vec![rid("f1"), rid("f2")], vec![rid("f1")], vec![rid("f2")]]
+    );
+    assert!(body_of(store, account, "f2") && !body_of(store, account, "f1"));
 }
 
 /// Under Low Power Mode nothing runs but the backfill of the folder the user
