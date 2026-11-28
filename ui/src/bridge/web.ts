@@ -176,6 +176,11 @@ export const bridge: CoreBridge = {
   addAccount: (server, username, password) =>
     call(() => core.addAccount(server, username, password)),
   offersImap: false,
+  offersSubscriptions: false,
+  previewSubscription: notYet("Calendar subscriptions"),
+  addSubscription: notYet("Calendar subscriptions"),
+  changeSubscriptionAddress: notYet("Calendar subscriptions"),
+  refreshSubscription: notYet("Calendar subscriptions"),
   addImapAccount: () =>
     Promise.reject(
       new Error(

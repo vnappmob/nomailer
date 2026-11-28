@@ -33,6 +33,28 @@ export interface CoreBridge {
   /** Checks the server address and credentials, then stores the account. */
   addAccount(server: string, username: string, password: string): Promise<Account>;
   /**
+   * The shell offers calendar subscriptions (card l-01, D59): the desktop
+   * app. A browser can read a published calendar only when its server
+   * allows cross-origin reads, so the web client does not.
+   */
+  readonly offersSubscriptions: boolean;
+  /**
+   * Fetches a published calendar's address (`https:` or `webcal:`) once and
+   * says what it holds; nothing is saved. Rejects with a `BridgeError` that
+   * says why it cannot be subscribed to.
+   */
+  previewSubscription(address: string): Promise<SubscriptionPreview>;
+  /**
+   * Subscribes: fetches the address again, stores an account without mail
+   * with this name and colour (1 to 8, or null for the next free one), and
+   * fills its read-only calendar. Nothing is saved when the fetch fails.
+   */
+  addSubscription(address: string, name: string, colour: number | null): Promise<Account>;
+  /** Changes a subscription's address after a test fetch, then refreshes it. */
+  changeSubscriptionAddress(accountId: number, address: string): Promise<SubscriptionPreview>;
+  /** Refresh now: fetches a subscription at once. Rejects with a `BridgeError`. */
+  refreshSubscription(accountId: number): Promise<SyncReport>;
+  /**
    * The shell can add IMAP accounts (the desktop app; browsers cannot open
    * connections to mail servers).
    */
@@ -1176,6 +1198,28 @@ export interface Account {
   ownerEmail?: string | null;
   /** For a linked account: the owner allows sending on their behalf (cards p4-16, p4-17). */
   sendOnBehalf?: boolean;
+  /**
+   * The account provides mail (D59). An account without mail, such as a
+   * calendar subscription, has no rail icon, no place in the Mail module and
+   * no mail pages in Settings. Missing means it does.
+   */
+  mail?: boolean;
+  /** For an account without mail: the host of its address, for Settings. */
+  host?: string | null;
+}
+
+/** What a published calendar holds, from a test fetch (card l-01). */
+export interface SubscriptionPreview {
+  /** The calendar's own name, when the file gives one. */
+  name: string | null;
+  /** Its colour as `#rrggbb`, when the file gives one. */
+  colour: string | null;
+  /** Events in the file; a recurring series counts once. */
+  events: number;
+  /** How often it is refreshed, in minutes. */
+  refreshMinutes: number;
+  /** The host the address names. */
+  host: string;
 }
 
 /** Outlook's permission levels offered by the Share dialog. */

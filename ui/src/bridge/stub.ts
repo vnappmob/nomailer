@@ -466,6 +466,20 @@ const answers: Record<string, Answer> = {
     return convo.some((r) => r.id === emailId) ? convo : inbox.filter((r) => r.id === emailId);
   },
   syncAccount: { full: false, stored: 0, removed: 0 },
+  previewSubscription: { name: "Team Holidays", colour: "#40e0d0", events: 12, refreshMinutes: 240, host: "cal.example.test" },
+  changeSubscriptionAddress: { name: "Team Holidays", colour: null, events: 3, refreshMinutes: 60, host: "cal.example.test" },
+  addSubscription: (_address: unknown, name: unknown, colour: unknown) => ({
+    id: 50,
+    name: String(name) || "Team Holidays",
+    username: "",
+    isDefault: false,
+    calendar: true,
+    contacts: false,
+    mail: false,
+    host: "cal.example.test",
+    colour: typeof colour === "number" ? colour : 2,
+  }),
+  refreshSubscription: { full: true, stored: 12, removed: 0 },
   loadMessage: (emailId: unknown) => message(Number(emailId)),
   listIdentities: identities,
   createDraft: () => newDraft(),
@@ -613,6 +627,7 @@ const answers: Record<string, Answer> = {
  */
 const properties: Record<string, unknown> = {
   offersImap: true,
+  offersSubscriptions: true,
   // Files in and out (card p4-20): a message window, no native drag.
   hasMessageWindow: true,
   canDragOut: false,

@@ -3,6 +3,8 @@
   import { isLinked, presetLabel, summaryText } from "../lib/sharing";
   import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "../lib/rowDrag";
   import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
+  import SubscribeForm from "../lib/SubscribeForm.svelte";
+  import { calendarOnly, hasMail, mailAccounts as withMail } from "../lib/subscriptions";
   import {
     getBridge,
     type Account,
@@ -235,6 +237,13 @@
   let settingsNote = $state<string | null>(null);
 
   let adding = $state(false);
+  /** What Add account adds: a mail account or a calendar subscription (card l-01). */
+  let addKind = $state<"mail" | "subscription">("mail");
+  /** The subscription whose address is being changed. */
+  let changingAddress = $state<number | null>(null);
+  /** A subscription being refreshed (Refresh now). */
+  let refreshingSub = $state<number | null>(null);
+  let subscriptionNote = $state<string | null>(null);
   let removing = $state<Account | null>(null);
   let removingOutbox = $state(0);
   let removeCancel = $state<HTMLButtonElement | null>(null);
@@ -256,7 +265,9 @@
   let updateProgress = $state<UpdateProgress | null>(null);
   let updateNote = $state<string | null>(null);
 
-  const account = $derived(accounts.find((a) => a.id === accountId) ?? null);
+  /** The accounts that provide mail, which the mail pages and imports are about (D59). */
+  const mailAccounts = $derived(withMail(accounts));
+  const account = $derived(mailAccounts.find((a) => a.id === accountId) ?? null);
   /** Pages and controls this shell cannot back (the web client, card p4-08). */
   const hiddenPages = $derived(new Set<Page>(bridge?.settings.hiddenPages ?? []));
   const hiddenControls = $derived(new Set(bridge?.settings.hidden ?? []));
@@ -398,7 +409,7 @@
     const mail = accountPageTarget(next);
     if (mail !== null) {
       next = mail.page;
-      if (accounts.some((a) => a.id === mail.accountId) && accountId !== mail.accountId) chooseAccount(mail.accountId);
+      if (mailAccounts.some((a) => a.id === mail.accountId) && accountId !== mail.accountId) chooseAccount(mail.accountId);
     }
     if (hiddenPages.has(next)) next = "accounts";
     page = next;
@@ -580,7 +591,29 @@
 
   function cancelAdd() {
     adding = false;
+    addKind = "mail";
     void focusAfter("[data-add-account]");
+  }
+
+  async function refreshNow(a: Account) {
+    if (!bridge) return;
+    refreshingSub = a.id;
+    subscriptionNote = null;
+    try {
+      const r = await bridge.refreshSubscription(a.id);
+      subscriptionNote = r.full ? `${a.name} was refreshed.` : `${a.name} has not changed since it was last read.`;
+    } catch (e) {
+      subscriptionNote = `${a.name}: ${errorText(e)}`;
+    } finally {
+      refreshingSub = null;
+    }
+  }
+
+  async function addressChanged(a: Account) {
+    changingAddress = null;
+    subscriptionNote = `The address of ${a.name} was changed.`;
+    await loadAccounts();
+    if (embedded) onchanged?.("accounts");
   }
 
   function startRename(a: Account) {
@@ -656,6 +689,18 @@
     };
     const items: MenuItem[] = [];
     if (!hiddenControls.has("rename-account")) items.push({ label: "Rename…", onselect: run(() => startRename(a)) });
+    if (!hasMail(a)) {
+      // A calendar subscription (card l-01): its address, not a password.
+      items.push({ label: "Change address…", disabled: changingAddress === a.id, onselect: run(() => (changingAddress = a.id)) });
+      if (accounts.length > 1) {
+        items.push(
+          { label: "Move up", separator: true, disabled: place === 0, onselect: run(() => void moveBy(a, -1, "data-account-menu")) },
+          { label: "Move down", disabled: place === accounts.length - 1, onselect: run(() => void moveBy(a, 1, "data-account-menu")) },
+        );
+      }
+      items.push({ label: "Remove…", separator: true, danger: true, onselect: run(() => void askRemove(a)) });
+      return items;
+    }
     items.push({
       label: a.signIn === "server" ? "Sign in again…" : "Update password…",
       disabled: passwordFor === a.id,
@@ -706,7 +751,7 @@
     accounts = (await bridge.listAccounts()).filter((a) => !isLinked(a));
     const read: Record<number, Quota> = {};
     const sharedRead: Record<number, LinkedSummary[]> = {};
-    for (const a of accounts) {
+    for (const a of withMail(accounts)) {
       const q = await bridge.accountQuota(a.id).catch(() => null);
       if (q) read[a.id] = q;
       const list = await bridge.sharedWithMe(a.id).catch(() => []);
@@ -714,14 +759,15 @@
     }
     quotas = read;
     shared = sharedRead;
-    if (accountId === null || !accounts.some((a) => a.id === accountId)) {
+    const mail = withMail(accounts);
+    if (accountId === null || !mail.some((a) => a.id === accountId)) {
       let remembered: number | null = null;
       try {
         remembered = Number(localStorage.getItem(ACCOUNT_KEY)) || null;
       } catch {
         // The first account is shown.
       }
-      accountId = accounts.find((a) => a.id === remembered)?.id ?? accounts[0]?.id ?? null;
+      accountId = mail.find((a) => a.id === remembered)?.id ?? mail[0]?.id ?? null;
     }
   }
 
@@ -790,7 +836,7 @@
     removing = a;
     removingOutbox = 0;
     try {
-      removingOutbox = (await bridge.listOutbox(a.id)).length;
+      if (hasMail(a)) removingOutbox = (await bridge.listOutbox(a.id)).length;
     } catch {
       // The warning is left out; removing still asks.
     }
@@ -811,6 +857,7 @@
 
   async function added() {
     adding = false;
+    addKind = "mail";
     await loadAccounts();
     // The desktop shell tells its windows itself; a dialog tells the main view.
     if (embedded) onchanged?.("accounts");
@@ -913,11 +960,11 @@
 </script>
 
 {#snippet accountPicker()}
-  {#if accounts.length > 1}
+  {#if mailAccounts.length > 1}
     <label class="picker">
       Account
       <select value={accountId} onchange={(e) => chooseAccount(Number(e.currentTarget.value))}>
-        {#each accounts as a (a.id)}
+        {#each mailAccounts as a (a.id)}
           <option value={a.id}>{a.name} ({a.username})</option>
         {/each}
       </select>
@@ -1024,7 +1071,7 @@
             <p class="lead">
               {bridge?.settings.passwordsKept === "memory"
                 ? "The mail accounts in this browser tab. Passwords stay in the tab's memory only and are gone when it closes."
-                : "The mail accounts on this computer. Passwords are kept in the system keychain."}
+                : "The mail accounts and calendar subscriptions on this computer. Passwords and calendar addresses are kept in the system keychain."}
             </p>
           </div>
           {#if !adding}
@@ -1042,7 +1089,22 @@
               }
             }}
           >
-            <AddAccount {bridge} onadded={() => void added()} oncancel={cancelAdd} />
+            {#if bridge.offersSubscriptions}
+              <Segmented
+                label="What to add"
+                value={addKind}
+                options={[
+                  { value: "mail", label: "Email account" },
+                  { value: "subscription", label: "Calendar subscription" },
+                ]}
+                onchange={(v) => (addKind = v)}
+              />
+            {/if}
+            {#if addKind === "subscription"}
+              <SubscribeForm {bridge} onadded={() => void added()} oncancel={cancelAdd} />
+            {:else}
+              <AddAccount {bridge} onadded={() => void added()} oncancel={cancelAdd} />
+            {/if}
           </section>
         {/if}
         <section class="section accounts" class:several={accounts.length > 1} data-reorder-group="accounts">
@@ -1095,7 +1157,13 @@
                     ><span class="truncate" title={a.name}>{a.name}</span>{#if a.isDefault && several}<span class="badge">Default</span>{/if}</span
                   >
                 {/if}
-                <span class="desc truncate" title={a.username}>{a.username}</span>
+                {#if hasMail(a)}
+                  <span class="desc truncate" title={a.username}>{a.username}</span>
+                {:else}
+                  <span class="desc truncate" data-subscription-row={a.id}
+                    >{calendarOnly(a) ? "Calendar subscription" : "Calendars and contacts"}{a.host ? ` · ${a.host}` : ""}</span
+                  >
+                {/if}
                 {#if q}
                   <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
                     Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
@@ -1123,7 +1191,11 @@
                       onclick={(e) => (colourFor = { id: a.id, anchor: e.currentTarget.getBoundingClientRect() })}
                     ></button>
                   {/if}
-                  {#if !hiddenControls.has("account-settings")}
+                  {#if !hasMail(a)}
+                    <button data-refresh-subscription={a.id} title="Read the calendar again now" disabled={removing !== null || refreshingSub !== null} onclick={() => void refreshNow(a)}
+                      >{refreshingSub === a.id ? "Refreshing…" : "Refresh now"}</button
+                    >
+                  {:else if !hiddenControls.has("account-settings")}
                     <button
                       data-server-settings={a.id}
                       title="Change account settings…"
@@ -1238,6 +1310,11 @@
                 </div>
               </div>
             {/if}
+            {#if changingAddress === a.id && bridge}
+              <div class="row sub change-address">
+                <SubscribeForm {bridge} change={a} onchanged={() => void addressChanged(a)} oncancel={() => (changingAddress = null)} />
+              </div>
+            {/if}
             {#if removing?.id === a.id}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
               <div
@@ -1255,8 +1332,11 @@
                 <div class="text">
                   <span class="label">Remove {a.name}?</span>
                   <span class="desc">
+                    {#if !hasMail(a)}
+                      Its events stored on this computer and its saved address are deleted. Nothing is sent anywhere.
+                    {:else}
                     Its mail stored on this computer and its saved password are deleted. Mail on the server is
-                    not touched.{#if removingOutbox > 0}
+                    not touched.{/if}{#if removingOutbox > 0}
                       {" "}{removingOutbox === 1 ? "One message" : `${removingOutbox} messages`} in the Outbox
                       will not be sent.{/if}
                   </span>
@@ -1278,6 +1358,9 @@
         {/if}
         {#if settingsNote}
           <p class="desc password-note" role="status" data-settings-note>{settingsNote}</p>
+        {/if}
+        {#if subscriptionNote}
+          <p class="desc password-note" role="status" data-subscription-note>{subscriptionNote}</p>
         {/if}
         {#if changingSettings !== null && bridge}
           {@const target = accounts.find((x) => x.id === changingSettings)}
@@ -1306,11 +1389,11 @@
             />
           {/if}
         {/if}
-        {#if accounts.length > 1 && !hiddenControls.has("default-account")}
+        {#if mailAccounts.length > 1 && !hiddenControls.has("default-account")}
           <label class="picker">
             Send new messages from
-            <select value={accounts.find((a) => a.isDefault)?.id} onchange={(e) => void chooseDefault(Number(e.currentTarget.value))}>
-              {#each accounts as a (a.id)}
+            <select value={mailAccounts.find((a) => a.isDefault)?.id} onchange={(e) => void chooseDefault(Number(e.currentTarget.value))}>
+              {#each mailAccounts as a (a.id)}
                 <option value={a.id}>{a.name} ({a.username})</option>
               {/each}
             </select>
@@ -1813,7 +1896,7 @@
               can be stopped and resumes where it stopped.
             </p>
           </div>
-          <button class="primary" disabled={accounts.length === 0} onclick={() => (importing = true)}><Icon name="import" />Import a .pst file…</button>
+          <button class="primary" disabled={mailAccounts.length === 0} onclick={() => (importing = true)}><Icon name="import" />Import a .pst file…</button>
         </div>
         <section class="section">
           <div class="row">
@@ -1821,7 +1904,7 @@
               <span class="label">Calendar or contacts from a file</span>
               <span class="desc">Add events from an .ics file, or contacts from a .vcf file or an Outlook CSV export.</span>
             </div>
-            <button disabled={accounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
+            <button disabled={mailAccounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
           </div>
         </section>
       {:else if page === "diagnostics"}
@@ -1939,10 +2022,10 @@
   <ProblemReport onclose={() => (reporting = false)} />
 {/if}
 {#if importing}
-  <ImportPst {accounts} {accountId} onclose={() => (importing = false)} />
+  <ImportPst accounts={mailAccounts} {accountId} onclose={() => (importing = false)} />
 {/if}
 {#if importingFile}
-  <ImportFile {accounts} {accountId} onclose={() => (importingFile = false)} />
+  <ImportFile accounts={mailAccounts} {accountId} onclose={() => (importingFile = false)} />
 {/if}
 {/snippet}
 
@@ -2262,6 +2345,12 @@
   }
   .accounts.several .sub {
     padding-left: calc(var(--space-5) + 12px + var(--space-4) + var(--avatar) + var(--space-4));
+  }
+  .row.change-address {
+    display: block;
+  }
+  .add :global(.segmented) {
+    margin-bottom: var(--space-4);
   }
   .sr-only {
     position: absolute;

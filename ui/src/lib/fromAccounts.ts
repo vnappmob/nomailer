@@ -1,4 +1,5 @@
 import type { Account, Address, Identity } from "../bridge";
+import { mailAccounts } from "./subscriptions.ts";
 
 /**
  * The From choices of the composer (card ux-10): the identities of every
@@ -36,9 +37,10 @@ export interface FromSource {
  * read, or that has none yet, is left out rather than failing the composer.
  */
 export async function loadFromGroups(source: FromSource, draftAccountId: number): Promise<FromGroup[]> {
-  let accounts: Pick<Account, "id" | "name" | "parentId" | "ownerEmail" | "sendOnBehalf">[];
+  let accounts: Pick<Account, "id" | "name" | "parentId" | "ownerEmail" | "sendOnBehalf" | "mail">[];
   try {
-    accounts = await source.listAccounts();
+    // An account without mail (D59) has no identities and is not asked.
+    accounts = mailAccounts(await source.listAccounts());
   } catch {
     accounts = [];
   }
