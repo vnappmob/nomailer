@@ -4,6 +4,22 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-28
+
+### Added
+
+- **Calendar subscriptions.** Subscribe to a published calendar from a `webcal:` or `https:` address, from the Calendar module or Settings > Accounts. The calendar is read-only, refreshed in the background, and its address is kept in the system's secret store.
+
+### Changed
+
+- Selecting several messages shows the stack of the other selected messages above the last one, where it is easier to see.
+- A message whose content is still downloading keeps the reading pane's full height and shows a loading indicator when it takes more than a moment.
+
+### Fixed
+
+- If nomailer cannot open its data at start, it says why instead of closing; data from a newer version offers to download the latest release.
+- The frame of the selected row in the message list is no longer cut by the lines between rows.
+
 ## [0.1.2] - 2026-11-28
 
 ### Added
@@ -41,6 +57,7 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/vnappmob/nomailer/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/vnappmob/nomailer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/vnappmob/nomailer/releases/tag/v0.1.1
