@@ -275,6 +275,7 @@ fn main() {
             commands::update_password,
             commands::account_settings,
             commands::test_account_settings,
+            commands::repair_account,
             commands::change_account_settings,
             commands::search_local,
             commands::search_server,

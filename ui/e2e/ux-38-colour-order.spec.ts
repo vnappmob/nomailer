@@ -190,13 +190,13 @@ test("Settings, Accounts: the handle reorders by drag and with Alt+Up and Alt+Do
   await expect.poll(order).toEqual([4, 1, 2]);
 });
 
-test("Settings, Accounts: More actions has Rename, Update password, Set as default, Move up and down, and Remove", async ({ page }) => {
+test("Settings, Accounts: More actions has Rename, Update password, Repair, Set as default, Move up and down, and Remove", async ({ page }) => {
   await accountsWithState(page);
   await page.goto("/?window=settings&page=accounts");
   const more = page.getByRole("button", { name: "More actions for Work" });
   await more.click();
   const menu = page.getByRole("menu", { name: "Actions for Work" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["Rename…", "Update password…", "Set as default", "Move up", "Move down", "Remove…"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Rename…", "Update password…", "Repair…", "Set as default", "Move up", "Move down", "Remove…"]);
   // Work is the default and the first account.
   await expect(menu.getByRole("menuitem", { name: "Set as default" })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Move up" })).toBeDisabled();

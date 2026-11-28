@@ -25,6 +25,7 @@
     "allow-update-password",
     "allow-account-settings",
     "allow-test-account-settings",
+    "allow-repair-account",
     "allow-change-account-settings",
     "allow-set-default-account",
     "allow-get-privacy",

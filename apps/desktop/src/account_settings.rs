@@ -10,6 +10,7 @@
 //! account ids only, and every host and user name is taught to the
 //! redactor before anything is tried.
 
+use std::future::Future;
 use std::time::Duration;
 
 use nomailer_backend_imap::{AccountAddress, Endpoint, ImapAccount, ImapSettings, Security};
@@ -810,6 +811,228 @@ pub async fn test(
     Ok(run_test(app, &account, form, password).await?.report)
 }
 
+// ---- Repair ----
+
+/// One setting as set and as found by discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairRow {
+    /// `"kind"`, `"server"`, `"security"`, `"outgoing"` or
+    /// `"outgoingSecurity"`; the UI words the labels.
+    pub key: &'static str,
+    pub current: String,
+    pub found: String,
+    pub differs: bool,
+}
+
+/// What discovery found, as form fields.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSettings {
+    /// The current settings with the found servers in place; the user name
+    /// stays the account's own.
+    pub settings: ConnectionSettings,
+    /// How it was found, as a phrase for the user.
+    pub via: String,
+}
+
+/// The outcome of Repair (card ux-41, slice 2).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairReport {
+    /// The address discovery was run for.
+    pub address: String,
+    /// Signing in with the current settings, per server.
+    pub servers: Vec<ServerCheck>,
+    pub signed_in: bool,
+    pub found: Option<FoundSettings>,
+    /// Whether the found settings may be offered to the change form: their
+    /// server type is one the account may change to.
+    pub can_use: bool,
+    /// Where discovery looked when it found nothing.
+    pub tried: Vec<String>,
+    /// `"match"`, `"differs"`, `"jmap"` (a JMAP server where the account
+    /// has another type) or `"none"`.
+    pub outcome: &'static str,
+    /// Empty when nothing was found.
+    pub rows: Vec<RepairRow>,
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Jmap => "JMAP",
+        Kind::Imap => "IMAP",
+        Kind::Pop3 => "POP3",
+    }
+}
+
+/// The settings as the comparison shows them: type, server, port and
+/// security, outgoing server, outgoing port and security.
+fn shown(s: &ConnectionSettings) -> [String; 5] {
+    let dash = || "\u{2014}".to_owned();
+    let secure = |f: &Option<ServerFields>| {
+        f.as_ref()
+            .map_or_else(dash, |f| format!("{} \u{b7} {}", f.port, f.security))
+    };
+    let host = |f: &Option<ServerFields>| f.as_ref().map_or_else(dash, |f| f.host.to_lowercase());
+    if s.kind == Kind::Jmap {
+        let (h, p) = https_host(&s.server);
+        return [
+            kind_name(s.kind).to_owned(),
+            h.to_lowercase(),
+            format!("{p} \u{b7} https"),
+            dash(),
+            dash(),
+        ];
+    }
+    [
+        kind_name(s.kind).to_owned(),
+        host(&s.incoming),
+        secure(&s.incoming),
+        host(&s.outgoing),
+        secure(&s.outgoing),
+    ]
+}
+
+/// Each setting as set and as found, with the rows that differ marked.
+/// Hosts are compared without regard to case; a JMAP address by its host
+/// and port, since the stored address may be the session's own and the
+/// discovered one the well-known one.
+pub fn compare(current: &ConnectionSettings, found: &ConnectionSettings) -> Vec<RepairRow> {
+    let (a, b) = (shown(current), shown(found));
+    ["kind", "server", "security", "outgoing", "outgoingSecurity"]
+        .into_iter()
+        .zip(a.into_iter().zip(b))
+        .map(|(key, (current, found))| RepairRow {
+            key,
+            differs: current != found,
+            current,
+            found,
+        })
+        .collect()
+}
+
+/// What discovery cannot know stays the account's own: for a POP3 account
+/// found as POP3 again, its "leave on the server" choice (an autoconfig
+/// file carries none, and the form is prefilled from the found settings).
+fn carry_over(current: &ConnectionSettings, mut found: ConnectionSettings) -> ConnectionSettings {
+    if current.kind == Kind::Pop3 && found.kind == Kind::Pop3 {
+        found.leave_on_server = current.leave_on_server;
+        found.leave_days = current.leave_days;
+    }
+    found
+}
+
+/// Polls two futures together and returns both results.
+async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    use std::task::Poll;
+    let mut a = std::pin::pin!(a);
+    let mut b = std::pin::pin!(b);
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none()
+            && let Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        if ra.is_some()
+            && rb.is_some()
+            && let (Some(x), Some(y)) = (ra.take(), rb.take())
+        {
+            return Poll::Ready((x, y));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Repair (card ux-41, slice 2): runs discovery for the account's address,
+/// without credentials, while signing in with the current settings, and
+/// compares what was found with what is set. Changes nothing: the found
+/// settings reach the password only through the change form's Test, after
+/// the user has seen the hosts.
+///
+/// # Errors
+///
+/// Fails when the account cannot be used, has no address to look up, or
+/// has no saved password.
+pub async fn repair(app: &App, id: AccountId) -> Result<RepairReport, Failure> {
+    let account = own_account(&app.store, id)?;
+    let current = split(&account.session_url, &account.username).map_err(Failure::other)?;
+    let address = if current.email.trim().is_empty() {
+        current.username.trim().to_owned()
+    } else {
+        current.email.trim().to_owned()
+    };
+    if !address.contains('@') {
+        return Err(Failure::other(
+            "This account has no email address to look up. Use Change account settings instead.",
+        ));
+    }
+    let (target, username) = join(&current).map_err(Failure::other)?;
+    let password = password_for(app, &account, None).await?;
+    let name = (!account.name.contains('@') && !account.name.trim().is_empty())
+        .then(|| account.name.clone());
+    let ((servers, connected), discovered) = join2(
+        sign_in(app, &target, &username, &password, name),
+        crate::mail::discover_found(app, &address),
+    )
+    .await;
+    if let Some((backend, _)) = connected {
+        close(backend).await;
+    }
+    let signed_in = servers.iter().all(|s| s.signed_in);
+    let (found, tried) = match discovered {
+        Ok(d) => match split(&d.session_url, &current.username).map(|f| carry_over(&current, f)) {
+            Ok(settings) => (
+                Some(FoundSettings {
+                    settings,
+                    via: d.via.to_owned(),
+                }),
+                Vec::new(),
+            ),
+            Err(_) => (None, Vec::new()),
+        },
+        Err(crate::mail::Miss::NotFound(list)) => (None, list),
+        Err(crate::mail::Miss::BadAddress) => (None, Vec::new()),
+    };
+    let can_use = found
+        .as_ref()
+        .is_some_and(|f| kinds_for(current.kind).contains(&f.settings.kind));
+    let rows = found
+        .as_ref()
+        .map(|f| compare(&current, &f.settings))
+        .unwrap_or_default();
+    let outcome = match &found {
+        None => "none",
+        Some(f) if f.settings.kind == Kind::Jmap && current.kind != Kind::Jmap => "jmap",
+        Some(_) if rows.iter().any(|r| r.differs) => "differs",
+        Some(_) => "match",
+    };
+    crate::logging::info(
+        "account",
+        &format!(
+            "account {}: repair: signed in {signed_in}, outcome {outcome}",
+            account.id.0
+        ),
+    );
+    Ok(RepairReport {
+        address,
+        servers,
+        signed_in,
+        found,
+        can_use,
+        tried,
+        outcome,
+        rows,
+    })
+}
+
 // ---- Save ----
 
 /// The secret-store item a new password waits in until the store holds the
@@ -1007,6 +1230,105 @@ mod tests {
 
     fn run<F: std::future::Future>(f: F) -> F::Output {
         tauri::async_runtime::block_on(f)
+    }
+
+    // ---- Repair ----
+
+    fn jmap_form(server: &str) -> ConnectionSettings {
+        ConnectionSettings {
+            kind: Kind::Jmap,
+            server: server.into(),
+            username: "user@example.test".into(),
+            email: String::new(),
+            incoming: None,
+            outgoing: None,
+            leave_on_server: false,
+            leave_days: 0,
+        }
+    }
+
+    fn differing(rows: &[RepairRow]) -> Vec<&'static str> {
+        rows.iter().filter(|r| r.differs).map(|r| r.key).collect()
+    }
+
+    #[test]
+    fn compare_marks_only_the_rows_that_differ() {
+        let current = imap_form();
+        assert!(differing(&compare(&current, &current)).is_empty());
+        let mut found = imap_form();
+        found.incoming.as_mut().unwrap().host = "mail.example.test".into();
+        found.outgoing.as_mut().unwrap().security = "tls".into();
+        found.outgoing.as_mut().unwrap().port = 465;
+        assert_eq!(
+            differing(&compare(&current, &found)),
+            ["server", "outgoingSecurity"]
+        );
+    }
+
+    #[test]
+    fn compare_ignores_the_case_of_hosts_and_the_path_of_a_jmap_address() {
+        let mut found = imap_form();
+        found.incoming.as_mut().unwrap().host = "IMAP.Example.Test".into();
+        assert!(differing(&compare(&imap_form(), &found)).is_empty());
+        let a = jmap_form("https://mail.example.test/jmap/session");
+        let b = jmap_form("https://Mail.example.test/.well-known/jmap");
+        assert!(differing(&compare(&a, &b)).is_empty());
+        let c = jmap_form("https://mail.example.test:8443/.well-known/jmap");
+        assert_eq!(differing(&compare(&a, &c)), ["security"]);
+    }
+
+    #[test]
+    fn compare_a_change_of_server_type_marks_the_type_and_the_servers() {
+        let rows = compare(
+            &imap_form(),
+            &jmap_form("https://mail.example.test/.well-known/jmap"),
+        );
+        assert_eq!(
+            differing(&rows),
+            ["kind", "server", "security", "outgoing", "outgoingSecurity"]
+        );
+        assert_eq!(rows[0].current, "IMAP");
+        assert_eq!(rows[0].found, "JMAP");
+    }
+
+    #[test]
+    fn found_settings_keep_the_accounts_user_name() {
+        // As `repair` builds them: the discovered address split with the
+        // account's own user name.
+        let (target, _) = join(&imap_form()).unwrap();
+        let found = split(&target.to_url(), "local-part").unwrap();
+        assert_eq!(found.username, "local-part");
+        assert_eq!(found.email, "user@example.test");
+    }
+
+    #[test]
+    fn found_pop3_settings_keep_the_accounts_leave_on_server_choice() {
+        let mut current = imap_form();
+        current.kind = Kind::Pop3;
+        current.leave_on_server = true;
+        current.leave_days = 30;
+        let mut found = current.clone();
+        found.leave_on_server = true;
+        found.leave_days = 0;
+        let kept = carry_over(&current, found.clone());
+        assert_eq!((kept.leave_on_server, kept.leave_days), (true, 30));
+        current.leave_on_server = false;
+        assert!(!carry_over(&current, found.clone()).leave_on_server);
+        // Another type on either side: the found values stand.
+        current.kind = Kind::Imap;
+        assert_eq!(carry_over(&current, found.clone()), found);
+    }
+
+    #[test]
+    fn join2_returns_both_results_and_polls_both() {
+        let (a, b) = run(join2(
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                1
+            },
+            async { 2 },
+        ));
+        assert_eq!((a, b), (1, 2));
     }
 
     // ---- split and join ----

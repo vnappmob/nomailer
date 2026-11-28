@@ -4,6 +4,7 @@ import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
 import type {
   AccountSettingsForm,
+  RepairReport,
   SettingsSaveOutcome,
   SettingsTestReport,
   CategoryDef,
@@ -121,6 +122,7 @@ export const nativeBridge: CoreBridge = {
   accountSettings: (accountId) => invoke<AccountSettingsForm>("account_settings", { accountId }),
   testAccountSettings: (accountId, settings, password) =>
     invokeChecked<SettingsTestReport>("test_account_settings", { accountId, settings, password }),
+  repairAccount: (accountId) => invokeChecked<RepairReport>("repair_account", { accountId }),
   changeAccountSettings: (accountId, settings, password) =>
     invokeChecked<SettingsSaveOutcome>("change_account_settings", { accountId, settings, password }),
   setDefaultAccount: (accountId) => invoke<void>("set_default_account", { accountId }),

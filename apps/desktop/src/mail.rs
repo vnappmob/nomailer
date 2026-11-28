@@ -258,13 +258,33 @@ fn https_server(url: &str) -> Option<FoundServer> {
     })
 }
 
+/// Why discovery found nothing.
+pub enum Miss {
+    /// The text is not an email address.
+    BadAddress,
+    /// Every place tried, as `address: result` lines.
+    NotFound(Vec<String>),
+}
+
 /// Looks for the JMAP server of an email address. No password is involved:
 /// see `nomailer_backend_jmap::discovery`.
 pub async fn discover_server(app: &App, email: &str) -> Result<DiscoveredServer, String> {
+    discover_found(app, email).await.map_err(|miss| match miss {
+        Miss::BadAddress => "That does not look like an email address.".to_owned(),
+        Miss::NotFound(list) => format!(
+            "No mail server was found for this address. Enter the server settings your provider gave you under \"Advanced\". Tried: {}",
+            list.join("; ")
+        ),
+    })
+}
+
+/// The discovery behind [`discover_server`], with the failure kept
+/// structured (also used by Repair, card ux-41).
+pub async fn discover_found(app: &App, email: &str) -> Result<DiscoveredServer, Miss> {
     use nomailer_backend_jmap::discovery::{Discovery, discover};
     let dns = crate::dns::SystemDns::new();
     match discover(&app.http, &dns, &crate::platform::SystemClock, email).await {
-        Err(_) => Err("That does not look like an email address.".into()),
+        Err(_) => Err(Miss::BadAddress),
         Ok(Discovery::Found { candidate, .. }) => Ok(DiscoveredServer {
             servers: https_server(&candidate.session_url).into_iter().collect(),
             session_url: candidate.session_url,
@@ -311,10 +331,7 @@ pub async fn discover_server(app: &App, email: &str) -> Result<DiscoveredServer,
                 }
                 None => {}
             }
-            Err(format!(
-                "No mail server was found for this address. Enter the server settings your provider gave you under \"Advanced\". Tried: {}",
-                list.join("; ")
-            ))
+            Err(Miss::NotFound(list))
         }
     }
 }

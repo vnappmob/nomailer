@@ -96,6 +96,14 @@ export interface CoreBridge {
     password: string | null,
   ): Promise<SettingsTestReport>;
   /**
+   * Repair (card ux-41, slice 2): looks up the settings the account's email
+   * domain publishes, without credentials, while signing in with the current
+   * settings, and compares the two. Writes nothing. Rejects with a
+   * `BridgeError` only when it could not run (no address to look up, no saved
+   * password); a refused sign-in or nothing found is part of the report.
+   */
+  repairAccount(accountId: number): Promise<RepairReport>;
+  /**
    * Tests `settings` again and saves them when every server signed in and
    * the mailbox is the same; the account then reconnects without
    * downloading anything again. `saved` is false, with the report saying
@@ -1093,6 +1101,31 @@ export interface SettingsTestReport {
   lost: string[];
   /** The settings may be saved: every server signed in and the mailbox is the same. */
   passed: boolean;
+}
+
+/** One setting as set and as found by Repair; `key` names the row, the UI words it. */
+export interface RepairRow {
+  key: "kind" | "server" | "security" | "outgoing" | "outgoingSecurity";
+  current: string;
+  found: string;
+  differs: boolean;
+}
+
+export interface RepairReport {
+  /** The address discovery was run for. */
+  address: string;
+  /** Signing in with the current settings, per server. */
+  servers: ServerCheck[];
+  signedIn: boolean;
+  /** The current settings with the found servers in place; null when nothing was found. */
+  found: { settings: ConnectionSettings; via: string } | null;
+  /** The found settings may be offered to the change form (their server type is one the account may change to). */
+  canUse: boolean;
+  /** Where discovery looked when it found nothing. */
+  tried: string[];
+  /** `jmap`: the domain offers a JMAP server where the account has another type. */
+  outcome: "match" | "differs" | "jmap" | "none";
+  rows: RepairRow[];
 }
 
 export interface SettingsSaveOutcome {

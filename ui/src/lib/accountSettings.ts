@@ -9,6 +9,8 @@
 import type {
   ConnectionSecurity,
   ConnectionSettings,
+  RepairReport,
+  RepairRow,
   ServerCheck,
   ServerFields,
   ServerKind,
@@ -303,4 +305,60 @@ export function capabilityLines(r: SettingsTestReport): string[] {
   if (r.lost.length > 0)
     out.push(`The new server doesn't offer ${list(r.lost)}.`);
   return out;
+}
+
+// ---- Repair (slice 2) ----
+
+/** The labels of the comparison table's rows. */
+export const REPAIR_LABEL: Record<RepairRow["key"], string> = {
+  kind: "Server type",
+  server: "Server",
+  security: "Port and security",
+  outgoing: "Outgoing server",
+  outgoingSecurity: "Outgoing port and security",
+};
+
+/** The domain of an address, for the sentences of Repair. */
+export function addressDomain(address: string): string {
+  return address.slice(address.lastIndexOf("@") + 1);
+}
+
+/** A value of the table as shown: the shell's `993 · tls` as `993 · SSL/TLS`. */
+export function repairValue(v: string): string {
+  return v.replace(/ · (tls|starttls|https)$/, (_m, s: "tls" | "starttls" | "https") => ` · ${SECURITY_LABEL[s]}`);
+}
+
+/**
+ * The rows to show: a row where neither side has a value (the outgoing
+ * server of a JMAP account on both sides) is left out.
+ */
+export function visibleRows(rows: RepairRow[]): RepairRow[] {
+  return rows.filter((r) => r.current !== "\u2014" || r.found !== "\u2014");
+}
+
+/** The sentence under the table, and the button it offers, by outcome. */
+export function repairVerdict(r: RepairReport): { title: string; text: string; action: string | null } {
+  const domain = addressDomain(r.address);
+  switch (r.outcome) {
+    case "match":
+      return { title: `Your settings match what ${domain} publishes.`, text: "", action: null };
+    case "differs":
+      return {
+        title: `${domain} publishes different settings.`,
+        text: "Nothing changes until you test and save them.",
+        action: "Use these settings",
+      };
+    case "jmap":
+      return {
+        title: `${domain} now offers a JMAP server.`,
+        text: "Switching to it downloads this account's mail again, which is not available yet; the form tests the new server.",
+        action: "Switch to JMAP\u2026",
+      };
+    default:
+      return {
+        title: `${domain} publishes no settings.`,
+        text: "Its JMAP, IMAP and SMTP records and autoconfig files were looked up, and none was found. Change the settings by hand if your provider gave you new ones.",
+        action: null,
+      };
+  }
 }
