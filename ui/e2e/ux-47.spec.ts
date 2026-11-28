@@ -139,6 +139,30 @@ test("an account icon shows only that account's mailbox; Mail shows every accoun
   await expect(pane(page).getByRole("list", { name: "All accounts" })).toBeVisible();
 });
 
+test("switching from one account icon to another never selects Mail on the way", async ({ page }) => {
+  await accounts(page);
+  await page.goto("/");
+  await icons(page).nth(1).click();
+  await expect(icons(page).nth(1)).toHaveAttribute("aria-current", "page");
+  // Record every change of Mail's selected state from here on.
+  await mail(page).evaluate((el) => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { __mailCurrent: (string | null)[] }).__mailCurrent = seen;
+    new MutationObserver(() => seen.push(el.getAttribute("aria-current"))).observe(el, {
+      attributes: true,
+      attributeFilter: ["aria-current"],
+    });
+  });
+  await icons(page).nth(2).click();
+  await expect(icons(page).nth(2)).toHaveAttribute("aria-current", "page");
+  await expect.poll(() => headers(page)).toEqual([4]);
+  await icons(page).nth(0).click();
+  await expect(icons(page).nth(0)).toHaveAttribute("aria-current", "page");
+  await expect.poll(() => headers(page)).toEqual([1, 3]);
+  const seen = await page.evaluate(() => (window as unknown as { __mailCurrent: (string | null)[] }).__mailCurrent);
+  expect(seen).not.toContain("page");
+});
+
 test("the arrow keys of the folder pane stay inside the chosen account", async ({ page }) => {
   await accounts(page);
   await page.goto("/");

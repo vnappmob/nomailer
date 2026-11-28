@@ -617,13 +617,16 @@
     if (!a) return;
     if (isCollapsed(sections, a)) toggleSection(a, false);
     const root = account ? (account.parentId ?? account.id) : null;
+    // The filter is set before the account opens: opening it with the old
+    // filter in place would clear that filter first (the effect above), and
+    // Mail would show as selected for a moment.
+    const next = railClick({ module, filter }, { account: id });
+    module = next.module;
+    railFilter = next.filter;
     if (root !== id || view !== null) {
       const inbox = foldersOf(id).find((m) => m.role === "inbox");
       await openAccount(a, inbox?.id);
     }
-    const next = railClick({ module, filter }, { account: id });
-    module = next.module;
-    railFilter = next.filter;
     await tick();
     document.querySelector("#pane-folders .tree")?.scrollTo({ top: 0 });
   }
