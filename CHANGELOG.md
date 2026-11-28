@@ -4,6 +4,27 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-28
+
+### Added
+
+- **Favourites and Search folders across accounts.** The folder pane lists the Favourites and Search folders of every account together; selecting an account in the rail narrows them to that account.
+- **Read-state filter.** The Filter menu in the message list header shows all, unread or read messages of the current folder.
+- **Background downloads.** Message bodies of recent mail are downloaded in the background within a per-account window and storage limit, older bodies are evicted first, and the work pauses on Low Power Mode and metered networks on macOS.
+- **Repairing account settings.** Settings > Accounts compares an account's settings with those its address publishes and offers to apply them.
+- **Selecting several messages** shows the last selected message with the others stacked below it.
+
+### Fixed
+
+- Clicking a new-mail notification opens that message.
+- Deleting the open message selects the next one.
+- Moving through the list with the arrow keys no longer loads every message passed over, and the mouse hover no longer sticks while the keys move the selection.
+- Accounts can be reordered by dragging, in Settings and in the rail, and folders can be moved by dragging.
+- Very long recipient lists are collapsed, with a control to show them all.
+- An attachment opened from a message comes to the front.
+- Switching between accounts in the rail no longer selects Mail on the way.
+- POP3 accounts keep their "leave messages on the server" setting when repaired.
+
 ## [0.1.1] - 2026-11-25
 
 The first public release. macOS is the primary platform; the Windows and Linux builds are previews that have not been tested by the maintainers yet.
@@ -20,5 +41,6 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/vnappmob/nomailer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/vnappmob/nomailer/releases/tag/v0.1.1
