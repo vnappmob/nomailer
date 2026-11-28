@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Snooze and pin.** Snooze a message until later today, tomorrow, the weekend, next week or a time you choose: it moves to a Snoozed folder and comes back to the Inbox, unread, while nomailer is running. Pin a message or conversation to keep it at the top of its folder. Both are stored on the mail server, so they apply on every device.
+
 ## [0.1.3] - 2026-11-28
 
 ### Added

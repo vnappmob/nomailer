@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pin-email"
+description = "Enables the pin_email command without any pre-configured scope."
+commands.allow = ["pin_email"]
+
+[[permission]]
+identifier = "deny-pin-email"
+description = "Denies the pin_email command without any pre-configured scope."
+commands.deny = ["pin_email"]

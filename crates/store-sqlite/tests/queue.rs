@@ -2060,3 +2060,235 @@ fn without_an_archive_folder_new_muted_messages_are_only_marked_read() {
         [RemoteMailboxId("mb-inbox".into())]
     );
 }
+
+fn places(env: &Env, remote: &str) -> Vec<String> {
+    let mailboxes = env.store.mailboxes(env.account).unwrap();
+    env.store
+        .email_mailboxes(local(env, remote))
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            mailboxes
+                .iter()
+                .find(|m| m.remote_id == r)
+                .map_or(r.0.clone(), |m| m.name.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn snoozing_moves_to_a_snoozed_folder_and_waking_brings_mail_back_unread() {
+    use nomailer_core::snooze;
+    let env = env();
+    env.store
+        .upsert_emails(
+            env.account,
+            &[
+                threaded("a", "mb-inbox", "t1", &["$seen"], 1),
+                threaded("b", "mb-inbox", "t1", &["$seen"], 2),
+                threaded("c", "mb-inbox", "t2", &["$seen"], 3),
+            ],
+        )
+        .unwrap();
+    let now = env.clock.now_unix_millis() / 1000;
+    let inbox = env
+        .store
+        .mailboxes(env.account)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.role == Some(MailboxRole::Inbox))
+        .unwrap()
+        .id;
+    // A time that has passed is refused.
+    assert!(matches!(
+        snooze::snooze(
+            &env.store,
+            &env.clock,
+            local(&env, "c"),
+            Some(inbox),
+            now - 60
+        ),
+        Err(QueueError::Invalid(_))
+    ));
+    assert!(snooze::folder(&env.store, env.account).unwrap().is_none());
+
+    // Snoozing creates the folder (a placeholder until the server has it),
+    // sets the time and moves the conversation's messages there.
+    let at = now + 3600;
+    assert_eq!(
+        snooze::snooze_conversation(&env.store, &env.clock, local(&env, "a"), inbox, at).unwrap(),
+        2
+    );
+    let folder = snooze::folder(&env.store, env.account).unwrap().unwrap();
+    assert_eq!(folder.name, "Snoozed");
+    assert_eq!(places(&env, "a"), ["Snoozed"]);
+    assert_eq!(places(&env, "b"), ["Snoozed"]);
+    let item = env.store.email(local(&env, "a")).unwrap().unwrap();
+    assert_eq!(snooze::until(&item.keywords), Some(at - at.rem_euclid(60)));
+    // A second snooze uses the same folder.
+    snooze::snooze(
+        &env.store,
+        &env.clock,
+        local(&env, "c"),
+        Some(inbox),
+        at + 60,
+    )
+    .unwrap();
+    assert_eq!(
+        env.store
+            .mailboxes(env.account)
+            .unwrap()
+            .iter()
+            .filter(|m| m.name == "Snoozed")
+            .count(),
+        1
+    );
+    // Snoozing again from the Snoozed folder only changes the time.
+    snooze::snooze(
+        &env.store,
+        &env.clock,
+        local(&env, "c"),
+        Some(folder.id),
+        at + 7200,
+    )
+    .unwrap();
+    assert_eq!(places(&env, "c"), ["Snoozed"]);
+    let item = env.store.email(local(&env, "c")).unwrap().unwrap();
+    let keys: Vec<_> = item
+        .keywords
+        .iter()
+        .filter(|k| k.as_str().starts_with(snooze::UNTIL_PREFIX))
+        .collect();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(
+        snooze::next_wake(&env.store).unwrap(),
+        Some(at - at.rem_euclid(60))
+    );
+
+    // Nothing is due yet.
+    assert!(
+        snooze::wake(&env.store, &env.clock, None, env.clock.now_unix_millis())
+            .unwrap()
+            .is_empty()
+    );
+    // Unsnoozing brings a message back as it is.
+    assert!(snooze::unsnooze(&env.store, &env.clock, local(&env, "b")).unwrap());
+    assert_eq!(places(&env, "b"), ["mb-inbox"]);
+    assert!(has(&env, "b", "$seen"));
+    assert_eq!(
+        snooze::until(&env.store.email(local(&env, "b")).unwrap().unwrap().keywords),
+        None
+    );
+
+    // The time comes: the message returns to the Inbox, unread.
+    env.clock.advance(3600);
+    let woken = snooze::wake(&env.store, &env.clock, None, env.clock.now_unix_millis()).unwrap();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(woken[0].email, local(&env, "a"));
+    assert_eq!(places(&env, "a"), ["mb-inbox"]);
+    assert!(!has(&env, "a", "$seen"));
+    assert_eq!(
+        snooze::until(&env.store.email(local(&env, "a")).unwrap().unwrap().keywords),
+        None
+    );
+    // The other one is still waiting.
+    assert_eq!(places(&env, "c"), ["Snoozed"]);
+    // A snoozed message the user moved out by hand only loses its time.
+    let elsewhere = env
+        .store
+        .mailboxes(env.account)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.role == Some(MailboxRole::Sent))
+        .unwrap()
+        .id;
+    queue::move_email(
+        &env.store,
+        &env.clock,
+        local(&env, "c"),
+        Some(folder.id),
+        elsewhere,
+    )
+    .unwrap();
+    env.clock.advance(7200);
+    let woken = snooze::wake(&env.store, &env.clock, None, env.clock.now_unix_millis()).unwrap();
+    assert_eq!(woken.len(), 1);
+    assert_eq!(places(&env, "c"), ["mb-sent"]);
+    assert!(has(&env, "c", "$seen"));
+    assert_eq!(snooze::next_wake(&env.store).unwrap(), None);
+}
+
+#[test]
+fn a_folder_with_the_snoozed_role_is_used_whatever_its_name() {
+    use nomailer_core::snooze;
+    let env = env();
+    let mut snoozed = mailbox("mb-later", MailboxRole::Snoozed);
+    snoozed.name = "Later".into();
+    env.store
+        .replace_mailboxes(
+            env.account,
+            &[
+                mailbox("mb-inbox", MailboxRole::Inbox),
+                mailbox("mb-drafts", MailboxRole::Drafts),
+                mailbox("mb-sent", MailboxRole::Sent),
+                snoozed,
+            ],
+        )
+        .unwrap();
+    env.store
+        .upsert_emails(env.account, &[threaded("a", "mb-inbox", "t1", &[], 1)])
+        .unwrap();
+    let now = env.clock.now_unix_millis() / 1000;
+    snooze::snooze(&env.store, &env.clock, local(&env, "a"), None, now + 600).unwrap();
+    assert_eq!(places(&env, "a"), ["Later"]);
+}
+
+#[test]
+fn pinning_marks_one_message_and_unpinning_clears_the_conversation() {
+    use nomailer_core::pin;
+    let env = env();
+    env.store
+        .upsert_emails(
+            env.account,
+            &[
+                threaded("a", "mb-inbox", "t1", &[pin::PINNED], 1),
+                threaded("b", "mb-inbox", "t1", &[], 2),
+                threaded("c", "mb-inbox", "t2", &[], 3),
+            ],
+        )
+        .unwrap();
+    let inbox = env
+        .store
+        .mailboxes(env.account)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.role == Some(MailboxRole::Inbox))
+        .unwrap()
+        .id;
+    // Already pinned through one of its messages: nothing to do.
+    assert_eq!(
+        pin::set_conversation(&env.store, &env.clock, local(&env, "b"), inbox, true).unwrap(),
+        0
+    );
+    assert_eq!(
+        pin::set_conversation(&env.store, &env.clock, local(&env, "b"), inbox, false).unwrap(),
+        1
+    );
+    assert!(!has(&env, "a", pin::PINNED));
+    // Pinning a conversation marks its newest message in the folder.
+    assert_eq!(
+        pin::set_conversation(&env.store, &env.clock, local(&env, "a"), inbox, true).unwrap(),
+        1
+    );
+    assert!(has(&env, "b", pin::PINNED) && !has(&env, "a", pin::PINNED));
+    assert!(pin::set(&env.store, &env.clock, local(&env, "c"), true).unwrap());
+    assert!(!pin::set(&env.store, &env.clock, local(&env, "c"), true).unwrap());
+    let rows: Vec<_> = env
+        .store
+        .emails_in_mailbox(inbox, Default::default(), 0, 10)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(rows, [local(&env, "c"), local(&env, "b"), local(&env, "a")]);
+}

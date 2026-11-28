@@ -34,6 +34,8 @@
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
+  import SnoozeDialog from "./lib/SnoozeDialog.svelte";
+  import { choiceHint, snoozeChoices } from "./lib/snooze";
   import { categoryStyle, keyOf, shownAll } from "./lib/categories";
   import { FOLLOW_UP_CHOICES, dateContext } from "./lib/followup";
   import AddAccount from "./lib/AddAccount.svelte";
@@ -357,7 +359,7 @@
     moving: boolean;
     bulk?: boolean;
     /** The Categorize or Follow up list in place of the actions (card p4-23). */
-    sub?: "categorize" | "followup";
+    sub?: "categorize" | "followup" | "snooze";
   } | null>(null);
   /** The account's master list of categories on this device (card p4-23). */
   let categoryList = $state<CategoryDef[]>([]);
@@ -365,6 +367,8 @@
   let categoriesDialog = $state(false);
   /** The follow-up menu's Custom… dialog, for these rows. */
   let followUpDialog = $state<EmailRow[] | null>(null);
+  /** The Snooze menu's "Choose a date…" dialog, for these rows (card ux-56). */
+  let snoozeDialog = $state<EmailRow[] | null>(null);
   /** The menu of the More command. */
   let moreMenu = $state<{ x: number; y: number } | null>(null);
   /** The message being dragged to a folder, and the folder it is over. */
@@ -458,7 +462,7 @@
   }
 
   /** Opens the Categorize or Follow up list under a button of the reading pane. */
-  function openSubMenu(row: EmailRow, anchor: HTMLElement, sub: "categorize" | "followup") {
+  function openSubMenu(row: EmailRow, anchor: HTMLElement, sub: "categorize" | "followup" | "snooze") {
     const at = below(anchor);
     menu = { row, x: at.x, y: at.y, moving: false, sub };
   }
@@ -493,6 +497,8 @@
   let stopExport: (() => void) | undefined;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
+  /** Wakes snoozed mail in the web client (card ux-56); the desktop shell has its own timer. */
+  let snoozePoll: ReturnType<typeof setInterval> | undefined;
   let stopMailChanged: (() => void) | undefined;
   let stopCoverage: (() => void) | undefined;
   let stopAccountsChanged: (() => void) | undefined;
@@ -1102,6 +1108,13 @@
       if (first) await openAccount(first);
       void loadFolderSets();
       poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
+      snoozePoll = setInterval(async () => {
+        try {
+          if ((await b.wakeSnoozed()) > 0) await refresh();
+        } catch {
+          // Tried again at the next tick.
+        }
+      }, 30_000);
       stopMailChanged = await b.onMailChanged((id) => void mailChanged(id));
       // A page of the background download of message lists (D49).
       stopCoverage = await b.onMailCoverage((e) => void coverageChanged(e));
@@ -1197,6 +1210,7 @@
     stopOpenMessage?.();
     clearTimeout(stepTimer);
     clearInterval(poll);
+    clearInterval(snoozePoll);
     clearTimeout(searchTimer);
   });
 
@@ -1854,6 +1868,36 @@
       })
       .catch(() => undefined);
   });
+  /** Whether a row's change covers its conversation in the folder `from`. */
+  function asConversation(row: EmailRow, from: number | null): boolean {
+    return conversational && row.count !== undefined && from !== null;
+  }
+
+  /** Snoozes rows until `at` (card ux-56, D61): out of the folder now, back in the Inbox then. */
+  async function snoozeRows(rows: EmailRow[], at: number) {
+    for (const row of rows) {
+      const from = rowFolder(row);
+      await removed(row, (b) => b.snoozeEmail(row.id, from, at, asConversation(row, from)));
+    }
+    if (!actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
+  }
+
+  /** Brings snoozed rows back to the Inbox now (card ux-56). */
+  async function unsnoozeRows(rows: EmailRow[]) {
+    for (const row of rows) await removed(row, (b) => b.unsnoozeEmail(row.id));
+    if (!actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
+  }
+
+  /** Pins or unpins rows (card ux-56, D61): pinned rows are listed first in their folders. */
+  async function pinRows(rows: EmailRow[], pinned: boolean) {
+    await change(async (b) => {
+      for (const r of rows) {
+        const from = rowFolder(r);
+        await b.pinEmail(r.id, from, pinned, asConversation(r, from));
+      }
+    });
+  }
+
   /** Mutes or unmutes a conversation (card p4-22, D46): `$muted` on every message of it. */
   async function changeMute(row: EmailRow, muted: boolean) {
     await change((b) => b.muteConversation(row.id, muted));
@@ -2403,7 +2447,7 @@
     if (!isMenuAction(action) || !bridge) return;
     // The shell enables only what applies, but the state may have changed since.
     if (!menuEnabled.includes(action)) return;
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     if (action === "openFile") {
       void openEmlFile();
       return;
@@ -2505,7 +2549,7 @@
       return;
     }
     // The context menu handles its own keys.
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     // The Settings dialog handles its own keys, Escape included.
     if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
     if (regionsKey(e)) return;
@@ -2839,6 +2883,10 @@
 
   const selectedUnread = $derived(selected !== null && (selected.unread || (selected.unreadCount ?? 0) > 0));
   const inArchive = $derived(searched === null && mailboxId !== null && mailboxId === archiveId);
+  /** The open folder is the account's Snoozed folder (card ux-56). */
+  const inSnoozed = $derived(searched === null && view === null && currentMailbox?.role === "snoozed" || (searched === null && view === null && currentMailbox?.parentId === null && currentMailbox?.name.toLowerCase() === "snoozed"));
+  /** A folder shared to read only: nothing can be snoozed out of it. */
+  const readOnlyHere = $derived(searched === null && currentMailbox?.readOnly === true);
   /** Archive is offered: the account has an Archive folder, or in a unified view any account may (D50). */
   const canArchive = $derived(view !== null || (archiveId !== null && !inArchive));
 
@@ -2893,6 +2941,23 @@
           disabled: none || readOnly,
           pressed: row?.flagged ?? false,
           run: () => row && void flagRows([row], !row.flagged),
+        },
+        {
+          id: "snooze",
+          label: "Snooze",
+          icon: "clock",
+          title: locked("Snooze: hide the message until a time you choose"),
+          disabled: none || readOnly,
+          run: (anchor) => row && openSubMenu(row, anchor, "snooze"),
+        },
+        {
+          id: "pin",
+          label: row?.pinned ? "Unpin" : "Pin",
+          icon: "pin",
+          title: locked(row?.pinned ? "Unpin" : "Pin to the top of the folder"),
+          disabled: none || readOnly,
+          pressed: row?.pinned ?? false,
+          run: () => row && void pinRows([row], !row.pinned),
         },
       ],
       [
@@ -3004,6 +3069,19 @@
         },
       ];
     }
+    if (menu.sub === "snooze") {
+      const rows = menuRows(row);
+      const now = new Date();
+      return snoozeChoices(now).map((c): MenuItem => {
+        const at = c.at;
+        return {
+          label: c.label,
+          ...(at === null ? {} : { hint: choiceHint(at, now) }),
+          separator: at === null,
+          onselect: choose(() => (at === null ? (snoozeDialog = rows) : void snoozeRows(rows, at))),
+        };
+      });
+    }
     if (menu.sub === "followup") {
       const rows = menuRows(row);
       return FOLLOW_UP_CHOICES.flatMap((c, i): MenuItem[] => {
@@ -3039,6 +3117,7 @@
       const anyUnread = rows.some((r) => r.unread || (r.unreadCount ?? 0) > 0);
       const allFlagged = rows.every((r) => r.flagged);
       const allMuted = rows.every((r) => r.muted);
+      const allPinned = rows.every((r) => r.pinned);
       const canDelete = currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts";
       return [
         {
@@ -3049,6 +3128,9 @@
         { label: allFlagged ? "Clear flag" : "Flag", hint: hint("flag"), onselect: choose(() => void bulk("flag")) },
         { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
         { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
+        ...(readOnlyHere ? [] : [{ label: "Snooze", onselect: () => { if (menu) menu = { ...menu, sub: "snooze" as const }; } }]),
+        ...(rows.some((r) => r.snoozedUntil != null) || inSnoozed ? [{ label: "Unsnooze", onselect: choose(() => void unsnoozeRows(rows)) }] : []),
+        { label: allPinned ? "Unpin" : "Pin", onselect: choose(() => void pinRows(rows, !allPinned)) },
         {
           label: allMuted ? "Unmute conversation" : "Mute conversation",
           onselect: choose(async () => {
@@ -3079,6 +3161,9 @@
       },
       { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
       { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
+      ...(readOnlyHere ? [] : [{ label: "Snooze", onselect: () => { if (menu) menu = { ...menu, sub: "snooze" as const }; } }]),
+      ...(row.snoozedUntil != null || inSnoozed ? [{ label: "Unsnooze", onselect: choose(() => void unsnoozeRows([row])) }] : []),
+      { label: row.pinned ? "Unpin" : "Pin", onselect: choose(() => void pinRows([row], !row.pinned)) },
       { label: row.muted ? "Unmute conversation" : "Mute conversation", onselect: choose(() => void changeMute(row, !row.muted)) },
       { label: "Move to…", hint: hint("moveTo"), onselect: () => { if (menu) menu = { ...menu, moving: true }; } },
       { label: "Open in new window", onselect: choose(() => openInWindow(row)) },
@@ -4096,7 +4181,7 @@
     x={menu.x}
     y={menu.y}
     items={menuItems}
-    label={menu.sub === "categorize" ? "Categorize" : menu.sub === "followup" ? "Follow up" : menu.moving ? "Move to folder" : "Message actions"}
+    label={menu.sub === "categorize" ? "Categorize" : menu.sub === "followup" ? "Follow up" : menu.sub === "snooze" ? "Snooze" : menu.moving ? "Move to folder" : "Message actions"}
     onclose={closeMenu}
   />
 {/if}
@@ -4216,6 +4301,16 @@
     onset={(target) => {
       followUpDialog = null;
       void changeFollowUp(rows, target);
+    }}
+  />
+{/if}
+{#if snoozeDialog}
+  <SnoozeDialog
+    oncancel={() => (snoozeDialog = null)}
+    onset={(at) => {
+      const rows = snoozeDialog ?? [];
+      snoozeDialog = null;
+      void snoozeRows(rows, at);
     }}
   />
 {/if}

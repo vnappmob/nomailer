@@ -131,6 +131,7 @@ fn role_name(role: MailboxRole) -> &'static str {
         MailboxRole::Trash => "trash",
         MailboxRole::Junk => "junk",
         MailboxRole::Archive => "archive",
+        MailboxRole::Snoozed => "snoozed",
     }
 }
 
@@ -213,6 +214,13 @@ pub struct EmailRowDto {
     /// The conversation is muted (card p4-22).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
+    /// The message is pinned (card ux-56).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    /// When a snoozed message comes back, seconds since the Unix epoch
+    /// (card ux-56).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snoozed_until: Option<i64>,
     /// The `To` addresses, shown instead of the sender in Sent and Drafts
     /// (card ux-15).
     to: Vec<AddressDto>,
@@ -249,6 +257,8 @@ impl From<EmailListItem> for EmailRowDto {
                 .contains(&nomailer_core::backend::mail::Keyword::new(
                     nomailer_core::mute::MUTED,
                 )),
+            pinned: nomailer_core::pin::is_pinned(&e.keywords),
+            snoozed_until: nomailer_core::snooze::until(&e.keywords),
             subject: e.subject,
             draft: e
                 .keywords

@@ -928,6 +928,9 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
         Ok(_) => {}
         Err(e) => crate::logging::warn("sync", &format!("account {}: mute: {e}", id.0)),
     }
+    // Snoozed mail whose time has come returns to the Inbox (card ux-56,
+    // D61); another device may have changed the times since the last check.
+    crate::snooze::wake(app, Some(id));
     // The mail is in; a missing identity list only delays sending, and the
     // next sync tries again.
     let _ = queue::sync_identities(&mut backend, &app.store, id).await;

@@ -49,6 +49,8 @@ pub enum MailboxRole {
     Trash,
     Junk,
     Archive,
+    /// Snoozed mail waiting to come back (RFC 9979 `\Snoozed`, card ux-56).
+    Snoozed,
 }
 
 /// A mailbox as the server describes it.

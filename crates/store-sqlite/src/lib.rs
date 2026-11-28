@@ -421,6 +421,31 @@ ALTER TABLE accounts ADD COLUMN pending_secret INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE accounts ADD COLUMN body_cut INTEGER;
 ",
+    // Version 24: pinned mail (card ux-56, D61). Whether the email carries
+    // the keyword `pin:top`, copied onto each folder link like `flagged`
+    // (version 13), so a folder's pinned emails are found through a small
+    // partial index and listed before the others.
+    r"
+ALTER TABLE email_mailboxes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+UPDATE email_mailboxes SET pinned = 1
+ WHERE email_id IN (SELECT id FROM emails WHERE instr(' ' || keywords || ' ', ' pin:top ') > 0);
+CREATE INDEX email_mailboxes_pinned
+    ON email_mailboxes (mailbox_id, received_at, email_id) WHERE pinned = 1;
+CREATE TRIGGER email_mailboxes_pin_on_link AFTER INSERT ON email_mailboxes
+BEGIN
+    UPDATE email_mailboxes SET
+        pinned = (SELECT instr(' ' || e.keywords || ' ', ' pin:top ') > 0 FROM emails e
+                  WHERE e.id = NEW.email_id)
+     WHERE email_id = NEW.email_id AND mailbox_id = NEW.mailbox_id;
+END;
+CREATE TRIGGER email_mailboxes_pin_on_change AFTER UPDATE OF keywords ON emails
+WHEN (instr(' ' || NEW.keywords || ' ', ' pin:top ') > 0)
+     IS NOT (instr(' ' || OLD.keywords || ' ', ' pin:top ') > 0)
+BEGIN
+    UPDATE email_mailboxes SET pinned = instr(' ' || NEW.keywords || ' ', ' pin:top ') > 0
+     WHERE email_id = NEW.id;
+END;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -526,6 +551,161 @@ impl SqliteStore {
     }
 }
 
+/// A page of `offset` and `limit` over the pinned rows (all of them, from
+/// `part(true, 0, MAX_PINNED)`) followed by the other rows (`part(false,
+/// …)`), card ux-56.
+fn pinned_first<T>(
+    offset: u32,
+    limit: u32,
+    part: impl Fn(bool, u32, u32) -> Result<Vec<T>, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    let pinned = part(true, 0, MAX_PINNED)?;
+    let count = u32::try_from(pinned.len()).unwrap_or(u32::MAX);
+    let mut out: Vec<T> = pinned
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
+    let taken = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    if taken < limit {
+        out.extend(part(false, offset.saturating_sub(count), limit - taken)?);
+    }
+    Ok(out)
+}
+
+/// Every pinned row is read for each page; pinning is meant for a few.
+const MAX_PINNED: u32 = u32::MAX;
+
+/// A page of a folder's emails that are pinned or not, in the order of
+/// `sort`.
+fn mailbox_page(
+    conn: &Connection,
+    mailbox: MailboxId,
+    sort: ListSort,
+    pinned: bool,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<EmailListItem>, StoreError> {
+    // Every order is the leading columns of one index on the folder links
+    // (schema versions 10 and 13), walked in one direction; the pinned
+    // emails come from their partial index (version 24).
+    let key = match sort.key {
+        SortKey::Date => "",
+        SortKey::From => "m.sort_from {d}, ",
+        SortKey::Subject => "m.sort_subject {d}, ",
+        SortKey::Size => "m.size {d}, ",
+        SortKey::Flagged => "m.flagged {d}, ",
+    };
+    let order = format!("{key}m.received_at {{d}}, m.email_id {{d}}")
+        .replace("{d}", if sort.descending { "DESC" } else { "ASC" });
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {LIST_COLUMNS} FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
+             WHERE m.mailbox_id = ?1 AND m.pinned = {pinned} AND {read}
+             ORDER BY {order} LIMIT ?2 OFFSET ?3",
+            pinned = i32::from(pinned),
+            read = read_condition("e.keywords", sort.read)
+        ))
+        .map_err(err)?;
+    stmt.query_map(params![mailbox.0, limit, offset], list_item)
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)
+}
+
+/// A page of a folder's conversations that are pinned (any of their emails
+/// in the folder carries `pin:top`) or not; see
+/// `Store::conversations_by_read`.
+fn conversation_page(
+    conn: &Connection,
+    mailbox: MailboxId,
+    read: ReadFilter,
+    pinned: bool,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<Conversation>, StoreError> {
+    // A conversation is unread when any of its emails in the folder is
+    // (card ux-20, D57); the test runs on the newest email's row only.
+    let read = match read {
+        ReadFilter::All => "1".to_string(),
+        ReadFilter::Unread | ReadFilter::Read => {
+            let any_unread = "(CASE WHEN e.thread_id IS NULL
+                     THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
+                    EXISTS (SELECT 1 FROM emails t
+                       JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                      WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
+                        AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
+                END)";
+            if read == ReadFilter::Unread {
+                any_unread.to_string()
+            } else {
+                format!("NOT {any_unread}")
+            }
+        }
+    };
+    // The folder's emails in date order (from `email_mailboxes_by_date`),
+    // keeping the newest of each conversation in this folder; an email
+    // without a conversation id forms its own group. The order, the
+    // grouping and the counts are those of a window over the whole
+    // folder, but only the rows up to the page's end are read, so the
+    // cost follows the page, not the folder's size (card p1-exit-01).
+    // `t` ranges over the other emails of the same conversation in the
+    // folder; an undated email is older than any dated one, as in the
+    // `ORDER BY`.
+    let pin = format!(
+        "{not}EXISTS (SELECT 1 FROM email_mailboxes pm JOIN emails pt ON pt.id = pm.email_id
+          WHERE pm.mailbox_id = ?1 AND pm.pinned = 1
+            AND (pt.id = e.id OR (e.thread_id IS NOT NULL AND pt.account_id = e.account_id
+                                  AND pt.thread_id = e.thread_id)))",
+        not = if pinned { "" } else { "NOT " }
+    );
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {LIST_COLUMNS},
+                CASE WHEN e.thread_id IS NULL THEN 1 ELSE
+                    (SELECT count(*) FROM emails t
+                       JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                      WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
+                END AS n,
+                CASE WHEN e.thread_id IS NULL
+                     THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
+                    (SELECT count(*) FROM emails t
+                       JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                      WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
+                        AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
+                END AS unread,
+                CASE WHEN e.thread_id IS NULL THEN e.has_attachment ELSE
+                    EXISTS (SELECT 1 FROM emails t
+                       JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                      WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
+                        AND t.has_attachment <> 0)
+                END AS attached
+             FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
+             WHERE m.mailbox_id = ?1 AND {read} AND {pin}
+               AND (e.thread_id IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM emails t
+                      JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                     WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
+                       AND t.id <> e.id
+                       AND (t.received_at > e.received_at
+                            OR (t.received_at IS NOT NULL AND e.received_at IS NULL)
+                            OR (t.received_at IS e.received_at AND t.id > e.id))))
+             ORDER BY m.received_at DESC, m.email_id DESC LIMIT ?2 OFFSET ?3"
+        ))
+        .map_err(err)?;
+    stmt.query_map(params![mailbox.0, limit, offset], |r| {
+        Ok(Conversation {
+            latest: list_item(r)?,
+            count: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT)?).unwrap_or(u32::MAX),
+            unread: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 1)?).unwrap_or(u32::MAX),
+            has_attachment: r.get::<_, i64>(LIST_COLUMN_COUNT + 2)? != 0,
+        })
+    })
+    .map_err(err)?
+    .collect::<Result<_, _>>()
+    .map_err(err)
+}
+
 fn role_to_str(role: MailboxRole) -> &'static str {
     match role {
         MailboxRole::Inbox => "inbox",
@@ -534,6 +714,7 @@ fn role_to_str(role: MailboxRole) -> &'static str {
         MailboxRole::Trash => "trash",
         MailboxRole::Junk => "junk",
         MailboxRole::Archive => "archive",
+        MailboxRole::Snoozed => "snoozed",
     }
 }
 
@@ -545,6 +726,7 @@ fn role_from_str(role: &str) -> Option<MailboxRole> {
         "trash" => MailboxRole::Trash,
         "junk" => MailboxRole::Junk,
         "archive" => MailboxRole::Archive,
+        "snoozed" => MailboxRole::Snoozed,
         _ => return None,
     })
 }
@@ -1308,29 +1490,12 @@ impl Store for SqliteStore {
         limit: u32,
     ) -> Result<Vec<EmailListItem>, StoreError> {
         let conn = self.conn()?;
-        // Every order is the leading columns of one index on the folder
-        // links (schema versions 10 and 13), walked in one direction.
-        let key = match sort.key {
-            SortKey::Date => "",
-            SortKey::From => "m.sort_from {d}, ",
-            SortKey::Subject => "m.sort_subject {d}, ",
-            SortKey::Size => "m.size {d}, ",
-            SortKey::Flagged => "m.flagged {d}, ",
-        };
-        let order = format!("{key}m.received_at {{d}}, m.email_id {{d}}")
-            .replace("{d}", if sort.descending { "DESC" } else { "ASC" });
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {LIST_COLUMNS} FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-                 WHERE m.mailbox_id = ?1 AND {read}
-                 ORDER BY {order} LIMIT ?2 OFFSET ?3",
-                read = read_condition("e.keywords", sort.read)
-            ))
-            .map_err(err)?;
-        stmt.query_map(params![mailbox.0, limit, offset], list_item)
-            .map_err(err)?
-            .collect::<Result<_, _>>()
-            .map_err(err)
+        // Pinned emails first (card ux-56, D61), each part in the order of
+        // `sort`: the pinned ones are few and read whole through their
+        // partial index; the rest are a page of the folder index.
+        pinned_first(offset, limit, |pinned, offset, limit| {
+            mailbox_page(&conn, mailbox, sort, pinned, offset, limit)
+        })
     }
 
     fn emails_in_view(
@@ -1488,79 +1653,10 @@ impl Store for SqliteStore {
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
         let conn = self.conn()?;
-        // A conversation is unread when any of its emails in the folder is
-        // (card ux-20, D57); the test runs on the newest email's row only.
-        let read = match read {
-            ReadFilter::All => "1".to_string(),
-            ReadFilter::Unread | ReadFilter::Read => {
-                let any_unread = "(CASE WHEN e.thread_id IS NULL
-                         THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
-                        EXISTS (SELECT 1 FROM emails t
-                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
-                          WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
-                            AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
-                    END)";
-                if read == ReadFilter::Unread {
-                    any_unread.to_string()
-                } else {
-                    format!("NOT {any_unread}")
-                }
-            }
-        };
-        // The folder's emails in date order (from `email_mailboxes_by_date`),
-        // keeping the newest of each conversation in this folder; an email
-        // without a conversation id forms its own group. The order, the
-        // grouping and the counts are those of a window over the whole
-        // folder, but only the rows up to the page's end are read, so the
-        // cost follows the page, not the folder's size (card p1-exit-01).
-        // `t` ranges over the other emails of the same conversation in the
-        // folder; an undated email is older than any dated one, as in the
-        // `ORDER BY`.
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {LIST_COLUMNS},
-                    CASE WHEN e.thread_id IS NULL THEN 1 ELSE
-                        (SELECT count(*) FROM emails t
-                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
-                          WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
-                    END AS n,
-                    CASE WHEN e.thread_id IS NULL
-                         THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
-                        (SELECT count(*) FROM emails t
-                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
-                          WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
-                            AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
-                    END AS unread,
-                    CASE WHEN e.thread_id IS NULL THEN e.has_attachment ELSE
-                        EXISTS (SELECT 1 FROM emails t
-                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
-                          WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
-                            AND t.has_attachment <> 0)
-                    END AS attached
-                 FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-                 WHERE m.mailbox_id = ?1 AND {read}
-                   AND (e.thread_id IS NULL OR NOT EXISTS (
-                        SELECT 1 FROM emails t
-                          JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
-                         WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
-                           AND t.id <> e.id
-                           AND (t.received_at > e.received_at
-                                OR (t.received_at IS NOT NULL AND e.received_at IS NULL)
-                                OR (t.received_at IS e.received_at AND t.id > e.id))))
-                 ORDER BY m.received_at DESC, m.email_id DESC LIMIT ?2 OFFSET ?3"
-            ))
-            .map_err(err)?;
-        stmt.query_map(params![mailbox.0, limit, offset], |r| {
-            Ok(Conversation {
-                latest: list_item(r)?,
-                count: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT)?).unwrap_or(u32::MAX),
-                unread: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 1)?).unwrap_or(u32::MAX),
-                has_attachment: r.get::<_, i64>(LIST_COLUMN_COUNT + 2)? != 0,
-            })
+        // Pinned conversations first (card ux-56, D61), as for emails.
+        pinned_first(offset, limit, |pinned, offset, limit| {
+            conversation_page(&conn, mailbox, read, pinned, offset, limit)
         })
-        .map_err(err)?
-        .collect::<Result<_, _>>()
-        .map_err(err)
     }
 
     fn conversation_of(&self, email: EmailId) -> Result<Vec<EmailListItem>, StoreError> {

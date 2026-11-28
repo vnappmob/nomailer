@@ -431,6 +431,22 @@ export interface CoreBridge {
   /** Mutes or unmutes the conversation of an email (`$muted`, card p4-22). */
   muteConversation(emailId: number, muted: boolean): Promise<void>;
   /**
+   * Snoozes an email until `until` (seconds since the Unix epoch) out of the
+   * folder `mailboxId` (null from search or a unified view): the time is kept
+   * as a keyword and the email moves to the Snoozed folder (card ux-56, D61).
+   * With `conversation`, every message of its conversation in that folder.
+   */
+  snoozeEmail(emailId: number, mailboxId: number | null, until: number, conversation: boolean): Promise<void>;
+  /** Brings a snoozed email back to the Inbox now, as it is (card ux-56). */
+  unsnoozeEmail(emailId: number): Promise<void>;
+  /**
+   * Wakes snoozed mail whose time has come; resolves to how many came back.
+   * The desktop shell does this itself and resolves to 0 (card ux-56).
+   */
+  wakeSnoozed(): Promise<number>;
+  /** Pins or unpins an email, or its conversation in `mailboxId` (`pin:top`, card ux-56). */
+  pinEmail(emailId: number, mailboxId: number | null, pinned: boolean, conversation: boolean): Promise<void>;
+  /**
    * The contact photos of these addresses as `data:` URIs, keyed by the
    * address in lower case; addresses without a photo are left out (card p4-22).
    */
@@ -1275,7 +1291,7 @@ export interface LinkedSummary {
   addressBooks: SharedItem[];
 }
 
-export type MailboxRole = "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive";
+export type MailboxRole = "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | "snoozed";
 
 export interface Mailbox {
   id: number;
@@ -1383,6 +1399,10 @@ export interface EmailRow {
   complete?: boolean;
   /** The conversation is muted (card p4-22). */
   muted?: boolean;
+  /** Pinned: listed first in its folders (card ux-56). */
+  pinned?: boolean;
+  /** When a snoozed message comes back, seconds since the Unix epoch (card ux-56). */
+  snoozedUntil?: number | null;
   /** The `To` addresses, shown instead of the sender in Sent and Drafts (card ux-15). */
   to?: Address[];
   /**

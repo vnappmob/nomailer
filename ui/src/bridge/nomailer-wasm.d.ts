@@ -108,6 +108,10 @@ declare module "nomailer-wasm" {
   ): Promise<{ name: string; contentType: string; data: Uint8Array }>;
   export function loadOlder(mailboxId: number): Promise<Json>;
   export function muteConversation(emailId: number, muted: boolean): Json;
+  export function snoozeEmail(emailId: number, mailboxId: number | undefined, until: number, conversation: boolean): Json;
+  export function unsnoozeEmail(emailId: number): Json;
+  export function wakeSnoozed(): Json;
+  export function pinEmail(emailId: number, mailboxId: number | undefined, pinned: boolean, conversation: boolean): Json;
   export function contactPhotos(addresses: string): Json;
   export function eventAttachmentData(eventId: number, key: string): Promise<Uint8Array>;
   export function listCalendars(accountId: number): Json;

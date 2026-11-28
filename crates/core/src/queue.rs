@@ -1220,7 +1220,7 @@ pub fn move_email<S: Store, C: Clock>(
 /// The emails of the conversation `email` belongs to that are in `mailbox`,
 /// oldest first (invariant 6: an email counts in each mailbox it is in). An
 /// email without a conversation id is a conversation of one.
-fn conversation_in<S: Store>(
+pub(crate) fn conversation_in<S: Store>(
     store: &S,
     email: EmailId,
     mailbox: MailboxId,

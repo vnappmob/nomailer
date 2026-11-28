@@ -1199,10 +1199,15 @@ impl Store for MemStore {
         limit: u32,
     ) -> Result<Vec<EmailListItem>, StoreError> {
         self.with(|s| {
+            // Pinned emails first, each part in the order of `sort` (card
+            // ux-56, D61); the sort is stable.
+            let mut list = s.in_mailbox_sorted(mailbox, sort);
+            list.sort_by_key(|(_, e)| {
+                !e.keywords
+                    .contains(&Keyword::new(nomailer_core::pin::PINNED))
+            });
             page(
-                s.in_mailbox_sorted(mailbox, sort)
-                    .into_iter()
-                    .map(|(id, e)| e.item(id, &s.mailboxes)),
+                list.into_iter().map(|(id, e)| e.item(id, &s.mailboxes)),
                 offset,
                 limit,
             )
@@ -1282,6 +1287,21 @@ impl Store for MemStore {
                     has_attachment: e.has_attachment,
                 });
             }
+            // Pinned conversations first (card ux-56, D61): any of their
+            // emails in the folder is pinned. The sort is stable.
+            let pinned_threads: std::collections::HashSet<String> = s
+                .in_mailbox(mailbox)
+                .into_iter()
+                .filter(|(_, e)| {
+                    e.keywords
+                        .contains(&Keyword::new(nomailer_core::pin::PINNED))
+                })
+                .map(|(id, e)| e.thread_id.clone().unwrap_or_else(|| format!("#{}", id.0)))
+                .collect();
+            groups.sort_by_key(|g| {
+                let key = s.emails.get(&g.latest.id).and_then(|e| e.thread_id.clone());
+                !pinned_threads.contains(&key.unwrap_or_else(|| format!("#{}", g.latest.id.0)))
+            });
             page(
                 groups.into_iter().filter(|g| match read {
                     ReadFilter::All => true,

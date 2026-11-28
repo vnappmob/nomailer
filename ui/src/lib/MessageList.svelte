@@ -4,6 +4,7 @@
   import type { CategoryDef, EmailRow } from "../bridge";
   import { categoryStyle, shownAll } from "./categories";
   import { dueText } from "./followup";
+  import { snoozedText } from "./snooze";
   import Icon from "./Icon.svelte";
   import { initials, longDate, senderTint, shortDate } from "./format";
   import { layout, visibleRange } from "./listLayout";
@@ -181,6 +182,7 @@
         {@const sender = line.person}
         {@const tags = shownAll(row.categories, categories)}
         {@const due = row.flagged && row.due ? dueText(row.due, new Date()) : null}
+        {@const snoozed = row.snoozedUntil != null ? snoozedText(row.snoozedUntil, new Date()) : null}
         {@const acct = accountOf?.(row) ?? null}
         <li style:top="{item.top}px" style:height="{item.height}px" aria-setsize={rows.length} aria-posinset={item.index + 1}>
           <button
@@ -240,7 +242,7 @@
               <span class="line">
                 <span class="from">{#if line.draft}<span class="draft">Draft</span>{" "}{/if}<Marked text={line.text} words={highlight} /></span>
                 {#if showCount && (row.count ?? 1) > 1}<span class="n" title="{row.count} messages{(row.unreadCount ?? 0) > 0 ? `, ${row.unreadCount} unread` : ''}">{row.count}</span>{/if}
-                <span class="date" title={longDate(row.receivedAt)}>{#if tags.length > 0}<span class="dots" title={tags.map((t) => t.name).join(", ")} aria-label="Categories: {tags.map((t) => t.name).join(', ')}">{#each tags.slice(0, 3) as t (t.name)}<span class="dot" style={categoryStyle(t.colour)}></span>{/each}</span>{/if}{#if row.muted}<span class="state" title="Muted" aria-label="Muted"><Icon name="bellOff" size={12} /></span>{/if}{#if row.answered}<span class="state" title="Replied" aria-label="Replied"><Icon name="reply" size={12} /></span>{:else if row.forwarded}<span class="state" title="Forwarded" aria-label="Forwarded"><Icon name="forward" size={12} /></span>{/if}{#if row.flagged}<span class="flag" title="Flagged"><Icon name="flag" size={12} /></span>{#if due}<span class="due" class:overdue={due.overdue}>{due.text}</span>{/if}{:else if row.complete}<span class="done" title="Follow-up complete" aria-label="Follow-up complete"><Icon name="check" size={12} /></span>{/if}{#if row.hasAttachment}<span class="clip" role="img" title="Has attachments" aria-label="Has attachments"><Icon name="attach" size={12} /></span>{/if}{shortDate(row.receivedAt)}</span>
+                <span class="date" title={longDate(row.receivedAt)}>{#if tags.length > 0}<span class="dots" title={tags.map((t) => t.name).join(", ")} aria-label="Categories: {tags.map((t) => t.name).join(', ')}">{#each tags.slice(0, 3) as t (t.name)}<span class="dot" style={categoryStyle(t.colour)}></span>{/each}</span>{/if}{#if row.pinned}<span class="state pin" role="img" title="Pinned" aria-label="Pinned"><Icon name="pin" size={12} /></span>{/if}{#if snoozed}<span class="snoozed" title="Snoozed">{snoozed}</span>{/if}{#if row.muted}<span class="state" title="Muted" aria-label="Muted"><Icon name="bellOff" size={12} /></span>{/if}{#if row.answered}<span class="state" title="Replied" aria-label="Replied"><Icon name="reply" size={12} /></span>{:else if row.forwarded}<span class="state" title="Forwarded" aria-label="Forwarded"><Icon name="forward" size={12} /></span>{/if}{#if row.flagged}<span class="flag" title="Flagged"><Icon name="flag" size={12} /></span>{#if due}<span class="due" class:overdue={due.overdue}>{due.text}</span>{/if}{:else if row.complete}<span class="done" title="Follow-up complete" aria-label="Follow-up complete"><Icon name="check" size={12} /></span>{/if}{#if row.hasAttachment}<span class="clip" role="img" title="Has attachments" aria-label="Has attachments"><Icon name="attach" size={12} /></span>{/if}{shortDate(row.receivedAt)}</span>
               </span>
               <span class="second" class:with-acct={acct !== null}>
                 <span class="subject"><Marked text={row.subject ?? "(no subject)"} words={highlight} /></span>
@@ -491,6 +493,13 @@
   }
   .due {
     color: var(--text-secondary);
+  }
+  /* Card ux-56: the time a snoozed row comes back, and the pin mark in the accent colour. */
+  .snoozed {
+    color: var(--text-secondary);
+  }
+  .state.pin {
+    color: var(--accent);
   }
   .due.overdue {
     color: var(--danger);

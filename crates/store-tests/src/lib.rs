@@ -69,6 +69,7 @@ macro_rules! conformance {
             all_inboxes_conversations_stay_within_their_account,
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
+            pinned_emails_and_conversations_come_first,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
             folder_lists_follow_dates_through_moves_and_updates,
             conversation_of_spans_mailboxes,
@@ -1030,6 +1031,111 @@ pub fn read_filter_selects_by_seen_in_folders_and_views<S: Store>(store: &S) {
 /// A conversation is unread when any of its emails in the folder is, read
 /// when none is; emails of the conversation in other folders do not count,
 /// and the row keeps its own counts (card ux-20, D57).
+fn pinned(mut e: EmailSummary) -> EmailSummary {
+    e.keywords.insert(Keyword::new(nomailer_core::pin::PINNED));
+    e
+}
+
+/// Pinned emails and conversations are listed before the others of the
+/// folder, each part in the list's order, and paging runs over both
+/// (card ux-56, D61).
+pub fn pinned_emails_and_conversations_come_first<S: Store>(store: &S) {
+    let a = account(store);
+    store
+        .replace_mailboxes(
+            a,
+            &[
+                mailbox("a", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("h", "Other", None),
+            ],
+        )
+        .unwrap();
+    let inbox = local(store, a, "a");
+    store
+        .upsert_emails(
+            a,
+            &[
+                email("e1", &["a"], Some(100), true),
+                pinned(email("e2", &["a"], Some(200), true)),
+                email("e3", &["a"], Some(300), false),
+                pinned(email("e4", &["a"], Some(150), false)),
+                email("e5", &["a"], Some(400), true),
+                // Pinned, but in another folder only.
+                pinned(email("e6", &["h"], Some(500), true)),
+            ],
+        )
+        .unwrap();
+    let list = |sort: ListSort, offset, limit| -> Vec<String> {
+        store
+            .emails_in_mailbox(inbox, sort, offset, limit)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.subject.unwrap().replace("Subject ", ""))
+            .collect()
+    };
+    let date = ListSort::default();
+    assert_eq!(list(date, 0, 10), ["e2", "e4", "e5", "e3", "e1"]);
+    // Pages across the two parts.
+    assert_eq!(list(date, 1, 2), ["e4", "e5"]);
+    assert_eq!(list(date, 3, 5), ["e3", "e1"]);
+    assert!(list(date, 5, 5).is_empty());
+    // Oldest first keeps pinned rows first, in that order.
+    let oldest = ListSort {
+        descending: false,
+        ..date
+    };
+    assert_eq!(list(oldest, 0, 10), ["e4", "e2", "e1", "e3", "e5"]);
+    // The read filter applies to both parts.
+    let unread = ListSort {
+        read: ReadFilter::Unread,
+        ..date
+    };
+    assert_eq!(list(unread, 0, 10), ["e4", "e3"]);
+    // Unpinning and pinning by a later update move the rows.
+    store
+        .upsert_emails(
+            a,
+            &[
+                email("e2", &["a"], Some(200), true),
+                pinned(email("e1", &["a"], Some(100), true)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(list(date, 0, 10), ["e4", "e1", "e5", "e3", "e2"]);
+    // Moving a pinned email into the folder brings its mark along.
+    store
+        .upsert_emails(a, &[pinned(email("e6", &["a", "h"], Some(500), true))])
+        .unwrap();
+    assert_eq!(list(date, 0, 2), ["e6", "e4"]);
+
+    // Conversations: pinned when any of their emails in the folder is.
+    store
+        .upsert_emails(
+            a,
+            &[
+                threaded(email("t1", &["a"], Some(50), true), "T"),
+                threaded(pinned(email("t0", &["a"], Some(40), true)), "T"),
+                threaded(email("u1", &["a"], Some(600), true), "U"),
+                // Pinned in another folder only: not pinned here.
+                threaded(pinned(email("u0", &["h"], Some(10), true)), "U"),
+            ],
+        )
+        .unwrap();
+    let conversations = |offset, limit| -> Vec<String> {
+        store
+            .conversations_by_read(inbox, ReadFilter::All, offset, limit)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.latest.subject.unwrap().replace("Subject ", ""))
+            .collect()
+    };
+    assert_eq!(
+        conversations(0, 20),
+        ["e6", "e4", "e1", "t1", "u1", "e5", "e3", "e2"]
+    );
+    assert_eq!(conversations(2, 3), ["e1", "t1", "u1"]);
+}
+
 pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
     use nomailer_core::unified::conversations_in_all_inboxes;
     let (a, b, _c) = unified_accounts(store);

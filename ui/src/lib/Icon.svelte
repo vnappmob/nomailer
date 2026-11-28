@@ -50,6 +50,7 @@
     restore: "<path d='M5.5 5.5V3.75a1 1 0 0 1 1-1h5.75a1 1 0 0 1 1 1V9.5a1 1 0 0 1-1 1H10.5'/><rect x='2.75' y='5.5' width='7.75' height='7.75' rx='1'/>",
     close: "<path d='m4 4 8 8M12 4l-8 8'/>",
     clock: "<circle cx='8' cy='8' r='6.25'/><path d='M8 4.5V8l2.5 1.5'/>",
+    pin: "<path d='M6 1.75h4M6.75 1.75v4L4.5 8.5h7L9.25 5.75v-4M8 8.5v5.75'/>",
     more: "<path d='M3.5 8h.01M8 8h.01M12.5 8h.01' stroke-width='2.4'/>",
     user: "<circle cx='8' cy='5.5' r='3'/><path d='M2.5 14c.7-2.6 2.8-4 5.5-4s4.8 1.4 5.5 4'/>",
     sliders: "<path d='M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7'/><circle cx='10.5' cy='4.5' r='1.5'/><circle cx='5.5' cy='11.5' r='1.5'/>",

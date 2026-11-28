@@ -207,6 +207,7 @@ fn role(name: Option<&str>) -> Option<MailboxRole> {
         "trash" => MailboxRole::Trash,
         "junk" => MailboxRole::Junk,
         "archive" => MailboxRole::Archive,
+        "snoozed" => MailboxRole::Snoozed,
         _ => return None,
     })
 }
@@ -1172,6 +1173,13 @@ impl<H: HttpClient> MailChanges for JmapMailBackend<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snoozed_role_is_read() {
+        // RFC 9979 registers `Snoozed`; JMAP roles use the same registry.
+        assert_eq!(role(Some("snoozed")), Some(MailboxRole::Snoozed));
+        assert_eq!(role(Some("scheduled")), None);
+    }
 
     #[test]
     fn utc_dates_round_trip() {

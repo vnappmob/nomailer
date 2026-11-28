@@ -160,8 +160,24 @@ const draftRows: EmailRow[] = [
 ];
 
 /** The rows of a stub folder. */
+/** Snoozed rows (card ux-56); the Snoozed folder (id 7) appears with the first. */
+const snoozedRows: EmailRow[] = [];
+
 function folderRows(mailboxId: unknown): EmailRow[] {
-  return mailboxId === 1 ? inbox : mailboxId === 2 ? draftRows : mailboxId === 3 ? sent : [];
+  const rows = mailboxId === 1 ? inbox : mailboxId === 2 ? draftRows : mailboxId === 3 ? sent : mailboxId === 7 ? snoozedRows : [];
+  // Pinned rows first, as the stores list them (card ux-56); the sort is stable.
+  return [...rows].sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true));
+}
+
+function snoozeRow(emailId: unknown, until: unknown) {
+  const at = inbox.findIndex((r) => r.id === emailId);
+  const row = at >= 0 ? inbox.splice(at, 1)[0] : snoozedRows.find((r) => r.id === emailId);
+  if (!row) return;
+  row.snoozedUntil = until as number;
+  if (!snoozedRows.includes(row)) snoozedRows.push(row);
+  if (!mailboxes.some((m) => m.id === 7)) {
+    mailboxes.push({ id: 7, name: "Snoozed", role: "snoozed", parentId: null, total: 0, unread: 0, listComplete: true });
+  }
 }
 
 const PIXEL =
@@ -453,6 +469,21 @@ const answers: Record<string, Answer> = {
   listAccounts: accounts,
   listMailboxes: mailboxes,
   listEmails: (mailboxId: unknown, offset: unknown) => (offset === 0 ? folderRows(mailboxId) : []),
+  snoozeEmail: (emailId: unknown, _mailboxId: unknown, until: unknown) => snoozeRow(emailId, until),
+  unsnoozeEmail: (emailId: unknown) => {
+    const at = snoozedRows.findIndex((r) => r.id === emailId);
+    if (at < 0) return;
+    const [row] = snoozedRows.splice(at, 1);
+    if (row) {
+      row.snoozedUntil = null;
+      inbox.push(row);
+    }
+  },
+  wakeSnoozed: 0,
+  pinEmail: (emailId: unknown, _mailboxId: unknown, pinned: unknown) => {
+    const row = [...inbox, ...sent, ...snoozedRows].find((r) => r.id === emailId);
+    if (row) row.pinned = pinned as boolean;
+  },
   listConversations: (mailboxId: unknown, offset: unknown) => {
     if (offset !== 0) return [];
     const rows = folderRows(mailboxId).map((r) => ({ ...r, count: 1, unreadCount: r.unread ? 1 : 0 }));

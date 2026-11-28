@@ -1099,6 +1099,90 @@ pub fn mute_conversation(email_id: f64, muted: bool) -> Answer {
     )
 }
 
+/// Snoozes an email until `until` (seconds since the Unix epoch) from the
+/// folder `mailbox_id` (card ux-56, D61); with `conversation`, every message
+/// of its conversation in that folder.
+#[wasm_bindgen(js_name = snoozeEmail)]
+pub fn snooze_email(
+    email_id: f64,
+    mailbox_id: Option<f64>,
+    until: f64,
+    conversation: bool,
+) -> Answer {
+    let app = app();
+    let email = EmailId(id(email_id));
+    #[allow(clippy::cast_possible_truncation)]
+    let until = until as i64;
+    queued(match (conversation, mailbox_id) {
+        (true, Some(m)) => nomailer_core::snooze::snooze_conversation(
+            &app.store,
+            &BrowserClock,
+            email,
+            MailboxId(id(m)),
+            until,
+        )
+        .map(drop),
+        _ => nomailer_core::snooze::snooze(
+            &app.store,
+            &BrowserClock,
+            email,
+            mailbox_id.map(|m| MailboxId(id(m))),
+            until,
+        ),
+    })
+}
+
+/// Brings a snoozed email back to the Inbox now (card ux-56).
+#[wasm_bindgen(js_name = unsnoozeEmail)]
+pub fn unsnooze_email(email_id: f64) -> Answer {
+    let app = app();
+    queued(
+        nomailer_core::snooze::unsnooze(&app.store, &BrowserClock, EmailId(id(email_id))).map(drop),
+    )
+}
+
+/// Wakes the stored snoozed messages whose time has come (card ux-56);
+/// answers how many came back. The page calls it on a timer.
+#[wasm_bindgen(js_name = wakeSnoozed)]
+pub fn wake_snoozed() -> Answer {
+    let app = app();
+    let woken = nomailer_core::snooze::wake(
+        &app.store,
+        &BrowserClock,
+        None,
+        nomailer_core::shell::Clock::now_unix_millis(&BrowserClock),
+    )
+    .map_err(|e| fail(queue_error(&e)))?;
+    if !woken.is_empty() {
+        app::run_queue(&app);
+    }
+    json(&woken.len())
+}
+
+/// Pins or unpins an email (card ux-56, D61); with `conversation` and a
+/// folder, the conversation in that folder.
+#[wasm_bindgen(js_name = pinEmail)]
+pub fn pin_email(
+    email_id: f64,
+    mailbox_id: Option<f64>,
+    pinned: bool,
+    conversation: bool,
+) -> Answer {
+    let app = app();
+    let email = EmailId(id(email_id));
+    queued(match (conversation, mailbox_id) {
+        (true, Some(m)) => nomailer_core::pin::set_conversation(
+            &app.store,
+            &BrowserClock,
+            email,
+            MailboxId(id(m)),
+            pinned,
+        )
+        .map(drop),
+        _ => nomailer_core::pin::set(&app.store, &BrowserClock, email, pinned).map(drop),
+    })
+}
+
 /// The photos of stored cards for these addresses (JSON array of strings),
 /// keyed by lower-case address (card p4-22).
 #[wasm_bindgen(js_name = contactPhotos)]
