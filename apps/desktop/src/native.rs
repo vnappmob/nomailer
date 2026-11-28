@@ -156,7 +156,7 @@ fn percent_decoded(s: &str) -> String {
 }
 
 /// Opens a web or mail address with the system's handler.
-fn open_outside(url: &Url) -> std::io::Result<()> {
+pub fn open_outside(url: &Url) -> std::io::Result<()> {
     let url = &outside_url(url);
     let mut command = if cfg!(target_os = "macos") {
         std::process::Command::new("open")

@@ -31,7 +31,7 @@ use nomailer_core::shell::persistence::{
     BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
     ThreadingRow,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 mod attachments;
 mod auto_replies;
@@ -451,6 +451,26 @@ impl SqliteStore {
     /// Fails if the file cannot be opened or a migration fails.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Self::init(Connection::open(path).map_err(err)?)
+    }
+
+    /// The schema version of the database file at `path` when it is newer
+    /// than this build knows, read without changing the file; `None` when
+    /// the file is missing or its schema is one this build can open (D58).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file exists but cannot be read as a database.
+    pub fn newer_schema(path: &Path) -> Result<Option<usize>, StoreError> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(err)?;
+        let version = usize::try_from(version).map_err(err)?;
+        Ok((version > MIGRATIONS.len()).then_some(version))
     }
 
     /// Opens a database that lives in memory only, for tests.
@@ -2912,6 +2932,29 @@ mod tests {
             Some("s9")
         );
         drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_newer_schema_is_told_without_changing_the_file() {
+        let path = std::env::temp_dir().join(format!("nomailer-newer-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(SqliteStore::newer_schema(&path).unwrap(), None);
+        assert!(!path.exists(), "the check created the file");
+        drop(SqliteStore::open(&path).unwrap());
+        assert_eq!(SqliteStore::newer_schema(&path).unwrap(), None);
+        let newer = MIGRATIONS.len() + 1;
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", i64::try_from(newer).unwrap())
+            .unwrap();
+        drop(conn);
+        assert_eq!(SqliteStore::newer_schema(&path).unwrap(), Some(newer));
+        let version: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(usize::try_from(version).unwrap(), newer);
+        assert!(SqliteStore::open(&path).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

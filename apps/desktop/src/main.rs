@@ -135,7 +135,67 @@ fn core_version() -> String {
     nomailer_core::version().to_owned()
 }
 
-fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), String> {
+/// Why the shell could not open its data at start (D58).
+enum StartError {
+    /// The database was made by a newer version; its schema version.
+    NewerData(usize),
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+/// Where a newer release can be downloaded.
+const LATEST_RELEASE: &str = "https://github.com/vnappmob/nomailer/releases/latest";
+
+/// Tells the user why the app cannot start, instead of aborting without a
+/// word (D58). The caller quits afterwards.
+fn report_start_failure(error: &StartError) {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    const DOWNLOAD: &str = "Download Latest Version";
+    let dialog = MessageDialog::new().set_level(MessageLevel::Error);
+    match error {
+        StartError::NewerData(version) => {
+            logging::error(
+                "app",
+                &format!("the database has schema {version}, newer than this version knows"),
+            );
+            let answer = dialog
+                .set_title("nomailer needs to be updated")
+                .set_description(
+                    "Your mail data was last opened by a newer version of nomailer, so this \
+                     version cannot open it. Install the latest version to continue; your \
+                     data has not been changed.",
+                )
+                .set_buttons(MessageButtons::OkCancelCustom(
+                    DOWNLOAD.to_owned(),
+                    "Quit".to_owned(),
+                ))
+                .show();
+            if answer == MessageDialogResult::Custom(DOWNLOAD.to_owned())
+                && let Ok(url) = tauri::Url::parse(LATEST_RELEASE)
+            {
+                let _ = native::open_outside(&url);
+            }
+        }
+        StartError::Other(message) => {
+            logging::error("app", &format!("cannot start: {message}"));
+            dialog
+                .set_title("nomailer could not start")
+                .set_description(format!(
+                    "{message}\n\nQuit and open nomailer again. If this keeps happening, \
+                     report the problem."
+                ))
+                .set_buttons(MessageButtons::OkCustom("Quit".to_owned()))
+                .show();
+        }
+    }
+}
+
+fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), StartError> {
     let default_dir = handle
         .path()
         .app_data_dir()
@@ -148,7 +208,11 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Stri
         "app",
         &format!("nomailer {} starting", env!("CARGO_PKG_VERSION")),
     );
-    let store = SqliteStore::open(&dir.join("nomailer.sqlite3")).map_err(|e| e.to_string())?;
+    let path = dir.join("nomailer.sqlite3");
+    if let Some(version) = SqliteStore::newer_schema(&path).map_err(|e| e.to_string())? {
+        return Err(StartError::NewerData(version));
+    }
+    let store = SqliteStore::open(&path).map_err(|e| e.to_string())?;
     for account in store.accounts().unwrap_or_default() {
         logging::learn_account(&account);
     }
@@ -173,6 +237,15 @@ fn main() {
         .plugin(native::plugin())
         .enable_macos_default_menu(false)
         .setup(|app| {
+            // The data is opened before any window, so that a failure is told
+            // in a message of its own rather than over an empty window.
+            let (state, woken) = match open_app(app.handle()) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    report_start_failure(&error);
+                    std::process::exit(1);
+                }
+            };
             if let Some(menu) = menu::menu(app.handle())? {
                 app.set_menu(menu)?;
             }
@@ -187,7 +260,6 @@ fn main() {
                 )
                 .build()?;
             }
-            let (state, woken) = open_app(app.handle())?;
             let _ = state.handle.set(app.handle().clone());
             // A password change interrupted by a stop is finished before
             // anything connects (card ux-41, D51).

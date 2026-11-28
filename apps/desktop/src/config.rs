@@ -39,8 +39,29 @@ pub fn locate(override_dir: Option<&str>, default_dir: PathBuf) -> Location {
     }
 }
 
+/// Like [`locate`], but a debug build without the override keeps its data
+/// apart from an installed release: the directory's name gets the suffix
+/// `.dev`, and so does the Keychain service (D58). A development run that
+/// migrated the release's database would stop the release from starting.
+pub fn locate_build(override_dir: Option<&str>, default_dir: PathBuf, debug: bool) -> Location {
+    let location = locate(override_dir, default_dir);
+    if !debug || location.keychain_service != KEYCHAIN_SERVICE {
+        return location;
+    }
+    let mut name = location.dir.file_name().unwrap_or_default().to_os_string();
+    name.push(".dev");
+    Location {
+        dir: location.dir.with_file_name(name),
+        keychain_service: format!("{KEYCHAIN_SERVICE}.dev"),
+    }
+}
+
 pub fn locate_from_env(default_dir: PathBuf) -> Location {
-    locate(std::env::var(DATA_DIR_VAR).ok().as_deref(), default_dir)
+    locate_build(
+        std::env::var(DATA_DIR_VAR).ok().as_deref(),
+        default_dir,
+        cfg!(debug_assertions),
+    )
 }
 
 /// What the reading pane does with remote images (Settings, Privacy).
@@ -313,6 +334,19 @@ mod tests {
         let l = locate(Some("/tmp/x"), default());
         assert_eq!(l.dir, PathBuf::from("/tmp/x"));
         assert_ne!(l.keychain_service, KEYCHAIN_SERVICE);
+    }
+
+    #[test]
+    fn a_debug_build_keeps_its_data_apart_from_a_release() {
+        let release = locate_build(None, default(), false);
+        assert_eq!(release, locate(None, default()));
+        let debug = locate_build(None, default(), true);
+        assert_eq!(debug.dir, PathBuf::from("/real/app/data.dev"));
+        assert_eq!(debug.keychain_service, format!("{KEYCHAIN_SERVICE}.dev"));
+        assert_eq!(
+            locate_build(Some("/tmp/x"), default(), true),
+            locate(Some("/tmp/x"), default())
+        );
     }
 
     #[test]
