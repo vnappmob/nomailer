@@ -154,7 +154,7 @@ export interface CoreBridge {
    * A page of a folder's conversations, newest first: one row per
    * conversation that has a message in the folder (see `EmailRow.count`).
    */
-  listConversations(mailboxId: number, offset: number, limit: number): Promise<EmailRow[]>;
+  listConversations(mailboxId: number, offset: number, limit: number, read?: ReadFilter): Promise<EmailRow[]>;
   /** Every stored message of the conversation of `emailId`, oldest first. */
   listConversation(emailId: number): Promise<EmailRow[]>;
   /**
@@ -170,7 +170,7 @@ export interface CoreBridge {
    */
   listViewEmails(view: UnifiedViewName, accountIds: number[], offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
   /** A page of All Inboxes over `accountIds` as conversations, newest first; a conversation never spans accounts. */
-  listViewConversations(accountIds: number[], offset: number, limit: number): Promise<EmailRow[]>;
+  listViewConversations(accountIds: number[], offset: number, limit: number, read?: ReadFilter): Promise<EmailRow[]>;
   /** Brings the local store up to date with the server. Rejects with a
    * `BridgeError`, whose `kind` says what failed. */
   syncAccount(accountId: number): Promise<SyncReport>;
@@ -1277,9 +1277,14 @@ export type SortKey = "date" | "from" | "subject" | "size" | "flagged";
 /** A unified view across accounts (card ux-38, D50). */
 export type UnifiedViewName = "inboxes" | "unread" | "flagged";
 
+/** Which messages the list shows by read state (card ux-20, D57); a conversation is unread when any of its messages in the folder is. */
+export type ReadFilter = "all" | "unread" | "read";
+
 export interface ListSort {
   key: SortKey;
   descending: boolean;
+  /** The read-state filter; absent means all. */
+  read?: ReadFilter;
 }
 
 /** Narrows a search; every field that is set must hold. Dates are seconds since the Unix epoch. */

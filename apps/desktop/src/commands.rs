@@ -1084,10 +1084,16 @@ pub fn list_conversations(
     mailbox_id: i64,
     offset: u32,
     limit: u32,
+    read: Option<String>,
 ) -> Result<Vec<EmailRowDto>, String> {
     Ok(app
         .store
-        .conversations_in_mailbox(MailboxId(mailbox_id), offset, limit.min(500))
+        .conversations_by_read(
+            MailboxId(mailbox_id),
+            read_filter(read.as_deref()),
+            offset,
+            limit.min(500),
+        )
         .map_err(|e| store_error(&e))?
         .into_iter()
         .map(EmailRowDto::from)
@@ -1141,11 +1147,13 @@ pub fn list_view_conversations(
     account_ids: Vec<i64>,
     offset: u32,
     limit: u32,
+    read: Option<String>,
 ) -> Result<Vec<EmailRowDto>, String> {
     let accounts: Vec<AccountId> = account_ids.into_iter().map(AccountId).collect();
     Ok(nomailer_core::unified::conversations_in_all_inboxes(
         &app.store,
         &accounts,
+        read_filter(read.as_deref()),
         offset,
         limit.min(500),
     )
@@ -1843,6 +1851,17 @@ pub fn move_email(
     queued(&app, result)
 }
 
+/// The read-state filter a UI name stands for (card ux-20, D57): `unread`
+/// or `read`; anything else, or none, shows every message.
+pub(crate) fn read_filter(name: Option<&str>) -> nomailer_core::model::ReadFilter {
+    use nomailer_core::model::ReadFilter;
+    match name {
+        Some("unread") => ReadFilter::Unread,
+        Some("read") => ReadFilter::Read,
+        _ => ReadFilter::All,
+    }
+}
+
 /// The order of the message list (card p4-19).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1850,6 +1869,9 @@ pub struct ListSortDto {
     /// `date`, `from`, `subject`, `size` or `flagged`.
     key: String,
     descending: bool,
+    /// `all`, `unread` or `read`; absent means `all` (card ux-20).
+    #[serde(default)]
+    read: Option<String>,
 }
 
 impl From<ListSortDto> for ListSort {
@@ -1863,6 +1885,7 @@ impl From<ListSortDto> for ListSort {
                 _ => SortKey::Date,
             },
             descending: s.descending,
+            read: read_filter(s.read.as_deref()),
         }
     }
 }

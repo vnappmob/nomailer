@@ -17,7 +17,7 @@ declare module "nomailer-wasm" {
   export function removeAccount(accountId: number): Promise<Json>;
   export function listMailboxes(accountId: number): Json;
   export function listEmails(mailboxId: number, offset: number, limit: number, sort: string | undefined): Json;
-  export function listConversations(mailboxId: number, offset: number, limit: number): Json;
+  export function listConversations(mailboxId: number, offset: number, limit: number, read: string | undefined): Json;
   export function listConversation(emailId: number): Json;
   export function syncAccount(accountId: number): Promise<Json>;
   export function loadMessage(emailId: number, showImages?: boolean): Promise<Json>;

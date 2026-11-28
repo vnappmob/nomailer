@@ -238,7 +238,7 @@ test("Unread and Flagged list messages from the store", async ({ page }) => {
   await page.getByRole("menuitem", { name: "From" }).click();
   await expect
     .poll(async () => (await argsOf(page, "listViewEmails")).map((a) => [a[0], a[4]]))
-    .toContainEqual(["unread", { key: "from", descending: false }]);
+    .toContainEqual(["unread", { key: "from", descending: false, read: "all" }]);
   await unified(page).getByRole("button", { name: /Flagged/ }).click();
   await expect(list(page).getByRole("heading", { name: "Flagged" })).toBeVisible();
   await expect(page.locator("#row-105")).toBeVisible();

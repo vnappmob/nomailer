@@ -80,7 +80,7 @@ test("the list is sorted from its header and the order is kept", async ({ page }
   await start(page);
   await page.getByRole("button", { name: /^By Date/ }).click();
   await page.getByRole("menu", { name: "Sort by" }).getByRole("menuitem", { name: "From" }).click();
-  await expect.poll(() => lastArgs(page, "listEmails")).toEqual([1, 0, 200, { key: "from", descending: false }]);
+  await expect.poll(() => lastArgs(page, "listEmails")).toEqual([1, 0, 200, { key: "from", descending: false, read: "all" }]);
   await expect(page.getByRole("button", { name: /^By From/ })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("listSort"))).toBe('{"key":"from","descending":false}');
   await page.reload();

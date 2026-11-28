@@ -221,8 +221,8 @@ export const bridge: CoreBridge = {
   listMailboxes: (accountId) => call(() => core.listMailboxes(accountId)),
   listEmails: (mailboxId, offset, limit, sort) =>
     call(() => core.listEmails(mailboxId, offset, limit, sort ? JSON.stringify(sort) : undefined)),
-  listConversations: (mailboxId, offset, limit) =>
-    call(() => core.listConversations(mailboxId, offset, limit)),
+  listConversations: (mailboxId, offset, limit, read) =>
+    call(() => core.listConversations(mailboxId, offset, limit, read)),
   // The web client stores only the open folder (D49), so it offers no unified views.
   unifiedViews: false,
   listViewEmails: () => Promise.reject(new Error("All Inboxes, Unread and Flagged are available in the desktop app.")),

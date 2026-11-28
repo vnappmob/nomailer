@@ -17,8 +17,8 @@ use crate::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReplySignature, RulesScript, RulesState, SearchFilters, UnifiedView,
-    ViewEmail,
+    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesScript, RulesState, SearchFilters,
+    UnifiedView, ViewEmail,
 };
 use crate::rules::{Candidate, RuleSet};
 
@@ -344,6 +344,20 @@ pub trait Store {
     fn conversations_in_mailbox(
         &self,
         mailbox: MailboxId,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<Conversation>, StoreError> {
+        self.conversations_by_read(mailbox, ReadFilter::All, offset, limit)
+    }
+
+    /// [`Self::conversations_in_mailbox`] limited by read state (card
+    /// ux-20, D57): `Unread` lists the conversations with at least one
+    /// unread email in the mailbox, `Read` those with none. A row is still
+    /// the conversation's newest email in the mailbox, with its own counts.
+    fn conversations_by_read(
+        &self,
+        mailbox: MailboxId,
+        read: ReadFilter,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError>;

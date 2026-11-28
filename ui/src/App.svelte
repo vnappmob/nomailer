@@ -25,6 +25,7 @@
     type EventHit,
     type ContactHit,
     type ListSort,
+    type ReadFilter,
     type CategoryDef,
     type FollowUpTarget,
     type EmlFile,
@@ -152,6 +153,7 @@
   import RoleIcon from "./lib/RoleIcon.svelte";
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
+  import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, incompleteNote, READ_FILTERS } from "./lib/readFilter";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
     PANE_LIMITS,
@@ -371,6 +373,11 @@
   /** The order of the message list (card p4-19), a per-installation preference. */
   let listSort = $state<ListSort>(loadListSort(() => localStorage));
   let sortMenu = $state<{ x: number; y: number } | null>(null);
+  /** The read-state filter of the open list and its menu (card ux-20, D57). It resets to All when a folder or view is opened and is never stored. */
+  let readFilter = $state<ReadFilter>("all");
+  let filterMenu = $state<{ x: number; y: number } | null>(null);
+  /** Rows the user read (or marked unread, under Read) while the filter is on: they stay in the list until the selection moves away. */
+  const heldRows = new Set<number>();
   /** A question in a small dialog: a confirmation or a name; `run` does the work. */
   let ask = $state<{
     title: string;
@@ -965,14 +972,16 @@
 
   /** A page of the folder: conversations or messages, as chosen. */
   function folderPage(b: CoreBridge, id: number, offset: number, limit: number) {
-    return grouped ? b.listConversations(id, offset, limit) : b.listEmails(id, offset, limit, listSort);
+    return grouped ? b.listConversations(id, offset, limit, readFilter) : b.listEmails(id, offset, limit, { ...listSort, read: readFilter });
   }
 
   /** A page of a unified view over the included accounts (D50). */
   function viewPage(b: CoreBridge, name: UnifiedName, offset: number, limit: number) {
+    // The Unread view is the filter's own, so it is never filtered further.
+    const read = name === "unread" ? "all" : readFilter;
     return name === "inboxes" && grouped
-      ? b.listViewConversations(included, offset, limit)
-      : b.listViewEmails(name, included, offset, limit, listSort);
+      ? b.listViewConversations(included, offset, limit, read)
+      : b.listViewEmails(name, included, offset, limit, { ...listSort, read });
   }
 
   /** The folders of an account: the open account's live list, the stored one of the others. */
@@ -1031,8 +1040,10 @@
   }
 
   /** Opens a unified view (D50): every included account's mail that the view selects. */
-  async function selectView(name: UnifiedName) {
+  async function selectView(name: UnifiedName, keepFilter = false) {
     if (!bridge) return;
+    if (!keepFilter) readFilter = "all";
+    heldRows.clear();
     // The unified views cover every account (D53).
     railFilter = null;
     clearSearch();
@@ -1491,10 +1502,14 @@
     if (searched !== null) {
       emails = await bridge.searchLocal(account.id, searched, filters);
     } else if (view !== null) {
-      emails = await viewPage(bridge, view, 0, Math.max(PAGE, emails.length));
+      emails = holdRows(emails, await viewPage(bridge, view, 0, Math.max(PAGE, emails.length)), heldRows, readFilter);
     } else {
-      emails =
-        mailboxId === null ? [] : await folderPage(bridge, mailboxId, 0, Math.max(PAGE, emails.length));
+      emails = holdRows(
+        emails,
+        mailboxId === null ? [] : await folderPage(bridge, mailboxId, 0, Math.max(PAGE, emails.length)),
+        heldRows,
+        readFilter,
+      );
     }
     listLoading = false;
     if (selection.ids.length > 0) {
@@ -1572,8 +1587,10 @@
     }
   }
 
-  async function selectMailbox(id: number) {
+  async function selectMailbox(id: number, keepFilter = false) {
     if (!bridge) return;
+    if (!keepFilter) readFilter = "all";
+    heldRows.clear();
     clearSearch();
     view = null;
     mailboxId = id;
@@ -1764,12 +1781,14 @@
   }
 
   function changeRead(row: EmailRow, read: boolean) {
+    if (readFilter !== "all") heldRows.add(row.id);
     return change((b) => b.setRead(row.id, read));
   }
 
   /** Mark read on a conversation marks all its unread messages; mark unread acts on the newest. */
   async function changeConversationRead(row: EmailRow, read: boolean): Promise<number[]> {
     const changed: number[] = [];
+    if (readFilter !== "all") heldRows.add(row.id);
     await change(async (b) => {
       // The open conversation is already loaded; another row's (context menu) is read from the store.
       const all = !read || row.count === undefined || row.count < 2
@@ -2370,7 +2389,7 @@
     if (!isMenuAction(action) || !bridge) return;
     // The shell enables only what applies, but the state may have changed since.
     if (!menuEnabled.includes(action)) return;
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
     if (action === "openFile") {
       void openEmlFile();
       return;
@@ -2472,7 +2491,7 @@
       return;
     }
     // The context menu handles its own keys.
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || goToDialog) return;
     // The Settings dialog handles its own keys, Escape included.
     if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
     if (regionsKey(e)) return;
@@ -3167,9 +3186,36 @@
   function setSort(next: ListSort) {
     listSort = next;
     saveListSort(() => localStorage, next);
-    if (view !== null) void selectView(view);
-    else if (mailboxId !== null) void selectMailbox(mailboxId);
+    if (view !== null) void selectView(view, true);
+    else if (mailboxId !== null) void selectMailbox(mailboxId, true);
   }
+
+  /** Chooses the read-state filter (card ux-20, D57) and reads the list again from its start. */
+  function setReadFilter(next: ReadFilter) {
+    filterMenu = null;
+    if (next === readFilter) return;
+    readFilter = next;
+    if (view !== null) void selectView(view, true);
+    else if (mailboxId !== null) void selectMailbox(mailboxId, true);
+  }
+
+  const filterItems = $derived.by((): MenuItem[] =>
+    READ_FILTERS.map((f) => ({ label: f.label, checked: f.value === readFilter, radio: true, onselect: () => setReadFilter(f.value) })),
+  );
+
+  /** The filter shows for lists of a folder or view, not in the Unread view (it is moot there) or for search results (which have their own Unread toggle). */
+  const canFilter = $derived(searched === null && view !== "unread" && (view !== null || mailboxId !== null));
+
+  /** A row held in place leaves when the selection moves to another message or is cleared. */
+  $effect(() => {
+    const keep = selected?.id ?? null;
+    untrack(() => {
+      const gone = [...heldRows].filter((id) => id !== keep);
+      if (gone.length === 0) return;
+      for (const id of gone) heldRows.delete(id);
+      if (readFilter !== "all") void refresh().catch(() => undefined);
+    });
+  });
 
   const sortItems = $derived.by((): MenuItem[] => {
     const choose = (next: ListSort) => () => {
@@ -3687,6 +3733,20 @@
                 <h1>{searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "")}</h1>
                 {#if view !== null && searched === null}<span class="list-account">{included.length} accounts</span>
                 {:else if account && searched === null}<span class="list-account">{account.name}</span>{/if}
+                {#if canFilter}
+                  <button
+                    class="quiet sort filter"
+                    class:active={readFilter !== "all"}
+                    aria-haspopup="menu"
+                    aria-expanded={filterMenu !== null}
+                    aria-label={filterAccessibleName(readFilter)}
+                    title="Filter messages: {readFilter === 'all' ? 'all messages' : readFilter}"
+                    onclick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      filterMenu = { x: r.left, y: r.bottom + 4 };
+                    }}><Icon name="filter" size={14} /> {filterButtonLabel(readFilter)}</button
+                  >
+                {/if}
                 {#if searched === null && !conversational}
                   <button
                     class="quiet sort"
@@ -3739,11 +3799,21 @@
                 <p class="muted note">{searchNote}</p>
               {/if}
             {/if}
+            {#if canFilter && readFilter !== "all" && !bridge?.backfillOnScroll && currentMailbox && !folderComplete(currentMailbox)}
+              <p class="muted note">{incompleteNote(readFilter)}</p>
+            {/if}
             {#if emails.length === 0}
               {#if listLoading || syncing || searchingServer}
                 <SkeletonRows {rowHeight} avatars={prefs.senderImages} />
               {:else if progressRow && currentMailbox}
                 <BackfillRow stored={currentMailbox.backfill?.stored ?? 0} total={currentMailbox.total} {offline} {rowHeight} />
+              {:else if canFilter && emptyFiltered(readFilter)}
+                {@const none = emptyFiltered(readFilter)}
+                {#if none}
+                  <EmptyState icon="read" title={none.title} text={none.text}>
+                    <button onclick={() => setReadFilter("all")}>Show all</button>
+                  </EmptyState>
+                {/if}
               {:else}
                 {@const empty = view !== null && searched === null ? emptyView(view) : emptyList(currentMailbox, searched)}
                 <EmptyState icon={empty.icon} title={empty.title} text={empty.text} />
@@ -4031,6 +4101,9 @@
     name={shareTarget.name}
     onclose={() => (shareTarget = null)}
   />
+{/if}
+{#if filterMenu}
+  <ContextMenu x={filterMenu.x} y={filterMenu.y} items={filterItems} label="Filter messages" onclose={() => (filterMenu = null)} />
 {/if}
 {#if sortMenu}
   <ContextMenu x={sortMenu.x} y={sortMenu.y} items={sortItems} label="Sort by" onclose={() => (sortMenu = null)} />
@@ -4707,6 +4780,18 @@
     font-size: var(--text-sm);
     color: var(--text-secondary);
     white-space: nowrap;
+  }
+  .list-head .filter {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .list-head .filter + .sort {
+    margin-left: 0;
+  }
+  .list-head .filter.active {
+    color: var(--accent);
+    font-weight: var(--weight-strong);
   }
   .list-head .save-search {
     font-size: var(--text-sm);
