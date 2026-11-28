@@ -128,6 +128,37 @@ test.describe("ux-49: arrow keys", () => {
     expect((await loaded(page)).slice(before)).toEqual([106]);
   });
 
+  test("a row under the resting pointer loses its hover look while the keys move; a real move brings it back", async ({ page }) => {
+    await openInbox(page);
+    await page.locator("#row-101").click();
+    const hovered = page.locator("#row-104");
+    const box = await hovered.boundingBox();
+    if (!box) throw new Error("row 104 not laid out");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const quick = page.locator("li").filter({ has: hovered }).locator(".quick");
+    await expect(quick).toBeVisible();
+    const bg = () => hovered.evaluate((el) => getComputedStyle(el).backgroundColor);
+    // The hover background may fade in.
+    await expect.poll(bg).not.toBe("rgba(0, 0, 0, 0)");
+    await page.waitForTimeout(250);
+    const hoverBg = await bg();
+
+    await page.keyboard.press("ArrowDown");
+    await expect(active(page)).toHaveAttribute("id", "row-102");
+    await expect(quick).toBeHidden();
+    const restBg = await page.locator("#row-105").evaluate((el) => getComputedStyle(el).backgroundColor);
+    await expect.poll(() => hovered.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(restBg);
+    expect(restBg).not.toBe(hoverBg);
+
+    // A move event at the same place (content scrolled under the pointer) changes nothing.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(quick).toBeHidden();
+
+    await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2);
+    await expect(quick).toBeVisible();
+    await expect.poll(() => hovered.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(hoverBg);
+  });
+
   test("Up and Down keep the row in view in a long list", async ({ page }) => {
     await openInbox(page);
     await page.setViewportSize({ width: 1280, height: 360 });

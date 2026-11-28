@@ -104,6 +104,14 @@
 
   let viewport = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
+  /**
+   * True from a list key until the pointer really moves: the row under a
+   * resting pointer keeps `:hover` while the arrow keys move the selection,
+   * which looked like a second selected row. Hover effects pause meanwhile.
+   */
+  let keyed = $state(false);
+  let pointerAt: { x: number; y: number } | null = null;
+  const LIST_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
   let height = $state(0);
 
   /** The day of the layout: groups are recomputed when the rows change, which a sync does at least every few minutes. */
@@ -141,8 +149,24 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    const t = e.target as HTMLElement | null;
+    const typing = t?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
+    if (LIST_KEYS.has(e.key) && !typing) keyed = true;
+  }}
+  onpointermove={(e) => {
+    // WebKit can report a move when content scrolls under a resting pointer;
+    // only a change of position counts.
+    const moved = pointerAt === null || pointerAt.x !== e.clientX || pointerAt.y !== e.clientY;
+    pointerAt = { x: e.clientX, y: e.clientY };
+    if (moved) keyed = false;
+  }}
+/>
+
 <div
   class="viewport"
+  class:keyed
   bind:this={viewport}
   bind:clientHeight={height}
   onscroll={() => viewport && (scrollTop = viewport.scrollTop)}
@@ -314,8 +338,8 @@
     right: var(--space-3);
     border-top: 1px solid var(--line);
   }
-  .row:hover,
-  .row:hover::before {
+  :where(.viewport:not(.keyed)) .row:hover,
+  :where(.viewport:not(.keyed)) .row:hover::before {
     background: var(--surface-hover);
     border-color: transparent;
   }
@@ -339,7 +363,7 @@
     background: var(--surface);
     box-shadow: var(--shadow-1);
   }
-  li:hover .quick,
+  :where(.viewport:not(.keyed)) li:hover .quick,
   li:focus-within .quick {
     display: flex;
   }
@@ -583,7 +607,7 @@
     margin-top: calc(var(--avatar) / -2 - 1px);
     box-shadow: 0 0 0 2px var(--surface);
   }
-  .images .row:hover .mark {
+  :where(.viewport:not(.keyed)) .images .row:hover .mark {
     box-shadow: 0 0 0 2px var(--surface-hover);
   }
   .images .row.active .mark {
