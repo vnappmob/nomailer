@@ -526,6 +526,20 @@ mod mac {
             include_str!("shell_ui/rail.init.js"),
             include_str!("shell_ui/rail.js"),
         );
+        check(
+            handle,
+            "accounts: dragging a rail icon and a folder pane header reorders them, with no file-drop overlay (pointer events, ux-51)",
+            "index.html",
+            include_str!("shell_ui/account-drag.init.js"),
+            include_str!("shell_ui/account-drag.js"),
+        );
+        check(
+            handle,
+            "accounts: dragging the handle in Settings reorders the accounts, with no file-drop overlay (ux-51)",
+            "index.html?window=settings&page=accounts",
+            include_str!("shell_ui/account-drag.init.js"),
+            include_str!("shell_ui/account-drag.js"),
+        );
         images_policy();
         remote_images(handle);
 

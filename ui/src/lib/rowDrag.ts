@@ -1,6 +1,8 @@
 /**
  * A plain drag of a message row onto a folder, tracked from pointer events.
  *
+ * Also used to reorder accounts (rail, folder pane, Settings; `reorderAt`).
+ *
  * Why not HTML5 drag and drop: in the desktop app the shell registers its own
  * drag-and-drop handler on every window (it opens `.eml` files dropped from
  * the Finder), and on macOS that handler takes every drop in the window, so a
@@ -13,15 +15,17 @@
 /** Pixels the pointer must move before a press becomes a drag. */
 export const DRAG_THRESHOLD = 5;
 
-export interface RowDragHooks {
+export interface RowDragHooks<T = number> {
   /** The text of the ghost that follows the pointer. */
   label: () => string;
   /** The drag began (the pointer moved past the threshold). */
   begin: () => void;
-  /** The folder under the pointer, or null. Called when it changes. */
-  over: (folderId: number | null) => void;
-  /** The button was released; `folderId` is the folder under the pointer, if any. */
-  drop: (folderId: number | null) => void;
+  /** The target under the pointer, or null. Called when it changes. */
+  over: (target: T | null) => void;
+  /** The button was released; `target` is the target under the pointer, if any. */
+  drop: (target: T | null) => void;
+  /** Finds the target at a point; the default finds a folder row (`data-folder`). */
+  at?: (doc: Document, x: number, y: number) => T | null;
   /** The drag ended, dropped or not. */
   end: () => void;
 }
@@ -34,6 +38,35 @@ export function folderAt(doc: Document, x: number, y: number): number | null {
   return Number.isFinite(id) ? id : null;
 }
 
+/** Where a dragged account would land: before the account `before`, or at the end when null. */
+export interface ReorderTarget {
+  before: number | null;
+}
+
+/**
+ * The place a dragged item would take in a list of rows marked
+ * `data-reorder="<id>"` inside the element marked `data-reorder-group="<group>"`
+ * (an element with `data-reorder-end` stands for the end of the list). The
+ * pointer in the lower half of a row means after it. Null when the point is not
+ * over the group's rows.
+ */
+export function reorderAt(
+  doc: Document,
+  group: string,
+  ids: readonly number[],
+  x: number,
+  y: number,
+): ReorderTarget | null {
+  const el = doc.elementFromPoint(x, y)?.closest<HTMLElement>(`[data-reorder-group="${group}"] [data-reorder], [data-reorder-group="${group}"][data-reorder]`);
+  if (!el) return null;
+  if (el.hasAttribute("data-reorder-end")) return { before: null };
+  const id = Number(el.dataset.reorder);
+  const i = ids.indexOf(id);
+  if (i < 0) return null;
+  const box = el.getBoundingClientRect();
+  return { before: y > box.top + box.height / 2 ? (ids[i + 1] ?? null) : id };
+}
+
 /** Whether the press may start a row drag: the main button, no Option or Alt (native drag), no Ctrl (context menu on macOS). */
 export function startsRowDrag(e: PointerEvent | MouseEvent): boolean {
   return e.button === 0 && !e.altKey && !e.ctrlKey;
@@ -44,12 +77,17 @@ export function startsRowDrag(e: PointerEvent | MouseEvent): boolean {
  * moved {@link DRAG_THRESHOLD} pixels, so a click stays a click. Escape
  * cancels. After a drag the click that follows the release is swallowed.
  */
-export function trackRowDrag(press: PointerEvent | MouseEvent, hooks: RowDragHooks, doc: Document = document): void {
+export function trackRowDrag<T = number>(
+  press: PointerEvent | MouseEvent,
+  hooks: RowDragHooks<T>,
+  doc: Document = document,
+): void {
+  const find = (x: number, y: number): T | null => (hooks.at ? hooks.at(doc, x, y) : (folderAt(doc, x, y) as T | null));
   const startX = press.clientX;
   const startY = press.clientY;
   let dragging = false;
   let ghost: HTMLElement | null = null;
-  let folder: number | null = null;
+  let folder: T | null = null;
 
   const place = (x: number, y: number) => {
     if (ghost) ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
@@ -68,7 +106,7 @@ export function trackRowDrag(press: PointerEvent | MouseEvent, hooks: RowDragHoo
     }
     e.preventDefault();
     place(e.clientX, e.clientY);
-    const now = folderAt(doc, e.clientX, e.clientY);
+    const now = find(e.clientX, e.clientY);
     if (now !== folder) {
       folder = now;
       hooks.over(now);
@@ -90,7 +128,7 @@ export function trackRowDrag(press: PointerEvent | MouseEvent, hooks: RowDragHoo
     };
     doc.addEventListener("click", swallow, { capture: true, once: true });
     setTimeout(() => doc.removeEventListener("click", swallow, true), 0);
-    const target = dropped && e ? folderAt(doc, e.clientX, e.clientY) : null;
+    const target = dropped && e ? find(e.clientX, e.clientY) : null;
     if (dropped) hooks.drop(target);
     hooks.end();
   };

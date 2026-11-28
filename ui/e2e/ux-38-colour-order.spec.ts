@@ -9,6 +9,7 @@
  * change reads back as the shell would answer.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { dragWithMouse } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -117,11 +118,9 @@ test("Shift+F10 on a focused header opens its menu", async ({ page }) => {
 test("dragging a header reorders the accounts; a linked header cannot be dragged", async ({ page }) => {
   await accountsWithState(page);
   await page.goto("/");
-  await expect(header(page, 3)).toHaveAttribute("draggable", "false");
+  await expect(header(page, 3)).not.toHaveAttribute("data-reorder", /.*/);
   const work = header(page, 1);
-  const box = await work.boundingBox();
-  if (!box) throw new Error("no header");
-  await header(page, 4).dragTo(work, { targetPosition: { x: box.width / 2, y: 3 } });
+  await dragWithMouse(page, header(page, 4), work, 3);
   await expect.poll(async () => (await argsOf(page, "setAccountOrder")).map((a) => a[0])).toEqual([[4, 1, 2]]);
   expect(await headerIds(page)).toEqual([4, 1, 3, 2]);
 });
@@ -184,9 +183,7 @@ test("Settings, Accounts: the handle reorders by drag and with Alt+Up and Alt+Do
   expect((await argsOf(page, "setAccountOrder")).length).toBe(2);
   // Dragging the handle of the last account above the first.
   const first = rows.first();
-  const box = await first.boundingBox();
-  if (!box) throw new Error("no row");
-  await rows.nth(2).locator(".grip").dragTo(first, { targetPosition: { x: box.width / 2, y: 3 } });
+  await dragWithMouse(page, rows.nth(2).locator(".grip"), first, 3);
   await expect.poll(order).toEqual([4, 1, 2]);
 });
 

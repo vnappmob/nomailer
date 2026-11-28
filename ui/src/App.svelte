@@ -150,7 +150,7 @@
   import Icon from "./lib/Icon.svelte";
   import RoleIcon from "./lib/RoleIcon.svelte";
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
-  import { trackRowDrag } from "./lib/rowDrag";
+  import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { clickSelection, emptyList, isMulti, readPlan, summaryNames, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
     PANE_LIMITS,
@@ -709,27 +709,58 @@
   let draggingAccount = $state<number | null>(null);
   /** Where the dragged header would land: before this account, or null for after the last own account. */
   let dropAccountBefore = $state<number | null | undefined>(undefined);
-  const ACCOUNT_DRAG = "application/x-nomailer-account";
 
-  function accountDragOver(e: DragEvent, a: Account) {
-    if (draggingAccount === null || isLinked(a)) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const own = ownAccounts(accounts);
-    const i = own.findIndex((x) => x.id === a.id);
-    dropAccountBefore = e.clientY > box.top + box.height / 2 ? (own[i + 1]?.id ?? null) : a.id;
+  /** The target of a folder drag: a folder row, or the open account's header (the top level), as -1. */
+  function folderTargetAt(doc: Document, x: number, y: number): number | null {
+    const id = folderAt(doc, x, y);
+    if (id !== null) return id;
+    const head = doc.elementFromPoint(x, y)?.closest<HTMLElement>("#pane-folders [data-account]");
+    return head && Number(head.dataset.account) === account?.id ? -1 : null;
   }
-  function accountDrop(e: DragEvent) {
-    e.preventDefault();
-    const moved = draggingAccount;
-    const before = dropAccountBefore;
-    draggingAccount = null;
-    dropAccountBefore = undefined;
-    if (moved === null || before === undefined) return;
+
+  /** A press on an editable folder: a drag onto another folder or the account header moves it (`lib/rowDrag.ts`, card ux-30). */
+  function folderPress(m: Mailbox, e: PointerEvent) {
+    if (!startsRowDrag(e)) return;
+    trackRowDrag(e, {
+      label: () => m.name,
+      at: folderTargetAt,
+      begin: () => (draggingFolder = m),
+      over: (id) => {
+        dropTarget = id === null ? null : id === -1 ? (canDropFolder(mailboxes, m, null) ? -1 : null) : accepts(id) ? id : null;
+      },
+      drop: (id) => {
+        if (id === -1) {
+          const moved = draggingFolder;
+          if (moved && canDropFolder(mailboxes, moved, null)) void moveFolder(moved, null);
+        } else if (id !== null) dropOn(id);
+      },
+      end: () => {
+        draggingFolder = null;
+        dropTarget = null;
+      },
+    });
+  }
+
+  /** A press on an account header: a reorder follows if the pointer moves (`lib/rowDrag.ts`). */
+  function accountPress(e: PointerEvent, a: Account) {
+    if (isLinked(a) || !startsRowDrag(e)) return;
     const ids = ownAccounts(accounts).map((x) => x.id);
-    const next = reordered(ids, moved, before);
-    if (next.some((id, i) => id !== ids[i])) void reorderAccounts(next);
+    if (ids.length < 2) return;
+    trackRowDrag<ReorderTarget>(e, {
+      label: () => a.name,
+      at: (doc, x, y) => reorderAt(doc, "panes", ids, x, y),
+      begin: () => (draggingAccount = a.id),
+      over: (t) => (dropAccountBefore = t === null ? undefined : t.before),
+      drop: (t) => {
+        if (t === null) return;
+        const next = reordered(ids, a.id, t.before);
+        if (next.some((id, i) => id !== ids[i])) void reorderAccounts(next);
+      },
+      end: () => {
+        draggingAccount = null;
+        dropAccountBefore = undefined;
+      },
+    });
   }
 
   /** Marks the account's Inbox read after asking; the change goes through the queue. */
@@ -3274,19 +3305,7 @@
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
     style:padding-left="{0.8 + depth * 0.9}rem"
-    draggable={mine && canEditFolder(m)}
-    ondragstart={(e) => {
-      if (!mine || !canEditFolder(m)) return;
-      draggingFolder = m;
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", m.name);
-      }
-    }}
-    ondragend={() => {
-      draggingFolder = null;
-      dropTarget = null;
-    }}
+    onpointerdown={(e) => mine && canEditFolder(m) && folderPress(m, e)}
     onclick={() => (owner && !mine ? selectFolder(owner, m.id) : selectMailbox(m.id))}
     oncontextmenu={async (e) => {
       e.preventDefault();
@@ -3294,19 +3313,6 @@
       // A folder of another account: its actions act on that account, so it opens first (D50).
       if (owner && !mine) await selectFolder(owner, m.id);
       folderMenu = { ...at, mailbox: m };
-    }}
-    ondragover={(e) => {
-      if (!mine || !accepts(m.id)) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      dropTarget = m.id;
-    }}
-    ondragleave={() => {
-      if (dropTarget === m.id) dropTarget = null;
-    }}
-    ondrop={(e) => {
-      e.preventDefault();
-      dropOn(m.id);
     }}
   >
     <span class="label"
@@ -3408,7 +3414,7 @@
           {#if mode.flyout && foldersOpen}
             <button class="scrim" aria-label="Close the folder list" tabindex="-1" onclick={() => (foldersOpen = false)}></button>
           {/if}
-          <nav class="folders" class:open={foldersOpen} id="pane-folders" aria-label="Mailboxes">
+          <nav class="folders" data-reorder-group="panes" class:open={foldersOpen} id="pane-folders" aria-label="Mailboxes">
             <!-- svelte-ignore a11y_no_static_element_interactions (arrow keys move between the folder buttons inside) -->
             <div class="tree" onkeydown={folderKey}>
               {#if account}
@@ -3514,20 +3520,12 @@
                   data-account={a.id}
                   aria-expanded={!collapsed}
                   title={a.username}
-                  draggable={!isLinked(a) && ownAccounts(accounts).length > 1}
+                  data-reorder={isLinked(a) ? undefined : a.id}
+                  onpointerdown={(e) => accountPress(e, a)}
                   onclick={() => toggleSection(a)}
                   oncontextmenu={(e) => {
                     e.preventDefault();
                     accountMenu = { id: a.id, x: e.clientX, y: e.clientY };
-                  }}
-                  ondragstart={(e) => {
-                    draggingAccount = a.id;
-                    e.dataTransfer?.setData(ACCOUNT_DRAG, String(a.id));
-                    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                  }}
-                  ondragend={() => {
-                    draggingAccount = null;
-                    dropAccountBefore = undefined;
                   }}
                   onkeydown={(e) => {
                     if (e.key === "ArrowRight" && collapsed) toggleSection(a, false);
@@ -3537,30 +3535,6 @@
                       accountMenu = { id: a.id, x: box.left + 24, y: box.bottom };
                     } else return;
                     e.preventDefault();
-                  }}
-                  ondragover={(e) => {
-                    if (draggingAccount !== null) {
-                      accountDragOver(e, a);
-                      return;
-                    }
-                    if (!current || draggingFolder === null || !canDropFolder(mailboxes, draggingFolder, null)) return;
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                    dropTarget = -1;
-                  }}
-                  ondragleave={() => {
-                    if (dropTarget === -1) dropTarget = null;
-                  }}
-                  ondrop={(e) => {
-                    if (draggingAccount !== null) {
-                      accountDrop(e);
-                      return;
-                    }
-                    e.preventDefault();
-                    const moved = draggingFolder;
-                    draggingFolder = null;
-                    dropTarget = null;
-                    if (current && moved && canDropFolder(mailboxes, moved, null)) void moveFolder(moved, null);
                   }}
                   ><Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} /><span class="account-name">{a.name}</span
                   >{#if isLinked(a)}<span class="shared-pill">Shared</span>{:else if a.name !== a.username}<span class="address">{a.username}</span>{/if}{#if collapsed && unreadHere > 0}<span
