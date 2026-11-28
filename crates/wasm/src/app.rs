@@ -549,6 +549,21 @@ pub async fn sync(app: &Rc<App>, id: AccountId) -> Result<SyncReport, Failure> {
                 .log
                 .log(Level::Warn, "sync", &format!("account {}: mute: {e}", id.0)),
         }
+        // Snoozed mail whose time has come returns to the Inbox (card
+        // ux-56, D61), through the queue.
+        if let Ok(woken) = nomailer_core::snooze::wake(
+            &app.store,
+            &BrowserClock,
+            Some(id),
+            BrowserClock.now_unix_millis(),
+        ) && !woken.is_empty()
+        {
+            app.log.log(
+                Level::Info,
+                "sync",
+                &format!("account {}: snoozed back={}", id.0, woken.len()),
+            );
+        }
         // The mail is in; a missing identity list only delays sending, and
         // the next sync tries again.
         let _ = queue::sync_identities(&mut backend, &app.store, id).await;

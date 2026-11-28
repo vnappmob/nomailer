@@ -178,6 +178,14 @@ pub struct EmailRowDto {
     /// The conversation is muted (`$muted`, card p4-22).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
+    /// The message is pinned (`pin:top`, card ux-56); on a conversation
+    /// row, its newest message in the folder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pinned: bool,
+    /// When a snoozed message comes back, seconds since the Unix epoch
+    /// (card ux-56).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snoozed_until: Option<i64>,
     /// The `To` addresses, shown instead of the sender in Sent and Drafts
     /// (card ux-15).
     to: Vec<AddressDto>,
@@ -223,6 +231,8 @@ impl From<EmailListItem> for EmailRowDto {
             muted: e
                 .keywords
                 .contains(&Keyword::new(nomailer_core::mute::MUTED)),
+            pinned: nomailer_core::pin::is_pinned(&e.keywords),
+            snoozed_until: nomailer_core::snooze::until(&e.keywords),
             subject: e.subject,
             draft: e.keywords.contains(&Keyword::new(Keyword::DRAFT)),
             from: addresses(e.from),
@@ -301,6 +311,7 @@ fn role_name(role: MailboxRole) -> &'static str {
         MailboxRole::Trash => "trash",
         MailboxRole::Junk => "junk",
         MailboxRole::Archive => "archive",
+        MailboxRole::Snoozed => "snoozed",
     }
 }
 
@@ -1833,6 +1844,73 @@ pub fn set_flagged(
 pub fn mute_conversation(app: AppState<'_>, email_id: i64, muted: bool) -> Result<(), String> {
     let result =
         nomailer_core::mute::set(&app.store, &SystemClock, EmailId(email_id), muted).map(drop);
+    queued(&app, result)
+}
+
+/// Snoozes an email until `until` (seconds since the Unix epoch) from the
+/// folder `mailbox_id` (card ux-56, D61): the keyword with the time, then a
+/// move to the Snoozed folder, created when missing, all through the queue.
+/// With `conversation`, every message of its conversation in the folder.
+#[tauri::command]
+pub fn snooze_email(
+    app: AppState<'_>,
+    email_id: i64,
+    mailbox_id: Option<i64>,
+    until: i64,
+    conversation: bool,
+) -> Result<(), String> {
+    let email = EmailId(email_id);
+    let result = match (conversation, mailbox_id) {
+        (true, Some(m)) => nomailer_core::snooze::snooze_conversation(
+            &app.store,
+            &SystemClock,
+            email,
+            MailboxId(m),
+            until,
+        )
+        .map(drop),
+        _ => nomailer_core::snooze::snooze(
+            &app.store,
+            &SystemClock,
+            email,
+            mailbox_id.map(MailboxId),
+            until,
+        ),
+    };
+    queued(&app, result)
+}
+
+/// Brings a snoozed email back to the Inbox now (card ux-56).
+#[tauri::command]
+pub fn unsnooze_email(app: AppState<'_>, email_id: i64) -> Result<(), String> {
+    let result =
+        nomailer_core::snooze::unsnooze(&app.store, &SystemClock, EmailId(email_id)).map(drop);
+    queued(&app, result)
+}
+
+/// Pins or unpins an email (card ux-56, D61): the keyword `pin:top`, through
+/// the queue. With `conversation` and a folder, the conversation in that
+/// folder.
+#[tauri::command]
+pub fn pin_email(
+    app: AppState<'_>,
+    email_id: i64,
+    mailbox_id: Option<i64>,
+    pinned: bool,
+    conversation: bool,
+) -> Result<(), String> {
+    let email = EmailId(email_id);
+    let result = match (conversation, mailbox_id) {
+        (true, Some(m)) => nomailer_core::pin::set_conversation(
+            &app.store,
+            &SystemClock,
+            email,
+            MailboxId(m),
+            pinned,
+        )
+        .map(drop),
+        _ => nomailer_core::pin::set(&app.store, &SystemClock, email, pinned).map(drop),
+    };
     queued(&app, result)
 }
 

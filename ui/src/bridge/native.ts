@@ -246,6 +246,13 @@ export const nativeBridge: CoreBridge = {
   saveEventAttachment: (eventId, key, _name, open) =>
     invoke<string | null>("save_event_attachment", { eventId, key, open }),
   muteConversation: (emailId, muted) => invoke<void>("mute_conversation", { emailId, muted }),
+  snoozeEmail: (emailId, mailboxId, until, conversation) =>
+    invoke<void>("snooze_email", { emailId, mailboxId, until, conversation }),
+  unsnoozeEmail: (emailId) => invoke<void>("unsnooze_email", { emailId }),
+  // The shell wakes snoozed mail on its own timer and after each sync.
+  wakeSnoozed: async () => 0,
+  pinEmail: (emailId, mailboxId, pinned, conversation) =>
+    invoke<void>("pin_email", { emailId, mailboxId, pinned, conversation }),
   contactPhotos: (addresses) => invoke<Record<string, string>>("contact_photos", { addresses }),
   listDraftAttachments: (draftId) =>
     invoke<DraftAttachment[]>("list_draft_attachments", { draftId }),

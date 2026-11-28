@@ -120,26 +120,25 @@ pub fn due_keyword(date: &str) -> Result<Keyword, FollowUpError> {
     Ok(Keyword::new(&format!("{DUE_PREFIX}{}", date_text(start))))
 }
 
-/// The keyword of a reminder at `at` (seconds, UTC), to the minute.
+/// `YYYYMMDDtHHMMz` of `at` (seconds, UTC), to the minute: the time format
+/// of the reminder keyword, shared with the snooze keyword (card ux-56).
 #[must_use]
-pub fn remind_keyword(at: i64) -> Keyword {
+pub fn compact_time(at: i64) -> String {
     let t = civil_text(at.div_euclid(60) * 60);
     // `YYYY-MM-DDTHH:MM:SS` to `YYYYMMDDtHHMMz`.
-    let compact: String = format!(
+    format!(
         "{}{}{}t{}{}z",
         &t[..4],
         &t[5..7],
         &t[8..10],
         &t[11..13],
         &t[14..16]
-    );
-    Keyword::new(&format!("{REMIND_PREFIX}{compact}"))
+    )
 }
 
-/// The time of a reminder keyword, in seconds since the Unix epoch.
+/// The time of a `YYYYMMDDtHHMMz` text, in seconds since the Unix epoch.
 #[must_use]
-pub fn remind_time(keyword: &Keyword) -> Option<i64> {
-    let s = keyword.as_str().strip_prefix(REMIND_PREFIX)?;
+pub fn parse_compact_time(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 14 || b[8] != b't' || b[13] != b'z' {
         return None;
@@ -155,6 +154,18 @@ pub fn remind_time(keyword: &Keyword) -> Option<i64> {
         digits(11..13)?
     );
     civil_seconds(&text)
+}
+
+/// The keyword of a reminder at `at` (seconds, UTC), to the minute.
+#[must_use]
+pub fn remind_keyword(at: i64) -> Keyword {
+    Keyword::new(&format!("{REMIND_PREFIX}{}", compact_time(at)))
+}
+
+/// The time of a reminder keyword, in seconds since the Unix epoch.
+#[must_use]
+pub fn remind_time(keyword: &Keyword) -> Option<i64> {
+    parse_compact_time(keyword.as_str().strip_prefix(REMIND_PREFIX)?)
 }
 
 /// The date of a due keyword.

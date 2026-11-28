@@ -649,7 +649,7 @@ pub fn backfill_order(mailboxes: &[Mailbox], focus: Option<MailboxId>) -> Vec<Ma
         Some(MailboxRole::Sent) => 1,
         Some(MailboxRole::Drafts) => 2,
         Some(MailboxRole::Archive) => 3,
-        None => 4,
+        None | Some(MailboxRole::Snoozed) => 4,
         Some(MailboxRole::Junk) => 5,
         Some(MailboxRole::Trash) => 6,
     };

@@ -374,6 +374,12 @@ export const bridge: CoreBridge = {
     return download(name, data);
   },
   muteConversation: (emailId, muted) => call(() => core.muteConversation(emailId, muted)),
+  snoozeEmail: (emailId, mailboxId, until, conversation) =>
+    call(() => core.snoozeEmail(emailId, mailboxId ?? undefined, until, conversation)),
+  unsnoozeEmail: (emailId) => call(() => core.unsnoozeEmail(emailId)),
+  wakeSnoozed: () => call(() => core.wakeSnoozed()),
+  pinEmail: (emailId, mailboxId, pinned, conversation) =>
+    call(() => core.pinEmail(emailId, mailboxId ?? undefined, pinned, conversation)),
   contactPhotos: (addresses) => call(() => core.contactPhotos(JSON.stringify(addresses))),
   printPage: async () => {
     window.print();

@@ -93,6 +93,8 @@ mod dev_server_sharing_test;
 #[cfg(test)]
 mod dev_server_signatures_test;
 #[cfg(test)]
+mod dev_server_snooze_pin_test;
+#[cfg(test)]
 mod dev_server_test;
 mod directory;
 mod dns;
@@ -119,6 +121,7 @@ mod runner;
 mod search;
 mod secrets;
 mod sharing;
+mod snooze;
 mod subscription;
 mod updates;
 mod windows;
@@ -277,6 +280,7 @@ fn main() {
             app.manage(push);
             app.manage(reminders::Announced::default());
             notify::start(app.handle());
+            snooze::start(Arc::clone(&state));
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));
@@ -368,6 +372,9 @@ fn main() {
             commands::save_attachment,
             commands::attachment_data,
             commands::mute_conversation,
+            commands::snooze_email,
+            commands::unsnooze_email,
+            commands::pin_email,
             contacts::contact_photos,
             commands::list_draft_attachments,
             commands::attach_files,

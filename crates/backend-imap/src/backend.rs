@@ -756,6 +756,10 @@ fn special_use(attributes: &[NameAttribute<'_>]) -> Option<MailboxRole> {
         NameAttribute::Trash => Some(MailboxRole::Trash),
         NameAttribute::Junk => Some(MailboxRole::Junk),
         NameAttribute::Archive => Some(MailboxRole::Archive),
+        // RFC 9979 section 8.1; parsed as an extension attribute.
+        NameAttribute::Extension(name) if name.eq_ignore_ascii_case("\\snoozed") => {
+            Some(MailboxRole::Snoozed)
+        }
         _ => None,
     })
 }
@@ -1362,6 +1366,20 @@ mod tests {
 
     const USER: &str = "user@example.org";
     const PASSWORD: &str = "test-password";
+
+    #[test]
+    fn the_snoozed_attribute_gives_the_role() {
+        // RFC 9979 section 8.1; the parser keeps it as an extension.
+        let attrs = [
+            NameAttribute::Extension("\\HasNoChildren".into()),
+            NameAttribute::Extension("\\Snoozed".into()),
+        ];
+        assert_eq!(special_use(&attrs), Some(MailboxRole::Snoozed));
+        assert_eq!(
+            special_use(&[NameAttribute::Extension("\\Scheduled".into())]),
+            None
+        );
+    }
 
     async fn open(transcript: &str) -> (ImapMailBackend<MockStream>, MockStream) {
         let stream = MockStream::from_transcript(transcript);
