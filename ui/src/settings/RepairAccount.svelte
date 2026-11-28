@@ -35,6 +35,7 @@
   let error = $state<string | null>(null);
   let busy = $state(true);
   let first = $state<HTMLElement | null>(null);
+  let closeButton = $state<HTMLElement | null>(null);
   let verdict = $derived(report ? repairVerdict(report) : null);
   let rows = $derived(report ? visibleRows(report.rows) : []);
   let failed = $derived(report !== null && !report.signedIn);
@@ -49,7 +50,8 @@
       error = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
-      queueMicrotask(() => first?.focus());
+      // The primary action when there is one, else Close, so that Escape and Tab stay in the sheet.
+      queueMicrotask(() => (first ?? closeButton)?.focus());
     }
   }
 
@@ -155,11 +157,11 @@
     <div class="sft">
       <button type="button" onclick={() => void run()} disabled={busy}>Check again</button>
       <button type="button" onclick={onchange} disabled={busy}>Change settings…</button>
-      {#if report?.found && verdict?.action}
+      {#if report?.found && report.canUse && verdict?.action}
         {@const found = report.found.settings}
         <button type="button" class="primary" bind:this={first} onclick={() => onuse(found)}>{verdict.action}</button>
       {/if}
-      <button type="button" onclick={onclose}>Close</button>
+      <button type="button" bind:this={closeButton} onclick={onclose}>Close</button>
     </div>
   </div>
 </div>

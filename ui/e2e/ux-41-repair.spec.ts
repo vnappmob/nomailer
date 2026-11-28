@@ -60,6 +60,7 @@ test("a match, a JMAP offer and nothing found each say so", async ({ page }) => 
     servers: [],
     signedIn: true,
     found: null,
+    canUse: false,
     tried: [] as string[],
     rows: [],
   };
@@ -75,8 +76,40 @@ test("a match, a JMAP offer and nothing found each say so", async ({ page }) => 
     const sheet = await openRepair(page);
     await expect(sheet.locator(`[data-repair-outcome=${outcome}]`)).toContainText(title);
     await expect(sheet.getByRole("button", { name: /Use these settings|Switch to JMAP/ })).toHaveCount(0);
+    // Escape closes the sheet even though nothing was offered to focus.
+    await expect(sheet.getByRole("button", { name: "Close" })).toBeFocused();
     if (tried) await expect(sheet.locator("details")).toContainText(tried);
   }
+});
+
+test("settings of a type the account cannot change to are not offered", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__nomailerStubOverrides = {
+      repairAccount: {
+        address: "pilot@example.test",
+        servers: [],
+        signedIn: true,
+        found: {
+          settings: {
+            kind: "pop3", server: "", username: "pilot@example.test", email: "pilot@example.test",
+            incoming: { host: "pop.example.test", port: 995, security: "tls" },
+            outgoing: { host: "smtp.example.test", port: 465, security: "tls" },
+            leaveOnServer: true, leaveDays: 0,
+          },
+          via: "the autoconfig file of example.test",
+        },
+        canUse: false,
+        tried: [],
+        outcome: "differs",
+        rows: [{ key: "kind", current: "IMAP", found: "POP3", differs: true }],
+      },
+    };
+  });
+  const sheet = await openRepair(page);
+  await expect(sheet.locator("[data-repair-outcome=differs]")).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Use these settings" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
 });
 
 test("a failed sign-in with the current settings is shown with what to do, and Change settings opens the form", async ({ page }) => {
@@ -89,6 +122,7 @@ test("a failed sign-in with the current settings is shown with what to do, and C
         ],
         signedIn: false,
         found: null,
+        canUse: false,
         tried: [],
         outcome: "none",
         rows: [],

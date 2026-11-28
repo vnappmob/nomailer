@@ -1119,6 +1119,8 @@ export interface RepairReport {
   signedIn: boolean;
   /** The current settings with the found servers in place; null when nothing was found. */
   found: { settings: ConnectionSettings; via: string } | null;
+  /** The found settings may be offered to the change form (their server type is one the account may change to). */
+  canUse: boolean;
   /** Where discovery looked when it found nothing. */
   tried: string[];
   /** `jmap`: the domain offers a JMAP server where the account has another type. */

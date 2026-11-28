@@ -846,6 +846,9 @@ pub struct RepairReport {
     pub servers: Vec<ServerCheck>,
     pub signed_in: bool,
     pub found: Option<FoundSettings>,
+    /// Whether the found settings may be offered to the change form: their
+    /// server type is one the account may change to.
+    pub can_use: bool,
     /// Where discovery looked when it found nothing.
     pub tried: Vec<String>,
     /// `"match"`, `"differs"`, `"jmap"` (a JMAP server where the account
@@ -909,6 +912,17 @@ pub fn compare(current: &ConnectionSettings, found: &ConnectionSettings) -> Vec<
         .collect()
 }
 
+/// What discovery cannot know stays the account's own: for a POP3 account
+/// found as POP3 again, its "leave on the server" choice (an autoconfig
+/// file carries none, and the form is prefilled from the found settings).
+fn carry_over(current: &ConnectionSettings, mut found: ConnectionSettings) -> ConnectionSettings {
+    if current.kind == Kind::Pop3 && found.kind == Kind::Pop3 {
+        found.leave_on_server = current.leave_on_server;
+        found.leave_days = current.leave_days;
+    }
+    found
+}
+
 /// Polls two futures together and returns both results.
 async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     use std::task::Poll;
@@ -926,17 +940,15 @@ async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
         {
             rb = Some(v);
         }
-        if ra.is_some() && rb.is_some() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+        if ra.is_some()
+            && rb.is_some()
+            && let (Some(x), Some(y)) = (ra.take(), rb.take())
+        {
+            return Poll::Ready((x, y));
         }
+        Poll::Pending
     })
-    .await;
-    match (ra, rb) {
-        (Some(a), Some(b)) => (a, b),
-        _ => unreachable!("poll_fn returns Ready only with both results"),
-    }
+    .await
 }
 
 /// Repair (card ux-41, slice 2): runs discovery for the account's address,
@@ -976,7 +988,7 @@ pub async fn repair(app: &App, id: AccountId) -> Result<RepairReport, Failure> {
     }
     let signed_in = servers.iter().all(|s| s.signed_in);
     let (found, tried) = match discovered {
-        Ok(d) => match split(&d.session_url, &current.username) {
+        Ok(d) => match split(&d.session_url, &current.username).map(|f| carry_over(&current, f)) {
             Ok(settings) => (
                 Some(FoundSettings {
                     settings,
@@ -989,6 +1001,9 @@ pub async fn repair(app: &App, id: AccountId) -> Result<RepairReport, Failure> {
         Err(crate::mail::Miss::NotFound(list)) => (None, list),
         Err(crate::mail::Miss::BadAddress) => (None, Vec::new()),
     };
+    let can_use = found
+        .as_ref()
+        .is_some_and(|f| kinds_for(current.kind).contains(&f.settings.kind));
     let rows = found
         .as_ref()
         .map(|f| compare(&current, &f.settings))
@@ -1011,6 +1026,7 @@ pub async fn repair(app: &App, id: AccountId) -> Result<RepairReport, Failure> {
         servers,
         signed_in,
         found,
+        can_use,
         tried,
         outcome,
         rows,
@@ -1283,6 +1299,24 @@ mod tests {
         let found = split(&target.to_url(), "local-part").unwrap();
         assert_eq!(found.username, "local-part");
         assert_eq!(found.email, "user@example.test");
+    }
+
+    #[test]
+    fn found_pop3_settings_keep_the_accounts_leave_on_server_choice() {
+        let mut current = imap_form();
+        current.kind = Kind::Pop3;
+        current.leave_on_server = true;
+        current.leave_days = 30;
+        let mut found = current.clone();
+        found.leave_on_server = true;
+        found.leave_days = 0;
+        let kept = carry_over(&current, found.clone());
+        assert_eq!((kept.leave_on_server, kept.leave_days), (true, 30));
+        current.leave_on_server = false;
+        assert!(!carry_over(&current, found.clone()).leave_on_server);
+        // Another type on either side: the found values stand.
+        current.kind = Kind::Imap;
+        assert_eq!(carry_over(&current, found.clone()), found);
     }
 
     #[test]

@@ -432,6 +432,7 @@ const repairReport: RepairReport = {
     },
     via: "the autoconfig file of example.test",
   },
+  canUse: true,
   tried: [],
   outcome: "differs",
   rows: [
