@@ -15,6 +15,8 @@ nomailer-backend-jmap.workspace = true
 # IMAP + SMTP accounts (P5, D33); native only.
 nomailer-backend-imap.workspace = true
 nomailer-backend-pop3.workspace = true
+# Calendar subscriptions, accounts without mail (card l-01, D59).
+nomailer-backend-ics.workspace = true
 nomailer-store-sqlite.workspace = true
 # PST import (native only; D24).
 nomailer-import-pst = { path = "../../crates/import-pst" }

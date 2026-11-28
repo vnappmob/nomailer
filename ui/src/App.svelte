@@ -80,6 +80,7 @@
     type OfAccount,
     type Sections,
   } from "./lib/accounts";
+  import { mailAccounts } from "./lib/subscriptions";
   import {
     MOVE_ONE_ACCOUNT,
     UNIFIED_VIEWS,
@@ -183,7 +184,20 @@
   let startError = $state<string | null>(null);
   /** Why the server's sign-in did not complete, shown on the sign-in page. */
   let signInError = $state<string | null>(null);
+  /**
+   * The accounts that provide mail, which everything about mail reads (D59);
+   * `everyAccount` adds those without mail (calendar subscriptions) for the
+   * Calendar module and the onboarding check.
+   */
   let accounts = $state<Account[]>([]);
+  let everyAccount = $state<Account[]>([]);
+  /** Takes a fresh account list from the shell. */
+  function setAccounts(list: Account[]) {
+    everyAccount = list;
+    accounts = mailAccounts(list);
+    // Only accounts without mail: the Mail module would be empty.
+    if (list.length > 0 && accounts.length === 0 && module === "mail") module = "calendar";
+  }
   let account = $state<Account | null>(null);
   /** The open module of the rail: Mail, Calendar and Contacts are always offered (D50). */
   let module = $state<Module>("mail");
@@ -704,7 +718,7 @@
     accounts = [...accounts].sort((a, b) => place(a.id) - place(b.id));
     await act(async () => {
       await bridge!.setAccountOrder(ids);
-      accounts = await bridge!.listAccounts();
+      setAccounts(await bridge!.listAccounts());
     });
   }
 
@@ -713,7 +727,7 @@
     if (!bridge) return;
     await act(async () => {
       await bridge!.setAccountColour(id, colour);
-      accounts = await bridge!.listAccounts();
+      setAccounts(await bridge!.listAccounts());
     });
   }
 
@@ -926,7 +940,7 @@
   /** An account was added or removed, here or in the Settings window. */
   async function accountsChanged() {
     if (!bridge) return;
-    accounts = await bridge.listAccounts();
+    setAccounts(await bridge.listAccounts());
     void loadFolderSets();
     if (account && accounts.some((a) => a.id === account?.id)) {
       // A new password may have been saved in Settings (ux-05): try it at once.
@@ -1083,7 +1097,7 @@
       } catch (e) {
         signInError = errorText(e);
       }
-      accounts = await b.listAccounts();
+      setAccounts(await b.listAccounts());
       const first = accounts.find((a) => a.isDefault) ?? accounts[0];
       if (first) await openAccount(first);
       void loadFolderSets();
@@ -1235,7 +1249,7 @@
     // a sync (cards p4-16, p4-17).
     if (bridge && !bridge.onAccountsChanged) {
       const list = await bridge.listAccounts().catch(() => accounts);
-      if (list.length !== accounts.length) accounts = list;
+      if (list.length !== everyAccount.length) setAccounts(list);
     }
     void loadFolderSets(id);
     if (account?.id !== id) {
@@ -1763,7 +1777,7 @@
 
   async function added(a: Account) {
     if (!bridge) return;
-    accounts = await bridge.listAccounts();
+    setAccounts(await bridge.listAccounts());
     await openAccount(a);
     void loadFolderSets();
   }
@@ -3459,7 +3473,7 @@
   <p role="alert" class="fatal">Could not reach the core: {startError}</p>
 {:else if !bridge}
   <p class="fatal">Starting…</p>
-{:else if accounts.length === 0}
+{:else if everyAccount.length === 0}
   <div class="onboarding">
     <div class="drag" data-tauri-drag-region></div>
     <AddAccount {bridge} onadded={added} notice={signInError} />
@@ -3978,7 +3992,7 @@
         {#if bridge.calendar.available}
           <Calendar
             {bridge}
-            {accounts}
+            accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
             active={module === "calendar"} onmore={(a) => (moreMenu = below(a))} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} />

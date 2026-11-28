@@ -91,3 +91,14 @@ test("labels", () => {
   assert.equal(groupLabel({ accountId: 1, accountName: " Work ", identities: [] }), "Work");
   assert.equal(groupLabel({ accountId: 1, accountName: "", identities: [] }), "Account");
 });
+
+test("an account without mail is not asked for identities (D59)", async () => {
+  const holidays = { id: 4, name: "Holidays", username: "", isDefault: false, mail: false, calendar: true, contacts: false };
+  const s = source([home, holidays], { 1: [identity(10, "a@home.example.test")] });
+  const groups = await loadFromGroups(s, 1);
+  assert.deepEqual(
+    groups.map((g) => g.accountId),
+    [1],
+  );
+  assert.deepEqual(s.asked, [1]);
+});

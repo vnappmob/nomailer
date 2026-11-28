@@ -52,6 +52,13 @@ pub struct AccountDto {
     send_on_behalf: bool,
     /// The account's colour, 1 to 8 (card ux-38, D50), a local preference.
     colour: Option<u8>,
+    /// The account provides mail (D59); an account without mail has no
+    /// place in the Mail module.
+    mail: bool,
+    /// For an account without mail: the host of its server address, for the
+    /// Settings row. The rest of the address is a secret and never leaves
+    /// the secret store.
+    host: Option<String>,
 }
 
 impl From<Account> for AccountDto {
@@ -67,6 +74,13 @@ impl From<Account> for AccountDto {
             owner_email: a.owner_email,
             send_on_behalf: false,
             colour: a.colour,
+            mail: crate::subscription::provides_mail(&a.session_url),
+            host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
+                a.session_url
+                    .split_once("://")
+                    .map_or("", |(_, h)| h)
+                    .to_owned()
+            }),
         }
     }
 }
@@ -274,9 +288,9 @@ impl From<AttachmentInfo> for AttachmentDto {
 
 #[derive(Serialize)]
 pub struct SyncReportDto {
-    full: bool,
-    stored: usize,
-    removed: usize,
+    pub(crate) full: bool,
+    pub(crate) stored: usize,
+    pub(crate) removed: usize,
 }
 
 fn role_name(role: MailboxRole) -> &'static str {
@@ -308,13 +322,18 @@ pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
 #[tauri::command]
 pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
     let accounts = app.store.accounts().map_err(|e| store_error(&e))?;
-    // The saved default, or the first account when it is unset or gone.
+    // The saved default, or the first account when it is unset or gone;
+    // only an account with mail sends messages (D59).
+    let senders: Vec<&nomailer_core::model::Account> = accounts
+        .iter()
+        .filter(|a| crate::subscription::provides_mail(&a.session_url))
+        .collect();
     let default = app
         .settings
         .get()
         .default_account
-        .filter(|id| accounts.iter().any(|a| a.id.0 == *id))
-        .or_else(|| accounts.first().map(|a| a.id.0));
+        .filter(|id| senders.iter().any(|a| a.id.0 == *id))
+        .or_else(|| senders.first().map(|a| a.id.0));
     // In the order the user chose (card ux-38, D50); the default above
     // stays the oldest account when none is saved.
     let order = app.store.account_order().map_err(|e| store_error(&e))?;
@@ -328,7 +347,7 @@ pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
     Ok(accounts
         .into_iter()
         .map(|a| {
-            let (calendar, contacts) = mail::modules_of(&app, a.id);
+            let (_, calendar, contacts) = mail::groups_of(&app, &a);
             let behalf =
                 nomailer_core::share::may_send_on_behalf(&app.store, a.id).unwrap_or(false);
             let mut dto = AccountDto::from(a);
@@ -577,6 +596,9 @@ pub fn get_notify_settings(app: AppState<'_>) -> Result<NotifySettingsDto, Strin
     let stored = app.settings.get();
     let mut accounts = Vec::new();
     for a in app.store.accounts().map_err(|e| store_error(&e))? {
+        if !crate::subscription::provides_mail(&a.session_url) {
+            continue;
+        }
         let mailboxes = app.store.mailboxes(a.id).map_err(|e| store_error(&e))?;
         let chosen = crate::mail::watched_mailboxes(&stored, a.id, &mailboxes);
         let mut folders: Vec<_> = mailboxes
@@ -1198,7 +1220,7 @@ impl From<String> for FailureDto {
 }
 
 /// [`blocking`] for work that fails with a kind.
-async fn blocking_checked<T: Send + 'static>(
+pub(crate) async fn blocking_checked<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, mail::Failure> + Send + 'static,
 ) -> Result<T, FailureDto> {
     tauri::async_runtime::spawn_blocking(work)

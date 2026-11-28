@@ -77,6 +77,15 @@ impl FileLog {
         }
     }
 
+    /// Teaches the redactor a calendar subscription's address, a secret
+    /// (card l-01, D59): the whole of it, and each part of its path and
+    /// query, so a fragment quoted on its own is removed too.
+    pub fn learn_subscription(&self, url: &str) {
+        if let Ok(mut r) = self.redactor.write() {
+            learn_secret_url(&mut r, url);
+        }
+    }
+
     /// Teaches the redactor what the user typed before an account exists.
     pub fn learn_login(&self, username: &str, server: &str) {
         if let Ok(mut r) = self.redactor.write() {
@@ -306,6 +315,41 @@ pub fn learn_login(username: &str, server: &str) {
     if let Some(l) = LOG.get() {
         l.learn_login(username, server);
     }
+}
+
+/// See [`FileLog::learn_subscription`].
+pub fn learn_subscription(url: &str) {
+    if let Some(l) = LOG.get() {
+        l.learn_subscription(url);
+    }
+}
+
+/// Teaches `redactor` a secret address: whole, without its scheme, its
+/// host, its path and query together and apart, and each part of them that
+/// looks like a token (with a digit, or long). Plain words such as
+/// `calendar` or `basic.ics` are not learned on their own, so log lines that
+/// merely contain them keep their meaning.
+pub fn learn_secret_url(redactor: &mut Redactor, url: &str) {
+    let url = url.trim();
+    redactor.learn(url);
+    redactor.learn_url(url);
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    redactor.learn(rest);
+    let tail = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
+    redactor.learn(tail);
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    redactor.learn(path);
+    redactor.learn(query);
+    for part in tail.split(['/', '?', '&', '=', '#', ';']) {
+        if looks_like_token(part) {
+            redactor.learn(part);
+        }
+    }
+}
+
+fn looks_like_token(part: &str) -> bool {
+    let len = part.chars().count();
+    len >= 16 || (len >= 6 && part.chars().any(|c| c.is_ascii_digit()))
 }
 
 #[cfg(test)]

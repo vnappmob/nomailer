@@ -32,6 +32,9 @@
   import ShareDialog from "../lib/ShareDialog.svelte";
   import { isLinked, paneOrder, shareMenuLabel } from "../lib/sharing";
   import { accountColour, accountColourStyle, withoutText } from "../lib/accounts";
+  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
+  import SubscribeForm from "../lib/SubscribeForm.svelte";
+  import { calendarOnly } from "../lib/subscriptions";
   import { printDocument } from "../lib/print";
   import { calendarPrintDocument } from "../lib/printDoc";
   import { exportedText } from "../lib/filesInOut";
@@ -171,6 +174,36 @@
 
   // ---- account groups (D50) ---------------------------------------------------
 
+  /** The menu of a subscribed calendar (Refresh), and where it opened. */
+  let subscriptionMenu = $state<{ account: Account; x: number; y: number } | null>(null);
+  /** The Add calendar menu, and where it opened. */
+  let addMenu = $state<{ x: number; y: number } | null>(null);
+  let subscribing = $state(false);
+  let refreshing = $state<number | null>(null);
+
+  async function refreshSubscription(a: Account) {
+    refreshing = a.id;
+    try {
+      const r = await bridge.refreshSubscription(a.id);
+      notice = r.full ? `${a.name} is up to date.` : `${a.name} has not changed.`;
+    } catch (e) {
+      notice = `${a.name}: ${e instanceof Error ? e.message : String(e)}`;
+    } finally {
+      refreshing = null;
+    }
+    await refresh();
+  }
+
+  function subscriptionItems(a: Account): MenuItem[] {
+    const done = (work: () => void) => () => {
+      subscriptionMenu = null;
+      work();
+    };
+    const items: MenuItem[] = [{ label: refreshing === a.id ? "Refreshing…" : "Refresh", disabled: refreshing !== null, onselect: done(() => void refreshSubscription(a)) }];
+    if (onaddaccount) items.push({ label: "Subscription settings…", separator: true, onselect: done(onaddaccount) });
+    return items;
+  }
+
   /** Account groups collapsed in this installation. */
   let collapsed = $state<number[]>(JSON.parse(read("calendarCollapsed") ?? "[]") as number[]);
   function toggleCollapsed(id: number) {
@@ -251,6 +284,12 @@
   const offering = $derived(paneOrder(accounts.filter((a) => a.calendar !== false)));
   const calendars = $derived(groups.flatMap((g) => g.calendars));
   const shownGroups = $derived(groups.filter((g) => g.calendars.length > 0));
+  /** Accounts' own calendars, by account (D50). */
+  const accountGroups = $derived(shownGroups.filter((g) => !calendarOnly(g.account)));
+  /** Calendar subscriptions (card l-01, D59): one group of their own after the accounts' calendars. */
+  const subscriptionGroups = $derived(shownGroups.filter((g) => calendarOnly(g.account)));
+  /** The Subscriptions group is collapsed; kept with the account groups under id 0. */
+  const SUBSCRIPTIONS = 0;
   /** Accounts without calendars, named in one line under the list. */
   const withoutLine = $derived(
     withoutText(
@@ -285,11 +324,17 @@
       null,
   );
 
-  /** The custom properties of a calendar's colour: its own, or a preset by position. */
-  const styleOfCalendar = (id: number | null) => {
-    const c = id === null ? (defaultGroup?.calendars.find((x) => x.mayWrite) ?? calendars.find((x) => x.mayWrite)) : calendars.find((x) => x.id === id);
-    return colourStyle(c?.color, colourIndex(c ? (position.get(c.id) ?? 0) : 0));
+  /**
+   * The custom properties of a calendar's colour: its own, else its
+   * subscription's account colour (card l-01), else a preset by position.
+   */
+  const calendarStyle = (c: CalendarInfo | undefined) => {
+    const owner = c ? groupOfCalendar.get(c.id)?.account : undefined;
+    const token = owner && calendarOnly(owner) ? accountColour(accounts, owner.id) : null;
+    return colourStyle(c?.color, token ?? colourIndex(c ? (position.get(c.id) ?? 0) : 0));
   };
+  const styleOfCalendar = (id: number | null) =>
+    calendarStyle(id === null ? (defaultGroup?.calendars.find((x) => x.mayWrite) ?? calendars.find((x) => x.mayWrite)) : calendars.find((x) => x.id === id));
   const styleOf = (o: Occurrence) => {
     const list = groupOfCalendar.get(o.calendarIds[0] ?? -1)?.categories ?? [];
     const first = (o.categories ?? []).map((n) => list.find((c) => c.name.toLowerCase() === n.trim().toLowerCase())).find(Boolean);
@@ -669,7 +714,7 @@
       weekStart={prefs.weekStart}
     />
     <div class="list">
-      {#each shownGroups as g (g.account.id)}
+      {#each accountGroups as g (g.account.id)}
         {@const account = g.account}
         {@const open = !collapsed.includes(account.id)}
         <button
@@ -687,7 +732,7 @@
         </button>
         {#if open}
       {#each g.calendars as c (c.id)}
-        <div class="cal" class:linked={isLinked(account)} style={colourStyle(c.color, colourIndex(position.get(c.id) ?? 0))}>
+        <div class="cal" class:linked={isLinked(account)} style={calendarStyle(c)}>
           <label class="pick">
             <input type="checkbox" checked={isShown(c)} onchange={() => toggle(c)} />
             <span class="name">{c.name}</span>
@@ -715,6 +760,57 @@
       {/each}
         {/if}
       {/each}
+      {#if subscriptionGroups.length > 0}
+        {@const open = !collapsed.includes(SUBSCRIPTIONS)}
+        <button class="group" aria-expanded={open} title={open ? "Collapse" : "Expand"} onclick={() => toggleCollapsed(SUBSCRIPTIONS)} data-subscriptions-group>
+          <span class="chevron" class:open aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
+          <span class="acct-name">Subscriptions</span>
+        </button>
+        {#if open}
+          {#each subscriptionGroups as g (g.account.id)}
+            {@const account = g.account}
+            {#each g.calendars as c (c.id)}
+              <!-- svelte-ignore a11y_no_static_element_interactions (the More button opens the same menu) -->
+              <div
+                class="cal"
+                style={calendarStyle(c)}
+                data-subscription={account.id}
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  subscriptionMenu = { account, x: e.clientX, y: e.clientY };
+                }}
+              >
+                <label class="pick">
+                  <input type="checkbox" checked={isShown(c)} onchange={() => toggle(c)} />
+                  <span class="name">{c.name}</span>
+                  <span class="ro" role="img" aria-label="Read-only" title="Read-only: a subscription to a published calendar"><Icon name="lock" size={12} /></span>
+                </label>
+                <button
+                  class="quiet more"
+                  aria-label="Actions for {c.name}"
+                  aria-haspopup="menu"
+                  title="Refresh"
+                  onclick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    subscriptionMenu = { account, x: r.left, y: r.bottom + 4 };
+                  }}><Icon name="more" size={14} /></button
+                >
+              </div>
+            {/each}
+          {/each}
+        {/if}
+      {/if}
+      {#if bridge.offersSubscriptions}
+        <button
+          class="quiet add-calendar"
+          aria-haspopup="menu"
+          data-add-calendar
+          onclick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            addMenu = { x: r.left, y: r.bottom + 4 };
+          }}><Icon name="plus" size={14} />Add calendar</button
+        >
+      {/if}
       {#if loaded && withoutLine}<p class="muted none">{withoutLine}</p>{/if}
     </div>
   </aside>
@@ -814,6 +910,31 @@
       shareCalendar = null;
       void refresh();
     }}
+  />
+{/if}
+{#if subscriptionMenu}
+  {@const m = subscriptionMenu}
+  <ContextMenu x={m.x} y={m.y} label="Actions for {m.account.name}" items={subscriptionItems(m.account)} onclose={() => (subscriptionMenu = null)} />
+{/if}
+{#if addMenu}
+  <ContextMenu
+    x={addMenu.x}
+    y={addMenu.y}
+    label="Add calendar"
+    items={[{ label: "Subscribe from web…", onselect: () => ((addMenu = null), (subscribing = true)) }]}
+    onclose={() => (addMenu = null)}
+  />
+{/if}
+{#if subscribing}
+  <SubscribeForm
+    {bridge}
+    dialog
+    onadded={(a) => {
+      subscribing = false;
+      notice = `Subscribed to ${a.name}.`;
+      void refresh();
+    }}
+    oncancel={() => (subscribing = false)}
   />
 {/if}
 {#if colourMenu}
@@ -1009,6 +1130,17 @@
   .ro {
     font-size: var(--text-xs);
     color: var(--text-tertiary);
+  }
+  .ro :global(svg) {
+    display: block;
+  }
+  .add-calendar {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    font-size: var(--text-md);
   }
   .none {
     font-size: var(--text-sm);

@@ -119,6 +119,7 @@ mod runner;
 mod search;
 mod secrets;
 mod sharing;
+mod subscription;
 mod updates;
 mod windows;
 
@@ -264,6 +265,9 @@ fn main() {
             // A password change interrupted by a stop is finished before
             // anything connects (card ux-41, D51).
             tauri::async_runtime::block_on(account_settings::recover(&state.store, &state.secrets));
+            // Subscription addresses are secrets the log must never show
+            // (card l-01, D59).
+            tauri::async_runtime::block_on(subscription::learn_addresses(&state));
             let state = Arc::new(state);
             runner::start(Arc::clone(&state), woken);
             backfill::start(Arc::clone(&state));
@@ -286,6 +290,10 @@ fn main() {
             commands::list_accounts,
             commands::discover_server,
             commands::add_account,
+            subscription::preview_subscription,
+            subscription::add_subscription,
+            subscription::change_subscription_address,
+            subscription::refresh_subscription,
             commands::add_imap_account,
             commands::add_pop3_account,
             commands::remove_account,

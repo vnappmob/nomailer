@@ -62,6 +62,7 @@ import type {
   SignatureState,
   SyncErrorEvent,
   SyncReport,
+  SubscriptionPreview,
 } from "./types";
 
 /** Calls a command that rejects with `{kind, message}` and turns that into a `BridgeError`. */
@@ -113,6 +114,12 @@ export const nativeBridge: CoreBridge = {
     invoke<Account>("add_imap_account", { servers, email, username, password }),
   addPop3Account: (servers, email, username, password) =>
     invoke<Account>("add_pop3_account", { servers, email, username, password }),
+  offersSubscriptions: true,
+  previewSubscription: (address) => invokeChecked<SubscriptionPreview>("preview_subscription", { address }),
+  addSubscription: (address, name, colour) => invokeChecked<Account>("add_subscription", { address, name, colour }),
+  changeSubscriptionAddress: (accountId, address) =>
+    invokeChecked<SubscriptionPreview>("change_subscription_address", { accountId, address }),
+  refreshSubscription: (accountId) => invokeChecked<SyncReport>("refresh_subscription", { accountId }),
   removeAccount: (accountId) => invoke<void>("remove_account", { accountId }),
   getNotifications: () => invoke<boolean>("get_notifications"),
   setNotifications: (enabled) => invoke<void>("set_notifications", { enabled }),

@@ -141,6 +141,10 @@ impl From<ConnectError> for Failure {
 }
 
 pub fn mail_error(e: &MailError) -> String {
+    // A calendar subscription's own failures (card l-01).
+    if let Some(described) = nomailer_backend_ics::describe(e) {
+        return described.to_owned();
+    }
     match e {
         MailError::Authentication => {
             format!("{} Check them and try again.", queue::AUTH_REFUSED)
@@ -179,7 +183,7 @@ pub fn store_error(e: &StoreError) -> String {
     format!("The local mail store failed: {}.", e.0)
 }
 
-fn sync_failure(e: &SyncError) -> Failure {
+pub(crate) fn sync_failure(e: &SyncError) -> Failure {
     Failure {
         kind: e.kind(),
         message: sync_error(e),
@@ -659,7 +663,7 @@ pub async fn remove_account(app: &App, id: AccountId) -> Result<(), String> {
     Ok(())
 }
 
-async fn remove_account_from<S: SecretStore>(
+pub(crate) async fn remove_account_from<S: SecretStore>(
     store: &impl Store,
     secrets: &CachedSecrets<S>,
     id: AccountId,
@@ -700,17 +704,33 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
             kind: ErrorKind::Other,
             transient: false,
         })?
-        .ok_or_else(|| ConnectError {
-            message: "The password for this account is missing from the Keychain. Enter it in \
-                 Settings, Accounts."
-                .into(),
-            // A new password is what fixes it, so the sign-in banner shows.
-            kind: ErrorKind::Auth,
-            transient: false,
+        .ok_or_else(|| {
+            if crate::subscription::provides_mail(&account.session_url) {
+                ConnectError {
+                    message: "The password for this account is missing from the Keychain. \
+                         Enter it in Settings, Accounts."
+                        .into(),
+                    // A new password is what fixes it, so the sign-in banner shows.
+                    kind: ErrorKind::Auth,
+                    transient: false,
+                }
+            } else {
+                // A calendar subscription's address (card l-01).
+                ConnectError {
+                    message: "The calendar's address is missing from the Keychain. Use Change \
+                         address… in Settings, Accounts."
+                        .into(),
+                    kind: ErrorKind::Other,
+                    transient: false,
+                }
+            }
         })?;
     // The stored address picks the backend; nothing after this point
     // branches on the protocol (invariant 5).
-    let connected = if AccountAddress::is_imap(&account.session_url) {
+    let connected = if !crate::subscription::provides_mail(&account.session_url) {
+        crate::subscription::connect(app, account, &password)
+            .map(|b| AccountBackend::Ics(Box::new(b)))
+    } else if AccountAddress::is_imap(&account.session_url) {
         connect_imap(app, account, password)
             .await
             .map(|b| AccountBackend::Imap(Box::new(b)))
@@ -855,6 +875,10 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
         .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
     let started = Instant::now();
     let account = account(app, id)?;
+    if !crate::subscription::provides_mail(&account.session_url) {
+        // No mail: the calendar alone, when its refresh is due (D59).
+        return crate::subscription::refresh(app, &account, false).await;
+    }
     let mut backend = connect_with(app, &account).await.map_err(|e| {
         crate::logging::warn("sync", &format!("account {}: {}", id.0, e.message));
         Failure::from(e)
@@ -987,6 +1011,27 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     // The server can be reached: the header backfill may go on (D49).
     crate::backfill::synced(id);
     Ok(report)
+}
+
+/// Refreshes a calendar subscription now (Refresh now, a new or changed
+/// address; card l-01), waiting for a running sync.
+///
+/// # Errors
+///
+/// As [`crate::subscription::refresh`].
+#[allow(clippy::await_holding_lock)]
+pub async fn refresh_subscription(app: &App, id: AccountId) -> Result<SyncReport, Failure> {
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+    let account = account(app, id)?;
+    if crate::subscription::provides_mail(&account.session_url) {
+        return Err(Failure::other(
+            "This account is not a calendar subscription.",
+        ));
+    }
+    crate::subscription::refresh(app, &account, true).await
 }
 
 /// The linked accounts of `parent`, for noticing a change.
@@ -1191,6 +1236,38 @@ pub fn modules_of(app: &App, id: AccountId) -> (bool, bool) {
         !settings.no_calendar_accounts.contains(&id.0),
         !settings.no_contacts_accounts.contains(&id.0),
     )
+}
+
+/// The capability groups an account provides: mail, calendars, contacts
+/// (D59). Calendars and contacts as the last sync found them (unknown counts
+/// as offered); mail from the stored server address, so an account without
+/// mail never shows in the Mail module, not even before its first sync.
+pub fn groups_of(app: &App, account: &Account) -> (bool, bool, bool) {
+    if !crate::subscription::provides_mail(&account.session_url) {
+        return (false, true, false);
+    }
+    let (calendar, contacts) = modules_of(app, account.id);
+    (true, calendar, contacts)
+}
+
+/// The accounts that provide mail (D59), for the paths that only concern
+/// mail: the header backfill and body prefetch, notifications and the Dock
+/// badge.
+pub fn mail_accounts(accounts: Vec<Account>) -> Vec<Account> {
+    accounts
+        .into_iter()
+        .filter(|a| crate::subscription::provides_mail(&a.session_url))
+        .collect()
+}
+
+/// Whether an account provides mail (D59); every mail path skips one that
+/// does not.
+pub fn has_mail(app: &App, id: AccountId) -> bool {
+    app.store
+        .account(id)
+        .ok()
+        .flatten()
+        .is_none_or(|a| crate::subscription::provides_mail(&a.session_url))
 }
 
 /// Whether the account's server sends meeting invitations, as the last sync

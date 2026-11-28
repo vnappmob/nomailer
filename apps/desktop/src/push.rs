@@ -204,6 +204,23 @@ impl Host for AppHost<'_> {
     }
 
     fn sync(&self, kinds: SyncKinds) {
+        if !mail::has_mail(self.app, self.id) {
+            // An account without mail (D59): the account sync refreshes its
+            // calendar when the refresh is due; this thread's fallback
+            // timer is its clock.
+            let outcome = block_on(mail::sync_checked(self.app, self.id));
+            let changed = matches!(&outcome, Ok(r) if r.full || r.stored + r.removed > 0);
+            self.tell(outcome.map(|_| ()));
+            let calendar = SyncKinds {
+                mail: false,
+                calendar: true,
+                contacts: false,
+            };
+            if changed && let Some(event) = pim_event(self.id, calendar) {
+                let _ = self.handle.emit(PIM_CHANGED, event);
+            }
+            return;
+        }
         if !kinds.mail {
             // Only calendars or contacts changed: their sync alone.
             if let Err(e) = block_on(mail::sync_pim(self.app, self.id, kinds)) {
