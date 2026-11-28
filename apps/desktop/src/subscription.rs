@@ -750,6 +750,9 @@ mod tests {
     const TYPED: &str =
         "webcal://cal.example.test/published/s3cr3t-token/basic.ics?key=pr1vate-key";
     const SECRET_PARTS: [&str; 3] = ["s3cr3t-token", "pr1vate-key", "/published/"];
+    /// The parts of the address that are secrets; plain words of its path
+    /// may stay in a log line.
+    const TOKENS: [&str; 2] = ["s3cr3t-token", "pr1vate-key"];
 
     const ICS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nX-WR-CALNAME:Synthetic\r\nBEGIN:VEVENT\r\nUID:e1@example.test\r\nDTSTAMP:20261101T000000Z\r\nDTSTART:20261201T080000Z\r\nDURATION:PT1H\r\nSUMMARY:Synthetic event\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
@@ -969,7 +972,7 @@ mod tests {
         .map(|l| redactor.redact(l))
         .collect();
         for line in &lines {
-            for part in SECRET_PARTS {
+            for part in TOKENS {
                 assert!(!line.contains(part), "{part} in {line}");
             }
             assert!(!line.contains("cal.example.test"), "{line}");
@@ -984,9 +987,14 @@ mod tests {
             log_lines: lines,
         };
         let text = report::render(&input, &redactor);
-        for part in SECRET_PARTS {
+        for part in TOKENS {
             assert!(!text.contains(part));
         }
+        // Plain words of the path are not learned on their own.
+        assert_eq!(
+            redactor.redact("calendar sync: published key"),
+            "calendar sync: published key"
+        );
     }
 
     #[test]

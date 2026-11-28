@@ -124,8 +124,14 @@ impl Address {
     /// [`AddressError::Invalid`] for one that cannot be read.
     pub fn redirect(&self, location: &str) -> Result<Self, AddressError> {
         let location = location.trim();
-        if location.contains("://") {
-            let (scheme, _) = location.split_once("://").ok_or(AddressError::Invalid)?;
+        // Absolute only when it starts with a scheme: `/go?u=https://x` is
+        // a path.
+        let scheme = location.split_once("://").map(|(s, _)| s).filter(|s| {
+            s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        });
+        if let Some(scheme) = scheme {
             return if scheme.eq_ignore_ascii_case("https") {
                 Self::parse(location)
             } else if scheme.eq_ignore_ascii_case("http") {
@@ -135,16 +141,22 @@ impl Address {
             };
         }
         let after_scheme = &self.url["https://".len()..];
-        let origin_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+        let origin_end = after_scheme.find(['/', '?']).unwrap_or(after_scheme.len());
         let origin = &self.url[..("https://".len() + origin_end)];
+        let path_and_query = &after_scheme[origin_end..];
+        let path = path_and_query.split('?').next().unwrap_or_default();
+        if location.is_empty() || location.starts_with('#') {
+            return Ok(self.clone());
+        }
+        if location.starts_with('?') {
+            return Self::parse(&format!("{origin}{path}{location}"));
+        }
         if let Some(rest) = location.strip_prefix("//") {
             return Self::parse(&format!("https://{rest}"));
         }
         if location.starts_with('/') {
             return Self::parse(&format!("{origin}{location}"));
         }
-        let path = &after_scheme[origin_end..];
-        let path = path.split('?').next().unwrap_or_default();
         let dir = path.rfind('/').map_or("/", |i| &path[..=i]);
         Self::parse(&format!("{origin}{dir}{location}"))
     }
@@ -161,8 +173,16 @@ pub fn is_subscription(session_url: &str) -> bool {
 /// The host of `user@host:port`-free authority, lower case, or `None`.
 fn host_of(authority: &str) -> Option<String> {
     let host = if let Some(rest) = authority.strip_prefix('[') {
-        // An IPv6 literal.
+        // An IPv6 literal, then nothing or a port.
         let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        if !after.is_empty()
+            && after
+                .strip_prefix(':')
+                .is_none_or(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
         &authority[..end + 2]
     } else {
         let host = authority.split(':').next()?;
@@ -193,6 +213,10 @@ mod tests {
         let b = Address::parse("https://cal.example.test:8443/x.ics#frag").unwrap();
         assert_eq!(b.url(), "https://cal.example.test:8443/x.ics");
         assert_eq!(b.host(), "cal.example.test");
+        assert_eq!(
+            Address::parse("https://[::1]:8443/a.ics").unwrap().host(),
+            "[::1]"
+        );
         let c = Address::parse("WEBCALS://cal.example.test").unwrap();
         assert_eq!(c.url(), "https://cal.example.test/");
         let d = Address::parse("https://cal.example.test?x=1").unwrap();
@@ -218,6 +242,7 @@ mod tests {
             "https://user:pw@cal.example.test/a.ics",
             "https://cal.example.test/a b.ics",
             "https://cal.example.test:port/a.ics",
+            "https://[::1]junk/a.ics",
             "file:///etc/passwd",
         ] {
             assert_eq!(Address::parse(bad), Err(AddressError::Invalid), "{bad}");
@@ -261,6 +286,18 @@ mod tests {
             a.redirect("webcal://cal.example.test/a/b.ics"),
             Err(AddressError::Invalid)
         );
+        // A relative location that carries an address in its query.
+        assert_eq!(
+            a.redirect("/go?u=https://other.example.test/x")
+                .unwrap()
+                .url(),
+            "https://cal.example.test/go?u=https://other.example.test/x"
+        );
+        assert_eq!(
+            a.redirect("?t=2").unwrap().url(),
+            "https://cal.example.test/a/b.ics?t=2"
+        );
+        assert_eq!(a.redirect("#top").unwrap().url(), a.url());
     }
 
     #[test]

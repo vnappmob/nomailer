@@ -704,13 +704,26 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
             kind: ErrorKind::Other,
             transient: false,
         })?
-        .ok_or_else(|| ConnectError {
-            message: "The password for this account is missing from the Keychain. Enter it in \
-                 Settings, Accounts."
-                .into(),
-            // A new password is what fixes it, so the sign-in banner shows.
-            kind: ErrorKind::Auth,
-            transient: false,
+        .ok_or_else(|| {
+            if crate::subscription::provides_mail(&account.session_url) {
+                ConnectError {
+                    message: "The password for this account is missing from the Keychain. \
+                         Enter it in Settings, Accounts."
+                        .into(),
+                    // A new password is what fixes it, so the sign-in banner shows.
+                    kind: ErrorKind::Auth,
+                    transient: false,
+                }
+            } else {
+                // A calendar subscription's address (card l-01).
+                ConnectError {
+                    message: "The calendar's address is missing from the Keychain. Use Change \
+                         address… in Settings, Accounts."
+                        .into(),
+                    kind: ErrorKind::Other,
+                    transient: false,
+                }
+            }
         })?;
     // The stored address picks the backend; nothing after this point
     // branches on the protocol (invariant 5).

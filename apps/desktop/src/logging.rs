@@ -325,7 +325,10 @@ pub fn learn_subscription(url: &str) {
 }
 
 /// Teaches `redactor` a secret address: whole, without its scheme, its
-/// host, and every part of its path and query (names and values).
+/// host, its path and query together and apart, and each part of them that
+/// looks like a token (with a digit, or long). Plain words such as
+/// `calendar` or `basic.ics` are not learned on their own, so log lines that
+/// merely contain them keep their meaning.
 pub fn learn_secret_url(redactor: &mut Redactor, url: &str) {
     let url = url.trim();
     redactor.learn(url);
@@ -334,9 +337,19 @@ pub fn learn_secret_url(redactor: &mut Redactor, url: &str) {
     redactor.learn(rest);
     let tail = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
     redactor.learn(tail);
+    let (path, query) = tail.split_once('?').unwrap_or((tail, ""));
+    redactor.learn(path);
+    redactor.learn(query);
     for part in tail.split(['/', '?', '&', '=', '#', ';']) {
-        redactor.learn(part);
+        if looks_like_token(part) {
+            redactor.learn(part);
+        }
     }
+}
+
+fn looks_like_token(part: &str) -> bool {
+    let len = part.chars().count();
+    len >= 16 || (len >= 6 && part.chars().any(|c| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
