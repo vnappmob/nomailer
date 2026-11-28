@@ -1303,10 +1303,10 @@ fn announce_new_mail(app: &App, id: AccountId, known: &HashSet<EmailId>) {
         ) else {
             return;
         };
-        rows.extend(more);
+        rows.extend(more.into_iter().map(|e| (folder, e)));
     }
-    rows.sort_by_key(|e| std::cmp::Reverse(e.received_at));
-    let shown = notify::plan(&notify::fresh(known, &rows));
+    rows.sort_by_key(|(_, e)| std::cmp::Reverse(e.received_at));
+    let shown = notify::plan(id, &notify::fresh_in(known, &rows));
     notify::show(handle, &shown);
 }
 

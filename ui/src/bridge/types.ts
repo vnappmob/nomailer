@@ -14,6 +14,13 @@ export type * from "./calendar";
  * moving, deleting) are applied to the store and queued by the core, and
  * return at once.
  */
+/** What a clicked new-mail notification opens (card ux-49): local ids. */
+export interface OpenTarget {
+  accountId: number;
+  mailboxId: number;
+  emailId: number | null;
+}
+
 export interface CoreBridge {
   /** Version of the core the UI is talking to. */
   coreVersion(): Promise<string>;
@@ -600,6 +607,12 @@ export interface CoreBridge {
   refreshDirectory(accountId: number): Promise<Directory>;
   /** The account list changed (linked accounts added or removed); desktop only. */
   onAccountsChanged?(handler: () => void): Promise<() => void>;
+  /**
+   * A new-mail notification was clicked (card ux-49): open this folder and,
+   * when given, this message. Desktop only; the shell has already brought the
+   * main window forward.
+   */
+  onOpenMessage?(handler: (target: OpenTarget) => void): Promise<() => void>;
 
   /**
    * Address books of an account with their contact groups. Empty when the

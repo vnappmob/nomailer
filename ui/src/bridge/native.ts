@@ -4,6 +4,7 @@ import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
 import type {
   AccountSettingsForm,
+  OpenTarget,
   RepairReport,
   SettingsSaveOutcome,
   SettingsTestReport,
@@ -340,6 +341,7 @@ export const nativeBridge: CoreBridge = {
   refreshDirectory: (accountId) => invoke<Directory>("refresh_directory", { accountId }),
   sharedWithMe: (accountId) => invoke<LinkedSummary[]>("shared_with_me", { accountId }),
   onAccountsChanged: (handler) => listen("accounts-changed", () => handler()),
+  onOpenMessage: (handler) => listen<OpenTarget>("open-message", (event) => handler(event.payload)),
   listAddressBooks: (accountId) => invoke<AddressBook[]>("list_address_books", { accountId }),
   listContacts: (accountId, bookId, query) =>
     invoke<ContactRow[]>("list_contacts", { accountId, bookId, query }),
