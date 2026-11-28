@@ -182,7 +182,7 @@ pub fn refresh_badge(app: &crate::mail::App) {
     };
     // Every Inbox of the user's own accounts (All Inboxes, D50): shared
     // mailboxes reached as linked accounts are left out.
-    let unread: Vec<u32> = accounts
+    let unread: Vec<u32> = crate::mail::mail_accounts(accounts)
         .iter()
         .filter(|a| !a.is_linked())
         .filter_map(|a| app.store.mailboxes(a.id).ok())

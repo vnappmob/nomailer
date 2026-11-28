@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-subscription-address"
+description = "Enables the change_subscription_address command without any pre-configured scope."
+commands.allow = ["change_subscription_address"]
+
+[[permission]]
+identifier = "deny-change-subscription-address"
+description = "Denies the change_subscription_address command without any pre-configured scope."
+commands.deny = ["change_subscription_address"]

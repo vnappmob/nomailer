@@ -77,6 +77,15 @@ impl FileLog {
         }
     }
 
+    /// Teaches the redactor a calendar subscription's address, a secret
+    /// (card l-01, D59): the whole of it, and each part of its path and
+    /// query, so a fragment quoted on its own is removed too.
+    pub fn learn_subscription(&self, url: &str) {
+        if let Ok(mut r) = self.redactor.write() {
+            learn_secret_url(&mut r, url);
+        }
+    }
+
     /// Teaches the redactor what the user typed before an account exists.
     pub fn learn_login(&self, username: &str, server: &str) {
         if let Ok(mut r) = self.redactor.write() {
@@ -305,6 +314,28 @@ pub fn learn_account(account: &Account) {
 pub fn learn_login(username: &str, server: &str) {
     if let Some(l) = LOG.get() {
         l.learn_login(username, server);
+    }
+}
+
+/// See [`FileLog::learn_subscription`].
+pub fn learn_subscription(url: &str) {
+    if let Some(l) = LOG.get() {
+        l.learn_subscription(url);
+    }
+}
+
+/// Teaches `redactor` a secret address: whole, without its scheme, its
+/// host, and every part of its path and query (names and values).
+pub fn learn_secret_url(redactor: &mut Redactor, url: &str) {
+    let url = url.trim();
+    redactor.learn(url);
+    redactor.learn_url(url);
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    redactor.learn(rest);
+    let tail = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
+    redactor.learn(tail);
+    for part in tail.split(['/', '?', '&', '=', '#', ';']) {
+        redactor.learn(part);
     }
 }
 

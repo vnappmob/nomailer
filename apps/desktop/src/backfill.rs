@@ -211,7 +211,8 @@ fn run(app: &App, woken: &Receiver<Wake>) {
     let mut backends: HashMap<AccountId, AccountBackend> = HashMap::new();
     loop {
         let now = Instant::now();
-        let accounts = app.store.accounts().unwrap_or_default();
+        // Accounts without mail have nothing to fill (D59).
+        let accounts = mail::mail_accounts(app.store.accounts().unwrap_or_default());
         let mut worked = false;
         // Read once per round; the core decides what they mean.
         let pace = prefetch::pace(&SystemConditions);

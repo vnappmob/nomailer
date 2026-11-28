@@ -610,7 +610,7 @@ async fn close(backend: AccountBackend) {
     match backend {
         AccountBackend::Imap(b) => (*b).logout().await,
         AccountBackend::Pop3(b) => (*b).logout().await,
-        AccountBackend::Jmap(_) => {}
+        AccountBackend::Jmap(_) | AccountBackend::Ics(_) => {}
     }
 }
 
@@ -1133,7 +1133,7 @@ pub struct SaveOutcome {
 
 /// Steps 1 to 3 of "Saving": stages a typed password, stores the new
 /// settings with the mark, and moves the password into place.
-async fn apply<S: SecretStore>(
+pub(crate) async fn apply<S: SecretStore>(
     store: &impl Store,
     secrets: &CachedSecrets<S>,
     id: AccountId,

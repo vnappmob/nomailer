@@ -2996,6 +2996,7 @@ dependencies = [
  "keyring",
  "log",
  "mail-parser",
+ "nomailer-backend-ics",
  "nomailer-backend-imap",
  "nomailer-backend-jmap",
  "nomailer-backend-pop3",

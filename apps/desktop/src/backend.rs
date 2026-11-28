@@ -1,5 +1,6 @@
-//! The backend of one account: JMAP or IMAP + SMTP, chosen when the shell
-//! connects from the account's stored server address. Everything after the
+//! The backend of one account: JMAP, IMAP + SMTP, POP3 + SMTP or a calendar
+//! subscription, chosen when the shell connects from the account's stored
+//! server address. Everything after the
 //! connection goes through the core's backend traits, which this type
 //! forwards, so the core and the UI branch on capabilities only
 //! (invariant 5). See "Account settings" under "P5: IMAP account (early,
@@ -42,6 +43,8 @@ pub enum AccountBackend {
     Jmap(Box<JmapMailBackend<ReqwestHttp>>),
     Imap(Box<ImapBackend>),
     Pop3(Box<Pop3Backend>),
+    /// A calendar subscription: an account without mail (card l-01, D59).
+    Ics(Box<crate::subscription::IcsBackend>),
 }
 
 impl AccountBackend {
@@ -51,7 +54,7 @@ impl AccountBackend {
         match self {
             Self::Jmap(_) => false,
             Self::Imap(backend) => backend.reused(),
-            Self::Pop3(_) => false,
+            Self::Pop3(_) | Self::Ics(_) => false,
         }
     }
 
@@ -79,8 +82,9 @@ impl AccountBackend {
                     })
                     .map_err(|_| OpenError::Failed)
             }
-            // POP3 has no push; the scheduler's fallback polls.
-            Self::Pop3(_) => Err(OpenError::Unavailable),
+            // POP3 has no push; the scheduler's fallback polls, which also
+            // runs a subscription's refresh when it is due.
+            Self::Pop3(_) | Self::Ics(_) => Err(OpenError::Unavailable),
         }
     }
 }
@@ -103,6 +107,7 @@ impl AccountBackend {
                     backend.probe_submission().await.ok().map(|f| f.dsn)
                 }
             }
+            Self::Ics(_) => Some(false),
             Self::Pop3(backend) => {
                 if backend.delivery_receipts() {
                     Some(true)
@@ -123,6 +128,7 @@ macro_rules! forward {
             AccountBackend::Jmap($b) => $call,
             AccountBackend::Imap($b) => $call,
             AccountBackend::Pop3($b) => $call,
+            AccountBackend::Ics($b) => $call,
         }
     };
 }
