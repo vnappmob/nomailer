@@ -298,6 +298,10 @@ Sender images (D28): each row shows the sender's initials in a 30 px circle tint
 
 **Day-group header:** a 28 px row in `--text-xs`, `--weight-strong`, upper case, `--text-tertiary`, before the first message of each group (Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Older).
 
+### Message list filter (card ux-20, D57)
+
+A "Filter" button in the list header, after the sort button, with the same size, quiet style and menu as sort. It reads "Filter" while All is chosen and "Unread" or "Read" otherwise, the latter two in `--accent` text so the active filter is visible at a glance. The menu has the radio items All, Unread and Read with a check mark on the current one. It is hidden in the Unread view and while search results are shown. Accessible name "Filter: Unread" (or "Filter: all messages"); the menu is "Filter messages". The empty state for Unread is the title "No unread messages" with the text "Messages you have not read will appear here." and a "Show all" button; for Read, "No read messages". In the web client, while the folder is incomplete, a one-line note in `--text-tertiary` under the header says "Showing unread messages loaded so far." The behaviour (reset on folder change, a row you read stays until you move away) is in "Read-state filter of the message list" in the architecture document.
+
 ### Attachment chip
 
 A bordered card (`--surface`, `--line`, `--radius-md`, `--shadow-1`) with a 32 px type badge (PDF, XLS, DOC, PPT, IMG, ZIP or the extension, tinted with a calendar `-soft` / `-text` pair), the file name and size. Clicking the chip opens the file; the arrow beside it opens a menu with Open and Save.
@@ -576,7 +580,7 @@ A full set of high-fidelity mockups (every mail, calendar, contacts, settings an
 
 - Recipient names without addresses, and collapsing long recipient lists (friendly dates are built, see Message row).
 - The "Show pictures" notice outside Ask mode, and in the conversation view (it shows the blocked count only; senders on the list already show pictures there).
-- Filters above the list (All, Unread, Flagged). The store has no query for unread or flagged messages in a folder, so filtering the loaded page would give incomplete results; it needs a store query first.
+- Filters above the list beyond All, Unread and Read (card ux-20, D57): Flagged, To me and Has attachments would reuse the same store condition and menu; not built.
 - The split arrow of "New message", once there are other items to create.
 - Commands that do not fit the command bar move into More instead of being clipped.
 - The remaining Settings pages: Calendar and Keyboard shortcuts; Settings as a large dialog in the web client. Not built from the Notifications and Privacy mockups: a sound for new mail, event reminders, an "Open System Settings" button, and "Show logs in Finder".

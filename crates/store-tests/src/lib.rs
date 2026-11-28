@@ -33,7 +33,8 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
     AccountId, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
     LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind, OperationState, PendingReport,
-    QuotaUsage, Quote, ReceiptRequests, ReplySignature, RulesScript, SearchFilters, SortKey,
+    QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesScript, SearchFilters,
+    SortKey,
 };
 use nomailer_core::pim::PimStore;
 use nomailer_core::prefetch::{Background, PauseReason, Step};
@@ -66,6 +67,8 @@ macro_rules! conformance {
             conversations_group_by_thread,
             unified_views_select_by_role_and_keyword_across_accounts,
             all_inboxes_conversations_stay_within_their_account,
+            read_filter_selects_by_seen_in_folders_and_views,
+            read_filter_selects_conversations_by_any_unread,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
             folder_lists_follow_dates_through_moves_and_updates,
             conversation_of_spans_mailboxes,
@@ -773,6 +776,7 @@ pub fn unified_views_select_by_role_and_keyword_across_accounts<S: Store>(store:
     let oldest = ListSort {
         key: SortKey::Date,
         descending: false,
+        ..ListSort::default()
     };
     assert_eq!(
         page(UnifiedView::AllInboxes, oldest, 0, 10),
@@ -787,6 +791,7 @@ pub fn unified_views_select_by_role_and_keyword_across_accounts<S: Store>(store:
     let by_subject = ListSort {
         key: SortKey::Subject,
         descending: false,
+        ..ListSort::default()
     };
     assert_eq!(
         page(UnifiedView::AllInboxes, by_subject, 2, 2),
@@ -795,6 +800,7 @@ pub fn unified_views_select_by_role_and_keyword_across_accounts<S: Store>(store:
     let flagged_first = ListSort {
         key: SortKey::Flagged,
         descending: true,
+        ..ListSort::default()
     };
     assert_eq!(
         page(UnifiedView::AllInboxes, flagged_first, 0, 1),
@@ -887,7 +893,7 @@ pub fn all_inboxes_conversations_stay_within_their_account<S: Store>(store: &S) 
         .upsert_emails(c, &[email("c1", &["a"], Some(500), false)])
         .unwrap();
     let rows = |offset, limit| -> Vec<(AccountId, String, u32, u32)> {
-        conversations_in_all_inboxes(store, &[a, b], offset, limit)
+        conversations_in_all_inboxes(store, &[a, b], ReadFilter::All, offset, limit)
             .unwrap()
             .into_iter()
             .map(|r| {
@@ -912,10 +918,199 @@ pub fn all_inboxes_conversations_stay_within_their_account<S: Store>(store: &S) 
     );
     assert_eq!(rows(1, 2), vec![(b, s("b1"), 1, 1), (a, s("a1"), 2, 1)]);
     assert!(
-        conversations_in_all_inboxes(store, &[], 0, 10)
+        conversations_in_all_inboxes(store, &[], ReadFilter::All, 0, 10)
             .unwrap()
             .is_empty()
     );
+}
+
+/// The read-state filter (card ux-20, D57): in a folder with every sort key,
+/// paged, and in two unified views, it keeps exactly the emails the same list
+/// holds without it, in the same order.
+pub fn read_filter_selects_by_seen_in_folders_and_views<S: Store>(store: &S) {
+    use nomailer_core::model::UnifiedView;
+    let (a, b, _c) = unified_accounts(store);
+    let inbox = local(store, a, "a");
+    store
+        .upsert_emails(
+            a,
+            &[
+                email("r1", &["a"], Some(100), true),
+                email("u1", &["a"], Some(200), false),
+                flagged(email("r2", &["a"], Some(300), true)),
+                flagged(email("u2", &["a"], Some(400), false)),
+                email("u3", &["a"], Some(500), false),
+                email("r3", &["a"], Some(50), true),
+                email("u4", &["a"], None, false),
+                // Another folder: never in the Inbox's list.
+                email("x1", &["h"], Some(600), false),
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            b,
+            &[
+                flagged(email("b1", &["a"], Some(250), false)),
+                flagged(email("b2", &["a"], Some(260), true)),
+                email("b3", &["a"], Some(270), true),
+            ],
+        )
+        .unwrap();
+    let keys = [
+        SortKey::Date,
+        SortKey::From,
+        SortKey::Subject,
+        SortKey::Size,
+        SortKey::Flagged,
+    ];
+    for key in keys {
+        for descending in [true, false] {
+            let with = |read| ListSort {
+                key,
+                descending,
+                read,
+            };
+            let all = store
+                .emails_in_mailbox(inbox, with(ReadFilter::All), 0, 100)
+                .unwrap();
+            assert_eq!(all.len(), 7);
+            for (read, keep_unread) in [(ReadFilter::Unread, true), (ReadFilter::Read, false)] {
+                let expected: Vec<_> = all
+                    .iter()
+                    .filter(|e| e.is_unread() == keep_unread)
+                    .cloned()
+                    .collect();
+                assert!(!expected.is_empty());
+                let filtered = store.emails_in_mailbox(inbox, with(read), 0, 100).unwrap();
+                assert_eq!(filtered, expected, "{key:?} {descending} {read:?}");
+                // Pages of one row each read the same rows without overlap.
+                let mut paged = Vec::new();
+                for offset in 0..=expected.len() as u32 {
+                    paged.extend(
+                        store
+                            .emails_in_mailbox(inbox, with(read), offset, 1)
+                            .unwrap(),
+                    );
+                }
+                assert_eq!(paged, expected);
+            }
+        }
+    }
+
+    let both = [a, b];
+    let view = |view, read| {
+        let sort = ListSort {
+            read,
+            ..ListSort::default()
+        };
+        store
+            .emails_in_view(view, &both, sort, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.email.is_unread(), r.email.subject.unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    for v in [UnifiedView::AllInboxes, UnifiedView::Flagged] {
+        let all = view(v, ReadFilter::All);
+        assert!(all.iter().any(|r| r.0) && all.iter().any(|r| !r.0));
+        for (read, keep_unread) in [(ReadFilter::Unread, true), (ReadFilter::Read, false)] {
+            let expected: Vec<_> = all.iter().filter(|r| r.0 == keep_unread).cloned().collect();
+            assert_eq!(view(v, read), expected, "{v:?} {read:?}");
+        }
+    }
+    // In the Unread view, Read leaves nothing and Unread changes nothing.
+    assert!(view(UnifiedView::Unread, ReadFilter::Read).is_empty());
+    assert_eq!(
+        view(UnifiedView::Unread, ReadFilter::Unread),
+        view(UnifiedView::Unread, ReadFilter::All)
+    );
+}
+
+/// A conversation is unread when any of its emails in the folder is, read
+/// when none is; emails of the conversation in other folders do not count,
+/// and the row keeps its own counts (card ux-20, D57).
+pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
+    use nomailer_core::unified::conversations_in_all_inboxes;
+    let (a, b, _c) = unified_accounts(store);
+    let inbox = local(store, a, "a");
+    store
+        .upsert_emails(
+            a,
+            &[
+                // Mixed: unread.
+                threaded(email("m1", &["a"], Some(100), true), "M"),
+                threaded(email("m2", &["a"], Some(300), true), "M"),
+                threaded(email("m3", &["a"], Some(200), false), "M"),
+                // All read.
+                threaded(email("k1", &["a"], Some(110), true), "K"),
+                threaded(email("k2", &["a"], Some(310), true), "K"),
+                // Read here; the unread email is in another folder.
+                threaded(email("o1", &["a"], Some(120), true), "O"),
+                threaded(email("o2", &["h"], Some(320), false), "O"),
+                // Single emails.
+                email("lone-u", &["a"], Some(130), false),
+                email("lone-r", &["a"], Some(330), true),
+            ],
+        )
+        .unwrap();
+    let ids = |read, offset, limit| -> Vec<(String, u32, u32)> {
+        store
+            .conversations_by_read(inbox, read, offset, limit)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.latest.subject.unwrap(), c.count, c.unread))
+            .collect()
+    };
+    let s = |id: &str| format!("Subject {id}");
+    let all = ids(ReadFilter::All, 0, 100);
+    assert_eq!(all.len(), 5);
+    assert_eq!(
+        ids(ReadFilter::Unread, 0, 100),
+        vec![(s("m2"), 3, 1), (s("lone-u"), 1, 1)]
+    );
+    assert_eq!(
+        ids(ReadFilter::Read, 0, 100),
+        vec![(s("lone-r"), 1, 0), (s("k2"), 2, 0), (s("o1"), 1, 0)]
+    );
+    // Every conversation is in exactly one of the two.
+    let mut both = ids(ReadFilter::Unread, 0, 100);
+    both.extend(ids(ReadFilter::Read, 0, 100));
+    both.sort();
+    let mut expected = all;
+    expected.sort();
+    assert_eq!(both, expected);
+    // Paging counts filtered rows.
+    assert_eq!(ids(ReadFilter::Read, 1, 1), vec![(s("k2"), 2, 0)]);
+    assert!(ids(ReadFilter::Read, 3, 5).is_empty());
+    // Unfiltered calls still work through the provided method.
+    assert_eq!(
+        store.conversations_in_mailbox(inbox, 0, 100).unwrap().len(),
+        5
+    );
+
+    // All Inboxes merges the filtered pages of each Inbox.
+    store
+        .upsert_emails(
+            b,
+            &[
+                email("bu", &["a"], Some(250), false),
+                email("br", &["a"], Some(260), true),
+            ],
+        )
+        .unwrap();
+    let merged = |read| -> Vec<String> {
+        conversations_in_all_inboxes(store, &[a, b], read, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.conversation.latest.subject.unwrap())
+            .collect()
+    };
+    assert_eq!(
+        merged(ReadFilter::Unread),
+        vec![s("m2"), s("bu"), s("lone-u")]
+    );
+    assert_eq!(merged(ReadFilter::Read).len(), 4);
 }
 
 /// The fields the message list needs for Sent and Drafts and the paperclip
@@ -4541,7 +4736,11 @@ fn ids_sorted<S: Store>(
     key: SortKey,
     descending: bool,
 ) -> Vec<String> {
-    let sort = ListSort { key, descending };
+    let sort = ListSort {
+        key,
+        descending,
+        ..ListSort::default()
+    };
     let all = store.emails_in_mailbox(mailbox, sort, 0, 10).unwrap();
     // Pages read in the same order and never overlap.
     let mut paged = store.emails_in_mailbox(mailbox, sort, 0, 2).unwrap();

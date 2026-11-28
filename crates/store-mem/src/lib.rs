@@ -24,8 +24,8 @@ use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
     ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    OperationKind, OperationState, PendingReport, QuotaUsage, ReplySignature, RulesScript,
-    RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
+    OperationKind, OperationState, PendingReport, QuotaUsage, ReadFilter, ReplySignature,
+    RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
 };
 use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{self, MailboxAccess, Principal};
@@ -441,7 +441,14 @@ impl State {
         let mut list: Vec<_> = self
             .emails
             .iter()
-            .filter(|(_, e)| keep(e))
+            .filter(|(_, e)| {
+                keep(e)
+                    && match sort.read {
+                        ReadFilter::All => true,
+                        ReadFilter::Unread => e.is_unread(),
+                        ReadFilter::Read => !e.is_unread(),
+                    }
+            })
             .map(|(id, e)| (*id, e))
             .collect();
         list.sort_by(|(a_id, a), (b_id, b)| {
@@ -1245,9 +1252,10 @@ impl Store for MemStore {
         })
     }
 
-    fn conversations_in_mailbox(
+    fn conversations_by_read(
         &self,
         mailbox: MailboxId,
+        read: ReadFilter,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
@@ -1274,7 +1282,15 @@ impl Store for MemStore {
                     has_attachment: e.has_attachment,
                 });
             }
-            page(groups.into_iter(), offset, limit)
+            page(
+                groups.into_iter().filter(|g| match read {
+                    ReadFilter::All => true,
+                    ReadFilter::Unread => g.unread > 0,
+                    ReadFilter::Read => g.unread == 0,
+                }),
+                offset,
+                limit,
+            )
         })
     }
 

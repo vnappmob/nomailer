@@ -11,6 +11,8 @@
     depth?: number;
     /** A check item (categories): shown with a check mark when true. */
     checked?: boolean;
+    /** With `checked`: one of a set of which one is chosen (a radio item). */
+    radio?: boolean;
     /** Custom properties of a colour dot before the label (`--c`), for a category. */
     dot?: string;
     /** A line above the item. */
@@ -122,7 +124,7 @@
     {#if item.separator}<li role="separator" class="sep"></li>{/if}
     <li role="none">
       <button
-        role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+        role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
         aria-checked={item.checked}
         disabled={item.disabled}
         class:danger={item.danger}

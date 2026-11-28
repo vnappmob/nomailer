@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 
 use crate::backend::mail::MailboxRole;
-use crate::model::{AccountId, ViewConversation};
+use crate::model::{AccountId, ReadFilter, ViewConversation};
 use crate::shell::Store;
 use crate::shell::persistence::StoreError;
 
@@ -16,6 +16,9 @@ use crate::shell::persistence::StoreError;
 /// the conversations of every folder with the Inbox role in those
 /// accounts, merged by the date of each one's newest email (an undated
 /// email is older than any dated one), ties broken by local id.
+///
+/// `read` limits the conversations by read state, as in
+/// [`Store::conversations_by_read`].
 ///
 /// Each Inbox is read up to the page's end, so the cost follows the page
 /// and the number of accounts, not the size of the folders.
@@ -26,6 +29,7 @@ use crate::shell::persistence::StoreError;
 pub fn conversations_in_all_inboxes<S: Store>(
     store: &S,
     accounts: &[AccountId],
+    read: ReadFilter,
     offset: u32,
     limit: u32,
 ) -> Result<Vec<ViewConversation>, StoreError> {
@@ -36,7 +40,7 @@ pub fn conversations_in_all_inboxes<S: Store>(
             if mailbox.role != Some(MailboxRole::Inbox) {
                 continue;
             }
-            for conversation in store.conversations_in_mailbox(mailbox.id, 0, end)? {
+            for conversation in store.conversations_by_read(mailbox.id, read, 0, end)? {
                 rows.push(ViewConversation {
                     account,
                     conversation,

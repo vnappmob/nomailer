@@ -2574,6 +2574,53 @@ Built 2026-11-28 on desktop and web, in the main window, as designed above, with
 - **Not done.** Saved searches are still stored per account and cannot be pinned to Favourites; "Flagged" of an account is not pinnable either. Favourites are not synchronised between devices. Not checked: the desktop app itself with several real accounts, and the real WKWebView (no shell scenario was added: nothing here depends on the content security policy or the system's WebKit beyond what the existing folder rows already use).
 - **Tests.** UI unit tests (`ui/tests/favourites.test.mjs`) and WebKit end-to-end tests (`ui/e2e/ux-42.spec.ts`, six cases with the stub bridge: add and remove across accounts, the migration, dropping out, a pinned view, the rail filter, Search folders).
 
+## Read-state filter of the message list (card ux-20, D57)
+
+Designed 2026-11-28. The founder asked to show only unread or only read mail in a folder. Outlook offers this as a Filter control above the message list; in new Outlook its menu lists Unread, Flagged, To me and Has files, with All to reset (from Microsoft's support pages and community answers; not tried against a current build). Only the read state is built here; Flagged, To me and Has attachments stay in the backlog and would reuse the same mechanism.
+
+### Store query
+
+- **Type.** `ReadFilter { All, Unread, Read }` in `nomailer_core::model`; Unread means no `$seen` keyword, as everywhere else (unified Unread, folder counts). `ListSort` (the list's order) gains the field `read: ReadFilter`, default `All`, so `emails_in_mailbox` and `emails_in_view` keep their signatures and the filter pages and sorts exactly as the list does: it is a condition on the same ordered walk, not a second query. `conversations_in_mailbox` and `unified::conversations_in_all_inboxes` take a `ReadFilter` argument.
+- **SQLite.** The condition `instr(' ' || e.keywords || ' ', ' $seen ') = 0` (or `> 0` for Read) is added to the folder walk; no schema change. The walk stops once the page is full, so a folder with plenty of unread mail costs the same as without the filter; a folder with very few matches reads past many non-matching rows. Measured on the `perf_50k` mailbox (release build, 2026-11-28): see the table in "As built". An index (a `seen` copy on the folder links with a partial index) is added only if that measurement misses the 100 ms target.
+- **In-memory.** The same predicate on the sorted list; conformance tests in `crates/store-tests` run against both stores.
+- **Folders still backfilling (D49).** The filter covers what is stored. The folder's progress row stays under the filtered list, and `mail-coverage` events refresh it as for any list, so rows appear as headers arrive. The empty state of a filtered, incomplete folder shows the progress row instead of "No unread messages" (the empty state would be a claim the app cannot yet make).
+
+### Conversations
+
+A conversation is **Unread** when any of its messages in the folder is unread, and **Read** when none is, so Unread plus Read lists every conversation exactly once. The row is the newest message of the conversation in the folder whatever its own state (as without the filter), and its count and unread count are unchanged, so a filtered row shows "3 messages, 1 unread" truthfully. Marking a whole conversation read removes it from Unread; reading one of two unread messages keeps it.
+
+### Where the filter applies
+
+- Every folder of every account, including linked accounts, and local folders.
+- All Inboxes and Flagged: yes (the same condition on their walks, with the rail filter's account set).
+- The Unread view: the filter is hidden; it is moot.
+- Search results: not filtered. The search filter row already has an Unread toggle, which covers it; the list filter is hidden while a search is shown and returns when the search is cleared.
+- The rail's account filter (D53) changes which accounts a unified view holds and needs nothing else.
+
+### Behaviour while the filter is on
+
+- **Lifetime.** The filter is a property of the open list, held in memory, and resets to All when another folder, unified view or account is opened (Outlook does the same). A remembered filter would hide mail from someone who forgot it was set (the reason D53 keeps the rail filter out of storage), and after a restart the list opens unfiltered. A sort change keeps it.
+- **Rows that change state under the user.** A row the user reads (or marks unread, under Read) while the filter is on is held in place, shown in its new state, and leaves the list when the selection moves to another message, is cleared, or the list is reloaded by a folder, view, filter or sort change. A sync or a change by another device that makes a row stop matching removes it at once, unless it is held. The held rows are a set of local ids in the UI; the store knows nothing of them. This matches Outlook, which keeps a message you opened in the Unread view until you leave it. One consequence is accepted: when the selection moves, the held row goes and the rows below it move up.
+- **Counts.** The header shows the active filter on the button; it shows no number, since the folder's unread count is already in the folder pane. The folder pane's counts are not filtered.
+
+### UI
+
+- **Control.** A "Filter" menu button in the list header beside the sort button, labelled "Filter" for All and "Unread" or "Read" when active. The menu has three radio items (All, Unread, Read), reachable by keyboard like the sort menu (Enter or Space on the button, arrows, Enter, Escape returns focus to the button). The button's accessible name is "Filter: Unread" and the menu is announced as "Filter messages".
+- **Empty state.** "No unread messages" ("All caught up" is not used: it claims the folder is complete) with the text "Messages you have not read will appear here." and a "Show all" button; for Read, "No read messages"; a folder that is not yet complete shows the progress row (above).
+- **Web client.** The same control on the in-memory store. The web client fills only the open folder as the user scrolls (D49 slice 5), so the filter covers what it has loaded: an Unread list may be shorter than the folder's unread count. The list says so with a note under the header while the folder is incomplete: "Showing unread messages loaded so far." The note is the web client's only difference.
+
+### Tests
+
+Store conformance (`crates/store-tests`): Unread, Read, All, with each sort key and descending paging across page boundaries, in a folder and in All Inboxes and Flagged; conversations (any unread, none unread, thread of one, a conversation split across folders). Core and command tests for the DTO and the unified merge. UI unit tests for the held-row merge and the empty-state text. Playwright on the stub bridge: choosing each option, reset on folder change, held row, keyboard, empty state, conversation view, Unread view hiding it. `perf_50k` gains the filtered folder switch.
+
+### As built (2026-11-28)
+
+Built as designed: `ReadFilter` and `ListSort.read` in the core, the condition in both stores, `Store::conversations_by_read` (a provided method `conversations_in_mailbox` keeps the unfiltered call), the `read` argument of `list_conversations`, `list_view_conversations` and the sort object of `list_emails` and `list_view_emails`, the same in the web shell, and the Filter button in the list header. The filter menu uses radio menu items (`ContextMenu` gained `radio`).
+
+`perf_50k` (release, 30,000-message Inbox, 2026-11-28; a third of the messages are unread, and every synthetic conversation holds an unread message): first page of 200 messages with the filter on, 0.3 to 0.9 ms in every order for Unread and Read; a page at the end of the matches, which reads almost the whole folder, 5 to 6 ms; first page of 200 conversations 1.5 ms (Unread) and 2.2 ms (Read); a refresh of 2,000 conversations 13 ms (Unread) and 20 to 31 ms (Read). Against the 100 ms target no index was needed, so none was added.
+
+Not verified: a real WKWebView run of the new control outside `scripts/ci.sh`, and the filter against a live server.
+
 ## Changing an account's settings (card ux-41, D51)
 
 Designed and approved 2026-11-24. Slice 1 (change settings for the same mailbox) is built on desktop since 2026-11-24, see "Slice 1 as built" below, and slice 2 (Repair) since 2026-11-28, see "Slice 2 as built"; slices 3 to 6 are not built. Mockups: the "Changing account settings" group of the design reference. Until now Settings, Accounts offers Rename, Update password and Remove: a new host name, port or security setting, a new user name, or a move of the mailbox to another server can only be handled by removing the account and adding it again, which loses its local name, colour, order, signatures kept on this device, category list, Outbox and unsent drafts, and for a POP3 account all of its mail. Organizations change hosts, and the maintainers move pilot users from an IMAP and POP3 server to a JMAP server before 1.0 (D40), so the account is changed in place instead. The design has four parts: changing the settings, repairing them from discovery, keeping the account through the change, and changing the protocol.

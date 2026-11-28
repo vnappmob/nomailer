@@ -294,6 +294,7 @@ fn unified_views(store: &SqliteStore, first: AccountId, names: &[&str], r: &mut 
             let sort = ListSort {
                 key: SortKey::From,
                 descending: false,
+                ..ListSort::default()
             };
             store
                 .emails_in_view(UnifiedView::AllInboxes, &accounts, sort, 0, PAGE)
@@ -308,6 +309,7 @@ fn unified_views(store: &SqliteStore, first: AccountId, names: &[&str], r: &mut 
             let sort = ListSort {
                 key: SortKey::Subject,
                 descending: false,
+                ..ListSort::default()
             };
             store
                 .emails_in_view(UnifiedView::Unread, &accounts, sort, 0, PAGE)
@@ -323,7 +325,16 @@ fn unified_views(store: &SqliteStore, first: AccountId, names: &[&str], r: &mut 
             } else {
                 SCROLL_BUDGET
             }),
-            || conversations_in_all_inboxes(store, &accounts, offset, PAGE).unwrap(),
+            || {
+                conversations_in_all_inboxes(
+                    store,
+                    &accounts,
+                    nomailer_core::model::ReadFilter::All,
+                    offset,
+                    PAGE,
+                )
+                .unwrap()
+            },
         );
         assert_eq!(rows.len(), PAGE as usize);
     }
@@ -397,6 +408,70 @@ fn scroll(store: &SqliteStore, inbox: MailboxId, r: &mut Report) {
         },
     );
     sorted_pages(store, inbox, r);
+    read_filtered(store, inbox, r);
+}
+
+/// The read-state filter of card ux-20: the first page of a folder with
+/// the filter on (a folder switch), in every order, and a page at the end
+/// of the matching rows, which makes the walk read the whole folder. The
+/// target is 100 ms.
+fn read_filtered(store: &SqliteStore, inbox: MailboxId, r: &mut Report) {
+    use nomailer_core::model::{ListSort, ReadFilter, SortKey};
+    let budget = Duration::from_millis(100);
+    for read in [ReadFilter::Unread, ReadFilter::Read] {
+        for key in [
+            SortKey::Date,
+            SortKey::From,
+            SortKey::Subject,
+            SortKey::Size,
+            SortKey::Flagged,
+        ] {
+            let sort = ListSort {
+                key,
+                descending: true,
+                read,
+            };
+            let rows = r.timed(
+                &format!("filtered {read:?} first page of 200 messages by {key:?}"),
+                Some(budget),
+                || store.emails_in_mailbox(inbox, sort, 0, PAGE).unwrap(),
+            );
+            assert_eq!(rows.len(), PAGE as usize);
+        }
+        let sort = ListSort {
+            read,
+            ..ListSort::default()
+        };
+        // About a third of the folder is unread, two thirds read: this page
+        // starts near the last matching row.
+        let deep = if read == ReadFilter::Unread {
+            9_000
+        } else {
+            19_000
+        };
+        r.timed(
+            &format!("filtered {read:?} page of 200 messages near the end of the matches"),
+            Some(budget),
+            || store.emails_in_mailbox(inbox, sort, deep, PAGE).unwrap(),
+        );
+        let rows = r.timed(
+            &format!("filtered {read:?} first page of 200 conversations"),
+            Some(budget),
+            || store.conversations_by_read(inbox, read, 0, PAGE).unwrap(),
+        );
+        println!(
+            "PERF filtered {read:?} conversations on the first page: {}",
+            rows.len()
+        );
+        if read == ReadFilter::Unread {
+            assert!(!rows.is_empty());
+        }
+        r.timed(
+            &format!("filtered {read:?} 2000 conversations (a refresh)"),
+            Some(budget * 2),
+            || store.conversations_by_read(inbox, read, 0, 2000).unwrap(),
+        );
+    }
 }
 
 /// The message list in every order of card p4-19: the first page and a deep
@@ -411,7 +486,11 @@ fn sorted_pages(store: &SqliteStore, inbox: MailboxId, r: &mut Report) {
         SortKey::Flagged,
     ] {
         for descending in [true, false] {
-            let sort = ListSort { key, descending };
+            let sort = ListSort {
+                key,
+                descending,
+                ..ListSort::default()
+            };
             for offset in [0, 10_000] {
                 let label = format!(
                     "page of 200 messages by {key:?}, descending {descending}, at offset {offset}"

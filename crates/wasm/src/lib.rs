@@ -207,10 +207,20 @@ pub fn list_emails(mailbox_id: f64, offset: u32, limit: u32, sort: Option<String
 }
 
 #[wasm_bindgen(js_name = listConversations)]
-pub fn list_conversations(mailbox_id: f64, offset: u32, limit: u32) -> Answer {
+pub fn list_conversations(
+    mailbox_id: f64,
+    offset: u32,
+    limit: u32,
+    read: Option<String>,
+) -> Answer {
     let list = app()
         .store
-        .conversations_in_mailbox(MailboxId(id(mailbox_id)), offset, limit.min(500))
+        .conversations_by_read(
+            MailboxId(id(mailbox_id)),
+            dto::read_filter(read.as_deref()),
+            offset,
+            limit.min(500),
+        )
         .map_err(|e| fail(store_error(&e)))?;
     json(&dto::rows(list))
 }

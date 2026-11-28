@@ -231,20 +231,36 @@ pub enum SortKey {
     Flagged,
 }
 
-/// The order of the message list. Ties are broken by date in the same
-/// direction, then by local id, so pages never overlap.
+/// Which messages of a list are shown by read state (card ux-20, D57).
+/// Unread means no `$seen` keyword. For a conversation list, a conversation
+/// is unread when any of its messages in the folder is, and read when none
+/// is, so the two choices list every conversation exactly once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadFilter {
+    #[default]
+    All,
+    Unread,
+    Read,
+}
+
+/// The order of the message list, and which messages it shows by read
+/// state. Ties are broken by date in the same direction, then by local id,
+/// so pages never overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListSort {
     pub key: SortKey,
     pub descending: bool,
+    /// The read-state filter; applied before paging.
+    pub read: ReadFilter,
 }
 
 impl Default for ListSort {
-    /// Newest first.
+    /// Newest first, every message.
     fn default() -> Self {
         Self {
             key: SortKey::Date,
             descending: true,
+            read: ReadFilter::All,
         }
     }
 }

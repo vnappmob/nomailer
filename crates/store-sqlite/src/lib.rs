@@ -21,8 +21,8 @@ use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReplySignature, RulesScript, RulesState, SearchFilters, SortKey,
-    UnifiedView, ViewEmail,
+    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesScript, RulesState, SearchFilters,
+    SortKey, UnifiedView, ViewEmail,
 };
 use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{Principal, PrincipalKind};
@@ -589,6 +589,16 @@ pub(crate) const LIST_COLUMNS: &str = "e.id, e.subject, e.from_json, e.received_
 
 /// The number of columns in [`LIST_COLUMNS`]; a query's own columns follow.
 pub(crate) const LIST_COLUMN_COUNT: usize = 9;
+
+/// The SQL condition on a `keywords` column for a read-state filter (card
+/// ux-20, D57): keywords are stored space-separated.
+fn read_condition(column: &str, read: ReadFilter) -> String {
+    match read {
+        ReadFilter::All => "1".to_string(),
+        ReadFilter::Unread => format!("instr(' ' || {column} || ' ', ' $seen ') = 0"),
+        ReadFilter::Read => format!("instr(' ' || {column} || ' ', ' $seen ') > 0"),
+    }
+}
 
 pub(crate) fn list_item(row: &Row<'_>) -> rusqlite::Result<EmailListItem> {
     let from: String = row.get(2)?;
@@ -1292,8 +1302,9 @@ impl Store for SqliteStore {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT {LIST_COLUMNS} FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-                 WHERE m.mailbox_id = ?1
-                 ORDER BY {order} LIMIT ?2 OFFSET ?3"
+                 WHERE m.mailbox_id = ?1 AND {read}
+                 ORDER BY {order} LIMIT ?2 OFFSET ?3",
+                read = read_condition("e.keywords", sort.read)
             ))
             .map_err(err)?;
         stmt.query_map(params![mailbox.0, limit, offset], list_item)
@@ -1353,7 +1364,9 @@ impl Store for SqliteStore {
                     format!(
                         "SELECT * FROM (SELECT m.email_id, m.received_at, m.sort_from, \
                          m.sort_subject, m.size, m.flagged FROM email_mailboxes m \
-                         WHERE m.mailbox_id = {id} ORDER BY {order} LIMIT {end})"
+                         JOIN emails x ON x.id = m.email_id \
+                         WHERE m.mailbox_id = {id} AND {read} ORDER BY {order} LIMIT {end})",
+                        read = read_condition("x.keywords", sort.read)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1394,12 +1407,13 @@ impl Store for SqliteStore {
                 .join(",");
             format!(
                 "SELECT {LIST_COLUMNS}, e.account_id FROM emails e
-                 WHERE +e.account_id IN ({ids}) AND {keyword}
+                 WHERE +e.account_id IN ({ids}) AND {keyword} AND {read}
                    AND EXISTS (SELECT 1 FROM email_mailboxes x WHERE x.email_id = e.id)
                    AND NOT EXISTS (SELECT 1 FROM email_mailboxes x
                                      JOIN mailboxes b ON b.id = x.mailbox_id
                                     WHERE x.email_id = e.id AND b.role IN ({roles}))
-                 ORDER BY {order} LIMIT ?1 OFFSET ?2"
+                 ORDER BY {order} LIMIT ?1 OFFSET ?2",
+                read = read_condition("e.keywords", sort.read)
             )
         };
         let mut stmt = conn.prepare(&sql).map_err(err)?;
@@ -1446,13 +1460,33 @@ impl Store for SqliteStore {
         .map_err(err)
     }
 
-    fn conversations_in_mailbox(
+    fn conversations_by_read(
         &self,
         mailbox: MailboxId,
+        read: ReadFilter,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
         let conn = self.conn()?;
+        // A conversation is unread when any of its emails in the folder is
+        // (card ux-20, D57); the test runs on the newest email's row only.
+        let read = match read {
+            ReadFilter::All => "1".to_string(),
+            ReadFilter::Unread | ReadFilter::Read => {
+                let any_unread = "(CASE WHEN e.thread_id IS NULL
+                         THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
+                        EXISTS (SELECT 1 FROM emails t
+                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
+                          WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
+                            AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
+                    END)";
+                if read == ReadFilter::Unread {
+                    any_unread.to_string()
+                } else {
+                    format!("NOT {any_unread}")
+                }
+            }
+        };
         // The folder's emails in date order (from `email_mailboxes_by_date`),
         // keeping the newest of each conversation in this folder; an email
         // without a conversation id forms its own group. The order, the
@@ -1484,7 +1518,7 @@ impl Store for SqliteStore {
                             AND t.has_attachment <> 0)
                     END AS attached
                  FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-                 WHERE m.mailbox_id = ?1
+                 WHERE m.mailbox_id = ?1 AND {read}
                    AND (e.thread_id IS NULL OR NOT EXISTS (
                         SELECT 1 FROM emails t
                           JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1

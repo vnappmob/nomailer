@@ -733,12 +733,25 @@ impl From<SearchFiltersDto> for nomailer_core::model::SearchFilters {
     }
 }
 
+/// The read-state filter a UI name stands for (card ux-20, D57).
+pub fn read_filter(name: Option<&str>) -> nomailer_core::model::ReadFilter {
+    use nomailer_core::model::ReadFilter;
+    match name {
+        Some("unread") => ReadFilter::Unread,
+        Some("read") => ReadFilter::Read,
+        _ => ReadFilter::All,
+    }
+}
+
 /// The order of the message list, as the desktop's `ListSortDto`.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSortDto {
     key: String,
     descending: bool,
+    /// `all`, `unread` or `read`; absent means `all` (card ux-20).
+    #[serde(default)]
+    read: Option<String>,
 }
 
 impl From<ListSortDto> for nomailer_core::model::ListSort {
@@ -753,6 +766,7 @@ impl From<ListSortDto> for nomailer_core::model::ListSort {
                 _ => SortKey::Date,
             },
             descending: s.descending,
+            read: read_filter(s.read.as_deref()),
         }
     }
 }
