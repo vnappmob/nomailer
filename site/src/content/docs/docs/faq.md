@@ -23,7 +23,7 @@ Today, yes: calendars and contacts sync with JMAP accounts. CalDAV and CardDAV a
 
 ## Is nomailer a mail server?
 
-No. It is a client only. It works well with [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3, so Outlook and nomailer can run side by side during a switch.
+No. It is a client only. It works well with [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3, so another client and nomailer can run side by side during a switch.
 
 ## Does it work offline?
 

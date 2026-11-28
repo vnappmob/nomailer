@@ -1,13 +1,15 @@
 ---
-title: Moving from Outlook
-description: Bring your mail, calendar and contacts across, and what feels the same.
+title: Migrating to nomailer
+description: Bring your mail, calendar and contacts across, and what works the same.
 sidebar:
   order: 3
 ---
 
-nomailer is meant for people who use Outlook today and want to switch without losing old mail or relearning everyday actions. nomailer is a client only: it needs a mail server, and works best with one that offers JMAP (for example [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3 at once).
+This page is for people who want to switch to nomailer from another client without losing old mail or relearning everyday actions. It is written for Outlook users first, because most of them have old mail in PST data files. nomailer is a client only: it needs a mail server, and works best with one that offers JMAP (for example [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3 at once).
 
-## If your Outlook uses IMAP
+## From Outlook
+
+### If your Outlook uses IMAP
 
 Your mail is already on the server.
 
@@ -17,7 +19,7 @@ Your mail is already on the server.
 4. Import calendars and contacts if Outlook keeps them on your computer (below).
 5. Stop opening Outlook when you no longer need it.
 
-## If your Outlook uses POP3
+### If your Outlook uses POP3
 
 Your history is in a PST file on your computer, not on the server.
 
@@ -28,9 +30,9 @@ Your history is in a PST file on your computer, not on the server.
 
 From then on your mail lives on the server and any client can reach it.
 
-## Importing a PST file
+## Importing a PST file (Outlook data file)
 
-Settings → Import from Outlook → **Import a .pst file…**
+Settings → Import → **Import a .pst file…**
 
 - A preview shows the folder tree with message counts; choose the folders to bring across.
 - Folders, read state, flags, dates, attachments and headers are kept.
@@ -41,7 +43,7 @@ Settings → Import from Outlook → **Import a .pst file…**
 
 ## Calendars and contacts from files
 
-Settings → Import from Outlook → **Import a file…**
+Settings → Import → **Import a file…**
 
 | File | Goes into |
 | --- | --- |
@@ -51,16 +53,14 @@ Settings → Import from Outlook → **Import a file…**
 
 Importing the same file again adds nothing twice. Importing never sends invitations or updates to meeting attendees.
 
-## What feels the same, and what doesn't
+## What works the same in nomailer, and what doesn't
 
 | In Outlook | In nomailer |
 | --- | --- |
 | Three panes, reading pane right or bottom | The same |
-| Keyboard shortcuts | Outlook-style ([list](/docs/shortcuts/)) |
+| Keyboard shortcuts | The familiar set ([list](/docs/shortcuts/)) |
 | Rules run in Outlook | Rules run on the server, so they apply everywhere (JMAP accounts) |
 | Local PST archive | Mail stays on the server; the local copy is a cache |
 | Send/Receive | Sync is continuous; <kbd>F9</kbd> syncs now |
 | Meeting invitations | Sent and answered as standard iCalendar email |
 | Add-ins, macros, Exchange-only features | Not supported |
-
-Outlook is a trademark of Microsoft Corporation. nomailer is not affiliated with or endorsed by Microsoft.

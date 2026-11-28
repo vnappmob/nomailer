@@ -1,6 +1,6 @@
-# 4. Moving from Outlook
+# 4. Moving to nomailer
 
-This document describes how existing users are expected to adopt nomailer. It drives the requirements for phases P2 and P3 of the [roadmap](03-roadmap.md).
+This document describes how existing users are expected to adopt nomailer; Outlook users, who often keep history in PST files, are the main case. It drives the requirements for phases P2 and P3 of the [roadmap](03-roadmap.md).
 
 ## Server prerequisite
 
@@ -46,7 +46,7 @@ With POP3, the user's history is in a local PST file, not on the server.
 #### How the import behaves
 
 - **From a PST file.** The folder preview lists calendar and contact folders beside the mail folders, with counts of events and contacts; they are chosen by default. Events go into one new calendar and contacts into one new address book, named by the user (default `Imported from <file name>`). Tasks, notes and journal entries are shown as not imported and are counted when skipped. The report lists, per folder, the items imported, skipped and failed, and what was left out (attachments, changed occurrences of a recurring event, Exchange-type email addresses).
-- **From a file.** Settings, Import from Outlook, "Import a file…": an `.ics` file into a calendar, a `.vcf` or CSV file into an address book, each into an existing one or a new one. A preview shows how many items were found and the first five.
+- **From a file.** Settings, Import data files, "Import a file…": an `.ics` file into a calendar, a `.vcf` or CSV file into an address book, each into an existing one or a new one. A preview shows how many items were found and the first five.
 - **CSV.** Outlook's export (File, Open & Export, Import/Export, Export to a file, Comma Separated Values) is matched by its English column titles; every column can be assigned to a contact field by hand, and the preview follows. If accents look wrong, the text encoding can be changed.
 - **Safe to repeat.** Items keep their identity from the source, so importing the same file again, or resuming an interrupted import, adds nothing twice. A CSV row has no identity of its own; it gets one from its content, so an edited row is a new contact.
 - **Offline.** Items are saved on the computer first and sent to the server in the background.
@@ -76,10 +76,10 @@ Meeting invitations are exchanged over email using iTIP, so users on nomailer ca
 
 ## What users will notice
 
-| Outlook behaviour | nomailer |
+| In Outlook | In nomailer |
 |---|---|
 | Three-pane layout, reading pane right or bottom | Same by default |
-| Keyboard shortcuts | Outlook-style set by default |
+| Keyboard shortcuts | The familiar set by default |
 | Rules run in the client | Rules run on the server, so they apply to every device |
 | Local PST archive | Mail stays on the server; the local copy is a cache |
 | Send/Receive button | Sync is continuous; `F9` forces a sync |

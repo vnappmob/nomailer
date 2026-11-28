@@ -1,0 +1,17 @@
+---
+// Starlight's footer (edit link, pagination) followed by the trademark notice, on every docs page.
+import Default from "@astrojs/starlight/components/Footer.astro";
+import { disclaimer } from "../disclaimer";
+---
+
+<Default {...Astro.props}><slot /></Default>
+<p class="trademarks">{disclaimer}</p>
+
+<style>
+  .trademarks {
+    margin-top: 2rem;
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+    line-height: 1.5;
+  }
+</style>

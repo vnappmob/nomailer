@@ -43,7 +43,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   contacts: "Contacts",
   notifications: "Notifications",
   privacy: "Privacy",
-  import: "Import from Outlook",
+  import: "Import data files",
   diagnostics: "Diagnostics",
   about: "About nomailer",
 };
@@ -70,7 +70,7 @@ export const INDEX: readonly SearchEntry[] = [
   setting("appearance", "Theme", "light dark system colour"),
   setting("appearance", "Text size", "zoom font bigger smaller larger reading composer"),
   setting("appearance", "Density", "compact comfortable preview line"),
-  setting("appearance", "Ribbon", "simplified classic command bar toolbar buttons"),
+  setting("appearance", "Toolbar", "ribbon simplified classic command bar toolbar buttons"),
   setting("appearance", "Show messages as conversations", "threads group replies"),
   setting("appearance", "Show sender images in the message list", "avatar initials"),
   page("signatures", "signature sign-off picture logo replies forwards import outlook"),

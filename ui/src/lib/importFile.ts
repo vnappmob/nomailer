@@ -1,4 +1,4 @@
-// Helpers of the calendar and contacts file import (Settings, "Import from Outlook").
+// Helpers of the calendar and contacts file import (Settings, "Import data files").
 import type { CsvMapping, PimRunResult } from "../bridge/types";
 
 /** Labels of the contact fields a CSV column can fill, in the order the form shows them. */
