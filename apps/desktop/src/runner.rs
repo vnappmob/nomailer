@@ -5,8 +5,8 @@
 //! decides what to do and when to retry; this module only supplies the
 //! connection and the waiting.
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nomailer_core::model::AccountId;
@@ -17,6 +17,12 @@ use nomailer_core::shell::{Clock, Store};
 use crate::logging;
 use crate::mail::{self, App, ConnectError};
 use crate::platform::SystemClock;
+
+/// Held while the runner sends an account's operations, and by a switch to
+/// a moved mailbox (card ux-41, D51) while it sorts and rewrites the queue,
+/// so no operation runs against the old server meanwhile. Never held while
+/// waiting for the sync lock: the switch takes the sync lock first.
+pub static QUEUE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Longest sleep between checks, so a clock change cannot stall the queue.
 const MAX_IDLE: Duration = Duration::from_secs(60);
@@ -60,8 +66,14 @@ fn run_once(app: &App) {
     }
 }
 
+// The guard is held across awaits on purpose: this future is driven by
+// `block_on` on the runner's own thread.
+#[allow(clippy::await_holding_lock)]
 async fn run_account(app: &App, account: AccountId) {
     let started = std::time::Instant::now();
+    let Ok(held) = QUEUE_LOCK.lock() else {
+        return;
+    };
     let mut backend = match mail::connect_account(app, account).await {
         Ok(backend) => backend,
         Err(ConnectError {
@@ -91,6 +103,8 @@ async fn run_account(app: &App, account: AccountId) {
             }),
         Err(e) => Err(e),
     };
+    // The sync below takes the sync lock; never both at once.
+    drop(held);
     match report {
         Ok(report) if report.done + report.failed + report.deferred + report.rolled_back > 0 => {
             logging::info(

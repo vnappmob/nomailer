@@ -491,6 +491,11 @@ async fn step(
         .await;
     match step {
         Ok(step) => {
+            if let Step::Backfill { done: true, .. } = step {
+                // A folder is complete: held changes may find their message
+                // or be dropped (card ux-41).
+                crate::account_settings::apply_held(app, id);
+            }
             match step {
                 Step::Backfill {
                     mailbox,

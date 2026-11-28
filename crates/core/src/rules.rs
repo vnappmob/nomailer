@@ -887,6 +887,8 @@ mod tests {
             list_complete: false,
             backfill_cursor: None,
             backfill_done: false,
+            local: false,
+            local_role: None,
         }
     }
 

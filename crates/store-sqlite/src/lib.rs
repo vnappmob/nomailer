@@ -40,6 +40,7 @@ mod bodies;
 mod changes;
 mod folders;
 mod import;
+mod moves;
 mod pim;
 mod queue;
 mod rules;
@@ -447,6 +448,42 @@ BEGIN
     UPDATE email_mailboxes SET pinned = instr(' ' || NEW.keywords || ' ', ' pin:top ') > 0
      WHERE email_id = NEW.id;
 END;
+",
+    // Version 25: a moved mailbox and local mail (card ux-41, D51, slices
+    // 3 to 5). Folders only on this computer and the role they had; keyword
+    // changes held by `Message-ID` through a rebuild; signatures held by
+    // address while the identities are listed again, and the address a
+    // draft's identity had; new events and cards waiting for a collection
+    // of the new server.
+    r"
+ALTER TABLE mailboxes ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mailboxes ADD COLUMN local_role TEXT;
+CREATE TABLE held_changes (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    message_id  TEXT NOT NULL,
+    keyword     TEXT NOT NULL,
+    value       INTEGER NOT NULL,
+    held_at     INTEGER NOT NULL,
+    dropped     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX held_changes_by_account ON held_changes (account_id, id);
+CREATE TABLE held_signatures (
+    account_id         INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email              TEXT NOT NULL,
+    text_signature     TEXT,
+    html_signature     TEXT,
+    local_text         TEXT,
+    local_html         TEXT,
+    local_server_html  TEXT,
+    reply_mode         TEXT,
+    reply_text         TEXT,
+    reply_html         TEXT,
+    PRIMARY KEY (account_id, email)
+);
+ALTER TABLE drafts ADD COLUMN identity_email TEXT;
+ALTER TABLE pim_objects ADD COLUMN held_collection TEXT;
+ALTER TABLE pim_objects ADD COLUMN held_notify INTEGER NOT NULL DEFAULT 0;
 ",
 ];
 
@@ -863,7 +900,7 @@ fn free_account_colour(conn: &Connection, except: Option<i64>) -> Result<u8, Sto
 
 pub(crate) const MAILBOX_COLUMNS: &str = "id, account_id, remote_id, name, parent_remote_id, role, total, \
                                unread, list_before, list_complete, access, backfill_cursor, \
-                               backfill_done";
+                               backfill_done, local, local_role";
 
 pub(crate) fn mailbox_row(r: &Row<'_>) -> rusqlite::Result<Mailbox> {
     let role: Option<String> = r.get(5)?;
@@ -884,6 +921,11 @@ pub(crate) fn mailbox_row(r: &Row<'_>) -> rusqlite::Result<Mailbox> {
             .and_then(nomailer_core::share::access_from_text),
         backfill_cursor: r.get(11)?,
         backfill_done: r.get::<_, i64>(12)? != 0,
+        local: r.get::<_, i64>(13)? != 0,
+        local_role: r
+            .get::<_, Option<String>>(14)?
+            .as_deref()
+            .and_then(role_from_str),
     })
 }
 
@@ -1348,7 +1390,9 @@ impl Store for SqliteStore {
                 .map_err(err)?
                 .filter_map(Result::ok)
                 .filter(|(_, remote)| {
-                    !keep.contains(remote.as_str()) && !remote.starts_with(changes::PLACEHOLDER)
+                    !keep.contains(remote.as_str())
+                        && !remote.starts_with(changes::PLACEHOLDER)
+                        && !nomailer_core::model::on_computer(remote)
                 })
                 .map(|(id, _)| id)
                 .collect();
@@ -1473,12 +1517,16 @@ impl Store for SqliteStore {
     fn clear_emails(&self, account: AccountId) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
-        tx.execute("DELETE FROM emails WHERE account_id = ?1", [account.0])
-            .map_err(err)?;
+        // Local mail is the only copy and no server lists it (card ux-41).
+        tx.execute(
+            "DELETE FROM emails WHERE account_id = ?1 AND remote_id NOT LIKE 'computer:%'",
+            [account.0],
+        )
+        .map_err(err)?;
         tx.execute(
             "UPDATE mailboxes SET list_before = NULL, list_complete = 0, sync_state = NULL,
                                   backfill_cursor = NULL, backfill_done = 0
-             WHERE account_id = ?1",
+             WHERE account_id = ?1 AND local = 0",
             [account.0],
         )
         .map_err(err)?;
@@ -2065,6 +2113,79 @@ impl Store for SqliteStore {
         unconfirmed: bool,
     ) -> Result<(), StoreError> {
         queue::set_draft_checkpoint(&*self.conn()?, draft, checkpoint, unconfirmed)
+    }
+
+    fn samples_by_remote(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<nomailer_core::model::SampleEmail>, StoreError> {
+        moves::samples_by_remote(&*self.conn()?, account, ids)
+    }
+
+    fn rebuild_account(
+        &self,
+        account: AccountId,
+        plan: &nomailer_core::account_change::RebuildPlan,
+    ) -> Result<(), StoreError> {
+        moves::rebuild(&mut *self.conn()?, account, plan)
+    }
+
+    fn held_changes(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<nomailer_core::account_change::HeldChange>, StoreError> {
+        moves::held_changes(&*self.conn()?, account)
+    }
+
+    fn remove_held_changes(&self, ids: &[i64]) -> Result<(), StoreError> {
+        moves::set_held(&*self.conn()?, ids, true)
+    }
+
+    fn drop_held_changes(&self, ids: &[i64]) -> Result<(), StoreError> {
+        moves::set_held(&*self.conn()?, ids, false)
+    }
+
+    fn emails_by_message_id(
+        &self,
+        account: AccountId,
+        message_id: &str,
+    ) -> Result<Vec<EmailId>, StoreError> {
+        moves::emails_by_message_id(&*self.conn()?, account, message_id)
+    }
+
+    fn local_mail_usage(&self, account: AccountId) -> Result<(u32, u64), StoreError> {
+        moves::local_mail_usage(&*self.conn()?, account)
+    }
+
+    fn local_duplicates(&self, account: AccountId) -> Result<Vec<EmailId>, StoreError> {
+        moves::local_duplicates(&*self.conn()?, account)
+    }
+
+    fn delete_local_emails(
+        &self,
+        account: AccountId,
+        ids: &[EmailId],
+    ) -> Result<usize, StoreError> {
+        moves::delete_local_emails(&mut *self.conn()?, account, ids)
+    }
+
+    fn has_local_copy(
+        &self,
+        account: AccountId,
+        message_id: &str,
+        size: u64,
+    ) -> Result<bool, StoreError> {
+        moves::has_local_copy(&*self.conn()?, account, message_id, size)
+    }
+
+    fn restart_downloads(
+        &self,
+        account: AccountId,
+        state: Option<&str>,
+        connection: Option<&nomailer_core::account_change::NewConnection>,
+    ) -> Result<(), StoreError> {
+        moves::restart_downloads(&mut *self.conn()?, account, state, connection)
     }
 
     fn record_draft_saved(

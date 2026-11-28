@@ -39,6 +39,70 @@ where
             .map_err(write_error)
     }
 
+    /// Imports one message into `mailbox` (card ux-41, slice 5: local mail
+    /// uploaded to the server) with `APPEND`, its keywords as flags and its
+    /// received time as the internal date, and returns the copy's id when
+    /// the server's search finds it by `Message-ID`. A copy already there
+    /// with the same `Message-ID` is not appended again.
+    pub(crate) async fn import_one(
+        &mut self,
+        request: &nomailer_core::backend::import::ImportRequest,
+    ) -> Result<nomailer_core::backend::import::ImportResult, MailError> {
+        use nomailer_core::backend::import::ImportResult;
+        let (message_id, _) = nomailer_core::message::identity(&request.raw);
+        let message_id = message_id.filter(|m| searchable(m));
+        if let Some(id) = &message_id {
+            let (uid_validity, uids) = self.copies(&request.mailbox, id, false).await?;
+            if let Some(&uid) = uids.last() {
+                return Ok(ImportResult::Exists(
+                    EmailRef {
+                        mailbox: request.mailbox.0.clone(),
+                        uid_validity,
+                        uid,
+                    }
+                    .encode(),
+                ));
+            }
+        }
+        let flags: Vec<String> = request
+            .keywords
+            .iter()
+            .map(crate::changes::flag_of)
+            .filter(|f| crate::changes::sendable(f))
+            .collect();
+        let flags = format!("({})", flags.join(" "));
+        let date = request
+            .received_at
+            .map(|t| format!("\"{}\"", nomailer_core::mime::imap_date(t)));
+        self.drain_unsolicited();
+        self.session
+            .append(
+                &request.mailbox.0,
+                Some(&flags),
+                date.as_deref(),
+                &request.raw,
+            )
+            .await
+            .map_err(write_error)?;
+        let Some(id) = message_id else {
+            // Without a Message-ID the copy cannot be found again; the
+            // upload counts it as done.
+            return Ok(ImportResult::Created(
+                nomailer_core::backend::mail::RemoteEmailId(String::new()),
+            ));
+        };
+        let (uid_validity, uids) = self.copies(&request.mailbox, &id, false).await?;
+        Ok(ImportResult::Created(match uids.last() {
+            Some(&uid) => EmailRef {
+                mailbox: request.mailbox.0.clone(),
+                uid_validity,
+                uid,
+            }
+            .encode(),
+            None => nomailer_core::backend::mail::RemoteEmailId(String::new()),
+        }))
+    }
+
     /// Selects `mailbox` and returns its UIDVALIDITY and the UIDs of the
     /// copies with `message_id`, ascending; with `drafts_only`, only those
     /// with `\Draft`.

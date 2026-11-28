@@ -1,7 +1,7 @@
 // Unit tests for the list and reader formatting helpers; run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileKind, initials, senderTint } from "../src/lib/format.ts";
+import { fileKind, initials, mailboxTree, senderTint } from "../src/lib/format.ts";
 
 test("initials come from the first and last word of the name", () => {
   assert.equal(initials({ name: "Lan Nguyen", email: "lan@example.test" }), "LN");
@@ -64,4 +64,17 @@ test("readingDate says Today and Yesterday and never shows seconds", async () =>
   assert.doesNotMatch(readingDate(at(today), now), /:42/);
   // Midnight: a message from 00:00 today is today, not yesterday.
   assert.equal(readingDate(at(new Date(2026, 10, 22, 0, 0)), now).startsWith("Today"), true);
+});
+
+test("On this computer comes after every server folder (card ux-41)", () => {
+  const box = (id, name, role, parentId = null, local = false) => ({
+    id, name, role, parentId, total: 0, unread: 0, listComplete: true, local,
+  });
+  const tree = mailboxTree([
+    box(20, "On this computer", null, null, true),
+    box(21, "Inbox", null, 20, true),
+    box(6, "Zeta", null),
+    box(1, "Inbox", "inbox"),
+  ]);
+  assert.deepEqual(tree.map((n) => [n.mailbox.id, n.depth]), [[1, 0], [6, 0], [20, 0], [21, 1]]);
 });

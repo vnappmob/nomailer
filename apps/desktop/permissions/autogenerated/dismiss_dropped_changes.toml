@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-dropped-changes"
+description = "Enables the dismiss_dropped_changes command without any pre-configured scope."
+commands.allow = ["dismiss_dropped_changes"]
+
+[[permission]]
+identifier = "deny-dismiss-dropped-changes"
+description = "Denies the dismiss_dropped_changes command without any pre-configured scope."
+commands.deny = ["dismiss_dropped_changes"]

@@ -8,6 +8,7 @@
     type OpenTarget,
     type Draft,
     type EmailRow,
+    type LocalMailStatus,
     type FailedChange,
     type Mailbox,
     type Message,
@@ -112,6 +113,7 @@
   import BackfillRow from "./lib/BackfillRow.svelte";
   import { backfills, folderComplete, showsProgress, withCoverage } from "./lib/backfill";
   import MoveDialog from "./lib/MoveDialog.svelte";
+  import UploadDialog from "./lib/UploadDialog.svelte";
   import CreateRule from "./lib/CreateRule.svelte";
   import { folderPath as rulePath } from "./lib/createRule";
   import SearchFilterRow from "./lib/SearchFilterRow.svelte";
@@ -2447,7 +2449,7 @@
     if (!isMenuAction(action) || !bridge) return;
     // The shell enables only what applies, but the state may have changed since.
     if (!menuEnabled.includes(action)) return;
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     if (action === "openFile") {
       void openEmlFile();
       return;
@@ -2549,7 +2551,7 @@
       return;
     }
     // The context menu handles its own keys.
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     // The Settings dialog handles its own keys, Escape included.
     if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
     if (regionsKey(e)) return;
@@ -3197,6 +3199,9 @@
       { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
       { label: "Export as .mbox…", onselect: choose(() => void exportFolder(m)) },
       ...(canEmpty(m) ? [{ label: "Empty folder…", onselect: choose(() => askEmpty(m)) }] : []),
+      ...(m.local && m.parentId !== null && (m.total ?? 0) > 0
+        ? [{ label: "Upload to server…", onselect: choose(() => (uploadDialog = m)) }]
+        : []),
       ...(m.canShare ? [{ label: shareMenuLabel("folder"), onselect: choose(() => openShare("folder", m.id, m.name)) }] : []),
       ...(canEditFolder(m)
         ? [
@@ -3462,7 +3467,13 @@
     // A folder whose rights are known and do not include adding mail. A placeholder
     // folder (created offline) accepts: the move waits for its creation.
     if (draggingFolder === null && target?.rights && !target.rights.includes("mayAddItems")) return false;
-    if (draggingFolder !== null) return canDropFolder(mailboxes, draggingFolder, id);
+    // Folders on this computer and on the server are never mixed (card ux-41).
+    if (draggingFolder !== null)
+      return !!target?.local === !!draggingFolder.local && canDropFolder(mailboxes, draggingFolder, id);
+    // Mail from a folder on this computer goes to the server by upload; mail
+    // from the server never into a folder on this computer.
+    if (target?.local && !currentMailbox?.local) return false;
+    if (target?.local && target.parentId === null) return false;
     // Mail moves only within its own account (D50): the folders shown as
     // drop targets are the open account's.
     if (draggingRows.some((r) => r.accountId !== undefined && r.accountId !== account?.id)) return false;
@@ -3479,10 +3490,73 @@
     draggingFolder = null;
     dropTarget = null;
     if (moved && ok) void moveFolder(moved, id);
-    else if (row && ok) {
+    else if (row && ok && currentMailbox?.local && !mailboxes.find((m) => m.id === id)?.local) {
+      void uploadRows(rows.length > 0 ? rows : [row], id);
+    } else if (row && ok) {
       if (rows.length > 1) void bulk("move", null, id, rows);
       else moveRow(row, id);
     }
+  }
+
+  // ---- mail on this computer (card ux-41, D51, slices 4 and 5) -------------------
+
+  /** Local mail of the open account, for the notice of duplicates. */
+  let localStatus = $state<LocalMailStatus | null>(null);
+  /** The local folder the Upload to server dialog is open for. */
+  let uploadDialog = $state<Mailbox | null>(null);
+
+  $effect(() => {
+    const id = account?.id;
+    const local = currentMailbox?.local === true;
+    localStatus = null;
+    if (!bridge || id === undefined || !local) return;
+    void bridge
+      .localMailStatus(id)
+      .then((s) => {
+        if (account?.id === id) localStatus = s;
+      })
+      .catch(() => undefined);
+  });
+
+  /** Local messages dropped on a server folder start an upload; their local copies go once uploaded. */
+  async function uploadRows(rows: EmailRow[], target: number) {
+    if (!bridge || !account) return;
+    const b = bridge;
+    const owner = account.id;
+    const name = mailboxes.find((m) => m.id === target)?.name ?? "the folder";
+    await act(async () => {
+      await b.uploadLocalEmails(owner, rows.map((r) => r.id), target, false);
+      toast = { text: `Uploading ${rows.length === 1 ? "1 message" : `${rows.length} messages`} to ${name}. Progress is in Settings, Import data files.` };
+    });
+  }
+
+  async function startUpload(m: Mailbox, target: number, keepCopy: boolean) {
+    if (!bridge || !account) return;
+    const b = bridge;
+    const owner = account.id;
+    uploadDialog = null;
+    await act(async () => {
+      await b.uploadLocalFolder(owner, m.id, target, keepCopy);
+      toast = { text: `Uploading ${m.name} to the server. Progress is in Settings, Import data files.` };
+    });
+  }
+
+  function askRemoveDuplicates(count: number) {
+    if (!bridge || !account) return;
+    const b = bridge;
+    const owner = account.id;
+    ask = {
+      title: "Remove local copies?",
+      text: `${count === 1 ? "1 message" : `${count.toLocaleString("en-US")} messages`} on this computer ${count === 1 ? "is" : "are"} also on the server with the same Message-ID and size. Their copies on this computer are deleted for good; the server's stay.`,
+      action: "Remove local copies",
+      danger: true,
+      run: async () => {
+        const removed = await b.removeLocalDuplicates(owner);
+        await refresh();
+        localStatus = await b.localMailStatus(owner).catch(() => null);
+        toast = { text: `${removed === 1 ? "1 local copy" : `${removed} local copies`} removed.` };
+      },
+    };
   }
 </script>
 
@@ -3538,10 +3612,13 @@
     }}
   >
     <span class="label"
-      ><RoleIcon role={m.role} /><span class="name">{m.name}</span
+      >{#if m.local && m.parentId === null}<span class="computer" data-on-computer><Icon name="computer" size={14} /></span>{:else}<RoleIcon role={m.role} />{/if}<span class="name">{m.name}</span
       >{#if mark && owner}<span class="of-account" data-of-account>{owner.name}</span>{/if}{#if m.readOnly}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}</span
     >
-    {#if m.unread}
+    {#if m.local && m.parentId === null}
+      {@const n = mailboxes.filter((x) => x.local).reduce((sum, x) => sum + (x.total ?? 0), 0)}
+      {#if n > 0}<span class="count plain" title="Messages on this computer">{n}</span>{/if}
+    {:else if m.unread}
       <span class="count">{m.unread}</span>
     {/if}
   </button>
@@ -3898,6 +3975,13 @@
                 <p class="muted note">{searchNote}</p>
               {/if}
             {/if}
+            {#if currentMailbox?.local && searched === null && (localStatus?.duplicates ?? 0) > 0}
+              {@const dupes = localStatus?.duplicates ?? 0}
+              <p class="muted note" data-local-duplicates>
+                {dupes === 1 ? "1 message is" : dupes.toLocaleString("en-US") + " messages are"} on this computer and also on the server.
+                <button class="link" onclick={() => askRemoveDuplicates(dupes)}>Remove local copies…</button>
+              </p>
+            {/if}
             {#if canFilter && readFilter !== "all" && !bridge?.backfillOnScroll && currentMailbox && !folderComplete(currentMailbox)}
               <p class="muted note">{incompleteNote(readFilter)}</p>
             {/if}
@@ -4230,6 +4314,15 @@
       oncancel={() => (ask = null)}
     />
   {/key}
+{/if}
+{#if uploadDialog}
+  {@const uploading = uploadDialog}
+  <UploadDialog
+    folder={uploading}
+    {mailboxes}
+    onupload={(target, keep) => void startUpload(uploading, target, keep)}
+    oncancel={() => (uploadDialog = null)}
+  />
 {/if}
 {#if folderMoveDialog && bridge && account}
   {@const moving = folderMoveDialog}

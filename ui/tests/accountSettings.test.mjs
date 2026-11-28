@@ -18,6 +18,10 @@ import {
   unchanged,
   verdictText,
   withKind,
+  keptLines,
+  downloadedLines,
+  switchWarnings,
+  messages,
 } from "../src/lib/accountSettings.ts";
 
 const imap = {
@@ -245,7 +249,7 @@ test("the result names the server that failed and marks its fields", () => {
   );
 });
 
-test("the verdict says what Save does, or why it is not offered yet", () => {
+test("the verdict says what Save does", () => {
   const r = {
     servers: [],
     verdict: "same",
@@ -272,11 +276,15 @@ test("the verdict says what Save does, or why it is not offered yet", () => {
       "imap",
       "imap",
     ).text,
-    /not available yet/,
+    /^Save shows what is kept and downloads/,
   );
   assert.equal(
-    verdictText({ ...r, verdict: "protocol" }, "imap", "jmap").title,
-    "Changing from IMAP to JMAP is not available yet.",
+    verdictText({ ...r, verdict: "moved", movedBecause: "protocol" }, "imap", "jmap").title,
+    "Changing from IMAP to JMAP.",
+  );
+  assert.equal(
+    verdictText({ ...r, verdict: "moved", movedBecause: "missing", restartDownloads: true }, "pop3", "pop3").title,
+    "This is a different POP3 mailbox.",
   );
   assert.equal(verdictText({ ...r, verdict: null }, "imap", "imap"), null);
   assert.deepEqual(
@@ -336,4 +344,36 @@ test("repair: a row empty on both sides is left out", () => {
     { key: "outgoingSecurity", current: dash, found: "587 · starttls", differs: true },
   ];
   assert.deepEqual(visibleRows(rows).map((r) => r.key), ["kind", "outgoingSecurity"]);
+});
+
+test("the confirmation of a switch names what is kept, downloaded and at risk (slices 3 to 5)", () => {
+  const r = {
+    servers: [],
+    verdict: "moved",
+    movedBecause: "protocol",
+    gained: ["Calendars"],
+    lost: [],
+    passed: true,
+    pending: { kept: [], held: [], notMade: [], heldSends: 2, unconfirmedSends: 1 },
+    localMail: { count: 4212, bytes: 10, fromDownloads: true },
+    storedBytes: 2048,
+    restartDownloads: false,
+  };
+  assert.equal(messages(1), "1 message");
+  assert.equal(messages(4212), "4,212 messages");
+  assert.ok(keptLines(r).includes('The 4,212 messages on this computer, as folders under "On this computer"'));
+  assert.ok(
+    keptLines({ ...r, localMail: { ...r.localMail, fromDownloads: false } }).includes(
+      'The 4,212 messages in "On this computer"',
+    ),
+  );
+  assert.equal(keptLines({ ...r, localMail: null }).length, 2);
+  const down = downloadedLines(r, (n) => `${n} B`);
+  assert.match(down[0], /\(2048 B stored now\)/);
+  assert.equal(down[1], "Calendars and contacts, when the new server offers them");
+  const warnings = switchWarnings(r);
+  assert.match(warnings[0], /^2 messages wait on the old server/);
+  assert.match(warnings[1], /^One message may have been sent by the old server/);
+  assert.match(warnings.at(-1), /not copied/);
+  assert.equal(switchWarnings({ ...r, pending: null }).length, 1);
 });

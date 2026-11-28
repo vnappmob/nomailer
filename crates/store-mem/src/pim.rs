@@ -32,6 +32,9 @@ struct ObjectRow {
     deleted: bool,
     index: ObjectIndex,
     members: BTreeSet<CollectionId>,
+    /// Held by a rebuild for a collection of this name, with `notify`
+    /// (card ux-41, D51).
+    held: Option<(String, bool)>,
 }
 
 impl ObjectRow {
@@ -62,6 +65,38 @@ pub(crate) struct PimData {
 }
 
 impl PimData {
+    /// The rebuild's part of calendars and contacts (card ux-41, D51):
+    /// `held` objects wait for a collection of the new server; everything
+    /// else of the account goes, except files waiting for upload.
+    pub(crate) fn rebuild(&mut self, account: AccountId, held: &[(ObjectId, bool)]) {
+        for (id, notify) in held {
+            let name = self.objects.get(id).and_then(|o| {
+                o.members
+                    .iter()
+                    .filter_map(|c| self.collections.get(c))
+                    .min_by_key(|c| c.id)
+                    .map(|c| c.name.clone())
+            });
+            if let Some(o) = self.objects.get_mut(id)
+                && o.account == account
+                && o.remote_id.is_none()
+            {
+                o.held = Some((name.unwrap_or_default(), *notify));
+                o.patch.collections = None;
+                o.members.clear();
+            }
+        }
+        self.objects
+            .retain(|_, o| o.account != account || o.held.is_some());
+        self.collections.retain(|_, c| c.account != account);
+        self.states.retain(|(a, _), _| *a != account);
+        self.blobs
+            .retain(|_, b| b.account != account || b.blob_id.is_none());
+        let objects = &self.objects;
+        self.reminders
+            .retain(|k, _| objects.contains_key(&k.object));
+    }
+
     pub(crate) fn clear_account(&mut self, account: AccountId) {
         self.blobs.retain(|_, b| b.account != account);
         self.states.retain(|(a, _), _| *a != account);
@@ -532,6 +567,7 @@ impl PimStore for MemStore {
                                 deleted: false,
                                 index: ObjectIndex::default(),
                                 members: BTreeSet::new(),
+                                held: None,
                             },
                         );
                         id
@@ -743,6 +779,7 @@ impl PimStore for MemStore {
                     deleted: false,
                     index: object.index.clone(),
                     members: object.collections.iter().copied().collect(),
+                    held: None,
                 },
             );
             enqueue_save(s, object.account, id, object.notify, now);
@@ -861,6 +898,51 @@ impl PimStore for MemStore {
 
     fn remove_object(&self, id: ObjectId) -> Result<(), StoreError> {
         self.with(|s| s.pim.remove_object(id, &mut s.operations))
+    }
+
+    fn rehome_held_objects(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        now: i64,
+    ) -> Result<usize, StoreError> {
+        self.with(|s| {
+            let held: Vec<(ObjectId, String, bool)> = s
+                .pim
+                .objects
+                .iter()
+                .filter(|(_, o)| o.account == account && o.kind == kind)
+                .filter_map(|(id, o)| o.held.clone().map(|(n, notify)| (*id, n, notify)))
+                .collect();
+            let mut placed = 0;
+            for (id, name, notify) in held {
+                let mut candidates: Vec<&Collection> = s
+                    .pim
+                    .collections
+                    .values()
+                    .filter(|c| c.account == account && c.kind == kind)
+                    .collect();
+                candidates.sort_by_key(|c| {
+                    (
+                        !c.name.eq_ignore_ascii_case(&name),
+                        !c.is_default,
+                        c.sort_order,
+                        c.id,
+                    )
+                });
+                let Some(collection) = candidates.first().map(|c| c.id) else {
+                    continue;
+                };
+                if let Some(o) = s.pim.objects.get_mut(&id) {
+                    o.held = None;
+                    o.patch.collections = Some(vec![collection]);
+                    o.members = [collection].into_iter().collect();
+                }
+                enqueue_save(s, account, id, notify, now);
+                placed += 1;
+            }
+            placed
+        })
     }
 }
 

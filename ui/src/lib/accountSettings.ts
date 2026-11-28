@@ -276,17 +276,22 @@ export function verdictText(
         text: "nomailer reconnects; nothing is downloaded again.",
       };
     case "moved":
+      if (r.restartDownloads)
+        return {
+          title: "This is a different POP3 mailbox.",
+          text: "The mail on this computer stays. Save asks whether to download only new mail or everything on the new server.",
+        };
+      if (r.movedBecause === "protocol")
+        return {
+          title: `Changing from ${KIND_SHORT[from]} to ${KIND_SHORT[to]}.`,
+          text: "Save shows what is kept and downloads this account's mail again from the new server.",
+        };
       return {
         title: "This is a different mailbox.",
         text:
           r.movedBecause === "nothing"
-            ? "There is nothing on this computer to compare it with. Switching to it is not available yet."
-            : "Switching to it is not available yet. Your account keeps its current settings.",
-      };
-    case "protocol":
-      return {
-        title: `Changing from ${KIND_SHORT[from]} to ${KIND_SHORT[to]} is not available yet.`,
-        text: "It downloads this account's mail again from the new server. Your account keeps its current settings.",
+            ? "There is nothing on this computer to compare it with. Save shows what is kept and downloads the mail from the new server."
+            : "Save shows what is kept and downloads this account's mail again from the new server.",
       };
     default:
       return null;
@@ -351,7 +356,7 @@ export function repairVerdict(r: RepairReport): { title: string; text: string; a
     case "jmap":
       return {
         title: `${domain} now offers a JMAP server.`,
-        text: "Switching to it downloads this account's mail again, which is not available yet; the form tests the new server.",
+        text: "Switching to it downloads this account's mail again; the form tests the new server first.",
         action: "Switch to JMAP\u2026",
       };
     default:
@@ -361,4 +366,51 @@ export function repairVerdict(r: RepairReport): { title: string; text: string; a
         action: null,
       };
   }
+}
+
+// ---- Switching to a moved mailbox (slices 3 to 5) ----
+
+/** A count of messages for people: "1 message", "4,212 messages". */
+export function messages(n: number): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? "message" : "messages"}`;
+}
+
+/** The "Kept" group of the confirmation (D51, "Confirmation"). */
+export function keptLines(r: SettingsTestReport): string[] {
+  const out = ["The account's name, colour, signatures and categories", "Drafts and the Outbox"];
+  if (r.localMail && r.localMail.count > 0) {
+    out.push(
+      r.localMail.fromDownloads
+        ? `The ${messages(r.localMail.count)} on this computer, as folders under "On this computer"`
+        : `The ${messages(r.localMail.count)} in "On this computer"`,
+    );
+  }
+  return out;
+}
+
+/** The "Downloaded again" group: folders and messages, and calendars and contacts when offered. */
+export function downloadedLines(r: SettingsTestReport, fileSize: (n: number) => string): string[] {
+  const size = r.storedBytes && r.storedBytes > 0 ? ` (${fileSize(r.storedBytes)} stored now)` : "";
+  const out = [`Folders and messages${size}; message contents follow the download settings of the account`];
+  if (r.gained.includes("Calendars") || r.gained.includes("Contacts") || !r.lost.includes("Calendars"))
+    out.push("Calendars and contacts, when the new server offers them");
+  return out;
+}
+
+/** The warnings of the confirmation, by what the queue holds. */
+export function switchWarnings(r: SettingsTestReport): string[] {
+  const out: string[] = [];
+  const p = r.pending;
+  if (p && p.heldSends > 0)
+    out.push(
+      `${p.heldSends === 1 ? "One message waits" : `${p.heldSends} messages wait`} on the old server to be sent later. nomailer cancels ${p.heldSends === 1 ? "it" : "them"} there and sends ${p.heldSends === 1 ? "it" : "them"} from the new server at the same time; if the old server can't be reached, ${p.heldSends === 1 ? "it stays" : "they stay"} in the Outbox and the old server may still send ${p.heldSends === 1 ? "it" : "them"}.`,
+    );
+  if (p && p.unconfirmedSends > 0)
+    out.push(
+      `${p.unconfirmedSends === 1 ? "One message" : `${p.unconfirmedSends} messages`} may have been sent by the old server; ${p.unconfirmedSends === 1 ? "it stays" : "they stay"} in the Outbox for you to check.`,
+    );
+  out.push(
+    "Mail that is only on the old server is not copied. Check that the move of the mailbox is complete before switching.",
+  );
+  return out;
 }

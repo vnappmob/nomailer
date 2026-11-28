@@ -142,7 +142,16 @@ export interface CoreBridge {
     accountId: number,
     settings: ConnectionSettings,
     password: string | null,
+    choices?: SaveChoices,
   ): Promise<SettingsSaveOutcome>;
+  /**
+   * The account's mail on this computer, its duplicates on the server and
+   * the changes a switch to a moved mailbox held (card ux-41, D51).
+   * Desktop only.
+   */
+  localMailStatus(accountId: number): Promise<LocalMailStatus>;
+  /** Forgets the held changes whose message never reached the new server. */
+  dismissDroppedChanges(accountId: number): Promise<void>;
   /** Chooses the account new messages are sent from. */
   setDefaultAccount(accountId: number): Promise<void>;
   /** The remote-image policy and the senders and domains allowed to show images. */
@@ -537,6 +546,17 @@ export interface CoreBridge {
    * cannot import a file.
    */
   importEml(token: string, mailboxId: number): Promise<EmlImportResult>;
+  /**
+   * Uploads a folder on this computer into a server folder of the same
+   * account with the import job (card ux-41, D51, slice 5); resolves to
+   * the job's id, whose progress arrives as an import's. Local copies are
+   * deleted once the server confirmed them, unless `keepCopy`.
+   */
+  uploadLocalFolder(accountId: number, folderId: number, targetId: number, keepCopy: boolean): Promise<number>;
+  /** Uploads chosen local messages, for example dragged onto a server folder. */
+  uploadLocalEmails(accountId: number, emailIds: number[], targetId: number, keepCopy: boolean): Promise<number>;
+  /** Deletes the local copies of messages the server also holds; resolves to how many went. */
+  removeLocalDuplicates(accountId: number): Promise<number>;
   /**
    * Saves the contact cards of an address book (all of the account's when
    * `addressBookId` is null), or only `contactIds`, as a `.vcf` file. Null
@@ -1214,14 +1234,53 @@ export interface ServerCheck {
 
 export interface SettingsTestReport {
   servers: ServerCheck[];
-  /** Once every server signed in: the same mailbox, a moved one, or another server type. */
-  verdict: "same" | "moved" | "protocol" | null;
-  movedBecause: "fingerprint" | "missing" | "different" | "nothing" | null;
+  /** Once every server signed in: the same mailbox, or a moved one (another server type is always moved). */
+  verdict: "same" | "moved" | null;
+  movedBecause: "fingerprint" | "missing" | "different" | "nothing" | "protocol" | null;
   /** Features the new server offers that the current one did not, and the other way round. */
   gained: string[];
   lost: string[];
-  /** The settings may be saved: every server signed in and the mailbox is the same. */
+  /** The settings may be saved: every server signed in. A moved mailbox is saved only after the user confirmed the switch. */
   passed: boolean;
+  /** For a moved mailbox that is rebuilt: the pending changes as the confirmation lists them. */
+  pending?: PendingChanges | null;
+  /** For a moved mailbox: the mail that stays on this computer, as local folders. */
+  localMail?: { count: number; bytes: number; fromDownloads: boolean } | null;
+  /** For a moved mailbox: the size of the stored copy that is downloaded again. */
+  storedBytes?: number;
+  /** A POP3 account moved to another POP3 server: nothing is rebuilt; choose new mail only or everything. */
+  restartDownloads?: boolean;
+}
+
+/** The pending changes sorted for a switch to a moved mailbox (D51). */
+export interface PendingChanges {
+  kept: string[];
+  held: string[];
+  notMade: string[];
+  /** Sends the old server holds for a later time. */
+  heldSends: number;
+  /** Sends whose outcome on the old server is unknown. */
+  unconfirmedSends: number;
+}
+
+/** What the user chose in the confirmation of a moved mailbox (D51). */
+export interface SaveChoices {
+  switchMailbox: boolean;
+  /** POP3 on a new POP3 server: download everything there again. */
+  downloadAll?: boolean;
+  /** Upload local mail to the server once the account has synced. */
+  uploadLocal?: boolean;
+}
+
+/** Mail on this computer and what a switch left to report (card ux-41). */
+export interface LocalMailStatus {
+  count: number;
+  bytes: number;
+  /** Local messages also on the server, once the server's folders are complete. */
+  duplicates: number;
+  heldWaiting: number;
+  heldDropped: number;
+  uploadPending: boolean;
 }
 
 /** One setting as set and as found by Repair; `key` names the row, the UI words it. */
@@ -1381,6 +1440,8 @@ export interface Mailbox {
    * `loadOlder` instead.
    */
   backfill?: { stored: number; done: boolean } | null;
+  /** The folder is only on this computer (card ux-41, D51): "On this computer" or one of its folders. */
+  local?: boolean;
 }
 
 /** A folder's coverage after a page of the background download (D49). */

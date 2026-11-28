@@ -202,7 +202,21 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
         }
     }
     for chunk in wanted.chunks(DOWNLOAD_BATCH) {
-        let summaries = backend.get_emails(chunk).await?;
+        let mut summaries = backend.get_emails(chunk).await?;
+        // After a move to another server, everything there is downloaded
+        // again; a message this computer already holds as local mail, by
+        // `Message-ID` and size, is only recorded as seen (card ux-41, D51).
+        let mut fresh = Vec::with_capacity(summaries.len());
+        for summary in summaries.drain(..) {
+            let known = match &summary.message_id {
+                Some(id) => store.has_local_copy(account, id, summary.size)?,
+                None => false,
+            };
+            if !known {
+                fresh.push(summary);
+            }
+        }
+        let summaries = fresh;
         store_summaries(backend, store, account, known, &summaries).await?;
         for summary in &summaries {
             let Some(email) = store.email_by_remote(account, &summary.id)? else {

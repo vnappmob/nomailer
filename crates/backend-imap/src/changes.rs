@@ -31,7 +31,7 @@ pub(crate) fn flag_of(keyword: &Keyword) -> String {
 }
 
 /// True for a keyword that can be sent as an IMAP flag: an atom.
-fn sendable(flag: &str) -> bool {
+pub(crate) fn sendable(flag: &str) -> bool {
     !flag.is_empty()
         && flag.bytes().enumerate().all(|(i, b)| {
             (b.is_ascii_graphic() && !b"(){%*\"]".contains(&b)) && (b != b'\\' || i == 0)

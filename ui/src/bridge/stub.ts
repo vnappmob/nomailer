@@ -434,6 +434,30 @@ function passedTest(settings: ConnectionSettings): SettingsTestReport {
   return { servers, verdict: "same", movedBecause: null, gained: [], lost: [], passed: true };
 }
 
+/**
+ * A test of account 1 against another server type (card ux-41, slices 3
+ * to 5): every server signed in, a moved mailbox with pending changes of
+ * each group.
+ */
+export function movedTest(settings: ConnectionSettings): SettingsTestReport {
+  return {
+    ...passedTest(settings),
+    verdict: "moved",
+    movedBecause: "protocol",
+    gained: ["Calendars", "Contacts"],
+    pending: {
+      kept: ["Send 'Quarterly plan'", "Rules"],
+      held: ["Flag 'Invoice 1182'"],
+      notMade: ["Move 'Invoice 1182' to Vendors"],
+      heldSends: 0,
+      unconfirmedSends: 0,
+    },
+    localMail: null,
+    storedBytes: 52_428_800,
+    restartDownloads: false,
+  };
+}
+
 /** Repair of account 1 against a domain that publishes other servers (card ux-41, slice 2). */
 const repairReport: RepairReport = {
   address: "pilot@example.test",
@@ -468,6 +492,11 @@ const answers: Record<string, Answer> = {
   repairAccount: repairReport,
   testAccountSettings: (_id: unknown, settings: unknown) => passedTest(settings as ConnectionSettings),
   changeAccountSettings: (_id: unknown, settings: unknown) => ({ saved: true, report: passedTest(settings as ConnectionSettings) }),
+  localMailStatus: { count: 0, bytes: 0, duplicates: 0, heldWaiting: 0, heldDropped: 0, uploadPending: false },
+  dismissDroppedChanges: undefined,
+  uploadLocalFolder: 7,
+  uploadLocalEmails: 8,
+  removeLocalDuplicates: 0,
   listAccounts: accounts,
   listMailboxes: mailboxes,
   listEmails: (mailboxId: unknown, offset: unknown) => (offset === 0 ? folderRows(mailboxId) : []),

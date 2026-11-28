@@ -352,4 +352,16 @@ pub trait PimStore {
     /// Removes an object row whatever its state (the server no longer has
     /// it, or its destroy was confirmed).
     fn remove_object(&self, id: ObjectId) -> Result<(), StoreError>;
+
+    /// Puts the new objects a rebuild held (card ux-41, D51: created here,
+    /// never on the old server) into the collection of this kind with the
+    /// name they were in, else the default one, else the first, and queues
+    /// their creation. Objects stay held while the account has no
+    /// collection of the kind. Returns how many were placed.
+    fn rehome_held_objects(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        now: i64,
+    ) -> Result<usize, StoreError>;
 }

@@ -23,6 +23,8 @@ mod contacts;
 #[cfg(test)]
 mod dev_server_account_settings_test;
 #[cfg(test)]
+mod dev_server_account_switch_test;
+#[cfg(test)]
 mod dev_server_accounts_test;
 #[cfg(test)]
 mod dev_server_attachments_test;
@@ -127,6 +129,7 @@ mod snooze;
 mod subscription;
 mod templates;
 mod updates;
+mod upload;
 mod windows;
 
 use std::sync::mpsc::{self, Receiver};
@@ -367,6 +370,11 @@ fn main() {
             commands::account_settings,
             commands::test_account_settings,
             commands::repair_account,
+            commands::upload_local_folder,
+            commands::upload_local_emails,
+            commands::local_mail_status,
+            commands::remove_local_duplicates,
+            commands::dismiss_dropped_changes,
             commands::change_account_settings,
             commands::search_local,
             commands::search_server,

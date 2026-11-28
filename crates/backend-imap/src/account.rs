@@ -657,7 +657,36 @@ impl<C: StreamConnector, R, K> AutoReplies for ImapAccount<C, R, K> {
 
 impl<C: StreamConnector, R, K> SieveScripts for ImapAccount<C, R, K> {}
 
-impl<C: StreamConnector, R, K> MailImport for ImapAccount<C, R, K> {}
+/// Uploading local mail (card ux-41, D51, slice 5) with `APPEND`.
+impl<C, R, K> MailImport for ImapAccount<C, R, K>
+where
+    C: StreamConnector,
+    R: Random,
+    K: Clock,
+{
+    fn import_supported(&self) -> bool {
+        true
+    }
+
+    async fn create_mailbox(
+        &mut self,
+        name: &str,
+        parent: Option<&RemoteMailboxId>,
+    ) -> Result<RemoteMailboxId, MailError> {
+        on_session!(self, |b| b.create_folder(name, parent).await).map(|m| m.id)
+    }
+
+    async fn import_emails(
+        &mut self,
+        emails: Vec<nomailer_core::backend::import::ImportRequest>,
+    ) -> Result<Vec<nomailer_core::backend::import::ImportResult>, MailError> {
+        let mut out = Vec::with_capacity(emails.len());
+        for request in &emails {
+            out.push(on_session!(self, |b| b.import_one(request).await)?);
+        }
+        Ok(out)
+    }
+}
 
 /// An IMAP account has no calendars or contacts; CalDAV and CardDAV pairing
 /// comes later in P5.

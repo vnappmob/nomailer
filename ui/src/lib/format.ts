@@ -79,6 +79,8 @@ export interface MailboxNode {
 /** Mailboxes as a flat tree: roles first in Outlook order, then by name. */
 export function mailboxTree(mailboxes: Mailbox[]): MailboxNode[] {
   const rank = (m: Mailbox) => {
+    // "On this computer" comes after every server folder (card ux-41).
+    if (m.local && m.parentId === null) return ROLE_ORDER.length + 1;
     const i = m.role === null ? -1 : ROLE_ORDER.indexOf(m.role);
     return i === -1 ? ROLE_ORDER.length : i;
   };

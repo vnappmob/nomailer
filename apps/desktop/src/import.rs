@@ -661,7 +661,7 @@ impl ImportControl for Control {
     }
 }
 
-fn spawn(
+pub(crate) fn spawn(
     app: Arc<App>,
     imports: Arc<Imports>,
     handle: AppHandle,
@@ -765,6 +765,14 @@ fn work(
     };
     if let Some(file) = info.locator.strip_prefix(EML_LOCATOR) {
         return work_eml(app, handle, job, &info, Path::new(file), stop);
+    }
+    // Local mail uploaded to the server (card ux-41, slice 5).
+    if let Some(mode) = info.locator.strip_prefix(crate::upload::LOCATOR) {
+        let control = Control {
+            stop,
+            handle: handle.clone(),
+        };
+        return crate::upload::work(app, &info, mode, &control);
     }
     let path = PathBuf::from(&info.locator);
     let same = std::fs::metadata(&path).is_ok_and(|m| m.len() == info.size)

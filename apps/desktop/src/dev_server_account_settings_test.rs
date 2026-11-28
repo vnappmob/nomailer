@@ -32,11 +32,11 @@ use crate::http::ReqwestHttp;
 use crate::mail::{self, App};
 use crate::secrets::{CachedSecrets, Keychain};
 
-fn var(name: &str) -> String {
+pub(crate) fn var(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name}"))
 }
 
-fn test_app(name: &str) -> (App, std::path::PathBuf) {
+pub(crate) fn test_app(name: &str) -> (App, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("nomailer-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let location = config::locate(dir.to_str(), "/never/used".into());
@@ -59,7 +59,7 @@ fn test_app(name: &str) -> (App, std::path::PathBuf) {
 /// of every account of the temporary database in the `.test` Keychain
 /// service, then the database. A left item would make the next build of
 /// the test binary ask the user for Keychain access.
-fn clean_up(app: &App, dir: &std::path::Path, passed: bool) {
+pub(crate) fn clean_up(app: &App, dir: &std::path::Path, passed: bool) {
     tauri::async_runtime::block_on(async {
         for account in app.store.accounts().unwrap_or_default() {
             if account.is_linked() {
@@ -122,10 +122,16 @@ async fn change_to(
     );
     assert!(report.passed, "{label}: the test did not pass");
     let started = std::time::Instant::now();
-    let outcome = account_settings::save(app, id, form, password)
-        .await
-        .map_err(|f| f.message)
-        .unwrap();
+    let outcome = account_settings::save(
+        app,
+        id,
+        form,
+        password,
+        &account_settings::SaveChoices::default(),
+    )
+    .await
+    .map_err(|f| f.message)
+    .unwrap();
     assert!(outcome.saved, "{label}: not saved");
     assert_eq!(
         app.secrets.get(&staging_key(id)).await.unwrap(),
@@ -167,10 +173,16 @@ async fn wrong_password_changes_nothing(
 ) {
     let account = app.store.account(id).unwrap().unwrap();
     let wrong = "nomailer-test-not-the-password";
-    let outcome = account_settings::save(app, id, form, Some(wrong))
-        .await
-        .map_err(|f| f.message)
-        .unwrap();
+    let outcome = account_settings::save(
+        app,
+        id,
+        form,
+        Some(wrong),
+        &account_settings::SaveChoices::default(),
+    )
+    .await
+    .map_err(|f| f.message)
+    .unwrap();
     let kinds: Vec<_> = outcome.report.servers.iter().map(|s| s.kind).collect();
     println!("wrong password: saved={} kinds={kinds:?}", outcome.saved);
     assert!(!outcome.saved);

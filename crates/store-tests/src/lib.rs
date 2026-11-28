@@ -143,6 +143,11 @@ macro_rules! conformance {
             a_linked_account_goes_only_after_two_syncs_without_it,
             read_only_folders_refuse_changes,
             pim_blobs_are_kept_per_account,
+            a_rebuild_keeps_exactly_what_stays,
+            a_rebuild_keeps_downloaded_mail_as_local_folders,
+            held_changes_wait_for_their_message_and_drop_when_folders_are_complete,
+            restarted_downloads_keep_the_mail_as_local,
+            earlier_refused_changes_are_never_retried_after_a_rebuild,
         );
     };
     (@tests $make:expr; $($name:ident),* $(,)?) => {
@@ -6351,4 +6356,583 @@ pub fn same_mailbox_check_of_a_downloading_backend_samples_the_inbox<S: Store>(s
         now(check(&mut elsewhere, store, account)).unwrap(),
         Verdict::Moved(Moved::Missing)
     );
+}
+
+// ---- a moved mailbox and local mail (card ux-41, D51, slices 3 to 5) ----
+
+fn calendar_named(id: &str, name: &str) -> nomailer_core::backend::pim::RemoteCollection {
+    nomailer_core::backend::pim::RemoteCollection {
+        may_share: false,
+        share_with: None,
+        id: nomailer_core::backend::pim::RemoteCollectionId(id.into()),
+        name: name.into(),
+        color: None,
+        sort_order: 0,
+        is_default: false,
+        is_visible: true,
+        may_write: true,
+        may_delete: true,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub fn a_rebuild_keeps_exactly_what_stays<S: Store + PimStore>(store: &S) {
+    use nomailer_core::account_change::{self, NOT_MADE};
+    use nomailer_core::backend::pim::{PimKind, RemoteCollectionId, RemoteObjectId};
+    use nomailer_core::pim::store::{NewObject, ServerWrite};
+    use serde_json::json;
+
+    let account = account(store);
+    store.set_account_colour(account, Some(4)).unwrap();
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("in", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("work", "Work", None),
+                mailbox("trash", "Deleted Items", Some(MailboxRole::Trash)),
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            account,
+            &[
+                email("e1", &["in"], Some(1), true),
+                email("e2", &["work"], Some(2), true),
+            ],
+        )
+        .unwrap();
+    let e1 = store.email_by_remote(account, &rid("e1")).unwrap().unwrap();
+    let e2 = store.email_by_remote(account, &rid("e2")).unwrap().unwrap();
+    store.set_raw_body(e1, b"raw", 1).unwrap();
+    store.set_mail_state(account, Some("s1")).unwrap();
+    store
+        .set_server_fingerprint(account, Some("imap1:1"))
+        .unwrap();
+    store
+        .set_quota(
+            account,
+            Some(QuotaUsage {
+                used: 1,
+                hard_limit: 10,
+                soft_limit: None,
+                warn_limit: None,
+            }),
+        )
+        .unwrap();
+    let linked = store
+        .replace_linked_accounts(account, &[linked("c", "Team", None)])
+        .unwrap();
+    assert_eq!(linked.len(), 1);
+    store
+        .replace_identities(account, &[identity("i1", "Alice@example.test", "Old sig")])
+        .unwrap();
+    let old_identity = store.identities(account).unwrap()[0].id;
+    store
+        .set_reply_signature(old_identity, &ReplySignature::NoSignature)
+        .unwrap();
+    let draft = store
+        .create_draft(&new_draft(account, "d1@example.test"))
+        .unwrap();
+    store
+        .save_draft(
+            draft,
+            &DraftContent {
+                identity: Some(old_identity),
+                ..content("Draft")
+            },
+            11,
+        )
+        .unwrap();
+    store
+        .record_draft_saved(draft, &rid("old-copy"), &WriteCheckpoint("c1".into()))
+        .unwrap();
+    // Pending changes of each group.
+    queue::set_keyword(store, &TestClock, e1, Keyword::FLAGGED, true).unwrap();
+    queue::move_email(store, &TestClock, e2, None, local(store, account, "in")).unwrap();
+    let folder = queue::create_mailbox(store, &TestClock, account, "Projects", None).unwrap();
+    store
+        .queue_rules(account, &RuleSet::default(), false, 12)
+        .unwrap();
+    // Calendars: one event from the old server, one new and never sent.
+    store
+        .replace_collections(account, PimKind::Calendar, &[calendar_named("c1", "Team")])
+        .unwrap();
+    let team = store.collections(account, PimKind::Calendar).unwrap()[0].id;
+    let body =
+        json!({"@type": "Event", "uid": "u-old", "title": "Old", "start": "2026-01-01T10:00:00",
+                      "timeZone": "Etc/UTC", "duration": "PT1H"})
+        .as_object()
+        .cloned()
+        .unwrap();
+    store
+        .write_server_objects(
+            account,
+            PimKind::Calendar,
+            &[ServerWrite {
+                local: None,
+                remote_id: RemoteObjectId("o1".into()),
+                uid: "u-old".into(),
+                index: nomailer_core::pim::index(PimKind::Calendar, &body),
+                body: body.clone(),
+                collections: vec![RemoteCollectionId("c1".into())],
+            }],
+        )
+        .unwrap();
+    let mut new_body = body.clone();
+    new_body.insert("uid".into(), json!("u-new"));
+    new_body.insert("title".into(), json!("New"));
+    let new_event = store
+        .create_object(
+            &NewObject {
+                account,
+                kind: PimKind::Calendar,
+                uid: "u-new".into(),
+                index: nomailer_core::pim::index(PimKind::Calendar, &new_body),
+                body: new_body,
+                collections: vec![team],
+                notify: true,
+            },
+            13,
+        )
+        .unwrap();
+
+    // A template whose copy is on the old server.
+    let mut filed = template_item(account, "t-1", "Weekly report");
+    filed.remote_id = Some(rid("old-template"));
+    let template = store.save_template_row(&filed).unwrap();
+
+    let (plan, lines) = account_change::sort_queue(store, account, false, 20).unwrap();
+    assert_eq!(plan.held.len(), 1);
+    assert_eq!(plan.held[0].message_id, "e1@example.test");
+    assert_eq!(plan.held[0].keyword, Keyword::FLAGGED);
+    assert_eq!(lines.held, ["Flag 'Subject e1'"]);
+    assert_eq!(lines.not_made, ["Move 'Subject e2' to Inbox"]);
+    assert!(lines.kept.contains(&"Create folder 'Projects'".to_owned()));
+    assert!(lines.kept.contains(&"Rules".to_owned()));
+    assert!(lines.kept.contains(&"New event 'New'".to_owned()));
+    assert_eq!(plan.kept_folders, std::slice::from_ref(&folder.remote_id));
+    assert_eq!(plan.held_objects, [(new_event, true)]);
+    account_change::rebuild(store, account, &plan).unwrap();
+
+    // What stays.
+    let after = store.account(account).unwrap().unwrap();
+    assert_eq!(after.colour, Some(4));
+    assert_eq!(after.mail_state, None);
+    assert_eq!(store.server_fingerprint(account).unwrap(), None);
+    assert_eq!(store.quota(account).unwrap(), None);
+    assert!(
+        store
+            .accounts()
+            .unwrap()
+            .iter()
+            .all(|a| a.parent != Some(account))
+    );
+    let folders = store.mailboxes(account).unwrap();
+    assert_eq!(folders.len(), 1, "only the folder waiting to be created");
+    assert_eq!(folders[0].remote_id, folder.remote_id);
+    assert!(store.email(e1).unwrap().is_none());
+    assert!(store.raw_body(e1).unwrap().is_none());
+    assert!(store.identities(account).unwrap().is_empty());
+    let kept_draft = store.draft(draft).unwrap().unwrap();
+    assert_eq!(kept_draft.remote_id, None);
+    assert_eq!(kept_draft.content.identity, None);
+    let ops = store.operations(account).unwrap();
+    let refused: Vec<_> = ops
+        .iter()
+        .filter(|o| o.state == OperationState::Failed)
+        .collect();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].last_error.as_deref(), Some(NOT_MADE));
+    assert!(matches!(refused[0].kind, OperationKind::ChangeEmail { .. }));
+    assert!(
+        !ops.iter()
+            .any(|o| matches!(o.kind, OperationKind::SaveObject { .. }))
+    );
+    assert!(
+        ops.iter()
+            .any(|o| matches!(o.kind, OperationKind::CreateMailbox { .. }))
+    );
+    assert!(
+        ops.iter()
+            .any(|o| matches!(o.kind, OperationKind::SetRules { .. }))
+    );
+    assert!(
+        queue::retry_change(store, &TestClock, account, refused[0].id).is_err(),
+        "a change made for the old server is never made again"
+    );
+    assert!(
+        store
+            .collections(account, PimKind::Calendar)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.object(new_event).unwrap().is_some());
+    assert_eq!(store.held_changes(account).unwrap().len(), 1);
+    // The template is kept and filed again on the new server.
+    assert_eq!(store.template(template).unwrap().unwrap().remote_id, None);
+    assert!(store.operations(account).unwrap().iter().any(|o| matches!(
+        o.kind,
+        OperationKind::SaveTemplate(t) if t == template
+    )));
+
+    // The new server's identities take the signature and the draft by
+    // address, case aside; the different signature is saved there.
+    store
+        .replace_identities(account, &[identity("n1", "alice@example.test", "")])
+        .unwrap();
+    let identities = store.identities(account).unwrap();
+    assert_eq!(identities[0].text_signature, "Old sig");
+    assert_eq!(
+        identities[0].reply_signature,
+        Some(ReplySignature::NoSignature)
+    );
+    assert_eq!(
+        store.draft(draft).unwrap().unwrap().content.identity,
+        Some(identities[0].id)
+    );
+    assert!(kinds(store, account).contains(&"signature".to_owned()));
+
+    // The new event goes into the calendar with the same name.
+    store
+        .replace_collections(
+            account,
+            PimKind::Calendar,
+            &[calendar_named("x", "Personal"), calendar_named("y", "team")],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .rehome_held_objects(account, PimKind::Calendar, 30)
+            .unwrap(),
+        1
+    );
+    let placed = store.object(new_event).unwrap().unwrap();
+    let y = store
+        .collections(account, PimKind::Calendar)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.remote_id.0 == "y")
+        .unwrap();
+    assert_eq!(placed.collections, [y.id]);
+    assert!(store.operations(account).unwrap().iter().any(|o| matches!(
+        o.kind,
+        OperationKind::SaveObject { object, notify: true } if object == new_event
+    )));
+    assert_eq!(
+        store
+            .rehome_held_objects(account, PimKind::Calendar, 30)
+            .unwrap(),
+        0
+    );
+}
+
+pub fn a_rebuild_keeps_downloaded_mail_as_local_folders<S: Store + PimStore>(store: &S) {
+    use nomailer_core::account_change;
+    use nomailer_core::model::{ON_COMPUTER_ROOT, on_computer};
+
+    let account = account(store);
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("inbox", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("sent", "Sent", Some(MailboxRole::Sent)),
+                mailbox("trash", "Trash", Some(MailboxRole::Trash)),
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            account,
+            &[
+                email("u:1", &["inbox"], Some(1), false),
+                email("sent-1", &["sent"], Some(2), true),
+            ],
+        )
+        .unwrap();
+    let u1 = store
+        .email_by_remote(account, &rid("u:1"))
+        .unwrap()
+        .unwrap();
+    store.set_raw_body(u1, b"downloaded", 1).unwrap();
+    queue::set_keyword(store, &TestClock, u1, Keyword::FLAGGED, true).unwrap();
+    store.set_mail_state(account, Some("seen")).unwrap();
+
+    let (plan, lines) = account_change::sort_queue(store, account, true, 20).unwrap();
+    assert!(plan.held.is_empty(), "made in the store already");
+    assert!(lines.not_made.is_empty());
+    account_change::rebuild(store, account, &plan).unwrap();
+
+    let folders = store.mailboxes(account).unwrap();
+    let root = folders
+        .iter()
+        .find(|m| m.remote_id.0 == ON_COMPUTER_ROOT)
+        .unwrap();
+    assert!(root.local);
+    assert_eq!(folders.len(), 4);
+    for f in folders.iter().filter(|m| m.id != root.id) {
+        assert!(f.local && on_computer(&f.remote_id.0));
+        assert_eq!(f.role, None);
+        assert_eq!(f.parent.as_ref(), Some(&root.remote_id));
+    }
+    let trash = folders
+        .iter()
+        .find(|m| m.local_role == Some(MailboxRole::Trash))
+        .unwrap();
+    assert_eq!(trash.name, "Trash");
+    let inbox = folders.iter().find(|m| m.name == "Inbox").unwrap();
+    assert_eq!(inbox.total, Some(1));
+    assert_eq!(inbox.unread, Some(1));
+    let item = store.email(u1).unwrap().unwrap();
+    assert!(item.keywords.contains(&Keyword::new(Keyword::FLAGGED)));
+    assert_eq!(
+        store.raw_body(u1).unwrap().as_deref(),
+        Some(&b"downloaded"[..])
+    );
+    let local_id = store.email_locator(u1).unwrap().unwrap().remote_id;
+    assert!(on_computer(&local_id.0));
+    assert_eq!(store.local_mail_usage(account).unwrap().0, 2);
+    assert!(
+        store
+            .operations(account)
+            .unwrap()
+            .iter()
+            .all(|o| !matches!(o.kind, OperationKind::ChangeEmail { .. }))
+    );
+
+    // The new server's folders and mail come beside them.
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("n-in", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("n-trash", "Deleted Items", Some(MailboxRole::Trash)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(store.mailboxes(account).unwrap().len(), 6);
+    let mut copy = email("n1", &["n-in"], Some(1), true);
+    copy.message_id = Some("u:1@example.test".into());
+    store.upsert_emails(account, &[copy]).unwrap();
+    assert_eq!(store.local_duplicates(account).unwrap(), [u1]);
+    assert!(
+        store
+            .has_local_copy(account, "u:1@example.test", 100)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .has_local_copy(account, "u:1@example.test", 101)
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .emails_by_message_id(account, "u:1@example.test")
+            .unwrap()
+            .len(),
+        1,
+        "local mail is not the server's"
+    );
+    // A reset of the server's mail and eviction leave local mail alone.
+    store.clear_emails(account).unwrap();
+    assert!(store.email(u1).unwrap().is_some());
+    store
+        .upsert_emails(account, &[email("n2", &["n-in"], Some(1), true)])
+        .unwrap();
+    let n2 = store.email_by_remote(account, &rid("n2")).unwrap().unwrap();
+    store.set_raw_body(n2, b"server", 1).unwrap();
+    assert_eq!(
+        store.body_usage(account).unwrap(),
+        6,
+        "local mail is not cache"
+    );
+    let evicted = store
+        .evict_bodies(
+            account,
+            &Eviction {
+                target: 0,
+                window_start: None,
+                in_window_before: None,
+                keep: &[],
+            },
+        )
+        .unwrap();
+    assert_eq!(evicted.count, 1);
+    assert!(store.raw_body(n2).unwrap().is_none());
+    assert!(store.raw_body(u1).unwrap().is_some());
+
+    // Local mail stays local: no move to a server folder, delete goes to
+    // the local Deleted Items and from there for good.
+    let server_inbox = local(store, account, "n-in");
+    assert!(queue::move_email(store, &TestClock, u1, None, server_inbox).is_err());
+    queue::delete_email(store, &TestClock, u1).unwrap();
+    assert_eq!(
+        store.email_mailboxes(u1).unwrap(),
+        std::slice::from_ref(&trash.remote_id)
+    );
+    queue::delete_email(store, &TestClock, u1).unwrap();
+    assert!(store.email(u1).unwrap().is_none());
+    let sent = store
+        .email_by_remote(
+            account,
+            &RemoteEmailId(format!("computer:{}", {
+                let ids = store
+                    .remote_ids_in_mailbox(folders.iter().find(|m| m.name == "Sent").unwrap().id)
+                    .unwrap();
+                ids[0].0.trim_start_matches("computer:").to_owned()
+            })),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.delete_local_emails(account, &[sent]).unwrap(), 1);
+    assert_eq!(store.local_mail_usage(account).unwrap().0, 0);
+}
+
+pub fn held_changes_wait_for_their_message_and_drop_when_folders_are_complete<S: Store>(store: &S) {
+    use nomailer_core::account_change::{self, HeldChange, RebuildPlan};
+    let account = account(store);
+    let held = |id: &str, set: bool| HeldChange {
+        id: 0,
+        message_id: format!("{id}@example.test"),
+        keyword: Keyword::SEEN.into(),
+        set,
+        held_at: 5,
+        dropped: false,
+    };
+    account_change::rebuild(
+        store,
+        account,
+        &RebuildPlan {
+            now: 5,
+            held: vec![held("a", true), held("gone", true)],
+            ..RebuildPlan::default()
+        },
+    )
+    .unwrap();
+    // Nothing synced yet: both wait.
+    let report = account_change::apply_held_changes(store, &TestClock, account).unwrap();
+    assert_eq!((report.applied, report.dropped, report.waiting), (0, 0, 2));
+    store
+        .replace_mailboxes(account, &[mailbox("in", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    store
+        .upsert_emails(account, &[email("a", &["in"], Some(1), false)])
+        .unwrap();
+    store.set_mail_state(account, Some("s")).unwrap();
+    let report = account_change::apply_held_changes(store, &TestClock, account).unwrap();
+    assert_eq!((report.applied, report.dropped, report.waiting), (1, 0, 1));
+    let a = store.email_by_remote(account, &rid("a")).unwrap().unwrap();
+    assert!(!store.email(a).unwrap().unwrap().is_unread());
+    assert!(
+        store
+            .operations(account)
+            .unwrap()
+            .iter()
+            .any(|o| matches!(o.kind, OperationKind::ChangeEmail { .. }))
+    );
+    // Every folder complete: the other one is dropped, and kept to show.
+    store
+        .set_mailbox_backfill(local(store, account, "in"), None, true)
+        .unwrap();
+    let report = account_change::apply_held_changes(store, &TestClock, account).unwrap();
+    assert_eq!((report.applied, report.dropped, report.waiting), (0, 1, 0));
+    let left = store.held_changes(account).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].dropped);
+    store.remove_held_changes(&[left[0].id]).unwrap();
+    assert!(store.held_changes(account).unwrap().is_empty());
+}
+
+pub fn restarted_downloads_keep_the_mail_as_local<S: Store>(store: &S) {
+    use nomailer_core::account_change::NewConnection;
+    use nomailer_core::model::on_computer;
+    let account = account(store);
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("inbox", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("trash", "Trash", Some(MailboxRole::Trash)),
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(account, &[email("u:1", &["inbox"], Some(1), true)])
+        .unwrap();
+    let id = store
+        .email_by_remote(account, &rid("u:1"))
+        .unwrap()
+        .unwrap();
+    // A delete waiting for the old POP3 server, by its UIDL.
+    queue::set_keyword(store, &TestClock, id, Keyword::FLAGGED, true).unwrap();
+    store.set_mail_state(account, Some("old")).unwrap();
+    store.set_server_fingerprint(account, Some("f")).unwrap();
+    store
+        .restart_downloads(
+            account,
+            Some("new"),
+            Some(&NewConnection {
+                session_url: "pop3://new.example.test".into(),
+                username: "bob@example.test".into(),
+                pending_secret: true,
+            }),
+        )
+        .unwrap();
+    let remote = store.email_locator(id).unwrap().unwrap().remote_id;
+    assert!(on_computer(&remote.0));
+    let folders = store.mailboxes(account).unwrap();
+    assert!(folders.iter().all(|m| m.local), "the old folders are local");
+    let inbox = folders.iter().find(|m| m.name == "Inbox").unwrap();
+    assert_eq!(
+        store.email_mailboxes(id).unwrap(),
+        std::slice::from_ref(&inbox.remote_id)
+    );
+    assert!(
+        store.operations(account).unwrap().is_empty(),
+        "changes for the old server are dropped"
+    );
+    let after = store.account(account).unwrap().unwrap();
+    assert_eq!(after.mail_state.as_deref(), Some("new"));
+    assert_eq!(after.username, "bob@example.test");
+    assert!(store.pending_secret(account).unwrap());
+    assert!(
+        store
+            .has_local_copy(account, "u:1@example.test", 100)
+            .unwrap()
+    );
+    // A delete now goes to the local Deleted Items, then for good.
+    queue::delete_email(store, &TestClock, id).unwrap();
+    let trash = folders
+        .iter()
+        .find(|m| m.local_role == Some(MailboxRole::Trash))
+        .unwrap();
+    assert_eq!(
+        store.email_mailboxes(id).unwrap(),
+        std::slice::from_ref(&trash.remote_id)
+    );
+}
+
+pub fn earlier_refused_changes_are_never_retried_after_a_rebuild<S: Store + PimStore>(store: &S) {
+    use nomailer_core::account_change::{self, NOT_MADE};
+    let account = account(store);
+    store
+        .replace_mailboxes(account, &[mailbox("in", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    store
+        .upsert_emails(account, &[email("e1", &["in"], Some(1), true)])
+        .unwrap();
+    let e1 = store.email_by_remote(account, &rid("e1")).unwrap().unwrap();
+    queue::set_keyword(store, &TestClock, e1, Keyword::FLAGGED, true).unwrap();
+    let op = store.operations(account).unwrap()[0].id;
+    store
+        .fail_operation(op, "The server refused the change.")
+        .unwrap();
+    let (plan, _) = account_change::sort_queue(store, account, false, 20).unwrap();
+    account_change::rebuild(store, account, &plan).unwrap();
+    let ops = store.operations(account).unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].last_error.as_deref(), Some(NOT_MADE));
+    assert!(queue::retry_change(store, &TestClock, account, op).is_err());
 }

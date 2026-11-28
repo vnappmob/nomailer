@@ -356,8 +356,59 @@ pub struct TestReport {
     pub gained: Vec<&'static str>,
     pub lost: Vec<&'static str>,
     /// Whether the settings may be saved: every server signed in and the
-    /// mailbox is the same.
+    /// mailbox was compared. A moved mailbox is saved only after the user
+    /// confirmed the switch ([`SaveChoices::switch_mailbox`]).
     pub passed: bool,
+    /// For a moved mailbox that is rebuilt: the pending changes as the
+    /// confirmation shows them (D51, "Confirmation").
+    pub pending: Option<PendingDto>,
+    /// For a moved mailbox: the mail that stays on this computer after the
+    /// switch, as local folders.
+    pub local_mail: Option<LocalMailDto>,
+    /// For a moved mailbox: the size of the store's copy of the server's
+    /// mail, which is downloaded again.
+    pub stored_bytes: u64,
+    /// A downloading account (POP3) moved to another server of its type:
+    /// nothing is rebuilt; the user chooses between new mail only and
+    /// everything on the server.
+    pub restart_downloads: bool,
+}
+
+/// The pending changes sorted for a switch to a moved mailbox.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDto {
+    pub kept: Vec<String>,
+    pub held: Vec<String>,
+    pub not_made: Vec<String>,
+    pub held_sends: u32,
+    pub unconfirmed_sends: u32,
+}
+
+/// Mail only on this computer.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMailDto {
+    pub count: u32,
+    pub bytes: u64,
+    /// The mail was downloaded by the current settings (POP3) and becomes
+    /// local folders with the switch.
+    pub from_downloads: bool,
+}
+
+/// What the user chose when saving (D51, "Confirmation" and "Choice at the
+/// switch").
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveChoices {
+    /// The user confirmed the switch to a moved mailbox.
+    pub switch_mailbox: bool,
+    /// A downloading account on a new server of its type: download
+    /// everything there again (a message already here, by `Message-ID` and
+    /// size, is only recorded as seen); otherwise only new mail.
+    pub download_all: bool,
+    /// Upload local mail to the server once the account has synced.
+    pub upload_local: bool,
 }
 
 /// A passed test's connection, for saving.
@@ -365,6 +416,14 @@ struct Tested {
     report: TestReport,
     session_url: String,
     username: String,
+    /// The connection with the new settings, when asked to keep it.
+    backend: Option<AccountBackend>,
+}
+
+/// Whether a server type's backend downloads mail (`downloads_mail()`):
+/// POP3, the setup form's only such type. Its mail is the only copy.
+fn downloads(kind: Kind) -> bool {
+    kind == Kind::Pop3
 }
 
 fn https_host(url: &str) -> (String, u16) {
@@ -684,11 +743,13 @@ async fn password_for(
 
 /// Signs in with the form's settings and decides whether they reach the
 /// same mailbox. Writes nothing.
+#[allow(clippy::too_many_lines)]
 async fn run_test(
     app: &App,
     account: &Account,
     form: &ConnectionSettings,
     typed: Option<&str>,
+    keep: bool,
 ) -> Result<Tested, Failure> {
     let (target, username) = join(form).map_err(Failure::other)?;
     // Teach the log the new names before anything can be logged.
@@ -715,6 +776,10 @@ async fn run_test(
         gained: Vec::new(),
         lost: Vec::new(),
         passed: false,
+        pending: None,
+        local_mail: None,
+        stored_bytes: 0,
+        restart_downloads: false,
     };
     for s in report.servers.iter().filter(|s| !s.signed_in) {
         crate::logging::info(
@@ -733,6 +798,7 @@ async fn run_test(
             report,
             session_url: String::new(),
             username,
+            backend: None,
         });
     };
     if all_signed_in {
@@ -740,7 +806,8 @@ async fn run_test(
         let old = remembered_features(app, account.id);
         report.gained = new.iter().copied().filter(|f| !old.contains(f)).collect();
         report.lost = old.iter().copied().filter(|f| !new.contains(f)).collect();
-        if form.kind == kind_of(&account.session_url) {
+        let current = kind_of(&account.session_url);
+        if form.kind == current {
             match account_change::check(&mut backend, &app.store, account.id).await {
                 Ok(Verdict::Same) => {
                     report.verdict = Some("same");
@@ -748,12 +815,15 @@ async fn run_test(
                 }
                 Ok(Verdict::Moved(why)) => {
                     report.verdict = Some("moved");
+                    report.passed = true;
                     report.moved_because = Some(match why {
                         Moved::Fingerprint => "fingerprint",
                         Moved::Missing => "missing",
                         Moved::Different => "different",
                         Moved::NothingStored => "nothing",
                     });
+                    describe_moved(app, account, current, form.kind, &mut report)
+                        .map_err(|e| Failure::other(store_error(&e)))?;
                 }
                 Err(e) => {
                     crate::logging::warn(
@@ -774,7 +844,13 @@ async fn run_test(
                 }
             }
         } else {
-            report.verdict = Some("protocol");
+            // Server ids belong to the backend: another protocol is always
+            // a moved mailbox (D51, "Changing the protocol").
+            report.verdict = Some("moved");
+            report.moved_because = Some("protocol");
+            report.passed = true;
+            describe_moved(app, account, current, form.kind, &mut report)
+                .map_err(|e| Failure::other(store_error(&e)))?;
         }
         crate::logging::info(
             "account",
@@ -786,12 +862,74 @@ async fn run_test(
             ),
         );
     }
-    close(backend).await;
+    let backend = if keep && report.passed {
+        Some(backend)
+    } else {
+        close(backend).await;
+        None
+    };
     Ok(Tested {
         report,
         session_url,
         username,
+        backend,
     })
+}
+
+/// Fills in what a switch to a moved mailbox does: the sorted queue, the
+/// mail that stays on this computer and the size of what is downloaded
+/// again. Reads only.
+fn describe_moved(
+    app: &App,
+    account: &Account,
+    current: Kind,
+    new: Kind,
+    report: &mut TestReport,
+) -> Result<(), nomailer_core::shell::persistence::StoreError> {
+    use nomailer_core::shell::Clock as _;
+    if downloads(current) && downloads(new) {
+        // The downloaded mail is the only copy and stays where it is.
+        report.restart_downloads = true;
+        return Ok(());
+    }
+    let (plan_lines, local) = {
+        let (_, lines) = account_change::sort_queue(
+            &app.store,
+            account.id,
+            downloads(current),
+            SystemClock.now_unix_millis(),
+        )?;
+        (lines, app.store.local_mail_usage(account.id)?)
+    };
+    report.pending = Some(PendingDto {
+        kept: plan_lines.kept,
+        held: plan_lines.held,
+        not_made: plan_lines.not_made,
+        held_sends: plan_lines.held_sends,
+        unconfirmed_sends: plan_lines.unconfirmed_sends,
+    });
+    let stored = app.store.body_usage(account.id)?;
+    let mut mail = LocalMailDto {
+        count: local.0,
+        bytes: local.1,
+        from_downloads: false,
+    };
+    if downloads(current) {
+        let downloaded: u32 = app
+            .store
+            .mailboxes(account.id)?
+            .iter()
+            .filter(|m| !m.local)
+            .map(|m| m.total.unwrap_or(0))
+            .sum();
+        mail.count += downloaded;
+        mail.bytes += stored;
+        mail.from_downloads = downloaded > 0;
+    } else {
+        report.stored_bytes = stored;
+    }
+    report.local_mail = (mail.count > 0).then_some(mail);
+    Ok(())
 }
 
 /// Tests the form's settings for an account (card ux-41). Nothing is
@@ -808,7 +946,7 @@ pub async fn test(
     password: Option<&str>,
 ) -> Result<TestReport, Failure> {
     let account = own_account(&app.store, id)?;
-    Ok(run_test(app, &account, form, password).await?.report)
+    Ok(run_test(app, &account, form, password, false).await?.report)
 }
 
 // ---- Repair ----
@@ -1158,10 +1296,13 @@ pub(crate) async fn apply<S: SecretStore>(
     Ok(())
 }
 
-/// Saves new connection settings for the same mailbox (card ux-41, slice
-/// 1): waits for a running sync, tests the settings again, and saves them
-/// only when every server signed in and the mailbox is the same. The
-/// account keeps its local id and everything stored for it.
+/// Saves new connection settings (card ux-41): waits for a running sync,
+/// tests the settings again, and saves them when every server signed in.
+/// The same mailbox is reconnected; a moved mailbox (or another protocol)
+/// is saved only with `choices.switch_mailbox`, and rebuilt (D51, "The
+/// rebuild"), except a downloading account moved to another server of its
+/// type, whose downloaded mail stays as it is. The account keeps its local
+/// id and everything keyed by it.
 ///
 /// # Errors
 ///
@@ -1175,29 +1316,44 @@ pub async fn save(
     id: AccountId,
     form: &ConnectionSettings,
     password: Option<&str>,
+    choices: &SaveChoices,
 ) -> Result<SaveOutcome, Failure> {
     let _guard = app
         .sync_lock
         .lock()
         .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
     let account = own_account(&app.store, id)?;
-    let tested = run_test(app, &account, form, password).await?;
-    if !tested.report.passed {
+    let mut tested = run_test(app, &account, form, password, true).await?;
+    let moved = tested.report.verdict == Some("moved");
+    if !tested.report.passed || (moved && !choices.switch_mailbox) {
+        if let Some(backend) = tested.backend.take() {
+            close(backend).await;
+        }
         return Ok(SaveOutcome {
             saved: false,
             report: tested.report,
         });
     }
     let typed = password.filter(|p| !p.is_empty());
-    apply(
-        &app.store,
-        &app.secrets,
-        id,
-        &tested.session_url,
-        &tested.username,
-        typed,
-    )
-    .await?;
+    let result = if !moved {
+        apply(
+            &app.store,
+            &app.secrets,
+            id,
+            &tested.session_url,
+            &tested.username,
+            typed,
+        )
+        .await
+    } else if tested.report.restart_downloads {
+        restart_downloads(app, id, &mut tested, typed, choices.download_all).await
+    } else {
+        switch_mailbox(app, &account, &mut tested, typed, choices).await
+    };
+    if let Some(backend) = tested.backend.take() {
+        close(backend).await;
+    }
+    result?;
     // Sessions signed in with the old settings are not reused.
     app.imap_pools.remove(id).await;
     if let Ok(Some(changed)) = app.store.account(id) {
@@ -1206,8 +1362,13 @@ pub async fn save(
     crate::logging::info(
         "account",
         &format!(
-            "account {}: settings changed (same mailbox, password {})",
+            "account {}: settings changed ({}, password {})",
             id.0,
+            match (moved, tested.report.restart_downloads) {
+                (false, _) => "same mailbox",
+                (true, true) => "downloads restarted",
+                (true, false) => "moved mailbox rebuilt",
+            },
             if typed.is_some() { "changed" } else { "kept" }
         ),
     );
@@ -1215,6 +1376,272 @@ pub async fn save(
         saved: true,
         report: tested.report,
     })
+}
+
+/// A downloading account (POP3) moved to another server of its type: its
+/// downloaded mail becomes local folders, and the new server's mail is
+/// either all downloaded (what this computer holds, by `Message-ID` and
+/// size, only recorded as seen) or only what arrives from now on. The
+/// queue runner is held, and the store's change and the new settings are
+/// one transaction.
+// The queue guard is held across awaits on purpose, as the sync lock is in
+// `save`: this future is driven by `block_on` on a blocking thread.
+#[allow(clippy::await_holding_lock)]
+async fn restart_downloads(
+    app: &App,
+    id: AccountId,
+    tested: &mut Tested,
+    typed: Option<&str>,
+    download_all: bool,
+) -> Result<(), Failure> {
+    use nomailer_core::backend::mail::{ChangesOutcome, MailBackend as _, SyncScope};
+    let _queue = crate::runner::QUEUE_LOCK
+        .lock()
+        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart nomailer."))?;
+    let state = if download_all {
+        None
+    } else {
+        let backend = tested
+            .backend
+            .as_mut()
+            .ok_or_else(|| Failure::other("The new server could not be reached. Try again."))?;
+        let empty = backend
+            .current_state(&SyncScope::Account)
+            .await
+            .map_err(|e| Failure::mail(&e))?;
+        match backend
+            .changes(&SyncScope::Account, &empty)
+            .await
+            .map_err(|e| Failure::mail(&e))?
+        {
+            // Everything on the server now counts as already downloaded.
+            ChangesOutcome::Changes(c) => Some(c.new_state.0),
+            ChangesOutcome::Reset { .. } => None,
+        }
+    };
+    if let Some(password) = typed {
+        stage(&app.secrets, id, password).await?;
+    }
+    let connection = account_change::NewConnection {
+        session_url: tested.session_url.clone(),
+        username: tested.username.clone(),
+        pending_secret: typed.is_some(),
+    };
+    if let Err(e) = app
+        .store
+        .restart_downloads(id, state.as_deref(), Some(&connection))
+    {
+        if typed.is_some() {
+            let _ = app.secrets.delete(&staging_key(id)).await;
+        }
+        return Err(Failure::other(store_error(&e)));
+    }
+    app.imap_pools.remove(id).await;
+    if typed.is_some() {
+        finish_swap(&app.store, &app.secrets, id).await?;
+    }
+    Ok(())
+}
+
+/// Queues again, for their time, the sends the old server gave back.
+fn requeue_sends(
+    app: &App,
+    id: AccountId,
+    reopened: &[(nomailer_core::model::DraftId, Option<i64>)],
+) {
+    use nomailer_core::shell::Clock as _;
+    let now = SystemClock.now_unix_millis().div_euclid(1000);
+    for (draft, send_at) in reopened {
+        let Ok(Some(stored)) = app.store.draft(*draft) else {
+            continue;
+        };
+        let at = send_at.filter(|t| *t > now);
+        if let Err(e) = nomailer_core::queue::send_draft_at(
+            &app.store,
+            &SystemClock,
+            *draft,
+            stored.content,
+            at,
+        ) {
+            crate::logging::warn(
+                "account",
+                &format!("account {}: a held send was not queued again: {e:?}", id.0),
+            );
+        }
+    }
+}
+
+// The queue guard is held across awaits on purpose, as the sync lock is in
+// `save`: this future is driven by `block_on` on a blocking thread.
+#[allow(clippy::await_holding_lock)]
+/// Switches the account to a moved mailbox (D51, "Rebuilding a moved
+/// mailbox"): holds the queue runner, cancels the sends the old server
+/// holds while it can still be reached, sorts the queue, and stores the
+/// rebuild and the new settings in one transaction, with a typed password
+/// swapped in through the staging item around it. Before the runner may
+/// run again, sessions of the old server are dropped and the new server's
+/// identities are listed, so kept sends go out from the right address; the
+/// sends the old server gave back are queued again on every path.
+async fn switch_mailbox(
+    app: &App,
+    account: &Account,
+    tested: &mut Tested,
+    typed: Option<&str>,
+    choices: &SaveChoices,
+) -> Result<(), Failure> {
+    use nomailer_core::shell::Clock as _;
+    let id = account.id;
+    let _queue = crate::runner::QUEUE_LOCK
+        .lock()
+        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart nomailer."))?;
+    let reopened = cancel_old_held_sends(app, id).await;
+    let current = kind_of(&account.session_url);
+    let plan = async {
+        let (mut plan, _) = account_change::sort_queue(
+            &app.store,
+            id,
+            downloads(current),
+            SystemClock.now_unix_millis(),
+        )
+        .map_err(|e| Failure::other(store_error(&e)))?;
+        plan.connection = Some(account_change::NewConnection {
+            session_url: tested.session_url.clone(),
+            username: tested.username.clone(),
+            pending_secret: typed.is_some(),
+        });
+        if let Some(password) = typed {
+            stage(&app.secrets, id, password).await?;
+        }
+        if let Err(e) = account_change::rebuild(&app.store, id, &plan) {
+            if typed.is_some() {
+                // Best effort: a staging item without the mark is deleted at
+                // the next start anyway.
+                let _ = app.secrets.delete(&staging_key(id)).await;
+            }
+            return Err(Failure::other(store_error(&e)));
+        }
+        Ok(plan)
+    }
+    .await;
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(e) => {
+            // Nothing was switched: the sends go out as they were meant to.
+            requeue_sends(app, id, &reopened);
+            return Err(e);
+        }
+    };
+    // Committed: nothing may reach the old server from here on.
+    app.imap_pools.remove(id).await;
+    if let Some(backend) = tested.backend.as_mut()
+        && let Err(e) = nomailer_core::queue::sync_identities(backend, &app.store, id).await
+    {
+        crate::logging::warn(
+            "account",
+            &format!(
+                "account {}: identities not listed after the switch: {e:?}",
+                id.0
+            ),
+        );
+    }
+    requeue_sends(app, id, &reopened);
+    let swapped = if typed.is_some() {
+        finish_swap(&app.store, &app.secrets, id).await
+    } else {
+        Ok(())
+    };
+    let local = app
+        .store
+        .local_mail_usage(id)
+        .map_err(|e| Failure::other(store_error(&e)))?;
+    let key = id.0.to_string();
+    let _ = app.settings.update(|s| {
+        // Folder ids of the old server are gone.
+        s.notify_mailboxes.remove(&key);
+        s.pending_uploads.retain(|a| *a != id.0);
+        if choices.upload_local && local.0 > 0 {
+            s.pending_uploads.push(id.0);
+        }
+    });
+    crate::logging::info(
+        "account",
+        &format!(
+            "account {}: switch: held={} refused={} dropped={} sends back={} local={}",
+            id.0,
+            plan.held.len(),
+            plan.refused.len(),
+            plan.dropped.len(),
+            plan.held_sends.len(),
+            local.0
+        ),
+    );
+    swapped
+}
+
+/// Cancels the sends the old server holds, with the stored (old) settings;
+/// best effort within the sign-in time limit. Returns the drafts made
+/// editable again with their send time.
+async fn cancel_old_held_sends(
+    app: &App,
+    id: AccountId,
+) -> Vec<(nomailer_core::model::DraftId, Option<i64>)> {
+    let held = app
+        .store
+        .drafts(id)
+        .map(|d| d.iter().any(|d| d.held.is_some()))
+        .unwrap_or(false);
+    if !held {
+        return Vec::new();
+    }
+    let attempt = async {
+        let mut old = crate::mail::connect_account(app, id)
+            .await
+            .map_err(|e| MailError::Network(e.message))?;
+        let reopened = nomailer_core::queue::cancel_held_sends(&mut old, &app.store, id)
+            .await
+            .map_err(|e| MailError::Network(e.0));
+        close(old).await;
+        reopened
+    };
+    match timed(attempt).await {
+        Ok(reopened) => reopened,
+        Err(e) => {
+            crate::logging::warn(
+                "account",
+                &format!(
+                    "account {}: held sends not cancelled on the old server: {:?}",
+                    id.0,
+                    e.kind()
+                ),
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Makes the held keyword changes whose message the new server now holds
+/// (card ux-41, D51), after a sync or a backfill step; wakes the queue when
+/// one was made.
+pub fn apply_held(app: &App, id: AccountId) {
+    match account_change::apply_held_changes(&app.store, &SystemClock, id) {
+        Ok(r) if r.applied + r.dropped > 0 => {
+            crate::logging::info(
+                "account",
+                &format!(
+                    "account {}: held changes applied={} dropped={} waiting={}",
+                    id.0, r.applied, r.dropped, r.waiting
+                ),
+            );
+            if r.applied > 0 {
+                app.wake_queue();
+            }
+        }
+        Ok(_) => {}
+        Err(e) => crate::logging::warn(
+            "account",
+            &format!("account {}: held changes: {}", id.0, store_error(&e)),
+        ),
+    }
 }
 
 #[cfg(test)]

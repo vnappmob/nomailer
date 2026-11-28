@@ -1,15 +1,17 @@
 <script lang="ts">
   /**
-   * "Change account settings…" (card ux-41, D51, slice 1): the manual setup
-   * form prefilled with the account's stored settings, Test, and Save only
-   * after a test passed with exactly the values shown. A moved mailbox or
-   * another server type is reported and not saved in this slice. Mockups:
+   * "Change account settings…" (card ux-41, D51): the manual setup form
+   * prefilled with the account's stored settings, Test, and Save only after
+   * a test passed with exactly the values shown. A moved mailbox or another
+   * server type is saved after the confirmation of what is kept and what is
+   * downloaded again (slices 3 to 5, `SwitchConfirm`). Mockups:
    * the "Changing account settings" group of the design reference; see
    * "Changing account settings" in docs/06-design-system.md.
    */
   import { onMount } from "svelte";
-  import type { Account, ConnectionSecurity, ConnectionSettings, CoreBridge, ServerKind, SettingsTestReport } from "../bridge";
+  import type { Account, ConnectionSecurity, ConnectionSettings, CoreBridge, SaveChoices, ServerKind, SettingsTestReport } from "../bridge";
   import Icon from "../lib/Icon.svelte";
+  import SwitchConfirm from "./SwitchConfirm.svelte";
   import {
     KIND_LABEL,
     KIND_SHORT,
@@ -61,6 +63,8 @@
   let report = $state<SettingsTestReport | null>(null);
   /** The values `report` was made with; a change to any field clears the result. */
   let reportKey = $state<string | null>(null);
+  /** The confirmation of a switch to a moved mailbox is shown. */
+  let confirming = $state(false);
 
   let key = $derived(form ? testedKey(form, password) : "");
   let current = $derived(report !== null && reportKey === key ? report : null);
@@ -122,21 +126,33 @@
     }
   }
 
-  async function save() {
-    if (!form || !canSave) return;
+  async function save(choices?: SaveChoices) {
+    if (!form || !current?.passed || busy !== null) return;
+    // A moved mailbox is saved only after the user has seen what it means.
+    if (current.verdict === "moved" && !choices) {
+      confirming = true;
+      return;
+    }
     busy = "save";
     const tested = key;
     try {
-      const outcome = await bridge.changeAccountSettings(account.id, $state.snapshot(form), password === "" ? null : password);
+      const outcome = await bridge.changeAccountSettings(
+        account.id,
+        $state.snapshot(form),
+        password === "" ? null : password,
+        choices,
+      );
       if (outcome.saved) {
         password = "";
         onsaved();
         return;
       }
       // The second test, run when saving, did not pass: show why.
+      confirming = false;
       report = outcome.report;
       reportKey = tested;
     } catch (e) {
+      confirming = false;
       formError = e instanceof Error ? e.message : String(e);
     } finally {
       busy = null;
@@ -157,7 +173,8 @@
     if (e.key === "Escape" && busy === null) {
       e.preventDefault();
       e.stopPropagation();
-      oncancel();
+      if (confirming) confirming = false;
+      else oncancel();
     }
   }
 </script>
@@ -185,7 +202,14 @@
     </div>
 
     <div class="bd">
-      {#if loadError}
+      {#if confirming && current}
+        <SwitchConfirm
+          report={current}
+          busy={busy === "save"}
+          onconfirm={(choices) => void save(choices)}
+          oncancel={() => (confirming = false)}
+        />
+      {:else if loadError}
         <p class="error" role="alert">{loadError}</p>
       {:else if !form || !stored}
         <p class="muted">Loading…</p>
@@ -297,7 +321,7 @@
         {#if form.kind !== stored.kind}
           <p class="info" data-kind-change>
             <Icon name="info" size={14} />
-            <span>Changing from {KIND_SHORT[stored.kind]} to {KIND_SHORT[form.kind]} downloads this account's mail again from the {KIND_SHORT[form.kind]} server. This isn't available yet; Test shows whether the new settings work.</span>
+            <span>Changing from {KIND_SHORT[stored.kind]} to {KIND_SHORT[form.kind]} downloads this account's mail again from the {KIND_SHORT[form.kind]} server{stored.kind === "pop3" ? "; the mail on this computer stays, under \u201cOn this computer\u201d" : ""}. Test shows whether the new settings work.</span>
           </p>
         {/if}
 
@@ -357,6 +381,7 @@
       {/if}
     </div>
 
+    {#if !confirming}
     <div class="sft">
       <button type="button" class="repair" data-repair-link onclick={onrepair} disabled={busy !== null}>Repair…</button>
       {#if !canSave}
@@ -365,6 +390,9 @@
       <button type="button" onclick={oncancel} disabled={busy === "save"}>Cancel</button>
       <button type="button" class="primary" disabled={!canSave} onclick={() => void save()}>{busy === "save" ? "Saving…" : "Save"}</button>
     </div>
+    {:else}
+      <div class="sft-space"></div>
+    {/if}
   </form>
   </div>
 </div>
@@ -639,6 +667,9 @@
   }
   .repair {
     margin-right: auto;
+  }
+  .sft-space {
+    height: var(--space-5);
   }
   .why {
     font-size: var(--text-sm);

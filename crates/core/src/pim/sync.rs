@@ -68,6 +68,12 @@ async fn sync_objects<B: PimBackend, S: PimStore>(
     report.supported = true;
     let collections = backend.list_collections(kind).await?;
     store.replace_collections(account, kind, &collections)?;
+    if !collections.is_empty() {
+        // New events and cards a switch to a moved mailbox held (card
+        // ux-41, D51) get a collection of the new server and are queued.
+        // The sync has no clock; due at once is what is meant.
+        store.rehome_held_objects(account, kind, 0)?;
+    }
     if collections.is_empty() {
         // Objects live in collections, so there are none to list; a shared
         // account with nothing of this kind shared answers the object

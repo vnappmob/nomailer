@@ -24,6 +24,7 @@
     search: "<circle cx='7' cy='7' r='4.5'/><path d='m10.5 10.5 3.5 3.5'/>",
     sync: "<path d='M13.5 6.5A5.5 5.5 0 0 0 3.2 4.8M2.5 9.5a5.5 5.5 0 0 0 10.3 1.7'/><path d='M3 2v3h3M13 14v-3h-3'/>",
     attach: "<path d='m13 7.5-5 5a3.2 3.2 0 0 1-4.5-4.5L9 2.5a2.1 2.1 0 0 1 3 3L6.6 11a1 1 0 0 1-1.5-1.5L10 4.6'/>",
+    computer: "<rect x='1.75' y='2.75' width='12.5' height='8.5' rx='1.25'/><path d='M5.5 14h5M8 11.25V14'/>",
     lock: "<rect x='3.25' y='7' width='9.5' height='7' rx='1.5'/><path d='M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2'/>",
     popout: "<path d='M9 2.5h4.5V7M13.5 2.5 7.5 8.5'/><path d='M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3'/>",
     chevronDown: "<path d='m4 6 4 4 4-4'/>",

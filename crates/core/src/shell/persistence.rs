@@ -1012,4 +1012,84 @@ pub trait Store {
         checkpoint: Option<&WriteCheckpoint>,
         unconfirmed: bool,
     ) -> Result<(), StoreError>;
+
+    // Changing an account's settings: a moved mailbox and local mail (card
+    // ux-41, D51, slices 3 to 5). See "Changing an account's settings" in
+    // the architecture document.
+
+    /// The server id, `Message-ID` and size of each stored email of the
+    /// account among `ids`; ids not stored are left out.
+    fn samples_by_remote(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<crate::model::SampleEmail>, StoreError>;
+
+    /// Drops the store's copy of the server's data for the account and
+    /// rewrites what is kept as `plan` says, in one transaction (D51, "The
+    /// rebuild"): folders and messages that are not local mail, bodies,
+    /// quota, directory, principals, calendars and contacts (except the new
+    /// objects `plan` holds), linked accounts with their rows, identities
+    /// (their signatures held by address), the sync token and fingerprint;
+    /// with `plan.keep_downloaded`, the account's folders become local
+    /// folders under "On this computer" first.
+    fn rebuild_account(
+        &self,
+        account: AccountId,
+        plan: &crate::account_change::RebuildPlan,
+    ) -> Result<(), StoreError>;
+
+    /// The account's held keyword changes, oldest first.
+    fn held_changes(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<crate::account_change::HeldChange>, StoreError>;
+
+    /// Removes held changes (applied, or dismissed by the user).
+    fn remove_held_changes(&self, ids: &[i64]) -> Result<(), StoreError>;
+
+    /// Marks held changes as dropped: their message never appeared.
+    fn drop_held_changes(&self, ids: &[i64]) -> Result<(), StoreError>;
+
+    /// The account's emails with this `Message-ID` that are not local mail.
+    fn emails_by_message_id(
+        &self,
+        account: AccountId,
+        message_id: &str,
+    ) -> Result<Vec<EmailId>, StoreError>;
+
+    /// The number and stored size of the account's local mail (messages in
+    /// folders on this computer).
+    fn local_mail_usage(&self, account: AccountId) -> Result<(u32, u64), StoreError>;
+
+    /// Local messages of the account whose `Message-ID` and size match a
+    /// message of the account on the server (D51, "Duplicates").
+    fn local_duplicates(&self, account: AccountId) -> Result<Vec<EmailId>, StoreError>;
+
+    /// Deletes local messages of the account for good; other ids are left
+    /// alone. Returns how many were deleted.
+    fn delete_local_emails(&self, account: AccountId, ids: &[EmailId])
+    -> Result<usize, StoreError>;
+
+    /// Whether the account holds a local message with this `Message-ID`
+    /// and size (a backend that downloads mail, downloading everything on
+    /// a new server again, records such a message as seen).
+    fn has_local_copy(
+        &self,
+        account: AccountId,
+        message_id: &str,
+        size: u64,
+    ) -> Result<bool, StoreError>;
+
+    /// For a backend that downloads mail, moved to another server: the
+    /// downloaded mail becomes local folders under "On this computer" (its
+    /// server ids name nothing there), its pending email and folder changes
+    /// are dropped (made in the store already), the sync token is replaced
+    /// by `state`, and `connection` is saved, in one transaction.
+    fn restart_downloads(
+        &self,
+        account: AccountId,
+        state: Option<&str>,
+        connection: Option<&crate::account_change::NewConnection>,
+    ) -> Result<(), StoreError>;
 }

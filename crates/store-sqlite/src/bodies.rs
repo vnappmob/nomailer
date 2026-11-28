@@ -154,7 +154,7 @@ fn usage_of(conn: &Connection, root: i64) -> Result<u64, StoreError> {
             &format!(
                 "SELECT coalesce(sum(coalesce(b.size, length(b.raw))), 0)
                  FROM bodies b JOIN emails e ON e.id = b.email_id
-                 WHERE e.account_id IN ({GROUP})"
+                 WHERE e.account_id IN ({GROUP}) AND e.remote_id NOT LIKE 'computer:%'"
             ),
             [root],
             |r| r.get(0),
@@ -178,10 +178,11 @@ fn evictable(
     root: i64,
     eviction: &Eviction,
 ) -> Result<Vec<Evictable>, StoreError> {
-    // Bodies of emails in a Drafts folder are never evicted.
+    // Bodies of emails in a Drafts folder are never evicted, nor local mail,
+    // which is the only copy (card ux-41, D51).
     let common = format!(
         "FROM bodies b JOIN emails e ON e.id = b.email_id
-         WHERE e.account_id IN ({GROUP})
+         WHERE e.account_id IN ({GROUP}) AND e.remote_id NOT LIKE 'computer:%'
            AND NOT EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
                            WHERE m.email_id = b.email_id AND x.role = 'drafts')"
     );

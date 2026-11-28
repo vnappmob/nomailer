@@ -1405,6 +1405,59 @@ impl PimStore for SqliteStore {
         tx.commit().map_err(err)?;
         Ok(())
     }
+
+    fn rehome_held_objects(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        now: i64,
+    ) -> Result<usize, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        let held: Vec<(i64, String, bool)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, held_collection, held_notify FROM pim_objects
+                     WHERE account_id = ?1 AND kind = ?2 AND held_collection IS NOT NULL
+                     ORDER BY id",
+                )
+                .map_err(err)?;
+            stmt.query_map(params![account.0, kind.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))
+            })
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?
+        };
+        let mut placed = 0;
+        for (object, name, notify) in held {
+            let collection: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM pim_collections WHERE account_id = ?1 AND kind = ?2
+                     ORDER BY lower(name) = lower(?3) DESC, is_default DESC, sort_order, id
+                     LIMIT 1",
+                    params![account.0, kind.as_str(), name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            let Some(collection) = collection else {
+                continue;
+            };
+            tx.execute(
+                "UPDATE pim_objects SET held_collection = NULL, held_notify = 0,
+                        patch_collections = ?2
+                 WHERE id = ?1",
+                params![object, ids_json(&[CollectionId(collection)])],
+            )
+            .map_err(err)?;
+            set_memberships(&tx, object, &[collection])?;
+            enqueue_save(&tx, account.0, object, notify, now)?;
+            placed += 1;
+        }
+        tx.commit().map_err(err)?;
+        Ok(placed)
+    }
 }
 
 #[cfg(test)]

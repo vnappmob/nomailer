@@ -25,7 +25,7 @@ use nomailer_core::model::{
     DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
     ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
     OperationKind, OperationState, PendingReport, QuotaUsage, ReadFilter, ReplySignature,
-    RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
+    RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail, on_computer,
 };
 use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{self, MailboxAccess, Principal};
@@ -36,6 +36,7 @@ use nomailer_core::shell::persistence::{
 };
 use nomailer_core::templates::{Template, TemplateId};
 
+mod moves;
 mod pim;
 
 struct EmailRow {
@@ -178,6 +179,57 @@ struct State {
     fingerprints: HashMap<AccountId, String>,
     pending_secrets: HashSet<AccountId>,
     pim: pim::PimData,
+    /// Keyword changes held through a rebuild, by id (card ux-41, D51).
+    held_changes: BTreeMap<i64, (AccountId, nomailer_core::account_change::HeldChange)>,
+    /// Signatures held by address through a rebuild.
+    held_signatures: BTreeMap<(AccountId, String), moves::HeldSignature>,
+    /// The address of the identity a draft had before a rebuild.
+    draft_identity_emails: HashMap<DraftId, String>,
+}
+
+impl State {
+    /// Everything stored for one account, as `ON DELETE CASCADE` removes
+    /// it in SQLite; linked accounts are the caller's.
+    fn remove_account_rows(&mut self, account: AccountId) {
+        self.accounts.remove(&account);
+        self.body_policies.remove(&account);
+        self.principals.remove(&account);
+        self.listed.remove(&account);
+        self.directories.remove(&account);
+        self.quotas.remove(&account);
+        self.fingerprints.remove(&account);
+        self.pending_secrets.remove(&account);
+        self.mailboxes.retain(|_, m| m.account != account);
+        let gone: Vec<EmailId> = self
+            .emails
+            .iter()
+            .filter(|(_, e)| e.account == account)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.remove_email(id);
+        }
+        self.identities.retain(|_, i| i.account != account);
+        self.templates.retain(|_, t| t.account != account);
+        let drafts: Vec<DraftId> = self
+            .drafts
+            .values()
+            .filter(|d| d.account == account)
+            .map(|d| d.id)
+            .collect();
+        for id in drafts {
+            self.remove_draft(id);
+        }
+        self.auto_replies.remove(&account);
+        self.rules.remove(&account);
+        self.operations.retain(|_, o| o.account != account);
+        self.account_positions.remove(&account);
+        self.fingerprints.remove(&account);
+        self.pending_secrets.remove(&account);
+        self.pim.clear_account(account);
+        self.held_changes.retain(|_, (a, _)| *a != account);
+        self.held_signatures.retain(|(a, _), _| *a != account);
+    }
 }
 
 impl State {
@@ -639,7 +691,7 @@ impl State {
             .filter(|(id, _)| {
                 self.emails
                     .get(id)
-                    .is_some_and(|e| group.contains(&e.account))
+                    .is_some_and(|e| group.contains(&e.account) && !on_computer(&e.remote_id.0))
             })
             .map(|(_, b)| b.raw.len() as u64)
             .sum()
@@ -888,44 +940,7 @@ impl Store for MemStore {
         for id in linked {
             self.delete_account(id)?;
         }
-        self.with(|s| {
-            s.accounts.remove(&account);
-            s.body_policies.remove(&account);
-            s.principals.remove(&account);
-            s.listed.remove(&account);
-            s.directories.remove(&account);
-            s.quotas.remove(&account);
-            s.fingerprints.remove(&account);
-            s.pending_secrets.remove(&account);
-            s.mailboxes.retain(|_, m| m.account != account);
-            let gone: Vec<EmailId> = s
-                .emails
-                .iter()
-                .filter(|(_, e)| e.account == account)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in gone {
-                s.remove_email(id);
-            }
-            s.identities.retain(|_, i| i.account != account);
-            s.templates.retain(|_, t| t.account != account);
-            let drafts: Vec<DraftId> = s
-                .drafts
-                .values()
-                .filter(|d| d.account == account)
-                .map(|d| d.id)
-                .collect();
-            for id in drafts {
-                s.remove_draft(id);
-            }
-            s.auto_replies.remove(&account);
-            s.rules.remove(&account);
-            s.operations.retain(|_, o| o.account != account);
-            s.account_positions.remove(&account);
-            s.fingerprints.remove(&account);
-            s.pending_secrets.remove(&account);
-            s.pim.clear_account(account);
-        })
+        self.with(|s| s.remove_account_rows(account))
     }
 
     fn accounts(&self) -> Result<Vec<Account>, StoreError> {
@@ -1091,6 +1106,8 @@ impl Store for MemStore {
                             backfill_cursor: None,
                             backfill_done: false,
                             access: m.access.clone(),
+                            local: false,
+                            local_role: None,
                         },
                     );
                 }
@@ -1098,7 +1115,11 @@ impl Store for MemStore {
             let gone: BTreeSet<MailboxId> = s
                 .mailboxes
                 .values()
-                .filter(|m| m.account == account && !mailboxes.iter().any(|r| r.id == m.remote_id))
+                .filter(|m| {
+                    m.account == account
+                        && !m.local
+                        && !mailboxes.iter().any(|r| r.id == m.remote_id)
+                })
                 .map(|m| m.id)
                 .collect();
             s.mailboxes.retain(|id, _| !gone.contains(id));
@@ -1182,16 +1203,21 @@ impl Store for MemStore {
 
     fn clear_emails(&self, account: AccountId) -> Result<(), StoreError> {
         self.with(|s| {
+            // Local mail is the only copy and no server lists it (card ux-41).
             let gone: Vec<EmailId> = s
                 .emails
                 .iter()
-                .filter(|(_, e)| e.account == account)
+                .filter(|(_, e)| e.account == account && !on_computer(&e.remote_id.0))
                 .map(|(id, _)| *id)
                 .collect();
             for id in gone {
                 s.remove_email(id);
             }
-            for m in s.mailboxes.values_mut().filter(|m| m.account == account) {
+            for m in s
+                .mailboxes
+                .values_mut()
+                .filter(|m| m.account == account && !m.local)
+            {
                 m.list_before = None;
                 m.list_complete = false;
                 m.backfill_cursor = None;
@@ -1602,7 +1628,11 @@ impl Store for MemStore {
                 let mut inside = Vec::new();
                 for (id, body) in &s.bodies {
                     let Some(e) = s.emails.get(id) else { continue };
-                    if !group.contains(&e.account) || drafts(e) || eviction.keep.contains(id) {
+                    if !group.contains(&e.account)
+                        || drafts(e)
+                        || eviction.keep.contains(id)
+                        || on_computer(&e.remote_id.0)
+                    {
                         continue;
                     }
                     let size = body.raw.len() as u64;
@@ -1750,6 +1780,8 @@ impl Store for MemStore {
                     }
                 }
             }
+            // After a switch to a moved mailbox (card ux-41).
+            s.attach_held(account);
         })
     }
 
@@ -2554,6 +2586,8 @@ impl Store for MemStore {
                 list_complete: false,
                 backfill_cursor: None,
                 backfill_done: false,
+                local: false,
+                local_role: None,
             };
             s.mailboxes.insert(id, mailbox.clone());
             s.push_operation(
@@ -3077,6 +3111,126 @@ impl Store for MemStore {
                 report.unconfirmed = unconfirmed;
             }
         })
+    }
+
+    fn samples_by_remote(
+        &self,
+        account: AccountId,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<nomailer_core::model::SampleEmail>, StoreError> {
+        self.with(|s| {
+            ids.iter()
+                .filter_map(|id| {
+                    let local = s.by_remote.get(&(account, id.clone()))?;
+                    let e = s.emails.get(local)?;
+                    Some(nomailer_core::model::SampleEmail {
+                        id: id.clone(),
+                        message_id: e.message_id.clone(),
+                        size: e.size,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn rebuild_account(
+        &self,
+        account: AccountId,
+        plan: &nomailer_core::account_change::RebuildPlan,
+    ) -> Result<(), StoreError> {
+        self.with(|s| s.rebuild(account, plan))
+    }
+
+    fn held_changes(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<nomailer_core::account_change::HeldChange>, StoreError> {
+        self.with(|s| s.held_changes_of(account))
+    }
+
+    fn remove_held_changes(&self, ids: &[i64]) -> Result<(), StoreError> {
+        self.with(|s| {
+            for id in ids {
+                s.held_changes.remove(id);
+            }
+        })
+    }
+
+    fn drop_held_changes(&self, ids: &[i64]) -> Result<(), StoreError> {
+        self.with(|s| {
+            for id in ids {
+                if let Some((_, h)) = s.held_changes.get_mut(id) {
+                    h.dropped = true;
+                }
+            }
+        })
+    }
+
+    fn emails_by_message_id(
+        &self,
+        account: AccountId,
+        message_id: &str,
+    ) -> Result<Vec<EmailId>, StoreError> {
+        self.with(|s| {
+            s.emails
+                .iter()
+                .filter(|(_, e)| {
+                    e.account == account
+                        && e.message_id.as_deref() == Some(message_id)
+                        && !on_computer(&e.remote_id.0)
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    }
+
+    fn local_mail_usage(&self, account: AccountId) -> Result<(u32, u64), StoreError> {
+        self.with(|s| {
+            s.emails
+                .iter()
+                .filter(|(_, e)| e.account == account && on_computer(&e.remote_id.0))
+                .fold((0u32, 0u64), |(n, size), (id, e)| {
+                    let bytes = s.bodies.get(id).map_or(e.size, |b| b.raw.len() as u64);
+                    (n + 1, size + bytes)
+                })
+        })
+    }
+
+    fn local_duplicates(&self, account: AccountId) -> Result<Vec<EmailId>, StoreError> {
+        self.with(|s| s.local_duplicates_of(account))
+    }
+
+    fn delete_local_emails(
+        &self,
+        account: AccountId,
+        ids: &[EmailId],
+    ) -> Result<usize, StoreError> {
+        self.with(|s| s.delete_local(account, ids))
+    }
+
+    fn has_local_copy(
+        &self,
+        account: AccountId,
+        message_id: &str,
+        size: u64,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            s.emails.values().any(|e| {
+                e.account == account
+                    && on_computer(&e.remote_id.0)
+                    && e.size == size
+                    && e.message_id.as_deref() == Some(message_id)
+            })
+        })
+    }
+
+    fn restart_downloads(
+        &self,
+        account: AccountId,
+        state: Option<&str>,
+        connection: Option<&nomailer_core::account_change::NewConnection>,
+    ) -> Result<(), StoreError> {
+        self.with(|s| s.restart_downloads(account, state, connection))
     }
 }
 

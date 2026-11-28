@@ -15,6 +15,7 @@
     type NotifySettings,
     type Privacy,
     type LinkedSummary,
+    type LocalMailStatus,
     type Quota,
     type RemoteImagesPolicy,
     type Rule,
@@ -55,6 +56,7 @@
   import CategoryList from "../lib/CategoryList.svelte";
   import type { CategoryDef, ConnectionSettings } from "../bridge";
   import { fileSize } from "../lib/format";
+  import { messages } from "../lib/accountSettings";
   import { quotaAdvice } from "../lib/quota";
   import { longDate } from "../lib/format";
   import {
@@ -154,6 +156,8 @@
   let accounts = $state<Account[]>([]);
   /** The mailbox quota of each account the server reports one for (card p4-15). */
   let quotas = $state<Record<number, Quota>>({});
+  /** Mail on this computer and held changes of each account (card ux-41, D51). */
+  let locals = $state<Record<number, LocalMailStatus>>({});
   /** What others share with the user, by the account it comes through. */
   let shared = $state<Record<number, LinkedSummary[]>>({});
   let accountId = $state<number | null>(null);
@@ -761,6 +765,12 @@
     });
   }
 
+  async function dismissDropped(id: number) {
+    if (!bridge) return;
+    await bridge.dismissDroppedChanges(id).catch(() => undefined);
+    await loadAccounts();
+  }
+
   async function loadAccounts() {
     if (!bridge) return;
     // Settings are about the user's own accounts; what others share is
@@ -768,13 +778,17 @@
     accounts = (await bridge.listAccounts()).filter((a) => !isLinked(a));
     const read: Record<number, Quota> = {};
     const sharedRead: Record<number, LinkedSummary[]> = {};
+    const localRead: Record<number, LocalMailStatus> = {};
     for (const a of withMail(accounts)) {
       const q = await bridge.accountQuota(a.id).catch(() => null);
       if (q) read[a.id] = q;
+      const l = await bridge.localMailStatus(a.id).catch(() => null);
+      if (l && (l.count > 0 || l.heldDropped > 0 || l.heldWaiting > 0 || l.uploadPending)) localRead[a.id] = l;
       const list = await bridge.sharedWithMe(a.id).catch(() => []);
       if (list.length > 0) sharedRead[a.id] = list;
     }
     quotas = read;
+    locals = localRead;
     shared = sharedRead;
     const mail = withMail(accounts);
     if (accountId === null || !mail.some((a) => a.id === accountId)) {
@@ -1228,6 +1242,25 @@
                   <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
                     Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
                   </span>
+                {/if}
+                {#if locals[a.id]}
+                  {@const l = locals[a.id]!}
+                  {#if l.count > 0}
+                    <span class="desc" data-local-mail={a.id}
+                      >On this computer: {messages(l.count)}, {fileSize(l.bytes)}. Only on this Mac.{l.uploadPending ? " Uploaded to the server after the next sync." : ""}</span
+                    >
+                  {/if}
+                  {#if l.heldWaiting > 0}
+                    <span class="desc" data-held-waiting={a.id}
+                      >{l.heldWaiting === 1 ? "One change waits" : `${l.heldWaiting} changes wait`} for {l.heldWaiting === 1 ? "its message" : "their messages"} to download from the new server.</span
+                    >
+                  {/if}
+                  {#if l.heldDropped > 0}
+                    <span class="desc" data-held-dropped={a.id}
+                      >{l.heldDropped === 1 ? "One change was" : `${l.heldDropped} changes were`} not made: the {l.heldDropped === 1 ? "message is" : "messages are"} not on the new server.
+                      <button type="button" class="link" onclick={() => void dismissDropped(a.id)}>Dismiss</button></span
+                    >
+                  {/if}
                 {/if}
               </div>
               {#if renaming === a.id}

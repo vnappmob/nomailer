@@ -7,6 +7,7 @@ import type {
   OpenTarget,
   RepairReport,
   SettingsSaveOutcome,
+  LocalMailStatus,
   SettingsTestReport,
   CategoryDef,
   ReceiptAnswer,
@@ -133,8 +134,10 @@ export const nativeBridge: CoreBridge = {
   testAccountSettings: (accountId, settings, password) =>
     invokeChecked<SettingsTestReport>("test_account_settings", { accountId, settings, password }),
   repairAccount: (accountId) => invokeChecked<RepairReport>("repair_account", { accountId }),
-  changeAccountSettings: (accountId, settings, password) =>
-    invokeChecked<SettingsSaveOutcome>("change_account_settings", { accountId, settings, password }),
+  changeAccountSettings: (accountId, settings, password, choices) =>
+    invokeChecked<SettingsSaveOutcome>("change_account_settings", { accountId, settings, password, choices: choices ?? null }),
+  localMailStatus: (accountId) => invoke<LocalMailStatus>("local_mail_status", { accountId }),
+  dismissDroppedChanges: (accountId) => invoke<void>("dismiss_dropped_changes", { accountId }),
   setDefaultAccount: (accountId) => invoke<void>("set_default_account", { accountId }),
   getPrivacy: () => invoke<Privacy>("get_privacy"),
   setRemoteImages: (policy) => invoke<void>("set_remote_images", { policy }),
@@ -285,6 +288,11 @@ export const nativeBridge: CoreBridge = {
   closeEml: (token) => invokeChecked<void>("eml_close", { token }),
   importEml: (token, mailboxId) =>
     invokeChecked<EmlImportResult>("eml_import", { token, mailboxId }),
+  uploadLocalFolder: (accountId, folderId, targetId, keepCopy) =>
+    invoke<number>("upload_local_folder", { accountId, folderId, targetId, keepCopy }),
+  uploadLocalEmails: (accountId, emailIds, targetId, keepCopy) =>
+    invoke<number>("upload_local_emails", { accountId, emailIds, targetId, keepCopy }),
+  removeLocalDuplicates: (accountId) => invoke<number>("remove_local_duplicates", { accountId }),
   exportContacts: (accountId, addressBookId, contactIds) =>
     invokeChecked<ExportedFile | null>("export_contacts", { accountId, addressBookId, contactIds }),
   exportCalendar: (accountId, calendarId) =>

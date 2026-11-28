@@ -118,12 +118,25 @@ impl Tree {
     }
 }
 
+/// Why a change that mixes folders on this computer with folders on the
+/// server is refused (card ux-41, D51).
+pub const MIXED_FOLDERS: &str = "Folders on this computer and folders on the server can't be \
+     mixed. To move mail to the server, use Upload to server.";
+
 fn queue<S: Store, C: Clock>(
     store: &S,
     clock: &C,
     account: AccountId,
     change: &MailboxChange,
 ) -> Result<(), QueueError> {
+    let folders = change.mailboxes();
+    let local = folders
+        .iter()
+        .filter(|m| crate::model::on_computer(&m.0))
+        .count();
+    if local != 0 && local != folders.len() {
+        return Err(QueueError::Invalid(MIXED_FOLDERS.into()));
+    }
     folder_rights(store, account, change)?;
     Ok(store.queue_mailbox_change(account, change, clock.now_unix_millis())?)
 }
@@ -276,6 +289,11 @@ pub enum FolderDeletion {
 /// Fails if the folder does not exist or the store fails.
 pub fn deletion<S: Store>(store: &S, mailbox: MailboxId) -> Result<FolderDeletion, QueueError> {
     let tree = Tree::load(store, mailbox)?;
+    // Folders on this computer have no Deleted Items of their own to go to
+    // (card ux-41, D51).
+    if crate::model::on_computer(&tree.folder.remote_id.0) {
+        return Ok(FolderDeletion::Permanently);
+    }
     Ok(match tree.role(MailboxRole::Trash) {
         Some(t) if !tree.is_within(&tree.folder.remote_id, &t.remote_id) => {
             FolderDeletion::ToDeletedItems

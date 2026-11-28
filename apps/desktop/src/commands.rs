@@ -107,6 +107,9 @@ pub struct MailboxDto {
     /// The header backfill of the folder (D49), when the account's server
     /// lists every message id; `None` for accounts that keep Load older.
     backfill: Option<BackfillDto>,
+    /// The folder is only on this computer (card ux-41, D51): "On this
+    /// computer" or one of its folders.
+    local: bool,
 }
 
 /// How far a folder's message list is downloaded (D49).
@@ -892,30 +895,40 @@ pub async fn change_account_settings(
     account_id: i64,
     settings: crate::account_settings::ConnectionSettings,
     password: Option<String>,
+    choices: Option<crate::account_settings::SaveChoices>,
 ) -> Result<crate::account_settings::SaveOutcome, FailureDto> {
     let app = Arc::clone(&app);
     let id = AccountId(account_id);
     let saving = Arc::clone(&app);
+    let linked_of = |app: &App| -> Vec<AccountId> {
+        app.store
+            .accounts()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a.parent == Some(id))
+            .map(|a| a.id)
+            .collect()
+    };
+    let linked_before = linked_of(&app);
+    let choices = choices.unwrap_or_default();
     let outcome = blocking_checked(move || {
         block_on(crate::account_settings::save(
             &saving,
             id,
             &settings,
             password.as_deref(),
+            &choices,
         ))
     })
     .await?;
     if outcome.saved {
         // Push reads the account's settings when it connects: restart it
-        // for the account and the accounts reached through it.
-        let linked: Vec<AccountId> = app
-            .store
-            .accounts()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| a.parent == Some(id))
-            .map(|a| a.id)
-            .collect();
+        // for the account and the accounts reached through it. A switch to
+        // a moved mailbox removed the linked accounts (card ux-41).
+        let linked = linked_of(&app);
+        for gone in linked_before.iter().filter(|a| !linked.contains(a)) {
+            push.unwatch(*gone);
+        }
         for each in std::iter::once(id).chain(linked) {
             push.unwatch(each);
             push.watch(each);
@@ -935,6 +948,87 @@ pub async fn change_account_settings(
         crate::windows::notify(&handle, "accounts");
     }
     Ok(outcome)
+}
+
+/// Uploads a folder on this computer into a server folder of the same
+/// account with the import job (card ux-41, D51, slice 5); returns the
+/// job's id. Progress arrives as `import-progress`.
+#[tauri::command]
+pub async fn upload_local_folder(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    imports: State<'_, Arc<crate::import::Imports>>,
+    account_id: i64,
+    folder_id: i64,
+    target_id: i64,
+    keep_copy: bool,
+) -> Result<i64, String> {
+    let (app, imports) = (Arc::clone(&app), Arc::clone(&imports));
+    blocking(move || {
+        crate::upload::start(
+            &app,
+            &imports,
+            &handle,
+            AccountId(account_id),
+            &crate::upload::Source::Folder(MailboxId(folder_id)),
+            MailboxId(target_id),
+            keep_copy,
+        )
+    })
+    .await
+}
+
+/// Uploads chosen local messages (dragged onto a server folder) with the
+/// import job (card ux-41, D51, slice 5); returns the job's id.
+#[tauri::command]
+pub async fn upload_local_emails(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    imports: State<'_, Arc<crate::import::Imports>>,
+    account_id: i64,
+    email_ids: Vec<i64>,
+    target_id: i64,
+    keep_copy: bool,
+) -> Result<i64, String> {
+    let (app, imports) = (Arc::clone(&app), Arc::clone(&imports));
+    blocking(move || {
+        crate::upload::start(
+            &app,
+            &imports,
+            &handle,
+            AccountId(account_id),
+            &crate::upload::Source::Emails(email_ids.into_iter().map(EmailId).collect()),
+            MailboxId(target_id),
+            keep_copy,
+        )
+    })
+    .await
+}
+
+/// The account's mail on this computer, its duplicates on the server and
+/// the changes a switch held (card ux-41, D51).
+#[tauri::command]
+pub async fn local_mail_status(
+    app: AppState<'_>,
+    account_id: i64,
+) -> Result<crate::upload::LocalStatus, String> {
+    let app = Arc::clone(&app);
+    blocking(move || crate::upload::status(&app, AccountId(account_id))).await
+}
+
+/// Deletes the local copies of messages the server also holds, after the
+/// user confirmed the count (card ux-41, D51, "Duplicates").
+#[tauri::command]
+pub async fn remove_local_duplicates(app: AppState<'_>, account_id: i64) -> Result<u32, String> {
+    let app = Arc::clone(&app);
+    blocking(move || crate::upload::remove_duplicates(&app, AccountId(account_id))).await
+}
+
+/// Forgets the held changes whose message never reached the new server.
+#[tauri::command]
+pub async fn dismiss_dropped_changes(app: AppState<'_>, account_id: i64) -> Result<(), String> {
+    let app = Arc::clone(&app);
+    blocking(move || crate::upload::dismiss_dropped(&app, AccountId(account_id))).await
 }
 
 /// The servers of a POP3 account, as the account form's Advanced part gives
@@ -1078,10 +1172,11 @@ pub fn list_mailboxes(app: AppState<'_>, account_id: i64) -> Result<Vec<MailboxD
                 .is_some_and(|a| a.rights.contains(nomailer_core::share::mailbox::SHARE))
                 && !m.remote_id.0.starts_with("local:"),
             rights: m.access.map(|a| a.rights.into_iter().collect()),
-            backfill: backfills.then(|| BackfillDto {
+            backfill: (backfills && !m.local).then(|| BackfillDto {
                 stored: counts.get(&m.id).copied().unwrap_or(0),
                 done: m.backfill_done,
             }),
+            local: m.local,
         })
         .collect())
 }
@@ -2112,6 +2207,7 @@ pub fn create_mailbox(
         rights: None,
         // A folder created here is new and empty: nothing to download.
         backfill: None,
+        local: false,
     })
 }
 

@@ -22,17 +22,17 @@ use serde_json::{Value, json};
 use crate::{addresses_from_json, addresses_to_json, err};
 
 const SAVE: &str = "save_draft";
-const SEND: &str = "send";
+pub(crate) const SEND: &str = "send";
 const CANCEL_SCHEDULED: &str = "cancel_scheduled";
 const DISCARD: &str = "discard_draft";
 const SEND_REPORT: &str = "send_report";
 
 pub(crate) const PENDING: &str = "pending";
 const IN_FLIGHT: &str = "in_flight";
-const FAILED: &str = "failed";
+pub(crate) const FAILED: &str = "failed";
 
 const EDITING: &str = "editing";
-const SENDING: &str = "sending";
+pub(crate) const SENDING: &str = "sending";
 
 fn strings_to_json(list: &[String]) -> String {
     Value::from(list.to_vec()).to_string()
@@ -89,6 +89,9 @@ pub fn replace_identities(
                 .map_err(err)?;
         }
     }
+    // After a switch to a moved mailbox (card ux-41): signatures and drafts
+    // go to the identity with the same address. Due at once.
+    crate::moves::attach_held(&tx, account, 0)?;
     tx.commit().map_err(err)
 }
 

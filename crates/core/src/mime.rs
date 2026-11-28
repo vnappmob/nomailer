@@ -152,6 +152,22 @@ pub fn rfc5322_date(unix: i64) -> String {
     )
 }
 
+/// An IMAP `date-time` (RFC 3501 section 9), `22-Nov-2026 09:05:00 +0000`,
+/// without its quotes.
+#[must_use]
+pub fn imap_date(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let month = MONTHS[usize::try_from(month - 1).unwrap_or(0)];
+    format!(
+        "{day:02}-{month}-{year} {:02}:{:02}:{:02} +0000",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
 /// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian
 /// calendar (the well-known algorithm by Howard Hinnant).
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
@@ -608,6 +624,8 @@ mod tests {
     fn dates_and_base64() {
         assert_eq!(rfc5322_date(0), "Thu, 1 Jan 1970 00:00:00 +0000");
         assert_eq!(rfc5322_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 +0000");
+        assert_eq!(imap_date(0), "01-Jan-1970 00:00:00 +0000");
+        assert_eq!(imap_date(951_782_400 + 3_661), "29-Feb-2000 01:01:01 +0000");
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"M"), "TQ==");

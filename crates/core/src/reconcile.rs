@@ -132,7 +132,7 @@ pub fn suspects<S: Store>(
         .retain(|id, _| mailboxes.iter().any(|m| m.id == *id && m.backfill_done));
     Ok(mailboxes
         .iter()
-        .filter(|m| m.backfill_done && !m.remote_id.0.starts_with("local:"))
+        .filter(|m| m.backfill_done && !m.local && !m.remote_id.0.starts_with("local:"))
         .filter_map(|m| {
             let stored = counts.get(&m.id).copied().unwrap_or(0);
             let known =

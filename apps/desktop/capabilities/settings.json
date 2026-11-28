@@ -30,6 +30,8 @@
     "allow-account-settings",
     "allow-test-account-settings",
     "allow-repair-account",
+    "allow-local-mail-status",
+    "allow-dismiss-dropped-changes",
     "allow-change-account-settings",
     "allow-set-default-account",
     "allow-get-privacy",

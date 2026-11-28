@@ -111,6 +111,24 @@ pub fn secret_key(id: AccountId) -> String {
     format!("account-{}", id.0)
 }
 
+/// Prefix of the server ids the store gives folders and messages that are
+/// only on this computer (local mail, card ux-41, D51): the folders of a
+/// backend that downloads mail, kept after the account changed to another
+/// protocol. No backend lists, compares or removes them, and changes to
+/// them are applied in the store only. Distinct from `local:`, the prefix of
+/// a folder waiting to be created on the server.
+pub const ON_COMPUTER: &str = "computer:";
+
+/// Server id of the parent folder "On this computer".
+pub const ON_COMPUTER_ROOT: &str = "computer:root";
+
+/// Whether a server id names a folder or message that is only on this
+/// computer (see [`ON_COMPUTER`]).
+#[must_use]
+pub fn on_computer(remote_id: &str) -> bool {
+    remote_id.starts_with(ON_COMPUTER)
+}
+
 /// A stored mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailbox {
@@ -137,6 +155,13 @@ pub struct Mailbox {
     /// The user's rights and who the folder is shared with, as the backend
     /// last reported them; `None` means no restriction (cards p4-16, p4-17).
     pub access: Option<crate::share::MailboxAccess>,
+    /// The folder is only on this computer (card ux-41, D51): "On this
+    /// computer" itself or one of its folders. Its server id starts with
+    /// [`ON_COMPUTER`].
+    pub local: bool,
+    /// For a local folder: the role it had before it became local, so a
+    /// local message deleted goes to the local Deleted Items.
+    pub local_role: Option<MailboxRole>,
 }
 
 /// A row of the message list.

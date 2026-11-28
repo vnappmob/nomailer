@@ -214,6 +214,10 @@ pub struct Stored {
     /// Per account (local id as text): the master list of categories, a
     /// preference of this device (D43, card p4-23).
     pub categories: BTreeMap<String, Vec<CategoryEntry>>,
+    /// Accounts (local ids) whose local mail is uploaded to their server
+    /// once the folders of the server they switched to are listed (card
+    /// ux-41, D51, "Choice at the switch").
+    pub pending_uploads: Vec<i64>,
 }
 
 /// One category of an account's master list: its name as the user wrote it
@@ -243,6 +247,7 @@ impl Default for Stored {
             delayed_send_limits: BTreeMap::new(),
             delivery_receipts: BTreeMap::new(),
             categories: BTreeMap::new(),
+            pending_uploads: Vec::new(),
             attachment_limits: BTreeMap::new(),
         }
     }

@@ -780,6 +780,15 @@ fn queue_change<S: Store, C: Clock>(
     target: &Target,
     change: &EmailChange,
 ) -> Result<(), QueueError> {
+    // Local mail stays in folders on this computer; it reaches the server
+    // only through an upload (card ux-41, D51).
+    if let EmailChange::Mailboxes { add, .. } = change
+        && crate::model::on_computer(&target.remote.0) != crate::model::on_computer(&add.0)
+    {
+        return Err(QueueError::Invalid(
+            crate::housekeeping::MIXED_FOLDERS.into(),
+        ));
+    }
     check_rights(store, target, change)?;
     if store.queue_email_change(
         target.account,
@@ -1141,6 +1150,12 @@ pub fn create_mailbox<S: Store, C: Clock>(
             if m.account != account {
                 return Err(QueueError::NotFound);
             }
+            if m.local {
+                return Err(QueueError::Invalid(
+                    "New folders can't be created on this computer; create them on the server."
+                        .into(),
+                ));
+            }
             if !crate::share::mailbox_allows(m.access.as_ref(), crate::share::mailbox::CREATE_CHILD)
             {
                 return Err(QueueError::Invalid(format!(
@@ -1324,6 +1339,9 @@ pub fn delete_email<S: Store, C: Clock>(
     email: EmailId,
 ) -> Result<(), QueueError> {
     let target = target(store, email)?;
+    if crate::model::on_computer(&target.remote.0) {
+        return delete_local(store, clock, &target);
+    }
     let trash = role_mailbox(store, target.account, MailboxRole::Trash)?.ok_or_else(|| {
         QueueError::Invalid(
             "this account has no Deleted Items folder; sync the account and try again".into(),
@@ -1342,6 +1360,30 @@ pub fn delete_email<S: Store, C: Clock>(
     queue_change(store, clock, &target, &change)
 }
 
+/// Deletes a local message (card ux-41, D51): into the local folder that
+/// was Deleted Items, or for good when it is already there or there is
+/// none. Nothing reaches a server.
+fn delete_local<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    target: &Target,
+) -> Result<(), QueueError> {
+    let trash = store
+        .mailboxes(target.account)?
+        .into_iter()
+        .find(|m| m.local && m.local_role == Some(MailboxRole::Trash))
+        .map(|m| m.remote_id);
+    let change = match trash {
+        Some(trash) if target.mailboxes != [trash.clone()] => EmailChange::Mailboxes {
+            remove: target.mailboxes.clone(),
+            add: trash,
+            replace: true,
+        },
+        _ => EmailChange::Destroy,
+    };
+    queue_change(store, clock, target, &change)
+}
+
 /// Deletes an email permanently. Only an email in the Trash mailbox can be
 /// deleted this way; the UI asks for confirmation first. An email that is
 /// also in other mailboxes is only removed from Trash.
@@ -1355,6 +1397,9 @@ pub fn destroy_email<S: Store, C: Clock>(
     email: EmailId,
 ) -> Result<(), QueueError> {
     let target = target(store, email)?;
+    if crate::model::on_computer(&target.remote.0) {
+        return queue_change(store, clock, &target, &EmailChange::Destroy);
+    }
     let trash = role_mailbox(store, target.account, MailboxRole::Trash)?
         .filter(|t| target.mailboxes.contains(t))
         .ok_or_else(|| {
@@ -1386,7 +1431,7 @@ pub struct FailedChange {
     pub error_kind: Option<ErrorKind>,
 }
 
-fn action(change: &EmailChange, trash: Option<&RemoteMailboxId>) -> &'static str {
+pub(crate) fn action(change: &EmailChange, trash: Option<&RemoteMailboxId>) -> &'static str {
     match change {
         EmailChange::Keyword { keyword, set } => match (keyword.as_str(), set) {
             (Keyword::SEEN, true) => "Mark as read",
@@ -1524,6 +1569,18 @@ pub fn retry_change<S: Store, C: Clock>(
                 OperationKind::ChangeEmail { .. } | OperationKind::ChangeMailbox { .. }
             )
     });
+    if refused
+        .as_ref()
+        .is_some_and(|o| o.last_error.as_deref() == Some(crate::account_change::NOT_MADE))
+    {
+        // Made for the old server: its ids could name another message or
+        // folder on the new one (card ux-41, D51).
+        return Err(QueueError::Invalid(
+            "This change was made for the old server and can't be made again. Make it again \
+             on the message."
+                .into(),
+        ));
+    }
     if let Some(Operation {
         kind: OperationKind::ChangeMailbox { change },
         ..
@@ -2034,6 +2091,67 @@ async fn prepare_attempt<B: MailSubmission, S: Store>(
     Ok((checkpoint, unconfirmed))
 }
 
+/// Cancels a send the server holds and makes the message a draft again;
+/// one released meanwhile was sent, and its draft goes.
+async fn cancel_held<B: MailSubmission, S: Store>(
+    backend: &mut B,
+    store: &S,
+    id: DraftId,
+) -> Result<(), OpError> {
+    let draft = store.draft(id)?.ok_or(OpError::Gone)?;
+    let Some(submission) = draft.held.clone() else {
+        return Err(OpError::Gone);
+    };
+    let (_, folders) = outgoing(store, &draft, false)?;
+    match backend
+        .cancel_held(&submission, &draft.message_id, &folders)
+        .await
+    {
+        Ok(copy) => {
+            store.reopen_held(id, &copy)?;
+            Ok(())
+        }
+        // Released meanwhile: it was sent, so nothing is left to take back.
+        Err(MailError::Rejected(kind)) if kind == "cannotUnsend" => {
+            store.delete_draft(id)?;
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Before a switch to a moved mailbox (card ux-41, D51): cancels each send
+/// the old server holds, with a connection to the old server, so it can be
+/// queued again on the new one. Returns the drafts made editable again with
+/// the time they were to be sent; the others stay held (the old server
+/// could not be asked, or refused) and the switch reports them.
+///
+/// # Errors
+///
+/// Fails if the store does; a server failure only leaves a send held.
+pub async fn cancel_held_sends<B: MailSubmission, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<(DraftId, Option<i64>)>, StoreError> {
+    let mut reopened = Vec::new();
+    for draft in store.drafts(account)? {
+        if draft.held.is_none() {
+            continue;
+        }
+        match cancel_held(backend, store, draft.id).await {
+            Ok(()) => {
+                if store.draft(draft.id)?.is_some() {
+                    reopened.push((draft.id, draft.send_at));
+                }
+            }
+            Err(OpError::Store(e)) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(reopened)
+}
+
 async fn execute<
     B: MailBackend + MailSubmission + MailChanges + AutoReplies + SieveScripts,
     S: Store,
@@ -2137,29 +2255,7 @@ async fn execute<
             store.delete_draft(*id)?;
             Ok(())
         }
-        OperationKind::CancelScheduled(id) => {
-            let draft = store.draft(*id)?.ok_or(OpError::Gone)?;
-            let Some(submission) = draft.held.clone() else {
-                return Err(OpError::Gone);
-            };
-            let (_, folders) = outgoing(store, &draft, false)?;
-            match backend
-                .cancel_held(&submission, &draft.message_id, &folders)
-                .await
-            {
-                Ok(copy) => {
-                    store.reopen_held(*id, &copy)?;
-                    Ok(())
-                }
-                // Released meanwhile: it was sent, so nothing is left to
-                // take back.
-                Err(MailError::Rejected(kind)) if kind == "cannotUnsend" => {
-                    store.delete_draft(*id)?;
-                    Ok(())
-                }
-                Err(e) => Err(e.into()),
-            }
-        }
+        OperationKind::CancelScheduled(id) => cancel_held(backend, store, *id).await,
         OperationKind::SendReport(pending) => {
             // RFC 3503 section 3: no receipt unless `$mdnsent` could be
             // stored. Its change is queued first; if the server refused it,
@@ -2176,7 +2272,22 @@ async fn execute<
                      mark that it was answered.",
                 ));
             }
-            let report = &pending.report;
+            // After a switch to a moved mailbox (card ux-41) the identity the
+            // report was made with is the old server's: the identity with the
+            // same address takes its place.
+            let mut report = pending.report.clone();
+            let identities = store.identities(op.account)?;
+            if !report
+                .identity
+                .as_ref()
+                .is_some_and(|id| identities.iter().any(|i| &i.remote_id == id))
+            {
+                report.identity = identities
+                    .iter()
+                    .find(|i| i.email.eq_ignore_ascii_case(&report.from.email))
+                    .map(|i| i.remote_id.clone());
+            }
+            let report = &report;
             if report.identity.is_none() {
                 return Err(OpError::Invalid(
                     "The read receipt was not sent: the address it would come from is no longer available.",
@@ -2256,6 +2367,17 @@ async fn execute<
             rules,
             replace_foreign,
         } => Ok(store_rules(backend, rules, *replace_foreign).await?),
+        // Local mail is only in the store, which the change already updated
+        // (card ux-41, D51): no backend is contacted for it.
+        OperationKind::ChangeEmail { email, .. } if crate::model::on_computer(&email.0) => Ok(()),
+        OperationKind::ChangeMailbox { change }
+            if change
+                .mailboxes()
+                .iter()
+                .all(|m| crate::model::on_computer(&m.0)) =>
+        {
+            Ok(())
+        }
         OperationKind::ChangeEmail { email, change } => {
             match backend.change_email(email, change).await {
                 // Gone from the server: nothing left to change; the next

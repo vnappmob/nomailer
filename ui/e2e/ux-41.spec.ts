@@ -2,7 +2,7 @@
  * Card ux-41, slice 1 (D51): "Change account settings…" in Settings,
  * Accounts, prefilled from the stored settings; Test before Save, with no
  * "Save anyway"; the result of each server; a moved mailbox or another
- * server type reported and not saved; and "Check server settings…" from the
+ * server type saved after a confirmation (slices 3 to 5); and "Check server settings…" from the
  * sign-in banner and a network error. Against the stub bridge, whose
  * account 1 is an IMAP account. See "Changing an account's settings" in
  * docs/02-architecture.md.
@@ -165,7 +165,7 @@ test("a TLS failure points at the security and port", async ({ page }) => {
   await expect(incoming.getByLabel("Host")).toHaveAttribute("aria-invalid", "false");
 });
 
-test("a moved mailbox is reported and cannot be saved in this version", async ({ page }) => {
+test("a moved mailbox is saved only after the confirmation of what is kept", async ({ page }) => {
   await page.addInitScript(() => {
     window.__nomailerStubOverrides = {
       testAccountSettings: () => ({
@@ -177,7 +177,11 @@ test("a moved mailbox is reported and cannot be saved in this version", async ({
         movedBecause: "fingerprint",
         gained: ["Calendars"],
         lost: [],
-        passed: false,
+        passed: true,
+        pending: { kept: ["Rules"], held: ["Flag 'Invoice 1182'"], notMade: ["Move 'Invoice 1182' to Vendors"], heldSends: 1, unconfirmedSends: 0 },
+        localMail: null,
+        storedBytes: 1048576,
+        restartDownloads: false,
       }),
     };
   });
@@ -187,9 +191,28 @@ test("a moved mailbox is reported and cannot be saved in this version", async ({
   const result = sheet.locator("[data-test-result=moved]");
   await expect(result).toContainText("Signed in to both servers");
   await expect(result).toContainText("This is a different mailbox.");
-  await expect(result).toContainText("Switching to it is not available yet.");
+  await expect(result).toContainText("downloads this account's mail again");
   await expect(result).toContainText("The new server also offers Calendars.");
-  await expect(sheet.getByRole("button", { name: "Save" })).toBeDisabled();
+  await sheet.getByRole("button", { name: "Save" }).click();
+  const confirm = sheet.locator("[data-switch-confirm]");
+  await expect(confirm).toContainText("Switch this account to the new server?");
+  await expect(confirm.getByRole("region", { name: "Kept" })).toContainText("Rules");
+  await expect(confirm.getByRole("region", { name: "Downloaded again from the new server" })).toContainText("1.0 MB stored now");
+  await expect(confirm.getByRole("region", { name: "Downloaded again from the new server" })).toContainText("Flag 'Invoice 1182', once the message is on the new server");
+  await expect(confirm.getByRole("region", { name: "Not made on the new server" })).toContainText("Move 'Invoice 1182' to Vendors");
+  await expect(confirm).toContainText("One message waits on the old server to be sent later.");
+  await expect(confirm).toContainText("Mail that is only on the old server is not copied.");
+  // Cancel has the focus and goes back to the form; nothing was saved.
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  expect(await argsOf(page, "changeAccountSettings")).toHaveLength(0);
+  await sheet.getByRole("button", { name: "Save" }).click();
+  await sheet.getByRole("button", { name: "Switch and download" }).click();
+  await expect(page.getByRole("dialog", { name: "Server settings" })).toHaveCount(0);
+  const saved = await argsOf(page, "changeAccountSettings");
+  expect(saved).toHaveLength(1);
+  expect(saved[0]![3]).toEqual({ switchMailbox: true, downloadAll: false, uploadLocal: false });
 });
 
 test("a JMAP account shows the server address; another server type is announced", async ({ page }) => {

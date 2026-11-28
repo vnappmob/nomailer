@@ -206,6 +206,9 @@ export const bridge: CoreBridge = {
   testAccountSettings: notYet("Changing account settings"),
   repairAccount: notYet("Repairing account settings"),
   changeAccountSettings: notYet("Changing account settings"),
+  localMailStatus: () =>
+    Promise.resolve({ count: 0, bytes: 0, duplicates: 0, heldWaiting: 0, heldDropped: 0, uploadPending: false }),
+  dismissDroppedChanges: notYet("Changing account settings"),
   setDefaultAccount: notYet("The default account"),
   // The web client asks per message and keeps no trust list (D52).
   getPrivacy: () => Promise.resolve({ remoteImages: "ask", allowedSenders: [], allowedDomains: [] }),
@@ -506,6 +509,10 @@ export const bridge: CoreBridge = {
     const outcome = await call<"imported" | "exists">(() => core.importMessage(mailboxId, file.data));
     return { outcome, message: null };
   },
+  // Local mail exists only on desktop (card ux-41, D51).
+  uploadLocalFolder: notYet("Uploading mail from this computer"),
+  uploadLocalEmails: notYet("Uploading mail from this computer"),
+  removeLocalDuplicates: notYet("Uploading mail from this computer"),
   exportContacts: async (accountId, addressBookId, contactIds) => {
     await ready;
     try {
