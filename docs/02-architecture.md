@@ -79,7 +79,7 @@ A trait that abstracts persistence.
 
 ### Backends
 
-Protocol access is split into three capability groups, each a trait: **Mail**, **Contacts** and **Calendar**. An account is a set of backends. A JMAP account provides all three from one connection; an IMAP account provides Mail and can be paired with CardDAV and CalDAV backends.
+Protocol access is split into three capability groups, each a trait: **Mail**, **Contacts** and **Calendar**. An account is one connection with one secret, and its backend provides one or more of the groups. A JMAP account provides all three from one connection; an IMAP or POP3 account provides Mail; an account without mail provides only Calendar or Contacts from another endpoint, such as a calendar subscription or, later, a CalDAV or CardDAV server, and can be linked to a mail account (D59).
 
 Each backend declares what it can do. The core and UI branch on capabilities, never on protocol names.
 
@@ -2866,6 +2866,33 @@ Licences: `@playwright/test`, `playwright` and `playwright-core` are Apache-2.0 
 - The shell checks prove what the shell does with WebKit's real objects: the filter is installed, the menus WebKit really builds (the item identifiers, actions and tags of the installed macOS version) come out as designed, the navigation policy holds in the real webview, the menu bar is right, the built UI's styles hold in WKWebView. They do not prove what AppKit then shows on screen: that AppKit calls `willOpenMenu:withEvent:` inside `popUpContextMenu:withEvent:forView:` (documented AppKit behaviour, replaced in the test), whether an emptied menu opens as an empty box, real trackpad scrolling and rubber-banding, keys arriving through a focused key window, the save panel of Save Image…, and the browser actually opening.
 - The WebKit end-to-end tests prove the UI's behaviour in a WebKit engine, but Playwright's WebKit is not the system's WKWebView and the bridge is a stub, so nothing about the shell or the core.
 - Not verifiable without a person: anything only visible on screen (trackpad bounce, drag images leaving the window, the look of menus), Windows. These are left to day-to-day use; problems are reported as bugs.
+
+## Calendar subscriptions (card l-01, D59)
+
+A read-only calendar from a published iCalendar file, added as an account without mail. Desktop only; the web client does not offer it (a browser can read the file only when its server allows cross-origin reads).
+
+### The account
+
+- **Row.** An `accounts` row like any other: `name` (the calendar's name, editable), `colour`, `session_url` set to `ics://<host>` (the scheme `ics` marks the kind; only the host is kept, never the path or query), an empty `username`, and no mail state. No schema change is expected; if one is needed, it is a numbered migration as usual.
+- **Secret.** The full address is the account's secret, stored under the account's usual secret key in the OS secret store (invariant 8). Published addresses often carry a token in the path or query (a Google "secret address in iCal format", publish links of Outlook and Nextcloud), so the address is never written to the database, the log or a problem report; the log redactor learns it at start and before the first fetch, like a password.
+- **Capabilities.** `list_accounts` tells the UI, for each account, which groups it provides (mail, calendars, contacts). The UI branches on these, never on the kind: an account without mail has no rail icon, no section in the Mail folder pane, the unified views, Favourites or the From picker, and no mail pages in Settings (signatures, automatic replies, rules, the D49 window). Every mail path of the shell (sync, backfill, prefetch, push, the queue's mail operations, notifications, the dock badge) skips an account that provides no Mail group.
+
+### The backend
+
+- **Address.** `webcal://` becomes `https://`; `https://` is used as given; `http://` is refused with "This address is not secure. Use an https address." (the address is a credential). Redirects are followed by the shell's HTTP client within its usual limit.
+- **Calendar.** One collection: the name from `NAME` (RFC 7986) or `X-WR-CALNAME`, else the host; the colour from `COLOR` when it parses, else the account colour. Its rights are read-only (`may_write: false`), so the editor opens events read-only and drag, resize, delete and the invitation buttons are off. Free/busy and blobs are not offered.
+- **Fetch.** A GET through the shell's `HttpClient` with `If-None-Match` (the last `ETag`) or `If-Modified-Since` (the last `Last-Modified`). 304 means no change. A 200 is parsed whole with the core's iCalendar reader (`pim::import`); only `VEVENT` is kept (with its recurrence and overrides and the `VTIMEZONE`s it needs); `VTODO`, `VJOURNAL` and `VALARM` are dropped, so a subscription never adds reminders; attachments are not fetched. The sync state is the `ETag`, else a SHA-256 of the body; a different state is reported to the generic PIM sync as a reset, which replaces the stored events and removes the vanished ones. Limits: 10 MiB of body and 20,000 events; past either, the fetch fails with "This calendar is too large to subscribe to." and the stored events stay.
+- **Refresh.** Every hour by default; `REFRESH-INTERVAL` (RFC 7986) or `X-PUBLISHED-TTL` is honoured between 15 minutes and one day. The shell's PIM sync loop runs it; the context menu of the calendar in the Calendar module has Refresh. Failures use the account's error state like any sync: 401 or 403 "The calendar's address was refused. Check the address or ask for a new one.", 404 "No calendar was found at this address.", a parse error "This address does not return a calendar.", network errors as for other accounts. Content is untrusted (invariant 7): descriptions and locations are handled as for imported events. Unverified: the property names taken from RFC 7986 (`NAME`, `COLOR`, `REFRESH-INTERVAL`) and the de-facto `X-WR-CALNAME` and `X-PUBLISHED-TTL` are written from memory and are checked against the RFC and real feeds when the slice is built.
+
+### Adding and changing
+
+- **Adding.** Calendar module, "Add calendar" menu, "Subscribe from web…", and Settings > Accounts, "Add account", "Calendar subscription": one field for the address, then Subscribe. The shell fetches it once before saving (the same checks as above), shows the calendar's name and the number of events, and lets the user change the name and colour before saving. Nothing is written until the fetch succeeds.
+- **Settings > Accounts.** The row reads "Calendar subscription" under the name, with the host. Its page has the name, the colour, Refresh now, "Change address…" (tested before saving; the secret is swapped as in D51) and Remove (removes the account and its stored events; nothing is sent anywhere).
+- **Calendar module.** Subscriptions appear as their own group, "Subscriptions", after the accounts' calendars, each with a small read-only mark; showing and hiding a calendar works as for any other.
+
+### Not in this slice
+
+A link to a mail account; CalDAV and CardDAV (P5, D59); subscriptions in the web client; adding a subscription by dropping or opening a `webcal:` link from another app.
 
 ## Open technical questions
 

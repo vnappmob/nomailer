@@ -137,6 +137,7 @@ Work:
 - Meeting invitations: display in the reading pane, accept, decline, tentatively accept, propose; send and update invitations. Started 2026-11-21: display, and accept, tentative and decline saved to the calendar. Built 2026-11-22: sending invitations, updates and cancellations from the event editor (server scheduling), the reply to the organizer and proposing a new time (iMIP through the mail queue); round trips with Outlook and Google Calendar are not yet tested.
 - Free/busy lookup where the server supports it. Built 2026-11-22: the scheduling assistant in the event editor, with a "not available from this server" state.
 - Import calendars and contacts from Outlook (PST, `.ics`, `.vcf`, CSV). Built 2026-11-21 (card p4-04): calendar and contact folders in the PST import job, and a file import for the three formats in Settings; see [P3: importing calendars and contacts](02-architecture.md#p3-importing-calendars-and-contacts). Checked against a test JMAP server on 2026-11-22 (`dev_server_import_files`: `.ics`, `.vcf` and CSV imported and read back after a sync, no duplicates on a second import); the PST calendar and contact folders are not covered by that test.
+- Calendar subscriptions: a read-only calendar from a published iCalendar address (`webcal:` or `https:`), refreshed in the background, as an account without mail (D59, early under D27, card l-01); see [Calendar subscriptions](02-architecture.md#calendar-subscriptions-card-l-01-d59). Designed 2026-11-28; not built yet.
 - Module switcher and shared search across mail, calendar and contacts. Started 2026-11-21: the module rail and Ctrl+1/2/3 (D28); the title bar's search field finds mail, events and contacts in every module, on desktop and web (2026-11-21).
 
 Exit criteria:
@@ -196,7 +197,7 @@ Work:
 - IDLE on the inbox, polling elsewhere. Built early (D33); tested against recorded transcripts and, since 2026-11-22, against one test mailbox on one server through the opt-in `dev_server_imap` tests; other servers not yet tested.
 - Send over SMTP, save a copy to Sent. Built early (D33); tested against recorded transcripts and, since 2026-11-22, against one test mailbox on one server through the opt-in `dev_server_imap` tests; other servers not yet tested.
 - Local threading. Built early (D33, card p5-07): the REFERENCES algorithm of RFC 5256 (based on Zawinski's threading) over `References` and `In-Reply-To`, with missing parents, subject grouping within 30 days and incremental updates; see "Threading" under P5 in the architecture document.
-- CalDAV and CardDAV pairing for IMAP accounts.
+- CalDAV and CardDAV pairing for IMAP accounts, as accounts without mail linked to the mail account (D59); Google needs OAuth sign-in first.
 - Compatibility testing: Dovecot, Gmail (app passwords), Outlook.com, Yahoo and common hosting providers.
 
 Exit criteria:

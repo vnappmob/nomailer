@@ -51,6 +51,7 @@ Three commitments to users:
 - Meeting invitations: receive, respond, send.
 - Shared calendars and address books, and calendar delegation (D40).
 - Import of calendars and contacts from Outlook.
+- Read-only subscriptions to published calendars (`webcal:`), on the desktop (D59).
 
 **Distribution**
 - Signed installers, automatic updates, system notifications.
