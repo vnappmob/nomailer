@@ -215,19 +215,68 @@ fn sweep_opened(root: &Path, now: std::time::SystemTime, kept_for: std::time::Du
     }
 }
 
-/// Opens a file with the system's default application. Only macOS is
-/// supported until the Windows and Linux shells are worked on (P3); a
-/// file name passed through `cmd /C start` could be read as a command.
+/// Opens a file with the system's default application and brings that
+/// application to the front. Only macOS is supported until the Windows and
+/// Linux shells are worked on (P3).
+///
+/// On macOS this asks `NSWorkspace` instead of running `open` as a child
+/// process (card ux-52): the request then comes from this application, which
+/// is the active one, with `activates` set, and the application it returns is
+/// asked to activate as well. See "Opening an attachment" in
+/// `docs/02-architecture.md`.
+#[cfg(target_os = "macos")]
+// The Objective-C completion handler hands over raw pointers; the two
+// dereferences below are the only unsafe code.
+#[allow(unsafe_code)]
 fn open_with_system(path: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err("Opening attachments is not supported on this system yet; use Save.".into());
-    }
-    std::process::Command::new("open")
-        .arg(path)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("Cannot open the file: {e}"))
+    use block2::RcBlock;
+    use objc2_app_kit::{
+        NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+        NSWorkspaceOpenConfiguration,
+    };
+    use objc2_foundation::{NSError, NSString, NSURL};
+
+    let Some(text) = path.to_str() else {
+        return Err("Cannot open the file: its path is not valid text.".into());
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+    let configuration = NSWorkspaceOpenConfiguration::configuration();
+    configuration.setActivates(true);
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let handler = RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
+        // SAFETY: both pointers are either null or valid objects for the
+        // duration of the call, as the completion handler's contract says.
+        let result = if let Some(error) = unsafe { error.as_ref() } {
+            Err(format!(
+                "Cannot open the file: {}",
+                error.localizedDescription()
+            ))
+        } else {
+            if let Some(app) = unsafe { app.as_ref() } {
+                app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows);
+            }
+            Ok(())
+        };
+        let _ = tx.send(result);
+    });
+    NSWorkspace::sharedWorkspace().openURL_configuration_completionHandler(
+        &url,
+        &configuration,
+        Some(&handler),
+    );
+    // A slow launch is not a failure: the handler's answer only matters when
+    // it is an error.
+    rx.recv_timeout(OPEN_ANSWER_WAIT).unwrap_or(Ok(()))
 }
+
+#[cfg(not(target_os = "macos"))]
+fn open_with_system(_path: &Path) -> Result<(), String> {
+    Err("Opening attachments is not supported on this system yet; use Save.".into())
+}
+
+/// How long to wait for the system's answer to an open request.
+#[cfg(target_os = "macos")]
+const OPEN_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// One file the user picked to attach: a file name and its content.
 pub struct Picked {
@@ -273,6 +322,18 @@ pub fn pick_files(used: usize, limit: usize) -> Result<Vec<Picked>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that does not exist is refused by the system and the error
+    /// reaches the caller; no application is started. Whether the opened
+    /// application comes to the front is not testable without driving the
+    /// screen (card ux-52).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opening_a_missing_file_reports_the_error() {
+        let error = open_with_system(Path::new("/nonexistent-nomailer-dir/missing.txt"))
+            .expect_err("a missing file cannot be opened");
+        assert!(error.starts_with("Cannot open the file"), "{error}");
+    }
 
     /// A handle to a directory that can change its times: Windows opens a
     /// directory only with backup semantics and write access to attributes.
