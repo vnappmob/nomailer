@@ -93,6 +93,8 @@ mod dev_server_sharing_test;
 #[cfg(test)]
 mod dev_server_signatures_test;
 #[cfg(test)]
+mod dev_server_templates_test;
+#[cfg(test)]
 mod dev_server_test;
 mod directory;
 mod dns;
@@ -120,6 +122,7 @@ mod search;
 mod secrets;
 mod sharing;
 mod subscription;
+mod templates;
 mod updates;
 mod windows;
 
@@ -380,6 +383,12 @@ fn main() {
             commands::save_problem_report,
             commands::get_signature_state,
             commands::set_signature,
+            templates::get_templates,
+            templates::save_template,
+            templates::delete_template,
+            templates::dismiss_template_failure,
+            templates::export_template,
+            templates::import_templates,
             commands::dismiss_signature_failure,
             commands::get_rules,
             commands::set_rules,

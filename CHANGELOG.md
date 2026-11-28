@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Templates and quick text.** Save a message as a template, or write one in Settings > Templates, and insert it from the composer's Template button; quick text is a short piece of text inserted at the cursor from the Quick text menu (Ctrl or Cmd+J) or by typing its trigger and a space. They are kept on the server, so other devices and the web client have them, and can be exported and imported as `.eml` files.
+
 ## [0.1.3] - 2026-11-28
 
 ### Added

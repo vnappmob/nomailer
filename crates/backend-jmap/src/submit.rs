@@ -739,6 +739,43 @@ impl<H: HttpClient> JmapMailBackend<H> {
 }
 
 impl<H: HttpClient> MailSubmission for JmapMailBackend<H> {
+    fn templates_supported(&self) -> bool {
+        // Storing a template is `Email/import` into a mailbox, which needs
+        // only the Mail capability.
+        true
+    }
+
+    async fn add_template(&mut self, raw: &[u8]) -> Result<RemoteEmailId, MailError> {
+        use nomailer_core::backend::import::{ImportRequest, ImportResult, MailImport};
+        use nomailer_core::backend::mail::{Keyword, MailBackend};
+        use nomailer_core::templates;
+
+        let folder = MailBackend::list_mailboxes(self)
+            .await?
+            .into_iter()
+            .find(templates::is_folder);
+        let mailbox = match folder {
+            Some(folder) => folder.id,
+            None => self.create_mailbox(templates::FOLDER_NAME, None).await?,
+        };
+        let request = ImportRequest {
+            raw: raw.to_vec(),
+            mailbox,
+            keywords: vec![
+                Keyword::new(templates::KEYWORD),
+                Keyword::new(Keyword::SEEN),
+            ],
+            received_at: None,
+        };
+        match self.import_emails(vec![request]).await?.pop() {
+            Some(ImportResult::Created(id) | ImportResult::Exists(id)) => Ok(id),
+            Some(ImportResult::Refused(kind)) => Err(MailError::Rejected(kind)),
+            None => Err(MailError::Protocol(
+                "Email/import answered without the message".into(),
+            )),
+        }
+    }
+
     async fn identities(&mut self) -> Result<Vec<RemoteIdentity>, MailError> {
         if !self.client().session().can_submit {
             return Ok(Vec::new());

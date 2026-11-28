@@ -360,6 +360,26 @@ export interface CoreBridge {
   /** Removes the note about a refused signature save. */
   dismissSignatureFailure(accountId: number): Promise<void>;
   /**
+   * The account's templates and quick text as the store holds them, with the
+   * saves still waiting for the server and the reason the last one was
+   * refused (card ux-57, D62).
+   */
+  getTemplates(accountId: number): Promise<TemplatesState>;
+  /**
+   * Creates a template or quick text, or with `templateId` replaces it, and
+   * queues it for the server; returns its id at once. The core sanitizes the
+   * HTML and rejects input with a sentence for the user.
+   */
+  saveTemplate(accountId: number, templateId: number | null, input: TemplateInput): Promise<number>;
+  /** Removes one and queues the removal of its server copy. */
+  deleteTemplate(templateId: number): Promise<void>;
+  /** Removes the note about a refused template save. */
+  dismissTemplateFailure(accountId: number): Promise<void>;
+  /** Saves one as an `.eml` file; resolves with the file name, or null if the user cancelled. */
+  exportTemplate(templateId: number): Promise<string | null>;
+  /** Makes templates from message files the user picks; null if the user cancelled. */
+  importTemplates(accountId: number): Promise<ImportedTemplates | null>;
+  /**
    * The account's rules as the store holds them. `supported` is false for
    * accounts whose server stores no Sieve scripts; the UI then shows nothing.
    */
@@ -748,6 +768,7 @@ export type SettingsPage =
   | "accounts"
   | "appearance"
   | "signatures"
+  | "templates"
   | "auto-replies"
   | "rules"
   | "categories"
@@ -890,6 +911,52 @@ export interface ReplySignature {
   mode: ReplySignatureMode;
   /** Sanitized HTML of an own signature; empty otherwise. */
   html: string;
+}
+
+/** What an item of the Templates folder is for (card ux-57). */
+export type TemplateKind = "template" | "quick-text";
+
+export interface Template {
+  id: number;
+  accountId: number;
+  kind: TemplateKind;
+  name: string;
+  /** Empty for a quick text. */
+  subject: string;
+  /** Sanitized HTML; pictures are `data:` URLs. */
+  html: string;
+  /** Recipient fields as typed, empty for a quick text. */
+  to: string;
+  cc: string;
+  bcc: string;
+  /** For a quick text: typing it and a space inserts the text. */
+  trigger: string | null;
+  /** Milliseconds since the Unix epoch. */
+  updated: number;
+}
+
+export interface TemplateInput {
+  kind: TemplateKind;
+  name: string;
+  subject: string;
+  html: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  trigger: string | null;
+}
+
+export interface TemplatesState {
+  templates: Template[];
+  /** Items whose save is waiting for the server. */
+  pending: number[];
+  /** Why the last save was refused. */
+  error: string | null;
+}
+
+export interface ImportedTemplates {
+  imported: number;
+  skipped: number;
 }
 
 export interface SignatureState {

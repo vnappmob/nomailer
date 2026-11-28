@@ -40,7 +40,7 @@ test("a query with no match gives an empty list", () => {
 
 test("every entry names a page of the window", () => {
   const pages = new Set([
-    "accounts", "general", "appearance", "calendar", "contacts", "signatures", "auto-replies", "rules", "categories",
+    "accounts", "general", "appearance", "calendar", "contacts", "signatures", "templates", "auto-replies", "rules", "categories",
     "notifications", "privacy", "import", "diagnostics", "about",
   ]);
   for (const entry of INDEX) assert.ok(pages.has(entry.page), entry.title);

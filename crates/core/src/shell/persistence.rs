@@ -21,6 +21,7 @@ use crate::model::{
     UnifiedView, ViewEmail,
 };
 use crate::rules::{Candidate, RuleSet};
+use crate::templates::{Template, TemplateId};
 
 /// Why a store operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,6 +505,42 @@ pub trait Store {
         html: &str,
         now: i64,
     ) -> Result<bool, StoreError>;
+
+    /// The account's templates and quick text, by name.
+    fn templates(&self, account: AccountId) -> Result<Vec<Template>, StoreError>;
+
+    fn template(&self, id: TemplateId) -> Result<Option<Template>, StoreError>;
+
+    fn template_by_uid(
+        &self,
+        account: AccountId,
+        uid: &str,
+    ) -> Result<Option<Template>, StoreError>;
+
+    /// Inserts the item (its `id` is ignored) or, when the account already
+    /// has its `uid`, replaces that row, and queues
+    /// [`crate::model::OperationKind::SaveTemplate`] due at `now` in the
+    /// same transaction. A waiting or failed earlier save of the item is
+    /// dropped. Returns the item's id.
+    fn queue_template(&self, item: &Template, now: i64) -> Result<TemplateId, StoreError>;
+
+    /// Removes the item and its waiting saves, and queues
+    /// [`crate::model::OperationKind::DeleteTemplate`] when it has a server
+    /// copy. An item that does not exist is skipped.
+    fn queue_template_delete(&self, id: TemplateId, now: i64) -> Result<(), StoreError>;
+
+    /// Inserts or replaces a row by `uid` without queueing anything: what a
+    /// sync read from the server. Returns the item's id.
+    fn save_template_row(&self, item: &Template) -> Result<TemplateId, StoreError>;
+
+    fn remove_template_row(&self, id: TemplateId) -> Result<(), StoreError>;
+
+    /// Records the server copy the row is in step with.
+    fn set_template_remote(
+        &self,
+        id: TemplateId,
+        remote: Option<&RemoteEmailId>,
+    ) -> Result<(), StoreError>;
 
     /// Stores or, with `None`, removes the identity's local copy of a
     /// signature with pictures. `identities` returns its `html` and `text`

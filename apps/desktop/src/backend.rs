@@ -287,6 +287,14 @@ impl MailSubmission for AccountBackend {
         forward!(self, b => b.set_identity_signature(identity, text, html).await)
     }
 
+    fn templates_supported(&self) -> bool {
+        forward!(self, b => b.templates_supported())
+    }
+
+    async fn add_template(&mut self, raw: &[u8]) -> Result<RemoteEmailId, MailError> {
+        forward!(self, b => b.add_template(raw).await)
+    }
+
     async fn checkpoint(&mut self) -> Result<WriteCheckpoint, MailError> {
         forward!(self, b => b.checkpoint().await)
     }

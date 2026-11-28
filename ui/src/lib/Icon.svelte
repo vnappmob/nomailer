@@ -44,6 +44,8 @@
     import: "<path d='M8 2v8M5 7l3 3 3-3'/><path d='M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2'/>",
     info: "<circle cx='8' cy='8' r='6.25'/><path d='M8 7.25v4M8 4.85v.05'/>",
     check: "<path d='m3 8.5 3 3 7-7'/>",
+    template: "<path d='M3.5 1.75h6l3 3v9.5h-9z'/><path d='M9.5 1.75v3h3M5.5 8h5M5.5 10.5h5'/>",
+    quickText: "<path d='M9 1.75 4 9h3.5L7 14.25 12 7H8.5z'/>",
     tag: "<path d='M1.75 2.75v4.6l6.9 6.9 5.6-5.6-6.9-6.9H2.75a1 1 0 0 0-1 1z'/><circle cx='5' cy='5.5' r='1.1'/>",
     minimise: "<path d='M3.5 12h9'/>",
     maximise: "<rect x='3' y='3' width='10' height='10' rx='1.5'/>",

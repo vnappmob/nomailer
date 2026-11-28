@@ -8,6 +8,7 @@ import type {
   EmlFile,
   ExportProgress,
   FileDropEvent,
+  ImportedTemplates,
   Message,
 } from "./types";
 import { toBridgeError } from "./errors";
@@ -309,6 +310,35 @@ export const bridge: CoreBridge = {
   setSignature: (accountId, identityId, html, reply) =>
     call(() => core.setSignature(accountId, identityId, html, reply ? JSON.stringify(reply) : undefined)),
   dismissSignatureFailure: (accountId) => call(() => core.dismissSignatureFailure(accountId)),
+  getTemplates: (accountId) => call(() => core.getTemplates(accountId)),
+  saveTemplate: (accountId, templateId, input) =>
+    call(() => core.saveTemplate(accountId, templateId ?? undefined, JSON.stringify(input))),
+  deleteTemplate: (templateId) => call(() => core.deleteTemplate(templateId)),
+  dismissTemplateFailure: (accountId) => call(() => core.dismissTemplateFailure(accountId)),
+  exportTemplate: async (templateId) => {
+    await ready;
+    try {
+      const out = core.exportTemplate(templateId);
+      download(out.name, out.data, "message/rfc822");
+      return out.name;
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
+  importTemplates: async (accountId) => {
+    // The picker must open before anything is awaited (see pickFiles).
+    const files = await pickFiles();
+    if (files.length === 0) return null;
+    await ready;
+    let imported = 0;
+    let skipped = 0;
+    for (const file of files) {
+      const done = await call<ImportedTemplates>(() => core.importTemplate(accountId, file.data));
+      imported += done.imported;
+      skipped += done.skipped;
+    }
+    return { imported, skipped };
+  },
   getRules: (accountId) => call(() => core.getRules(accountId)),
   setRules: (accountId, rules, replaceForeign) =>
     call(() => core.setRules(accountId, JSON.stringify(rules), replaceForeign)),

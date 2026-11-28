@@ -40,6 +40,7 @@ pub mod search;
 pub mod share;
 pub mod shell;
 pub mod sync;
+pub mod templates;
 pub mod thread;
 pub mod unified;
 

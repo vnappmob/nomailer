@@ -34,6 +34,7 @@ use nomailer_core::shell::persistence::{
     BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
     ThreadingRow,
 };
+use nomailer_core::templates::{Template, TemplateId};
 
 mod pim;
 
@@ -156,6 +157,7 @@ struct State {
     /// Local copies of signatures with pictures (card p2-sig-01).
     local_signatures: HashMap<IdentityId, LocalSignature>,
     drafts: BTreeMap<DraftId, Draft>,
+    templates: BTreeMap<TemplateId, Template>,
     attachments: BTreeMap<AttachmentId, StoredAttachment>,
     auto_replies: HashMap<AccountId, AutoRepliesState>,
     rules: HashMap<AccountId, RulesState>,
@@ -227,6 +229,21 @@ impl State {
                 last_error: None,
             },
         );
+    }
+
+    /// Inserts a template or replaces the one with the same account and
+    /// `uid`; returns its id.
+    fn put_template(&mut self, item: &Template) -> TemplateId {
+        let existing = self
+            .templates
+            .values()
+            .find(|t| t.account == item.account && t.uid == item.uid)
+            .map(|t| t.id);
+        let id = existing.unwrap_or_else(|| TemplateId(self.next_id()));
+        let mut row = item.clone();
+        row.id = id;
+        self.templates.insert(id, row);
+        id
     }
 
     /// Drops the account's waiting or failed operations of one kind, so a
@@ -891,6 +908,7 @@ impl Store for MemStore {
                 s.remove_email(id);
             }
             s.identities.retain(|_, i| i.account != account);
+            s.templates.retain(|_, t| t.account != account);
             let drafts: Vec<DraftId> = s
                 .drafts
                 .values()
@@ -1800,6 +1818,95 @@ impl Store for MemStore {
                 now,
             );
             true
+        })
+    }
+
+    fn templates(&self, account: AccountId) -> Result<Vec<Template>, StoreError> {
+        self.with(|s| {
+            let mut list: Vec<Template> = s
+                .templates
+                .values()
+                .filter(|t| t.account == account)
+                .cloned()
+                .collect();
+            // As the SQLite store orders them: quick text after templates
+            // ('template' sorts after 'quick-text', descending), then name.
+            list.sort_by(|a, b| {
+                b.kind
+                    .as_str()
+                    .cmp(a.kind.as_str())
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            list
+        })
+    }
+
+    fn template(&self, id: TemplateId) -> Result<Option<Template>, StoreError> {
+        self.with(|s| s.templates.get(&id).cloned())
+    }
+
+    fn template_by_uid(
+        &self,
+        account: AccountId,
+        uid: &str,
+    ) -> Result<Option<Template>, StoreError> {
+        self.with(|s| {
+            s.templates
+                .values()
+                .find(|t| t.account == account && t.uid == uid)
+                .cloned()
+        })
+    }
+
+    fn queue_template(&self, item: &Template, now: i64) -> Result<TemplateId, StoreError> {
+        self.with(|s| {
+            let id = s.put_template(item);
+            s.operations.retain(|_, o| {
+                !(o.account == item.account
+                    && matches!(o.state, OperationState::Pending | OperationState::Failed)
+                    && matches!(&o.kind, OperationKind::SaveTemplate(x) if *x == id))
+            });
+            s.push_operation(item.account, OperationKind::SaveTemplate(id), now);
+            id
+        })
+    }
+
+    fn queue_template_delete(&self, id: TemplateId, now: i64) -> Result<(), StoreError> {
+        self.with(|s| {
+            let Some(item) = s.templates.remove(&id) else {
+                return;
+            };
+            s.operations.retain(|_, o| {
+                !(o.account == item.account
+                    && matches!(o.state, OperationState::Pending | OperationState::Failed)
+                    && matches!(&o.kind, OperationKind::SaveTemplate(x) if *x == id))
+            });
+            if let Some(remote) = item.remote_id {
+                s.push_operation(item.account, OperationKind::DeleteTemplate { remote }, now);
+            }
+        })
+    }
+
+    fn save_template_row(&self, item: &Template) -> Result<TemplateId, StoreError> {
+        self.with(|s| s.put_template(item))
+    }
+
+    fn remove_template_row(&self, id: TemplateId) -> Result<(), StoreError> {
+        self.with(|s| {
+            s.templates.remove(&id);
+        })
+    }
+
+    fn set_template_remote(
+        &self,
+        id: TemplateId,
+        remote: Option<&RemoteEmailId>,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(t) = s.templates.get_mut(&id) {
+                t.remote_id = remote.cloned();
+            }
         })
     }
 

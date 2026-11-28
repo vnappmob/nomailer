@@ -479,6 +479,14 @@ where
         }])
     }
 
+    fn templates_supported(&self) -> bool {
+        true
+    }
+
+    async fn add_template(&mut self, raw: &[u8]) -> Result<RemoteEmailId, MailError> {
+        on_session!(self, |b| b.file_template(raw).await)
+    }
+
     async fn checkpoint(&mut self) -> Result<WriteCheckpoint, MailError> {
         Ok(WriteCheckpoint(CHECKPOINT.into()))
     }

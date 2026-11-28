@@ -90,6 +90,14 @@ fn default_sender<S: Store>(store: &S, account: AccountId) -> Result<String, Que
         .username)
 }
 
+/// The address the account files its own generated messages under.
+pub(crate) fn sender_address<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<String, QueueError> {
+    default_sender(store, account)
+}
+
 /// The account a message written from `account` is sent through, and the
 /// address it is sent on behalf of: a linked account (another user's,
 /// shared with this user) has no identities or submission of its own, so
@@ -1846,6 +1854,10 @@ pub async fn run_due<
                         }
                         store.discard_placeholder_mailbox(op.account, temp)?;
                     }
+                    // A refused save keeps the local item and shows the
+                    // reason; the next sync or the user's dismissal settles
+                    // it (see `templates::dismiss_failure`).
+                    OperationKind::SaveTemplate(_) | OperationKind::DeleteTemplate { .. } => {}
                     OperationKind::SetRules { .. } => {
                         // The server's script replaces the stored one, so
                         // the dialog shows what is really in effect.
@@ -2229,6 +2241,15 @@ async fn execute<
                 Some(remote) => Ok(backend.set_identity_signature(&remote, text, html).await?),
                 // The identity is gone from the account; nothing to save.
                 None => Ok(()),
+            }
+        }
+        OperationKind::SaveTemplate(id) => {
+            Ok(crate::templates::run_save(backend, store, op.account, *id).await?)
+        }
+        OperationKind::DeleteTemplate { remote } => {
+            match backend.change_email(remote, &EmailChange::Destroy).await {
+                Ok(()) | Err(MailError::NotFound) => Ok(()),
+                Err(e) => Err(e.into()),
             }
         }
         OperationKind::SetRules {

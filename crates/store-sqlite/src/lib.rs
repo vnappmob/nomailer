@@ -31,6 +31,7 @@ use nomailer_core::shell::persistence::{
     BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
     ThreadingRow,
 };
+use nomailer_core::templates::{Template, TemplateId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
 mod attachments;
@@ -43,6 +44,7 @@ mod pim;
 mod queue;
 mod rules;
 mod signatures;
+mod templates;
 mod threading;
 
 /// Emails the reader chose "Show images" for. Created when the store opens,
@@ -506,6 +508,7 @@ impl SqliteStore {
         conn.execute_batch(auto_replies::SCHEMA).map_err(err)?;
         // Likewise; see "P2: signatures".
         conn.execute_batch(signatures::SCHEMA).map_err(err)?;
+        conn.execute_batch(templates::SCHEMA).map_err(err)?;
         // Likewise; see "P2: rules as Sieve".
         conn.execute_batch(rules::SCHEMA).map_err(err)?;
         // Likewise; see "P2: PST import".
@@ -1797,6 +1800,46 @@ impl Store for SqliteStore {
         now: i64,
     ) -> Result<bool, StoreError> {
         signatures::queue(&mut *self.conn()?, identity, text, html, now)
+    }
+
+    fn templates(&self, account: AccountId) -> Result<Vec<Template>, StoreError> {
+        templates::list(&*self.conn()?, account)
+    }
+
+    fn template(&self, id: TemplateId) -> Result<Option<Template>, StoreError> {
+        templates::get(&*self.conn()?, id)
+    }
+
+    fn template_by_uid(
+        &self,
+        account: AccountId,
+        uid: &str,
+    ) -> Result<Option<Template>, StoreError> {
+        templates::by_uid(&*self.conn()?, account, uid)
+    }
+
+    fn queue_template(&self, item: &Template, now: i64) -> Result<TemplateId, StoreError> {
+        templates::queue(&mut *self.conn()?, item, now)
+    }
+
+    fn queue_template_delete(&self, id: TemplateId, now: i64) -> Result<(), StoreError> {
+        templates::queue_delete(&mut *self.conn()?, id, now)
+    }
+
+    fn save_template_row(&self, item: &Template) -> Result<TemplateId, StoreError> {
+        templates::upsert(&*self.conn()?, item)
+    }
+
+    fn remove_template_row(&self, id: TemplateId) -> Result<(), StoreError> {
+        templates::remove(&*self.conn()?, id)
+    }
+
+    fn set_template_remote(
+        &self,
+        id: TemplateId,
+        remote: Option<&RemoteEmailId>,
+    ) -> Result<(), StoreError> {
+        templates::set_remote(&*self.conn()?, id, remote)
     }
 
     fn create_draft(&self, draft: &NewDraft) -> Result<DraftId, StoreError> {

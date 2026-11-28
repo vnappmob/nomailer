@@ -60,6 +60,8 @@ import type {
   SettingsPage,
   SettingsTopic,
   SignatureState,
+  TemplatesState,
+  ImportedTemplates,
   SyncErrorEvent,
   SyncReport,
   SubscriptionPreview,
@@ -225,6 +227,13 @@ export const nativeBridge: CoreBridge = {
   setSignature: (accountId, identityId, html, reply) =>
     invoke<void>("set_signature", { accountId, identityId, html, reply: reply ?? null }),
   dismissSignatureFailure: (accountId) => invoke<void>("dismiss_signature_failure", { accountId }),
+  getTemplates: (accountId) => invoke<TemplatesState>("get_templates", { accountId }),
+  saveTemplate: (accountId, templateId, input) =>
+    invoke<number>("save_template", { accountId, templateId, input }),
+  deleteTemplate: (templateId) => invoke<void>("delete_template", { templateId }),
+  dismissTemplateFailure: (accountId) => invoke<void>("dismiss_template_failure", { accountId }),
+  exportTemplate: (templateId) => invoke<string | null>("export_template", { templateId }),
+  importTemplates: (accountId) => invoke<ImportedTemplates | null>("import_templates", { accountId }),
   getRules: (accountId) => invoke<Rules>("get_rules", { accountId }),
   setRules: (accountId, rules, replaceForeign) =>
     invoke<void>("set_rules", { accountId, rules, replaceForeign }),
