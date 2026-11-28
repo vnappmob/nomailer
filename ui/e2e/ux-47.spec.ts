@@ -6,6 +6,7 @@
  * Personal and Harbor Shop, or twelve synthetic accounts.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { dragWithMouse } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -213,9 +214,7 @@ test("dragging an icon still reorders the accounts", async ({ page }) => {
   await accounts(page);
   await page.goto("/");
   const work = icons(page).nth(0);
-  const b = await work.boundingBox();
-  if (!b) throw new Error("no icon");
-  await icons(page).nth(2).dragTo(work, { targetPosition: { x: b.width / 2, y: 4 } });
+  await dragWithMouse(page, icons(page).nth(2), work, 4);
   await expect.poll(async () => (await argsOf(page, "setAccountOrder")).map((a) => a[0])).toEqual([[4, 1, 2]]);
 });
 

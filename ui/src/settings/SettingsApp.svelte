@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { isLinked, presetLabel, summaryText } from "../lib/sharing";
+  import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "../lib/rowDrag";
   import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
   import {
     getBridge,
@@ -677,23 +678,25 @@
   }
   let draggingAccount = $state<number | null>(null);
   let dropAccountBefore = $state<number | null | undefined>(undefined);
-  function accountDragOver(e: DragEvent, id: number) {
-    if (draggingAccount === null) return;
-    e.preventDefault();
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const i = accounts.findIndex((a) => a.id === id);
-    dropAccountBefore = e.clientY > box.top + box.height / 2 ? (accounts[i + 1]?.id ?? null) : id;
-  }
-  function accountDrop(e: DragEvent) {
-    e.preventDefault();
-    const moved = draggingAccount;
-    const before = dropAccountBefore;
-    draggingAccount = null;
-    dropAccountBefore = undefined;
-    if (moved === null || before === undefined) return;
-    const ids = accounts.map((a) => a.id);
-    const next = reordered(ids, moved, before);
-    if (next.some((id, i) => id !== ids[i])) void orderAccounts(next);
+  /** A press on the grip: a reorder follows if the pointer moves (pointer events, not HTML5 drag; see `lib/rowDrag.ts`). */
+  function gripPress(e: PointerEvent, a: Account) {
+    if (!startsRowDrag(e) || removing !== null) return;
+    const ids = accounts.map((x) => x.id);
+    trackRowDrag<ReorderTarget>(e, {
+      label: () => a.name,
+      at: (doc, x, y) => reorderAt(doc, "accounts", ids, x, y),
+      begin: () => (draggingAccount = a.id),
+      over: (t) => (dropAccountBefore = t === null ? undefined : t.before),
+      drop: (t) => {
+        if (t === null) return;
+        const next = reordered(ids, a.id, t.before);
+        if (next.some((id, i) => id !== ids[i])) void orderAccounts(next);
+      },
+      end: () => {
+        draggingAccount = null;
+        dropAccountBefore = undefined;
+      },
+    });
   }
 
   async function loadAccounts() {
@@ -1042,7 +1045,7 @@
             <AddAccount {bridge} onadded={() => void added()} oncancel={cancelAdd} />
           </section>
         {/if}
-        <section class="section accounts" class:several={accounts.length > 1}>
+        <section class="section accounts" class:several={accounts.length > 1} data-reorder-group="accounts">
           {#each accounts as a, place (a.id)}
             {@const q = quotas[a.id]}
             {@const several = accounts.length > 1}
@@ -1053,29 +1056,19 @@
               class:dragging={draggingAccount === a.id}
               class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
               data-account-row={a.id}
-              ondragover={(e) => accountDragOver(e, a.id)}
-              ondrop={accountDrop}
+              data-reorder={a.id}
             >
               {#if several}
                 <button
                   type="button"
                   class="grip"
-                  draggable="true"
                   data-grip={a.id}
                   aria-label="Reorder {a.name}"
                   aria-describedby="grip-hint"
                   title="Drag to reorder, or press Alt+Up or Alt+Down"
                   disabled={removing !== null}
                   onkeydown={(e) => gripKey(e, a)}
-                  ondragstart={(e) => {
-                    draggingAccount = a.id;
-                    e.dataTransfer?.setData("text/plain", String(a.id));
-                    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                  }}
-                  ondragend={() => {
-                    draggingAccount = null;
-                    dropAccountBefore = undefined;
-                  }}
+                  onpointerdown={(e) => gripPress(e, a)}
                   ><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"
                     >{#each [3, 8, 13] as y (y)}<circle cx="3" cy={y} r="1.3" /><circle cx="7" cy={y} r="1.3" />{/each}</svg
                   ></button

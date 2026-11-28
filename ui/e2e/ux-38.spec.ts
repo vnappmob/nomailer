@@ -8,7 +8,7 @@
  * offered, none there).
  */
 import { expect, test, type Page } from "@playwright/test";
-import { calls } from "./helpers";
+import { calls, dragWithMouse } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -201,10 +201,8 @@ test("dragging an icon reorders the accounts, stored as a local preference", asy
   await severalAccounts(page);
   await page.goto("/");
   const work = accountIcons(page).nth(0);
-  const box = await work.boundingBox();
-  if (!box) throw new Error("no icon");
   // Onto the upper half of Work: Harbor Shop goes first.
-  await accountIcons(page).nth(2).dragTo(work, { targetPosition: { x: box.width / 2, y: 4 } });
+  await dragWithMouse(page, accountIcons(page).nth(2), work, 4);
   await expect.poll(async () => (await argsOf(page, "setAccountOrder")).map((a) => a[0])).toEqual([[4, 1, 2]]);
 });
 

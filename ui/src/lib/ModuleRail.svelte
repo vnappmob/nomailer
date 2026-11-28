@@ -20,6 +20,7 @@
   import Icon, { type IconName } from "./Icon.svelte";
   import type { Module } from "./modules";
   import { badgeText, reordered } from "./accounts";
+  import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./rowDrag";
   import { rovingToolbar } from "./roving";
 
   /**
@@ -64,35 +65,30 @@
   let dragging = $state<number | null>(null);
   /** Where the dragged icon would land: before this account, or null for the end. */
   let dropBefore = $state<number | null | undefined>(undefined);
-  const DRAG_TYPE = "application/x-nomailer-account";
 
-  function dragStart(e: DragEvent, id: number) {
-    dragging = id;
-    e.dataTransfer?.setData(DRAG_TYPE, String(id));
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-  }
-  function dragOver(e: DragEvent, id: number) {
-    if (dragging === null) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const below = e.clientY > box.top + box.height / 2;
-    const i = accounts.findIndex((a) => a.id === id);
-    dropBefore = below ? (accounts[i + 1]?.id ?? null) : id;
-  }
-  function drop(e: DragEvent) {
-    e.preventDefault();
-    const moved = dragging;
-    const before = dropBefore;
-    dragEnd();
-    if (moved === null || before === undefined) return;
-    const ids = accounts.map((a) => a.id);
-    const next = reordered(ids, moved, before);
-    if (next.some((id, i) => id !== ids[i])) onreorder?.(next);
-  }
-  function dragEnd() {
-    dragging = null;
-    dropBefore = undefined;
+  /**
+   * A press on an icon: a reorder follows if the pointer moves. Pointer events,
+   * not HTML5 drag and drop: the desktop shell's file-drop handler takes every
+   * HTML5 drag in the window (`lib/rowDrag.ts`).
+   */
+  function press(e: PointerEvent, a: RailAccount) {
+    if (!startsRowDrag(e) || accounts.length < 2) return;
+    const ids = accounts.map((x) => x.id);
+    trackRowDrag<ReorderTarget>(e, {
+      label: () => a.title,
+      at: (doc, x, y) => reorderAt(doc, "rail", ids, x, y),
+      begin: () => (dragging = a.id),
+      over: (t) => (dropBefore = t === null ? undefined : t.before),
+      drop: (t) => {
+        if (t === null) return;
+        const next = reordered(ids, a.id, t.before);
+        if (next.some((id, i) => id !== ids[i])) onreorder?.(next);
+      },
+      end: () => {
+        dragging = null;
+        dropBefore = undefined;
+      },
+    });
   }
 
   function menuKey(e: KeyboardEvent, id: number) {
@@ -155,6 +151,7 @@
       role="group"
       aria-label="Accounts"
       bind:this={list}
+      data-reorder-group="rail"
       onscroll={measure}
       use:rovingToolbar={"vertical"}
     >
@@ -163,8 +160,7 @@
         <div
           class="slot"
           class:drop-before={dragging !== null && dropBefore === a.id}
-          ondragover={(e) => dragOver(e, a.id)}
-          ondrop={drop}
+          data-reorder={a.id}
           role="presentation"
         >
           <button
@@ -176,9 +172,7 @@
             title={a.title}
             aria-label="{a.title}{a.unread > 0 ? `, ${a.unread} unread` : ""}"
             aria-current={selected ? "page" : undefined}
-            draggable="true"
-            ondragstart={(e) => dragStart(e, a.id)}
-            ondragend={dragEnd}
+            onpointerdown={(e) => press(e, a)}
             onclick={() => onaccount?.(a.id)}
             oncontextmenu={(e) => {
               e.preventDefault();
@@ -192,12 +186,8 @@
       <div
         class="slot end"
         class:drop-before={dragging !== null && dropBefore === null}
-        ondragover={(e) => {
-          if (dragging === null) return;
-          e.preventDefault();
-          dropBefore = null;
-        }}
-        ondrop={drop}
+        data-reorder="-1"
+        data-reorder-end
         role="presentation"
       ></div>
     </div>
