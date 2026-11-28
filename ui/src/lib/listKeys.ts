@@ -73,3 +73,25 @@ export function undoable(last: LastUndo | null, now: number): LastUndo | null {
   if (!last) return null;
   return now - last.at <= UNDO_KEEP_MS ? last : null;
 }
+
+/**
+ * The row to open after rows leave the list (card ux-49): the first row
+ * below the last removed one, else the nearest remaining row above it, as
+ * Outlook does. `null` when nothing is left. Ids not in `order` are
+ * ignored; with none in it, nothing is chosen.
+ */
+export function nextAfterRemoval(order: readonly number[], removed: Iterable<number>): number | null {
+  const gone = new Set(removed);
+  const at = order.map((id, i) => (gone.has(id) ? i : -1)).filter((i) => i >= 0);
+  if (at.length === 0) return null;
+  const last = at[at.length - 1]!;
+  const below = order.slice(last + 1).find((id) => !gone.has(id));
+  if (below !== undefined) return below;
+  return order.slice(0, last).reverse().find((id) => !gone.has(id)) ?? null;
+}
+
+/**
+ * How long the arrow keys must rest before the highlighted row's body is
+ * opened (card ux-49): the highlight moves at once, the reading pane follows.
+ */
+export const STEP_OPEN_MS = 100;

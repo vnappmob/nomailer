@@ -5,6 +5,7 @@
     getBridge,
     type Account,
     type CoreBridge,
+    type OpenTarget,
     type Draft,
     type EmailRow,
     type FailedChange,
@@ -168,7 +169,7 @@
   import { IS_MAC, shortcutFor, shortcutLabel, type ShortcutAction } from "./lib/shortcuts";
   import { isMenuAction, menuState, type MenuAction } from "./lib/menuState";
   import { cycleRegions, regionKey } from "./lib/regions";
-  import { extendSelection, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
+  import { STEP_OPEN_MS, extendSelection, nextAfterRemoval, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
 
   const PAGE = 200;
   /** How often the outbox and refused changes are read from the store; a local query. */
@@ -480,6 +481,7 @@
   let stopSettingsChanged: (() => void) | undefined;
   let stopComposerClosed: (() => void) | undefined;
   let stopReminderOpen: (() => void) | undefined;
+  let stopOpenMessage: (() => void) | undefined;
   /** An event the Reminders window asked to show; `at` tells repeated requests apart. */
   let eventToShow = $state<{ eventId: number; recurrenceId: string | null; at: number } | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1051,6 +1053,8 @@
         if (e.contacts) contactsVersion += 1;
       });
       stopMenuCommand = await b.onMenuCommand((action) => menuCommand(action));
+      // A new-mail notification was clicked (card ux-49).
+      stopOpenMessage = (await b.onOpenMessage?.((t) => void openNotified(t))) ?? undefined;
       stopFileDrop = await b.onFileDrop(fileDropped);
       stopExport = await b.onExportProgress(exportProgress);
       stopSyncError = await b.onSyncError(backgroundSync);
@@ -1074,6 +1078,32 @@
       startError = errorText(e);
     }
   });
+
+  /**
+   * Opens what a clicked new-mail notification names (card ux-49): Mail, the
+   * account and folder (opening another account clears the rail filter, D53
+   * "Clearing"), then the message, selected and in view. A message that left
+   * the folder since leaves the folder open with nothing selected.
+   */
+  async function openNotified(t: OpenTarget) {
+    if (!bridge) return;
+    const a = accounts.find((x) => x.id === t.accountId);
+    if (!a) return;
+    module = "mail";
+    try {
+      if (view !== null || account?.id !== a.id) await openAccount(a, t.mailboxId);
+      else if (mailboxId !== t.mailboxId || searched !== null) await selectMailbox(t.mailboxId);
+      if (t.emailId === null) return;
+      const row = emails.find((e) => e.id === t.emailId);
+      if (!row) return;
+      selection = { ids: [], anchor: row.id };
+      await open(row);
+      await tick();
+      list?.reveal(row.id);
+    } catch (e) {
+      actionError = errorText(e);
+    }
+  }
 
   /** Shows the message of a follow-up reminder (card p4-23). */
   async function openFollowUp(emailId: number) {
@@ -1105,6 +1135,8 @@
     stopSettingsChanged?.();
     stopComposerClosed?.();
     stopReminderOpen?.();
+    stopOpenMessage?.();
+    clearTimeout(stepTimer);
     clearInterval(poll);
     clearTimeout(searchTimer);
   });
@@ -1632,6 +1664,7 @@
   /** `view` is false for a move through the list by keyboard, which must not leave the list in one-pane layouts. */
   async function open(row: EmailRow, show = true) {
     if (!bridge) return;
+    clearTimeout(stepTimer);
     confirmDestroy = false;
     actOn(row);
     if (show) viewing = true;
@@ -1760,21 +1793,32 @@
     toast = { text: muted ? "Conversation muted. New messages in it go to Archive." : "Conversation unmuted." };
   }
 
-  /** The row to select after the selected one leaves the list. */
-  function neighbour(row: EmailRow): EmailRow | null {
-    const i = emails.findIndex((e) => e.id === row.id);
-    return emails[i + 1] ?? emails[i - 1] ?? null;
+  /**
+   * Opens the row that follows rows which left the list (card ux-49): the
+   * one below the last of them, else the one above. `next` was chosen from
+   * the list before the change; the list was read again since. `inList`:
+   * the focus was in the list before the change took the focused row away.
+   */
+  async function openNext(next: number | null, inList: boolean) {
+    selected = null;
+    message = null;
+    thread = [];
+    const row = next === null ? undefined : emails.find((e) => e.id === next);
+    if (!row) return;
+    selection = { ids: [], anchor: row.id };
+    await open(row, viewing);
+    list?.reveal(row.id);
+    if (inList) focusRow(row.id);
   }
 
   async function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
-    const next = neighbour(row);
+    // Taken before the change: the refresh that follows it clears `selected`.
+    const wasOpen = selected?.id === row.id;
+    const inList = listHasFocus();
+    const next = nextAfterRemoval(emails.map((e) => e.id), [row.id]);
     await change(work);
     // A message that is not the selected one (context menu, drag) leaves the selection alone.
-    if (selected?.id === row.id && !emails.some((e) => e.id === row.id)) {
-      selected = null;
-      message = null;
-      if (next && emails.some((e) => e.id === next.id)) await open(next, viewing);
-    }
+    if (wasOpen && !emails.some((e) => e.id === row.id)) await openNext(next, inList);
   }
 
   /** Saves or opens an attachment; returns the text to show as status. */
@@ -1931,6 +1975,8 @@
       action === "archive" ? (plan.moves.find((m) => m.row === r)?.to ?? null) : action === "delete" ? roleFolderOf(r, "trash") : (target ?? null);
     const moved: Moved[] = [];
     const ids = new Set(rows.map((r) => r.id));
+    const next = nextAfterRemoval(emails.map((e) => e.id), ids);
+    const inList = listHasFocus();
     selection = { ids: [], anchor: null };
     await change(async (b) => {
       for (const r of rows) {
@@ -1948,10 +1994,8 @@
         if (from !== null && to !== null) moved.push({ row: r, from, to, conversation });
       }
     });
-    if (selected && ids.has(selected.id) && !emails.some((e) => e.id === selected?.id)) {
-      selected = null;
-      message = null;
-    }
+    // The row after the last removed one opens, as after a single delete (card ux-49).
+    if (rows.some((r) => !emails.some((e) => e.id === r.id))) await openNext(next, inList);
     const n = action === "archive" ? plan.moves.length : rows.length;
     const first = rows.find((r) => destination(r) !== null);
     const name = first ? (accountFolders(rowAccount(first)).find((m) => m.id === destination(first))?.name ?? "folder") : "folder";
@@ -2171,15 +2215,45 @@
     return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
   }
 
+  /** The arrow keys' open of the highlighted row, waiting for the keys to rest (card ux-49). */
+  let stepTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function listHasFocus(): boolean {
+    return document.activeElement instanceof Element && document.activeElement.closest("#pane-list") !== null;
+  }
+
+  /** Moves the keyboard focus to a row once it is rendered (the list renders only the rows in view). */
+  function focusRow(id: number) {
+    void tick().then(() => document.getElementById(`row-${id}`)?.focus({ preventScroll: true }));
+  }
+
+  /**
+   * Up and Down (card ux-49): the highlight, the reading pane's header and
+   * the scroll position follow at once; the body is loaded, rendered and
+   * marked read only once the keys rest for `STEP_OPEN_MS`, so a held key
+   * does none of that for the rows it passes.
+   */
   function step(by: number) {
     if (emails.length === 0) return;
     const i = selected ? emails.findIndex((e) => e.id === selected?.id) : -1;
     const next = emails[Math.min(Math.max(i + by, 0), emails.length - 1)];
-    if (next && next.id !== selected?.id) {
-      selection = { ids: [], anchor: next.id };
-      void open(next, viewing);
-      list?.reveal(next.id);
-    }
+    if (!next || next.id === selected?.id) return;
+    const inList = listHasFocus();
+    selection = { ids: [], anchor: next.id };
+    confirmDestroy = false;
+    clearTimeout(readTimer);
+    selected = next;
+    thread = [];
+    message = null;
+    messageError = null;
+    messageLoading = true;
+    list?.reveal(next.id);
+    if (inList) focusRow(next.id);
+    clearTimeout(stepTimer);
+    const show = viewing;
+    stepTimer = setTimeout(() => {
+      if (selected?.id === next.id && !multi) void open(next, show);
+    }, STEP_OPEN_MS);
   }
 
   /** Runs a shortcut's action. Message actions need a selected message. */

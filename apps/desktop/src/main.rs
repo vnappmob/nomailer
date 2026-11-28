@@ -200,6 +200,7 @@ fn main() {
             app.manage(Arc::clone(&state));
             app.manage(push);
             app.manage(reminders::Announced::default());
+            notify::start(app.handle());
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));

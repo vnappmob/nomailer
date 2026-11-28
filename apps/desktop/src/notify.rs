@@ -4,10 +4,38 @@
 //! `show` touches the notification plugin. Nothing here logs: sender names,
 //! addresses and subjects never leave the notification itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use nomailer_core::model::{EmailId, EmailListItem};
+use nomailer_core::model::{AccountId, EmailId, EmailListItem, MailboxId};
+use serde::Serialize;
+use tauri::{Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
+
+/// The event the main window receives when a new-mail notification is clicked.
+pub const OPEN_EVENT: &str = "open-message";
+
+/// The keys of a new-mail notification's `extra` data: local ids only.
+const KEY_ACCOUNT: &str = "mailAccount";
+const KEY_FOLDER: &str = "mailFolder";
+const KEY_EMAIL: &str = "mailEmail";
+
+/// What a click on a notification opens: a folder, and the message when the
+/// notification is about one message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub account_id: i64,
+    pub mailbox_id: i64,
+    pub email_id: Option<i64>,
+}
+
+/// One notification to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub title: String,
+    pub body: String,
+    pub target: Target,
+}
 
 /// How many of the newest Inbox messages are compared before and after a sync.
 pub const WATCH: u32 = 50;
@@ -16,6 +44,7 @@ pub const WATCH: u32 = 50;
 const INDIVIDUAL: usize = 3;
 
 /// Unread messages in `after` that were not in `before`, newest first.
+#[cfg(test)]
 pub fn fresh<'a>(before: &HashSet<EmailId>, after: &'a [EmailListItem]) -> Vec<&'a EmailListItem> {
     after
         .iter()
@@ -44,16 +73,90 @@ pub fn describe(item: &EmailListItem) -> (String, String) {
     (sender, subject)
 }
 
-/// What to show for a batch: up to `INDIVIDUAL` messages, then one summary.
-pub fn plan(new: &[&EmailListItem]) -> Vec<(String, String)> {
-    let mut out: Vec<_> = new.iter().take(INDIVIDUAL).map(|e| describe(e)).collect();
-    if new.len() > INDIVIDUAL {
-        out.push((
-            "nomailer".to_owned(),
-            format!("{} more new messages", new.len() - INDIVIDUAL),
-        ));
+/// Unread messages of the watched folders that were not known before,
+/// newest first, each with the folder it was listed in.
+pub fn fresh_in<'a>(
+    before: &HashSet<EmailId>,
+    after: &'a [(MailboxId, EmailListItem)],
+) -> Vec<(MailboxId, &'a EmailListItem)> {
+    after
+        .iter()
+        .filter(|(_, e)| e.is_unread() && !before.contains(&e.id))
+        .map(|(m, e)| (*m, e))
+        .collect()
+}
+
+/// What to show for a batch: up to `INDIVIDUAL` messages, then one summary,
+/// which opens the folder of the first message it counts.
+pub fn plan(account: AccountId, new: &[(MailboxId, &EmailListItem)]) -> Vec<Shown> {
+    let mut out: Vec<_> = new
+        .iter()
+        .take(INDIVIDUAL)
+        .map(|(m, e)| {
+            let (title, body) = describe(e);
+            Shown {
+                title,
+                body,
+                target: Target {
+                    account_id: account.0,
+                    mailbox_id: m.0,
+                    email_id: Some(e.id.0),
+                },
+            }
+        })
+        .collect();
+    if let Some((m, _)) = new.get(INDIVIDUAL) {
+        out.push(Shown {
+            title: "nomailer".to_owned(),
+            body: format!("{} more new messages", new.len() - INDIVIDUAL),
+            target: Target {
+                account_id: account.0,
+                mailbox_id: m.0,
+                email_id: None,
+            },
+        });
     }
     out
+}
+
+/// The target of a clicked notification, or `None` when it is not a
+/// new-mail notification (a reminder, for example).
+pub fn target_of(extra: &HashMap<String, serde_json::Value>) -> Option<Target> {
+    Some(Target {
+        account_id: extra.get(KEY_ACCOUNT)?.as_i64()?,
+        mailbox_id: extra.get(KEY_FOLDER)?.as_i64()?,
+        email_id: extra.get(KEY_EMAIL).and_then(serde_json::Value::as_i64),
+    })
+}
+
+/// Handles a click on a new-mail notification: brings the main window
+/// forward and asks it to open the message. Registered once at start-up;
+/// notifications of other kinds and their actions are left alone.
+fn on_action(handle: &tauri::AppHandle, performed: &tauri_plugin_notification::ActionPerformed) {
+    if performed.action_id() != "tap" {
+        return;
+    }
+    let Some(target) = performed.notification().and_then(|n| target_of(n.extra())) else {
+        return;
+    };
+    let Some(main) = handle.get_webview_window("main") else {
+        return;
+    };
+    // macOS may activate another application on the click (a development
+    // build posts as Terminal), so the window is brought forward here.
+    let _ = main.unminimize();
+    let _ = main.show();
+    let _ = main.set_focus();
+    let _ = handle.emit_to("main", OPEN_EVENT, target);
+}
+
+/// Starts reporting clicks on new-mail notifications. Notifications shown
+/// before a handler exists report nothing, so this runs at start-up.
+pub fn start(handle: &tauri::AppHandle) {
+    let for_actions = handle.clone();
+    let _ = handle
+        .notification()
+        .on_action(move |performed| on_action(&for_actions, performed));
 }
 
 /// The number for the Dock icon: unread messages in every Inbox, or `None`
@@ -91,7 +194,6 @@ pub fn refresh_badge(app: &crate::mail::App) {
         })
         .collect();
     let count = badge_count(app.settings.get().dock_badge, &unread);
-    use tauri::Manager;
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.set_badge_count(count);
     }
@@ -99,14 +201,19 @@ pub fn refresh_badge(app: &crate::mail::App) {
 
 /// Shows the notifications. Failures are ignored: a missing permission or
 /// notification service must not break a sync.
-pub fn show(handle: &tauri::AppHandle, items: &[(String, String)]) {
-    for (title, body) in items {
-        let _ = handle
+pub fn show(handle: &tauri::AppHandle, items: &[Shown]) {
+    for item in items {
+        let mut builder = handle
             .notification()
             .builder()
-            .title(title)
-            .body(body)
-            .show();
+            .title(&item.title)
+            .body(&item.body)
+            .extra(KEY_ACCOUNT, item.target.account_id)
+            .extra(KEY_FOLDER, item.target.mailbox_id);
+        if let Some(email) = item.target.email_id {
+            builder = builder.extra(KEY_EMAIL, email);
+        }
+        let _ = builder.show();
     }
 }
 
@@ -174,10 +281,70 @@ mod tests {
     #[test]
     fn a_large_batch_is_summarized() {
         let items: Vec<_> = (1..=5).map(|i| item(i, None, Some("s"), false)).collect();
-        let refs: Vec<_> = items.iter().collect();
-        let shown = plan(&refs);
+        let refs: Vec<_> = items.iter().map(|e| (MailboxId(9), e)).collect();
+        let shown = plan(AccountId(2), &refs);
         assert_eq!(shown.len(), 4);
-        assert_eq!(shown[3].1, "2 more new messages");
-        assert!(plan(&[]).is_empty());
+        assert_eq!(shown[3].body, "2 more new messages");
+        assert_eq!(
+            shown[3].target,
+            Target {
+                account_id: 2,
+                mailbox_id: 9,
+                email_id: None
+            }
+        );
+        assert!(plan(AccountId(2), &[]).is_empty());
+    }
+
+    #[test]
+    fn each_notification_opens_its_message_in_its_folder() {
+        let rows = vec![
+            (MailboxId(4), item(3, None, Some("c"), false)),
+            (MailboxId(5), item(2, None, Some("b"), true)),
+            (MailboxId(5), item(1, None, Some("a"), false)),
+        ];
+        let new = fresh_in(&HashSet::new(), &rows);
+        let shown = plan(AccountId(7), &new);
+        let targets: Vec<_> = shown.iter().map(|s| s.target).collect();
+        assert_eq!(
+            targets,
+            [
+                Target {
+                    account_id: 7,
+                    mailbox_id: 4,
+                    email_id: Some(3)
+                },
+                Target {
+                    account_id: 7,
+                    mailbox_id: 5,
+                    email_id: Some(1)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn only_new_mail_notifications_have_a_target() {
+        let mut extra = HashMap::new();
+        extra.insert("eventId".to_owned(), serde_json::json!(5));
+        assert_eq!(target_of(&extra), None);
+        extra.insert(KEY_ACCOUNT.to_owned(), serde_json::json!(1));
+        extra.insert(KEY_FOLDER.to_owned(), serde_json::json!(2));
+        assert_eq!(
+            target_of(&extra),
+            Some(Target {
+                account_id: 1,
+                mailbox_id: 2,
+                email_id: None
+            })
+        );
+        extra.insert(KEY_EMAIL.to_owned(), serde_json::json!(3));
+        assert_eq!(target_of(&extra).and_then(|t| t.email_id), Some(3));
+        // The payload the UI reads.
+        let json = serde_json::to_value(target_of(&extra).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"accountId": 1, "mailboxId": 2, "emailId": 3})
+        );
     }
 }
