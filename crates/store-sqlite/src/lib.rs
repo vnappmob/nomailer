@@ -485,6 +485,12 @@ ALTER TABLE drafts ADD COLUMN identity_email TEXT;
 ALTER TABLE pim_objects ADD COLUMN held_collection TEXT;
 ALTER TABLE pim_objects ADD COLUMN held_notify INTEGER NOT NULL DEFAULT 0;
 ",
+    // Schema 26 (card ux-20, D57 addendum): the Cc addresses of a listed
+    // email, for the "To me" filter. Rows synced before this have none until
+    // the server's copy is listed again.
+    r"
+ALTER TABLE emails ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]';
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -644,7 +650,7 @@ fn mailbox_page(
              WHERE m.mailbox_id = ?1 AND m.pinned = {pinned} AND {read}
              ORDER BY {order} LIMIT ?2 OFFSET ?3",
             pinned = i32::from(pinned),
-            read = read_condition("e.keywords", sort.read)
+            read = read_condition("e", sort.read)
         ))
         .map_err(err)?;
     stmt.query_map(params![mailbox.0, limit, offset], list_item)
@@ -668,18 +674,27 @@ fn conversation_page(
     // (card ux-20, D57); the test runs on the newest email's row only.
     let read = match read {
         ReadFilter::All => "1".to_string(),
-        ReadFilter::Unread | ReadFilter::Read => {
-            let any_unread = "(CASE WHEN e.thread_id IS NULL
-                     THEN instr(' ' || e.keywords || ' ', ' $seen ') = 0 ELSE
+        _ => {
+            // Read is the complement of Unread; the others look for a match.
+            let wanted = if read == ReadFilter::Read {
+                ReadFilter::Unread
+            } else {
+                read
+            };
+            let any = format!(
+                "(CASE WHEN e.thread_id IS NULL THEN {own} ELSE
                     EXISTS (SELECT 1 FROM emails t
                        JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
                       WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
-                        AND instr(' ' || t.keywords || ' ', ' $seen ') = 0)
-                END)";
-            if read == ReadFilter::Unread {
-                any_unread.to_string()
+                        AND {other})
+                END)",
+                own = read_condition("e", wanted),
+                other = read_condition("t", wanted)
+            );
+            if read == ReadFilter::Read {
+                format!("NOT {any}")
             } else {
-                format!("NOT {any_unread}")
+                any
             }
         }
     };
@@ -832,13 +847,38 @@ pub(crate) const LIST_COLUMNS: &str = "e.id, e.subject, e.from_json, e.received_
 /// The number of columns in [`LIST_COLUMNS`]; a query's own columns follow.
 pub(crate) const LIST_COLUMN_COUNT: usize = 9;
 
-/// The SQL condition on a `keywords` column for a read-state filter (card
-/// ux-20, D57): keywords are stored space-separated.
-fn read_condition(column: &str, read: ReadFilter) -> String {
+/// The SQL condition on an `emails` row (named by `alias`) for a list filter
+/// (card ux-20, D57): keywords are stored space-separated; addresses are
+/// JSON lists of `{"email": …, "name": …}` objects.
+///
+/// "To me" compares the lower-cased address against the account's own
+/// addresses: its identities (an identity of the form `*@domain` matches the
+/// whole domain), its sign-in name when that is an address, and a shared
+/// account's owner. A message synced before schema 26 has no stored Cc.
+fn read_condition(alias: &str, read: ReadFilter) -> String {
+    let keyword = |name: &str, present: bool| {
+        format!(
+            "instr(' ' || {alias}.keywords || ' ', ' {name} ') {} 0",
+            if present { ">" } else { "=" }
+        )
+    };
     match read {
         ReadFilter::All => "1".to_string(),
-        ReadFilter::Unread => format!("instr(' ' || {column} || ' ', ' $seen ') = 0"),
-        ReadFilter::Read => format!("instr(' ' || {column} || ' ', ' $seen ') > 0"),
+        ReadFilter::Unread => keyword("$seen", false),
+        ReadFilter::Read => keyword("$seen", true),
+        ReadFilter::Flagged => keyword("$flagged", true),
+        ReadFilter::HasAttachment => format!("{alias}.has_attachment <> 0"),
+        ReadFilter::ToMe => format!(
+            "EXISTS (SELECT 1 FROM (
+                SELECT lower(i.email) AS addr FROM identities i WHERE i.account_id = {alias}.account_id
+                UNION SELECT lower(a.username) FROM accounts a
+                       WHERE a.id = {alias}.account_id AND instr(a.username, '@') > 0
+                UNION SELECT lower(a.owner_email) FROM accounts a
+                       WHERE a.id = {alias}.account_id AND a.owner_email IS NOT NULL) o
+              WHERE instr(lower({alias}.to_json || {alias}.cc_json),
+                          CASE WHEN o.addr LIKE '*@%' THEN substr(o.addr, 2) || '\"'
+                               ELSE '\"email\":\"' || o.addr || '\"' END) > 0)"
+        ),
     }
 }
 
@@ -1425,13 +1465,14 @@ impl Store for SqliteStore {
                 .prepare(
                     "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
                                          received_at, keywords, size, preview, to_json, thread_id,
-                                         has_attachment, subject_base)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                                         has_attachment, subject_base, cc_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT (account_id, remote_id) DO UPDATE SET
                         message_id = excluded.message_id,
                         subject = excluded.subject,
                         from_json = excluded.from_json,
                         to_json = excluded.to_json,
+                        cc_json = excluded.cc_json,
                         received_at = excluded.received_at,
                         keywords = excluded.keywords,
                         size = excluded.size,
@@ -1455,6 +1496,7 @@ impl Store for SqliteStore {
                 let size = i64::try_from(e.size).map_err(err)?;
                 let from = addresses_to_json(&e.from);
                 let to = addresses_to_json(&e.to);
+                let cc = addresses_to_json(&e.cc);
                 let id: i64 = upsert
                     .query_row(
                         params![
@@ -1471,6 +1513,7 @@ impl Store for SqliteStore {
                             e.thread_id,
                             e.has_attachment,
                             threading::subject_base(e.subject.as_deref()),
+                            cc,
                         ],
                         |r| r.get(0),
                     )
@@ -1602,7 +1645,7 @@ impl Store for SqliteStore {
                          m.sort_subject, m.size, m.flagged FROM email_mailboxes m \
                          JOIN emails x ON x.id = m.email_id \
                          WHERE m.mailbox_id = {id} AND {read} ORDER BY {order} LIMIT {end})",
-                        read = read_condition("x.keywords", sort.read)
+                        read = read_condition("x", sort.read)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1649,7 +1692,7 @@ impl Store for SqliteStore {
                                      JOIN mailboxes b ON b.id = x.mailbox_id
                                     WHERE x.email_id = e.id AND b.role IN ({roles}))
                  ORDER BY {order} LIMIT ?1 OFFSET ?2",
-                read = read_condition("e.keywords", sort.read)
+                read = read_condition("e", sort.read)
             )
         };
         let mut stmt = conn.prepare(&sql).map_err(err)?;
@@ -2872,6 +2915,7 @@ mod tests {
 
     fn summary_for_threading(remote: &str, message_id: &str, at: i64) -> EmailSummary {
         EmailSummary {
+            cc: Vec::new(),
             id: RemoteEmailId(remote.into()),
             mailboxes: vec![RemoteMailboxId("INBOX".into())],
             message_id: Some(message_id.into()),
@@ -3017,6 +3061,7 @@ mod tests {
             .upsert_emails(
                 account,
                 &[EmailSummary {
+                    cc: Vec::new(),
                     id: RemoteEmailId("e1".into()),
                     mailboxes: vec![RemoteMailboxId("a".into())],
                     message_id: None,
@@ -3295,6 +3340,7 @@ mod tests {
             })
             .unwrap();
         let summary = EmailSummary {
+            cc: Vec::new(),
             id: RemoteEmailId("e1".into()),
             mailboxes: Vec::new(),
             message_id: None,
@@ -3333,6 +3379,7 @@ mod tests {
             })
             .unwrap();
         let email = |id: &str| EmailSummary {
+            cc: Vec::new(),
             id: RemoteEmailId(id.into()),
             mailboxes: Vec::new(),
             message_id: None,

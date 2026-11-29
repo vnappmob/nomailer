@@ -2576,7 +2576,7 @@ Built 2026-11-28 on desktop and web, in the main window, as designed above, with
 
 ## Read-state filter of the message list (card ux-20, D57)
 
-Designed 2026-11-28. The founder asked to show only unread or only read mail in a folder. Outlook offers this as a Filter control above the message list; in new Outlook its menu lists Unread, Flagged, To me and Has files, with All to reset (from Microsoft's support pages and community answers; not tried against a current build). Only the read state is built here; Flagged, To me and Has attachments stay in the backlog and would reuse the same mechanism.
+Designed 2026-11-28. The founder asked to show only unread or only read mail in a folder. Outlook offers this as a Filter control above the message list; in new Outlook its menu lists Unread, Flagged, To me and Has files, with All to reset (from Microsoft's support pages and community answers; not tried against a current build). D57 built the read states only; Flagged, To me and Has attachments were left in the backlog and are added by D63, through the same mechanism (see "Flagged, To me and Has attachments (D63)" below).
 
 ### Store query
 
@@ -2620,6 +2620,28 @@ Built as designed: `ReadFilter` and `ListSort.read` in the core, the condition i
 `perf_50k` (release, 30,000-message Inbox, 2026-11-28; a third of the messages are unread, and every synthetic conversation holds an unread message): first page of 200 messages with the filter on, 0.3 to 0.9 ms in every order for Unread and Read; a page at the end of the matches, which reads almost the whole folder, 5 to 6 ms; first page of 200 conversations 1.5 ms (Unread) and 2.2 ms (Read); a refresh of 2,000 conversations 13 ms (Unread) and 20 to 31 ms (Read). Against the 100 ms target no index was needed, so none was added.
 
 Not verified: a real WKWebView run of the new control outside `scripts/ci.sh`, and the filter against a live server.
+
+### Flagged, To me and Has attachments (D63)
+
+Designed 2026-11-29 (card ux-20, second part). The three remaining choices of Outlook's Filter menu are added to the same single choice list, so the menu reads All, Unread, Read, Flagged, To me, Has attachments. One choice at a time: Outlook and Gmail let the user combine a read state with another condition, which would need a second control or a multi-select menu; that is left out until someone asks.
+
+**Store.** `ReadFilter` keeps its name (renaming it would touch every layer for no gain) and gains `Flagged`, `ToMe` and `HasAttachment`; its documentation says it is the list filter. The bridge names are `flagged`, `toMe` and `attachments`. The condition is part of the same list queries as D57, so paging, sorting, unified views and Favourites behave as before.
+
+- **Flagged:** the `$flagged` keyword, the same test as the Flagged view.
+- **Has attachments:** `emails.has_attachment`, the paperclip of "Message list rows: recipients and attachments". A message without a known attachment state is stored as `false` and is not listed: IMAP and POP3 messages stored before the paperclip existed, and POP3 messages before they are downloaded, are not shown under this choice until the backend reports their structure (unchanged from the paperclip itself). JMAP rows hold the server's value.
+- **To me:** a message whose `To` or `Cc` holds one of the account's own addresses, compared without regard to case. The account's addresses are, for the message's own account, its identities, its sign-in name when that is an address, and for a linked account its owner's address; an identity of the form `*@domain` matches the whole domain. Matching is on whole addresses (`xalice@…` is not `alice@…`). `Bcc` is never seen on received mail and is not considered; a message that reached the user through a distribution list or a different alias the server does not list as an identity is not matched.
+- **Schema 26** adds `emails.cc_json` (default `[]`), filled from the listing like `to_json`; `EmailSummary` gains `cc`, read from JMAP `cc`, the IMAP envelope and the POP3 header. Messages stored before schema 26 have no stored `Cc` until the server's copy is listed again (a changed message, a full re-list), so for them To me matches `To` only; this under-reports mail where the user was only copied, and is the one known gap. Unverified: how long it takes a real mailbox to heal, since JMAP incremental sync lists only changed messages.
+- **In memory:** the same predicates in `store-mem`; one conformance test, `list_filters_select_flagged_to_me_and_attachments`, runs against both stores.
+
+**Conversations.** Flagged, To me and Has attachments list a conversation when **any** of its messages in the folder matches; the row, the count and the unread count are as without the filter, so a row can show a newest message that is not itself flagged. Messages of the conversation in other folders do not count. (Unread and Read keep the D57 rule, under which they partition the conversations.)
+
+**Behaviour.** The lifetime, the scope (folders, All Inboxes, Flagged and Favourites views; hidden in the Unread view and for search results) and the note for incomplete folders are D57's; the web client's note reads "Showing messages to you loaded so far." for To me and "Showing messages with attachments loaded so far." for Has attachments. The folder note ("this folder is not fully listed") applies to the new choices as to the old ones, and the progress row replaces the empty state while the folder is incomplete. The row a user changes is held in place only for read-state changes under Unread and Read; unflagging a message under Flagged removes it at once, which is the one change that makes a row leave under the pointer (accepted for now; holding it would need the held set to remember the flag as well).
+
+**Empty states** (each with "Show all"): "No flagged messages" / "Messages you flag will appear here."; "No messages to you" / "Messages with your address in To or Cc will appear here."; "No messages with attachments" / "Messages with files attached will appear here."
+
+**Tests.** Store conformance as above (each choice with every sort key, paged, in a folder, in All Inboxes, Flagged and Unread views, as conversations including a conversation split across folders, case, aliases, a wildcard identity and near-miss addresses). UI unit tests for the labels, empty states, notes and the holding rule. Playwright on the stub bridge for each choice, the empty states, conversation mode, reset on folder change and the unchanged behaviour of the read states.
+
+Not verified: the new choices against a live server (JMAP `cc` in the list query, IMAP `ENVELOPE` cc); a real WKWebView run; the cost of To me on the `perf_50k` mailbox (the condition reads the address columns of the rows it walks; no measurement made).
 
 ## Changing an account's settings (card ux-41, D51)
 

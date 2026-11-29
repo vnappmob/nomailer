@@ -56,6 +56,7 @@ pub(crate) fn summarize(id: &RemoteEmailId, header: &[u8], size: u64, now: i64) 
         subject: parsed.as_ref().and_then(|m| m.subject()).map(str::to_owned),
         from: addresses(parsed.as_ref().and_then(|m| m.from())),
         to: addresses(parsed.as_ref().and_then(|m| m.to())),
+        cc: addresses(parsed.as_ref().and_then(|m| m.cc())),
         received_at: Some(
             parsed
                 .as_ref()

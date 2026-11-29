@@ -1465,13 +1465,18 @@ export type SortKey = "date" | "from" | "subject" | "size" | "flagged";
 /** A unified view across accounts (card ux-38, D50). */
 export type UnifiedViewName = "inboxes" | "unread" | "flagged";
 
-/** Which messages the list shows by read state (card ux-20, D57); a conversation is unread when any of its messages in the folder is. */
-export type ReadFilter = "all" | "unread" | "read";
+/**
+ * Which messages the list shows (card ux-20, D57): by read state, flagged,
+ * addressed to the account (its address in To or Cc) or with an attachment.
+ * A conversation is unread when any of its messages in the folder is, and
+ * matches the others when any of them does.
+ */
+export type ReadFilter = "all" | "unread" | "read" | "flagged" | "toMe" | "attachments";
 
 export interface ListSort {
   key: SortKey;
   descending: boolean;
-  /** The read-state filter; absent means all. */
+  /** The list filter; absent means all. */
   read?: ReadFilter;
 }
 

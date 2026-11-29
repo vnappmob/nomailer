@@ -256,16 +256,28 @@ pub enum SortKey {
     Flagged,
 }
 
-/// Which messages of a list are shown by read state (card ux-20, D57).
+/// Which messages of a list are shown (card ux-20, D57): one choice of the
+/// list header's Filter menu. The type keeps the name it had when it only
+/// held the read states.
+///
 /// Unread means no `$seen` keyword. For a conversation list, a conversation
 /// is unread when any of its messages in the folder is, and read when none
-/// is, so the two choices list every conversation exactly once.
+/// is, so those two choices list every conversation exactly once. For the
+/// other choices a conversation matches when any of its messages in the
+/// folder does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReadFilter {
     #[default]
     All,
     Unread,
     Read,
+    /// Messages with the `$flagged` keyword.
+    Flagged,
+    /// Messages with one of the account's own addresses (an identity, the
+    /// sign-in address, a shared account's owner) in `To` or `Cc`.
+    ToMe,
+    /// Messages the backend reports as having an attachment.
+    HasAttachment,
 }
 
 /// The order of the message list, and which messages it shows by read

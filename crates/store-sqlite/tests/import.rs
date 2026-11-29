@@ -133,6 +133,7 @@ impl MailBackend for Server {
             .iter()
             .filter(|e| e.1 == mailbox.0)
             .map(|e| EmailSummary {
+                cc: Vec::new(),
                 id: RemoteEmailId(e.0.clone()),
                 mailboxes: vec![mailbox.clone()],
                 message_id: Some(e.2.clone()),

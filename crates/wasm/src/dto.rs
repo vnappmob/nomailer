@@ -749,6 +749,9 @@ pub fn read_filter(name: Option<&str>) -> nomailer_core::model::ReadFilter {
     match name {
         Some("unread") => ReadFilter::Unread,
         Some("read") => ReadFilter::Read,
+        Some("flagged") => ReadFilter::Flagged,
+        Some("toMe") => ReadFilter::ToMe,
+        Some("attachments") => ReadFilter::HasAttachment,
         _ => ReadFilter::All,
     }
 }

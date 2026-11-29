@@ -69,6 +69,7 @@ macro_rules! conformance {
             all_inboxes_conversations_stay_within_their_account,
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
+            list_filters_select_flagged_to_me_and_attachments,
             pinned_emails_and_conversations_come_first,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
             folder_lists_follow_dates_through_moves_and_updates,
@@ -201,6 +202,7 @@ fn email(id: &str, mailboxes: &[&str], received_at: Option<i64>, seen: bool) -> 
         keywords.insert(Keyword::new(Keyword::SEEN));
     }
     EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes
             .iter()
@@ -1225,6 +1227,289 @@ pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
         vec![s("m2"), s("bu"), s("lone-u")]
     );
     assert_eq!(merged(ReadFilter::Read).len(), 4);
+}
+
+fn addressed(mut e: EmailSummary, to: &[&str], cc: &[&str]) -> EmailSummary {
+    let list = |l: &[&str]| {
+        l.iter()
+            .map(|a| EmailAddress {
+                name: None,
+                email: (*a).into(),
+            })
+            .collect()
+    };
+    e.to = list(to);
+    e.cc = list(cc);
+    e
+}
+
+fn attached(mut e: EmailSummary) -> EmailSummary {
+    e.has_attachment = true;
+    e
+}
+
+/// The Flagged, To me and Has attachments choices of the list filter (card
+/// ux-20, D57): each keeps exactly the emails the unfiltered list holds that
+/// satisfy it, in the same order, paged, in a folder, in a unified view and
+/// as conversations (a conversation matches when any of its emails in the
+/// folder does). "To me" reads the sign-in address, the identities (also a
+/// whole-domain one) and a shared account's owner, in To or Cc, without
+/// regard to case.
+pub fn list_filters_select_flagged_to_me_and_attachments<S: Store>(store: &S) {
+    use nomailer_core::backend::submit::{RemoteIdentity, RemoteIdentityId};
+    use nomailer_core::model::UnifiedView;
+    use nomailer_core::unified::conversations_in_all_inboxes;
+    let (a, b, _c) = unified_accounts(store);
+    let inbox = local(store, a, "a");
+    store
+        .replace_identities(
+            a,
+            &[
+                RemoteIdentity {
+                    id: RemoteIdentityId("i1".into()),
+                    name: None,
+                    email: "Alias@Example.test".into(),
+                    text_signature: String::new(),
+                    html_signature: String::new(),
+                },
+                RemoteIdentity {
+                    id: RemoteIdentityId("i2".into()),
+                    name: None,
+                    email: "*@catchall.example.test".into(),
+                    text_signature: String::new(),
+                    html_signature: String::new(),
+                },
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            a,
+            &[
+                addressed(
+                    email("t-to", &["a"], Some(100), true),
+                    &["alice@example.test"],
+                    &[],
+                ),
+                addressed(
+                    attached(email("t-cc", &["a"], Some(200), false)),
+                    &["list@example.org"],
+                    &["ALICE@example.test"],
+                ),
+                addressed(
+                    flagged(email("t-alias", &["a"], Some(300), true)),
+                    &["alias@example.test"],
+                    &[],
+                ),
+                addressed(
+                    email("t-domain", &["a"], Some(400), false),
+                    &[],
+                    &["any@catchall.example.test"],
+                ),
+                // Not addressed to the account: a similar address, another
+                // domain, and no recipients at all.
+                addressed(
+                    attached(email("n-near", &["a"], Some(500), false)),
+                    &["xalice@example.test", "alice@example.test.org"],
+                    &["x@other.example.test"],
+                ),
+                addressed(flagged(email("n-none", &["a"], Some(600), true)), &[], &[]),
+                // Another folder: never in the Inbox's list.
+                addressed(
+                    email("x1", &["h"], Some(700), false),
+                    &["alice@example.test"],
+                    &[],
+                ),
+            ],
+        )
+        .unwrap();
+    // The second account is signed in as the same address, so its mail
+    // matches by the sign-in name alone.
+    store
+        .upsert_emails(
+            b,
+            &[
+                addressed(
+                    email("b-me", &["a"], Some(250), false),
+                    &["alice@example.test"],
+                    &[],
+                ),
+                addressed(
+                    flagged(attached(email("b-own", &["a"], Some(260), true))),
+                    &["alice@example.test"],
+                    &[],
+                ),
+            ],
+        )
+        .unwrap();
+    let b_name = store
+        .accounts()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == b)
+        .unwrap()
+        .username;
+    assert_eq!(b_name, "alice@example.test");
+
+    let predicate = |read: ReadFilter, e: &nomailer_core::model::EmailListItem| match read {
+        ReadFilter::Flagged => e.is_flagged(),
+        ReadFilter::HasAttachment => e.has_attachment,
+        ReadFilter::ToMe => e
+            .subject
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Subject t-")),
+        _ => unreachable!(),
+    };
+    for key in [
+        SortKey::Date,
+        SortKey::From,
+        SortKey::Subject,
+        SortKey::Size,
+        SortKey::Flagged,
+    ] {
+        for descending in [true, false] {
+            let with = |read| ListSort {
+                key,
+                descending,
+                read,
+            };
+            let all = store
+                .emails_in_mailbox(inbox, with(ReadFilter::All), 0, 100)
+                .unwrap();
+            assert_eq!(all.len(), 6);
+            for read in [
+                ReadFilter::Flagged,
+                ReadFilter::ToMe,
+                ReadFilter::HasAttachment,
+            ] {
+                let expected: Vec<_> = all.iter().filter(|e| predicate(read, e)).cloned().collect();
+                assert!(!expected.is_empty() && expected.len() < all.len());
+                let filtered = store.emails_in_mailbox(inbox, with(read), 0, 100).unwrap();
+                assert_eq!(filtered, expected, "{key:?} {descending} {read:?}");
+                let mut paged = Vec::new();
+                for offset in 0..=expected.len() as u32 {
+                    paged.extend(
+                        store
+                            .emails_in_mailbox(inbox, with(read), offset, 1)
+                            .unwrap(),
+                    );
+                }
+                assert_eq!(paged, expected);
+            }
+        }
+    }
+    let subjects = |read| -> Vec<String> {
+        store
+            .emails_in_mailbox(
+                inbox,
+                ListSort {
+                    read,
+                    ..ListSort::default()
+                },
+                0,
+                100,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|e| e.subject.unwrap().replace("Subject ", ""))
+            .collect()
+    };
+    assert_eq!(
+        subjects(ReadFilter::ToMe),
+        ["t-domain", "t-alias", "t-cc", "t-to"]
+    );
+    assert_eq!(subjects(ReadFilter::HasAttachment), ["n-near", "t-cc"]);
+    assert_eq!(subjects(ReadFilter::Flagged), ["n-none", "t-alias"]);
+
+    // Unified views apply each email's own account's addresses.
+    let both = [a, b];
+    let view = |v, read| -> Vec<String> {
+        store
+            .emails_in_view(
+                v,
+                &both,
+                ListSort {
+                    read,
+                    ..ListSort::default()
+                },
+                0,
+                100,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|r| r.email.subject.unwrap().replace("Subject ", ""))
+            .collect()
+    };
+    assert_eq!(
+        view(UnifiedView::AllInboxes, ReadFilter::ToMe),
+        ["t-domain", "t-alias", "b-own", "b-me", "t-cc", "t-to"]
+    );
+    assert_eq!(
+        view(UnifiedView::AllInboxes, ReadFilter::HasAttachment),
+        ["n-near", "b-own", "t-cc"]
+    );
+    assert_eq!(
+        view(UnifiedView::Flagged, ReadFilter::HasAttachment),
+        ["b-own"]
+    );
+    assert_eq!(
+        view(UnifiedView::Unread, ReadFilter::Flagged),
+        Vec::<String>::new()
+    );
+
+    // Conversations: a conversation matches when any of its emails in the
+    // folder does; the row and the counts stay the conversation's own.
+    store
+        .upsert_emails(
+            a,
+            &[
+                addressed(
+                    threaded(email("c1", &["a"], Some(1000), true), "C"),
+                    &[],
+                    &[],
+                ),
+                addressed(
+                    flagged(threaded(email("c2", &["a"], Some(2000), true), "C")),
+                    &[],
+                    &["alice@example.test"],
+                ),
+                // The flagged email is in another folder: no match here.
+                threaded(email("d1", &["a"], Some(1100), true), "D"),
+                threaded(flagged(email("d2", &["h"], Some(2100), true)), "D"),
+            ],
+        )
+        .unwrap();
+    let conversations = |read| -> Vec<(String, u32)> {
+        store
+            .conversations_by_read(inbox, read, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.latest.subject.unwrap().replace("Subject ", ""), c.count))
+            .collect()
+    };
+    assert_eq!(conversations(ReadFilter::All).len(), 8);
+    let flagged_rows = conversations(ReadFilter::Flagged);
+    assert!(flagged_rows.contains(&("c2".into(), 2)));
+    assert!(!flagged_rows.iter().any(|r| r.0.starts_with('d')));
+    assert_eq!(flagged_rows.len(), 3);
+    let to_me = conversations(ReadFilter::ToMe);
+    assert!(to_me.contains(&("c2".into(), 2)));
+    assert_eq!(to_me.len(), 5);
+    assert_eq!(conversations(ReadFilter::HasAttachment).len(), 2);
+    // Paging counts filtered rows, and All Inboxes merges them.
+    assert_eq!(
+        store
+            .conversations_by_read(inbox, ReadFilter::ToMe, 1, 1)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        conversations_in_all_inboxes(store, &[a, b], ReadFilter::HasAttachment, 0, 100)
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 /// The fields the message list needs for Sent and Drafts and the paperclip
