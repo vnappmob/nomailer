@@ -25,7 +25,7 @@
   } = $props();
 
   const notice = $derived(imageNotice(message, failed, !!onchoose, !!onsettings));
-  // Trackers stay blocked in every image state (card ux-60, D63).
+  // Trackers stay blocked in every image state (card ux-60, D64).
   const trackers = $derived(trackerLine(message));
   let open = $state(false);
   const listId = `trackers-${Math.random().toString(36).slice(2)}`;

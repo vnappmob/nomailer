@@ -23,7 +23,7 @@ interface ShellOptions {
   partial?: boolean;
   sender?: string;
   junk?: boolean;
-  /** Trackers the core removed (card ux-60, D63), in every image state. */
+  /** Trackers the core removed (card ux-60, D64), in every image state. */
   trackers?: number;
   /** Other remote references while blocked (default 2). */
   blocked?: number;
@@ -213,7 +213,7 @@ test("the message window has the same notice", async ({ page }) => {
   await expect(notice(page)).toHaveCount(0);
 });
 
-// Card ux-60 (D63): trackers stay blocked after Show images, and the line says so.
+// Card ux-60 (D64): trackers stay blocked after Show images, and the line says so.
 const trackersLine = (page: Page) => page.locator(".trackers");
 
 test("the trackers line lists the hosts and stays after Show images", async ({ page }) => {

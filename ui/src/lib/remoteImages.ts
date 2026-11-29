@@ -51,7 +51,7 @@ export function imageNotice(m: Message, failed: number, canChoose: boolean, canO
   return { kind: "blocked", text, choices };
 }
 
-/** The trackers line under the notice (card ux-60, D63). */
+/** The trackers line under the notice (card ux-60, D64). */
 export interface TrackerLine {
   text: string;
   hosts: string[];

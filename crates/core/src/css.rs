@@ -63,7 +63,7 @@ pub fn sanitize_style_sheet(input: &str, allow_images: bool) -> (String, usize) 
 }
 
 /// Like [`sanitize_style_sheet`], also returning the `url()` references to
-/// known tracking addresses it removed (card ux-60, D63), which are not
+/// known tracking addresses it removed (card ux-60, D64), which are not
 /// counted as blocked.
 #[must_use]
 pub fn sanitize_style_sheet_reporting(
@@ -126,7 +126,7 @@ struct State {
     /// interactive selector or `@media print`.
     no_remote: bool,
     /// `url()` references to known tracking addresses, removed in every
-    /// mode (card ux-60, D63).
+    /// mode (card ux-60, D64).
     trackers: TrackerReport,
 }
 

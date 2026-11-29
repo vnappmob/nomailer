@@ -1604,7 +1604,7 @@ export interface Message {
   html: string | null;
   /** Remote images and style references removed by the sanitizer, trackers not included. */
   blockedRemote: number;
-  /** Trackers removed in every mode (card ux-60, D63); absent from older answers, read as none. */
+  /** Trackers removed in every mode (card ux-60, D64); absent from older answers, read as none. */
   trackersBlocked?: number;
   /** The trackers' hosts, deduplicated, at most ten. Untrusted text from the message. */
   trackerHosts?: string[];

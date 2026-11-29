@@ -329,7 +329,7 @@ pub struct MessageDto {
     /// A sanitized document for a sandboxed frame.
     html: Option<String>,
     blocked_remote: usize,
-    /// Trackers removed in every mode (card ux-60, D63), their hosts (at
+    /// Trackers removed in every mode (card ux-60, D64), their hosts (at
     /// most ten) and the number of different hosts.
     trackers_blocked: usize,
     tracker_hosts: Vec<String>,

@@ -64,7 +64,7 @@ pub struct RenderedMessage {
     /// Number of remote images and style references that were removed,
     /// trackers not included.
     pub blocked_remote: usize,
-    /// Trackers removed in every mode (card ux-60, D63).
+    /// Trackers removed in every mode (card ux-60, D64).
     pub trackers: crate::trackers::TrackerReport,
     /// The attachments, for the list under the header.
     pub attachments: Vec<AttachmentInfo>,
@@ -397,7 +397,7 @@ pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
 }
 
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
-/// ux-60, D63).
+/// ux-60, D64).
 #[must_use]
 pub fn sanitize_html_reporting(
     html: &str,
@@ -488,7 +488,7 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&blocked);
     // Trackers are removed in every mode and counted apart (card ux-60,
-    // D63): pixels found by a first pass, and known tracking addresses.
+    // D64): pixels found by a first pass, and known tracking addresses.
     // `<image>` is parsed as `img`, so the gate looks for `<im` (qa review).
     let pixels = if contains_ignore_case(html, "<im") {
         crate::trackers::pixel_sources(html)

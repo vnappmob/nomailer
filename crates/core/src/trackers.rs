@@ -1,4 +1,4 @@
-//! Trackers in received mail (card ux-60, D63).
+//! Trackers in received mail (card ux-60, D64).
 //!
 //! While a message is sanitized, remote images that only exist to report
 //! that the message was opened are classified as trackers: tracking pixels
