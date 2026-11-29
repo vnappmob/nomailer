@@ -144,6 +144,8 @@ struct State {
     mailboxes: BTreeMap<MailboxId, Mailbox>,
     /// Sync tokens of backends that keep one per mailbox (D21).
     mailbox_states: HashMap<MailboxId, String>,
+    /// The counts the last repair of each mailbox ended at (card ux-39).
+    repaired: HashMap<MailboxId, (u32, Option<u32>)>,
     emails: BTreeMap<EmailId, EmailRow>,
     by_remote: HashMap<(AccountId, RemoteEmailId), EmailId>,
     bodies: HashMap<EmailId, Body>,
@@ -690,6 +692,7 @@ impl State {
         }
         self.mailboxes.remove(&id);
         self.mailbox_states.remove(&id);
+        self.repaired.remove(&id);
     }
 
     /// Emails in a mailbox, newest first.
@@ -1250,6 +1253,7 @@ impl Store for MemStore {
                 m.list_complete = false;
                 m.backfill_cursor = None;
                 m.backfill_done = false;
+                s.repaired.remove(&m.id);
             }
             let ids: Vec<MailboxId> = s
                 .mailboxes
@@ -2890,6 +2894,37 @@ impl Store for MemStore {
             if let Some(m) = s.mailboxes.get_mut(&mailbox) {
                 m.backfill_cursor = cursor.map(str::to_owned);
                 m.backfill_done = done;
+            }
+        })
+    }
+
+    fn repaired_counts(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(MailboxId, u32, Option<u32>)>, StoreError> {
+        self.with(|s| {
+            let mut out: Vec<(MailboxId, u32, Option<u32>)> = s
+                .repaired
+                .iter()
+                .filter(|(id, _)| s.mailboxes.get(id).is_some_and(|m| m.account == account))
+                .map(|(id, (stored, total))| (*id, *stored, *total))
+                .collect();
+            out.sort_unstable_by_key(|r| r.0);
+            out
+        })
+    }
+
+    fn set_repaired_counts(
+        &self,
+        mailbox: MailboxId,
+        counts: Option<(u32, Option<u32>)>,
+    ) -> Result<(), StoreError> {
+        self.with(|s| match counts {
+            Some(c) if s.mailboxes.contains_key(&mailbox) => {
+                s.repaired.insert(mailbox, c);
+            }
+            _ => {
+                s.repaired.remove(&mailbox);
             }
         })
     }

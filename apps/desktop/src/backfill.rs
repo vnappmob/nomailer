@@ -53,6 +53,13 @@ const IDLE: Duration = Duration::from_secs(300);
 const NETWORK_PAUSE: Duration = Duration::from_secs(60);
 /// Wait after any other failure.
 const FAILURE_PAUSE: Duration = Duration::from_secs(300);
+/// After a check or a repair fails other than by the network or the
+/// sign-in, the folder's repair waits this long before a check may start
+/// it again, doubled after each failure in a row up to
+/// [`REPAIR_RETRY_MAX`] (card ux-39). The account is not paused: its
+/// backfill and prefetch go on.
+const REPAIR_RETRY: Duration = Duration::from_secs(300);
+const REPAIR_RETRY_MAX: Duration = Duration::from_secs(3600);
 
 /// What the UI is told after each page: the folder's stored and server
 /// counts, as the store holds them now.
@@ -172,6 +179,9 @@ struct Idle {
     repairs: HashMap<AccountId, VecDeque<MailboxId>>,
     /// The repair in progress, per account.
     repairing: HashMap<AccountId, Repair>,
+    /// Folders whose repair failed: the failures in a row, and the time
+    /// before which a check does not start the repair again.
+    repair_retry: HashMap<(AccountId, MailboxId), (u32, Instant)>,
     /// The core's background state, per account.
     work: HashMap<AccountId, Background>,
     /// Waiting for the conditions to allow background work.
@@ -196,6 +206,82 @@ impl Idle {
 
     fn is_paused(&self, id: AccountId, now: Instant) -> bool {
         self.paused.get(&id).is_some_and(|until| *until > now)
+    }
+
+    /// Queues the repair of the folders a check found differing, except
+    /// one already queued or running, or waiting after a failure.
+    fn queue_repairs(&mut self, id: AccountId, differ: Vec<MailboxId>, now: Instant) {
+        let queue = self.repairs.entry(id).or_default();
+        for mailbox in differ {
+            let running = self
+                .repairing
+                .get(&id)
+                .is_some_and(|r| r.mailbox() == mailbox);
+            let waiting = self
+                .repair_retry
+                .get(&(id, mailbox))
+                .is_some_and(|(_, until)| *until > now);
+            if !running && !waiting && !queue.contains(&mailbox) {
+                queue.push_back(mailbox);
+            }
+        }
+    }
+
+    /// Whether every one of `mailboxes` waits after a failed repair, so a
+    /// check now could start none of them.
+    fn all_waiting(&self, id: AccountId, mailboxes: &[MailboxId], now: Instant) -> bool {
+        mailboxes.iter().all(|m| {
+            self.repair_retry
+                .get(&(id, *m))
+                .is_some_and(|(_, until)| *until > now)
+        })
+    }
+
+    /// A check (`mailbox` `None`) or a repair failed (card ux-39). A
+    /// failure of the network or the sign-in is returned, so the account
+    /// pauses as after a failed backfill page: its backfill would fail the
+    /// same way. Any other failure (a refused request, the store) holds
+    /// back only this folder's repair, for [`REPAIR_RETRY`] doubled after
+    /// each failure in a row, and the account's other work goes on.
+    fn reconcile_failed(
+        &mut self,
+        id: AccountId,
+        mailbox: Option<MailboxId>,
+        failure: Failure,
+        now: Instant,
+    ) -> Result<(), Failure> {
+        let message = match failure {
+            Failure::Other { kind, message }
+                if kind != ErrorKind::Network && kind != ErrorKind::Auth =>
+            {
+                message
+            }
+            failure => return Err(failure),
+        };
+        let Some(mailbox) = mailbox else {
+            // The next sync checks again.
+            logging::warn(
+                "reconcile",
+                &format!("account {}: check failed: {message}", id.0),
+            );
+            return Ok(());
+        };
+        let entry = self.repair_retry.entry((id, mailbox)).or_insert((0, now));
+        entry.0 = entry.0.saturating_add(1);
+        let wait = REPAIR_RETRY
+            .saturating_mul(1 << entry.0.saturating_sub(1).min(8))
+            .min(REPAIR_RETRY_MAX);
+        entry.1 = now + wait;
+        logging::warn(
+            "reconcile",
+            &format!(
+                "account {}: repair of mailbox {} failed, retried after {} s: {message}",
+                id.0,
+                mailbox.0,
+                wait.as_secs()
+            ),
+        );
+        Ok(())
     }
 
     /// The account has a check or a repair to do.
@@ -370,19 +456,24 @@ async fn reconcile_step(
         kind: ErrorKind::Other,
         message: "an earlier sync failed unexpectedly".into(),
     })?;
+    let now = Instant::now();
     if idle.check_due.remove(&id) {
         let memo = idle.memos.entry(id).or_default();
-        // Most checks end here: every count matches the folder list.
-        if reconcile::suspects(&app.store, id, memo)
-            .map_err(|e| failure(&e))?
-            .is_empty()
-        {
+        let suspects: Vec<MailboxId> = match reconcile::suspects(&app.store, id, memo) {
+            Ok(s) => s.into_iter().map(|(m, _)| m).collect(),
+            Err(e) => return idle.reconcile_failed(id, None, failure(&e), now),
+        };
+        // Most checks end here: every count matches the folder list, or
+        // the folders that differ wait after a failed repair.
+        if idle.all_waiting(id, &suspects, now) {
             return Ok(());
         }
         let backend = backend_for(app, id, backends).await?;
-        let report = reconcile::check(backend, &app.store, id, memo)
-            .await
-            .map_err(|e| failure(&e))?;
+        let memo = idle.memos.entry(id).or_default();
+        let report = match reconcile::check(backend, &app.store, id, memo).await {
+            Ok(report) => report,
+            Err(e) => return idle.reconcile_failed(id, None, failure(&e), now),
+        };
         logging::debug(
             "reconcile",
             &format!(
@@ -393,16 +484,7 @@ async fn reconcile_step(
                 report.inconclusive
             ),
         );
-        let queue = idle.repairs.entry(id).or_default();
-        for mailbox in report.differ {
-            let running = idle
-                .repairing
-                .get(&id)
-                .is_some_and(|r| r.mailbox() == mailbox);
-            if !running && !queue.contains(&mailbox) {
-                queue.push_back(mailbox);
-            }
-        }
+        idle.queue_repairs(id, report.differ, now);
         return Ok(());
     }
     let repair = match idle.repairing.remove(&id) {
@@ -415,20 +497,26 @@ async fn reconcile_step(
                 Ok(repair) => repair,
                 // The folder went away since the check.
                 Err(SyncError::NotFound) => return Ok(()),
-                Err(e) => return Err(failure(&e)),
+                Err(e) => return idle.reconcile_failed(id, Some(mailbox), failure(&e), now),
             }
         }
     };
     let mut repair = repair;
     let backend = backend_for(app, id, backends).await?;
-    match reconcile::repair_step(backend, &app.store, &mut repair)
-        .await
-        .map_err(|e| failure(&e))?
-    {
+    // A failed step drops the repair; a check after a later sync finds the
+    // difference again once the folder's retry time has passed.
+    let step = match reconcile::repair_step(backend, &app.store, &mut repair).await {
+        Ok(step) => step,
+        Err(e) => {
+            return idle.reconcile_failed(id, Some(repair.mailbox()), failure(&e), now);
+        }
+    };
+    match step {
         RepairStep::More => {
             idle.repairing.insert(id, repair);
         }
         RepairStep::Done(r) => {
+            idle.repair_retry.remove(&(id, repair.mailbox()));
             logging::info(
                 "reconcile",
                 &format!(
@@ -607,6 +695,62 @@ fn announce(app: &App, account: AccountId, mailbox: MailboxId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refused() -> Failure {
+        Failure::Other {
+            kind: ErrorKind::Server,
+            message: "requestTooLarge".into(),
+        }
+    }
+
+    /// A repair page the server refuses holds back that folder's repair
+    /// only (card ux-39): the account is not paused, so its backfill goes
+    /// on, and the next checks queue the repair again only after a retry
+    /// time that doubles with each failure in a row. A network failure
+    /// still pauses the account, as a backfill page would.
+    #[test]
+    fn a_failed_repair_waits_without_pausing_the_account() {
+        let (a, m, other) = (AccountId(1), MailboxId(7), MailboxId(8));
+        let now = Instant::now();
+        let mut idle = Idle::default();
+
+        assert!(idle.reconcile_failed(a, Some(m), refused(), now).is_ok());
+        assert!(!idle.is_paused(a, now));
+        assert!(idle.all_waiting(a, &[m], now));
+        assert!(!idle.all_waiting(a, &[m, other], now));
+        idle.queue_repairs(a, vec![m], now);
+        assert!(!idle.has_reconcile_work(a));
+        idle.queue_repairs(a, vec![m], now + REPAIR_RETRY);
+        assert!(idle.has_reconcile_work(a));
+
+        // It fails again: twice as long.
+        idle.repairs.clear();
+        let later = now + REPAIR_RETRY;
+        assert!(idle.reconcile_failed(a, Some(m), refused(), later).is_ok());
+        idle.queue_repairs(a, vec![m], later + REPAIR_RETRY);
+        assert!(!idle.has_reconcile_work(a));
+        idle.queue_repairs(a, vec![m], later + REPAIR_RETRY * 2);
+        assert!(idle.has_reconcile_work(a));
+        // Never longer than the cap.
+        for _ in 0..20 {
+            assert!(idle.reconcile_failed(a, Some(m), refused(), later).is_ok());
+        }
+        assert!(!idle.all_waiting(a, &[m], later + REPAIR_RETRY_MAX));
+
+        // A failed check waits for the next sync only.
+        assert!(idle.reconcile_failed(a, None, refused(), now).is_ok());
+        assert!(!idle.is_paused(a, now));
+
+        // The network and the sign-in pause the account as before.
+        for kind in [ErrorKind::Network, ErrorKind::Auth] {
+            let failure = Failure::Other {
+                kind,
+                message: String::new(),
+            };
+            assert!(idle.reconcile_failed(a, Some(other), failure, now).is_err());
+        }
+        assert!(!idle.repair_retry.contains_key(&(a, other)));
+    }
 
     /// Only a successful sync ends a pause (D49): opening a folder during a
     /// pause after HTTP 429 or a server error must not retry at once.

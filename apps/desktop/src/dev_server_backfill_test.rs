@@ -222,6 +222,9 @@ pub(crate) async fn run(app: &App, id: AccountId, totals_exact: bool, dir: &std:
         .await
         .unwrap();
     assert!(check.differ.is_empty());
+    // A repair that made the counts agree leaves none to remember (card
+    // ux-39).
+    assert!(app.store.repaired_counts(id).unwrap().is_empty());
     assert!(
         app.store
             .emails_by_remote(id, &[forgotten, second])

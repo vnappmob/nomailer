@@ -54,6 +54,12 @@ const MAX_CHANGES: u32 = 500;
 /// for that many objects.
 const MAX_ID_PAGE: u32 = 500;
 
+/// Ids in one `Email/get` of summaries when the session states no
+/// `maxObjectsInGet`: the minimum RFC 8620 section 2 recommends servers
+/// accept (unverified against the text), and what the reference server
+/// states.
+const DEFAULT_OBJECTS_IN_GET: usize = 500;
+
 /// Upper bound on `Email/changes` calls in one sync, so a server that keeps
 /// reporting more changes cannot loop forever.
 const MAX_CHANGE_ROUNDS: usize = 1000;
@@ -798,10 +804,24 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
         })
     }
 
+    /// One `Email/get` for every `maxObjectsInGet` ids (card ux-39), so a
+    /// long list, such as the unlisted ids at the end of a repair, is not
+    /// refused as one request too large.
     async fn get_emails(&mut self, ids: &[RemoteEmailId]) -> Result<Vec<EmailSummary>, MailError> {
-        let ids: Vec<&str> = ids.iter().map(|i| i.0.as_str()).collect();
-        let (list, _) = self.email_get(&ids, EMAIL_PROPERTIES).await?;
-        Ok(list.into_iter().map(EmailSummary::from).collect())
+        let per_get = self
+            .client
+            .session()
+            .max_objects_in_get
+            .and_then(|m| usize::try_from(m).ok())
+            .unwrap_or(DEFAULT_OBJECTS_IN_GET)
+            .max(1);
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(per_get) {
+            let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
+            let (list, _) = self.email_get(&asked, EMAIL_PROPERTIES).await?;
+            out.extend(list.into_iter().map(EmailSummary::from));
+        }
+        Ok(out)
     }
 
     async fn fetch_raw(&mut self, id: &RemoteEmailId) -> Result<Vec<u8>, MailError> {

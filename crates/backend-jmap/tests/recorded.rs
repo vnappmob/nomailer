@@ -264,6 +264,40 @@ fn summaries_by_id() {
     assert_eq!(http.body(1)["methodCalls"][0][1]["ids"][1], "iaaaaac");
 }
 
+/// Summaries by id are asked for at most `maxObjectsInGet` at a time
+/// (card ux-39): the repair of a folder may ask for thousands of unlisted
+/// ids at once, which one `Email/get` could not hold.
+#[test]
+fn summaries_by_id_follow_the_session_limit() {
+    let http = Scripted::default();
+    let session = String::from_utf8(fixture!("session.json").to_vec())
+        .unwrap()
+        .replace("\"maxObjectsInGet\":500", "\"maxObjectsInGet\":2");
+    assert!(session.contains("\"maxObjectsInGet\":2"));
+    http.push(200, session.as_bytes());
+    let mut backend = now(JmapMailBackend::connect(&http, SERVER, &credentials())).unwrap();
+    http.push(200, fixture!("email-get.json"));
+    http.push(200, fixture!("email-get.json"));
+    let ids: Vec<RemoteEmailId> = ["eaaaaab", "iaaaaac", "zaaaaad"]
+        .map(|i| RemoteEmailId(i.into()))
+        .to_vec();
+    let list = now(backend.get_emails(&ids)).unwrap();
+    assert_eq!(http.sent.borrow().len(), 3);
+    assert_eq!(
+        http.body(1)["methodCalls"][0][1]["ids"],
+        serde_json::json!(["eaaaaab", "iaaaaac"])
+    );
+    assert_eq!(
+        http.body(2)["methodCalls"][0][1]["ids"],
+        serde_json::json!(["zaaaaad"])
+    );
+    // Each answer holds the two recorded emails.
+    assert_eq!(list.len(), 4);
+    // Nothing to ask for, nothing sent.
+    assert!(now(backend.get_emails(&[])).unwrap().is_empty());
+    assert_eq!(http.sent.borrow().len(), 3);
+}
+
 #[test]
 fn raw_message_download() {
     let http = Scripted::default();
