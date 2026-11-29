@@ -5,7 +5,12 @@
  * behind the two lists are covered by the store conformance tests.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { pinClock } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await pinClock(page);
+});
 
 const stored = (page: Page, key: string) => page.evaluate((k) => localStorage.getItem(k), key);
 

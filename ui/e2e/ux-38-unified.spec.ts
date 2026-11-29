@@ -7,7 +7,12 @@
  * Mailbox under Work, and Harbor Shop (Inbox only).
  */
 import { expect, test, type Page } from "@playwright/test";
+import { pinClock } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await pinClock(page);
+});
 
 type Recorded = { method: string; args: unknown[] };
 

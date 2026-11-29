@@ -28,6 +28,9 @@ export default defineConfig({
     baseURL: `http://localhost:${port}`,
     headless: true,
     viewport: { width: 1280, height: 800 },
+    // The browser's own time zone; NOMAILER_E2E_TZ (an IANA name) runs the suite in another, for the
+    // daylight-saving checks of "The clock" in docs/02-architecture.md. `TZ` does not reach WebKit.
+    ...(env.NOMAILER_E2E_TZ ? { timezoneId: env.NOMAILER_E2E_TZ } : {}),
     ...(chrome
       ? { browserName: "chromium", channel: "chrome" }
       : firefox

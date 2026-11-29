@@ -1,6 +1,11 @@
 /** The main flows against the stub bridge: read, compose and send, calendar, Settings. */
 import { expect, test } from "@playwright/test";
+import { pinClock } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await pinClock(page);
+});
 
 test("read a message", async ({ page }) => {
   await page.goto("/");

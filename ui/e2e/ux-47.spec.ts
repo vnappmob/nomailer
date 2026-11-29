@@ -6,7 +6,12 @@
  * Personal and Harbor Shop, or twelve synthetic accounts.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { pinClock } from "./helpers";
 import { dragWithMouse } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await pinClock(page);
+});
 
 type Recorded = { method: string; args: unknown[] };
 
