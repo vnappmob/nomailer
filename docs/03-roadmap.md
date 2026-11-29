@@ -184,6 +184,7 @@ Work:
   5. Upload local mail to the server (M): an upload job on the PST import job (D30), from "Upload to server…" or a drag onto a server folder. Built 2026-11-28 on desktop, to JMAP and (through `APPEND`) IMAP servers.
   6. Reuse downloaded message contents during a rebuild (M, if time allows).
 - Snooze and pin for mail (card ux-56, D61), on desktop and web: Snooze (Later today, Tomorrow, This weekend, Next week, Choose a date…) moves a message to the Snoozed folder with its wake-up time as a keyword, and a running nomailer client brings it back to the Inbox unread; Pin keeps a message or conversation first in its folders. Built 2026-11-28 (see [Architecture: snooze and pin](02-architecture.md#snooze-and-pin-card-ux-56-d61)); checked against the pre-production reference server, not against IMAP or POP3 servers.
+- Unsubscribe for mailing-list mail (card ux-59, D63), on desktop and web: a quiet Unsubscribe after the sender, confirmed in a dialog, that sends the list's one-click request (desktop only), queues a message to the list, or opens its page; never for junk mail. Built 2026-11-29 (see [Architecture: unsubscribe](02-architecture.md#unsubscribe-card-ux-59-d63)); checked with synthetic messages and a local test server only; DKIM is not verified.
 - One week reserved for defects reported by desktop pilot users.
 
 Exit criteria:

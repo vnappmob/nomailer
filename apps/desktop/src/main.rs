@@ -128,6 +128,7 @@ mod sharing;
 mod snooze;
 mod subscription;
 mod templates;
+mod unsubscribe;
 mod updates;
 mod upload;
 mod windows;
@@ -356,6 +357,7 @@ fn main() {
             commands::mark_mailbox_read,
             commands::empty_mailbox,
             commands::mark_junk,
+            commands::unsubscribe,
             commands::block_sender,
             commands::unblock_sender,
             commands::delete_email,

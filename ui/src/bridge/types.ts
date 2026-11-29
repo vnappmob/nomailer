@@ -335,6 +335,13 @@ export interface CoreBridge {
    * Inbox with `$notjunk`) for a message shown in `fromMailboxId`.
    */
   markJunk(emailId: number, fromMailboxId: number | null, junk: boolean): Promise<void>;
+  /**
+   * Unsubscribes from the list of a message (card ux-59) after the reader
+   * confirmed `kind` going to `domain`; the shell reads the target from the
+   * stored message again and refuses if it now offers anything else.
+   * Absent where a shell offers none.
+   */
+  unsubscribe?(emailId: number, kind: UnsubscribeKind, domain: string): Promise<void>;
   /** Adds a sender to the blocked senders (saved in the account's rules); see `Rules.blocked`. */
   blockSender(accountId: number, address: string): Promise<void>;
   unblockSender(accountId: number, address: string): Promise<void>;
@@ -1613,6 +1620,25 @@ export interface Message {
   /** The sender's domain when "Always from @domain" may be offered (never a public mail provider). */
   trustDomain?: string | null;
   attachments: Attachment[];
+  /** How to leave the list the message came from (card ux-59); never for junk mail. */
+  unsubscribe?: Unsubscribe | null;
+}
+
+/**
+ * What Unsubscribe does (card ux-59): `oneClick` sends the list's RFC 8058
+ * request (desktop only), `mail` queues a message to the list, `page` opens
+ * the list's page in the browser.
+ */
+export type UnsubscribeKind = "oneClick" | "mail" | "page";
+
+export interface Unsubscribe {
+  kind: UnsubscribeKind;
+  /** Where the action goes: a host name or a mail domain. */
+  domain: string;
+  /** For `mail`: the recipient, subject and body of the message sent, all shown in the confirmation. */
+  to?: string | null;
+  subject?: string | null;
+  body?: string | null;
 }
 
 export interface SyncReport {

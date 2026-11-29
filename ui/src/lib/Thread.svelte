@@ -274,6 +274,8 @@
             {oncompose}
             {oncontact}
             {onaddcontact}
+            emailId={row.id}
+            unsubscribe={typeof m === "object" ? (m.unsubscribe ?? null) : null}
           />
         {:else}
           <span class="from selectable">{label}</span>

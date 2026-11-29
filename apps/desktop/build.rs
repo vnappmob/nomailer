@@ -89,6 +89,7 @@ fn main() {
             "mark_mailbox_read",
             "empty_mailbox",
             "mark_junk",
+            "unsubscribe",
             "block_sender",
             "unblock_sender",
             "delete_email",

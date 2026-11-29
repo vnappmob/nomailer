@@ -1492,7 +1492,17 @@ pub(crate) fn render_remembered(
     }
     let shown = show_now || store.images_shown(email).map_err(|e| store_error(&e))?;
     let place = placement(store, email).map_err(|e| store_error(&e))?;
-    Ok(render_under(settings, raw, place, shown))
+    let mut shown = render_under(settings, raw, place, shown);
+    if shown.message.unsubscribe.is_some() && !may_unsubscribe(store, email)? {
+        shown.message.unsubscribe = None;
+    }
+    Ok(shown)
+}
+
+/// Whether Unsubscribe may be offered for a stored email (card ux-59):
+/// not junk, not in Deleted Items, not in a linked account.
+pub(crate) fn may_unsubscribe(store: &impl Store, email: EmailId) -> Result<bool, String> {
+    nomailer_core::unsubscribe::may_offer_stored(store, email).map_err(|e| store_error(&e))
 }
 
 /// Whether a stored email is in Junk, or in Sent or Drafts, by the roles of
@@ -1821,6 +1831,85 @@ mod tests {
         // Sent and Drafts: loaded under ask.
         assert_eq!(open(&ask, "s", false).images, ImageDecision::Allowed);
         assert_eq!(open(&ask, "d", false).images, ImageDecision::Allowed);
+    }
+
+    #[test]
+    fn unsubscribe_is_never_offered_for_junk_mail() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (account, _) = two_accounts(&store);
+        use nomailer_core::backend::mail::{RemoteMailbox, RemoteMailboxId};
+        let mailbox = |id: &str, role| RemoteMailbox {
+            id: RemoteMailboxId(id.into()),
+            name: id.into(),
+            parent: None,
+            role: Some(role),
+            can_hold_emails: true,
+            total_emails: None,
+            unread_emails: None,
+            access: None,
+        };
+        store
+            .replace_mailboxes(
+                account,
+                &[
+                    mailbox("in", MailboxRole::Inbox),
+                    mailbox("junk", MailboxRole::Junk),
+                ],
+            )
+            .unwrap();
+        let summary =
+            |id: &str, mailbox: &str, junk: bool| nomailer_core::backend::mail::EmailSummary {
+                id: nomailer_core::backend::mail::RemoteEmailId(id.into()),
+                mailboxes: vec![RemoteMailboxId(mailbox.into())],
+                message_id: None,
+                thread_id: None,
+                references: Vec::new(),
+                subject: None,
+                from: Vec::new(),
+                to: Vec::new(),
+                received_at: Some(1),
+                keywords: if junk {
+                    [nomailer_core::backend::mail::Keyword::new("$junk")]
+                        .into_iter()
+                        .collect()
+                } else {
+                    Default::default()
+                },
+                size: 1,
+                preview: None,
+                has_attachment: false,
+            };
+        store
+            .upsert_emails(
+                account,
+                &[
+                    summary("i", "in", false),
+                    summary("j", "junk", false),
+                    summary("k", "in", true),
+                ],
+            )
+            .unwrap();
+        let id = |r: &str| {
+            store
+                .email_by_remote(
+                    account,
+                    &nomailer_core::backend::mail::RemoteEmailId(r.into()),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let raw = b"From: news@example.test\r\nList-Unsubscribe: <mailto:leave@example.test>\r\n\r\nHi\r\n";
+        let ask = crate::config::Stored::default();
+        let offered = |r: &str| {
+            render_remembered(&store, &ask, id(r), raw, false)
+                .unwrap()
+                .message
+                .unsubscribe
+                .is_some()
+        };
+        assert!(offered("i"));
+        assert!(!offered("j"), "in Junk");
+        assert!(!offered("k"), "marked $junk");
     }
 
     #[test]

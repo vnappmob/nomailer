@@ -101,7 +101,7 @@ fn has_keyword(keywords: &BTreeSet<Keyword>, name: &str) -> bool {
 }
 
 /// The header block of `raw`, up to and without the empty line.
-fn header_block(raw: &[u8]) -> &[u8] {
+pub(crate) fn header_block(raw: &[u8]) -> &[u8] {
     let mut i = 0;
     while i < raw.len() {
         let line_end = raw[i..]

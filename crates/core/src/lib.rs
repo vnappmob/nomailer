@@ -45,6 +45,7 @@ pub mod sync;
 pub mod templates;
 pub mod thread;
 pub mod unified;
+pub mod unsubscribe;
 
 /// Returns the version of the core crate.
 ///

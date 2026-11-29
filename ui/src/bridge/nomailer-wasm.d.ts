@@ -32,6 +32,7 @@ declare module "nomailer-wasm" {
   export function delayedSendLimit(accountId: number): Json;
   export function receiptState(emailId: number, policy: string, outsideDomain: boolean): Json;
   export function answerReceipt(emailId: number, send: boolean): Json;
+  export function unsubscribe(emailId: number, kind: string, domain: string): Json;
   export function reportSummary(emailId: number): Json;
   export function deliveryReceipts(accountId: number): Json;
   export function setCategory(emailId: number, name: string, on: boolean): Json;
