@@ -110,6 +110,7 @@
     "allow-eml-import",
     "allow-upload-local-folder",
     "allow-upload-local-emails",
+    "allow-copy-folder-to-account",
     "allow-local-mail-status",
     "allow-remove-local-duplicates",
     "allow-save-eml",

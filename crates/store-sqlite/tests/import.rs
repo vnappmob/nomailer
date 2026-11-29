@@ -1245,3 +1245,351 @@ fn a_folder_kind_needs_its_target_name() {
     ));
     assert!(new(Some("A"), Some("C")).is_ok());
 }
+
+// ---- copying a folder to another account (card ux-61, D66) -----------------
+
+/// The source of a copy: item keys are `<folder>/<name>`; the Message-ID is
+/// known without reading, as from a stored summary.
+struct CopySrc {
+    items: HashMap<String, Vec<String>>,
+    known_ids: bool,
+    prepared: Vec<Vec<String>>,
+    reads: Vec<String>,
+    /// What the next `prepare` calls answer; then `Ok`.
+    prepare_script: Vec<Result<(), import::SourceError>>,
+}
+
+fn copy_id(item: &str) -> String {
+    if item.ends_with("dupA") || item.ends_with("dupB") {
+        "same@example.test".into()
+    } else {
+        format!("{item}@example.test")
+    }
+}
+
+impl ImportSource for CopySrc {
+    fn items(&mut self, folder: &str) -> Result<Vec<String>, String> {
+        self.items
+            .get(folder)
+            .cloned()
+            .ok_or_else(|| "unknown folder".to_owned())
+    }
+
+    fn read(&mut self, item: &str) -> SourceItem {
+        self.reads.push(item.to_owned());
+        let id = copy_id(item);
+        let variant = &item[item.len().saturating_sub(4)..];
+        SourceItem::Mail(SourceMessage {
+            raw: format!("{id}|{variant}").into_bytes(),
+            message_id: id,
+            keywords: vec!["$seen".into(), "$flagged".into()],
+            received_at: Some(1_700_000_000),
+            left_out: Vec::new(),
+        })
+    }
+
+    fn message_id(&mut self, item: &str) -> Option<String> {
+        self.known_ids.then(|| copy_id(item))
+    }
+
+    fn prepare(
+        &mut self,
+        items: &[String],
+    ) -> impl Future<Output = Result<(), import::SourceError>> {
+        self.prepared.push(items.to_vec());
+        let answer = if self.prepare_script.is_empty() {
+            Ok(())
+        } else {
+            self.prepare_script.remove(0)
+        };
+        async move { answer }
+    }
+}
+
+fn copy_src(items: &[(&str, &[&str])]) -> CopySrc {
+    CopySrc {
+        items: items
+            .iter()
+            .map(|(f, keys)| {
+                (
+                    (*f).to_owned(),
+                    keys.iter().map(|k| format!("{f}/{k}")).collect(),
+                )
+            })
+            .collect(),
+        known_ids: true,
+        prepared: Vec::new(),
+        reads: Vec::new(),
+        prepare_script: Vec::new(),
+    }
+}
+
+fn mailbox(id: &str, name: &str, parent: Option<&str>) -> RemoteMailbox {
+    RemoteMailbox {
+        access: None,
+        id: RemoteMailboxId(id.into()),
+        name: name.into(),
+        parent: parent.map(|p| RemoteMailboxId(p.into())),
+        role: None,
+        can_hold_emails: true,
+        total_emails: None,
+        unread_emails: None,
+    }
+}
+
+fn copy_job(store: &SqliteStore, account: AccountId, folders: &[SourceFolder]) -> ImportJobId {
+    import::create_job(
+        store,
+        1,
+        &NewImportJob {
+            account,
+            locator: "copy:2:t1".into(),
+            name: "Projects".into(),
+            size: 0,
+            fingerprint: "copy".into(),
+            target: folders[0].name.clone(),
+            calendar_target: None,
+            contacts_target: None,
+        },
+        folders,
+    )
+    .unwrap()
+}
+
+fn copy_options() -> import::RunOptions {
+    import::RunOptions {
+        top_parent: Some(RemoteMailboxId("t1".into())),
+        skip_existing: true,
+    }
+}
+
+#[test]
+fn a_copy_goes_under_the_chosen_folder_reuses_one_of_the_same_name_and_skips_duplicates() {
+    let (store, account) = store();
+    let folders = vec![
+        folder("p", None, "Projects", 3, true),
+        folder("s", Some("p"), "Sub", 1, true),
+    ];
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("p", &["a", "b", "c"]), ("s", &["d"])]);
+    let mut server = Server {
+        mailboxes: vec![
+            mailbox("t1", "Target", None),
+            mailbox("p1", "projects", Some("t1")),
+            mailbox("x1", "Projects", None),
+        ],
+        emails: vec![(
+            "e0".into(),
+            "p1".into(),
+            "p/a@example.test".into(),
+            Vec::new(),
+            None,
+        )],
+        ..Server::default()
+    };
+    let clock = TestClock(Cell::new(0));
+    let control = control();
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control,
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Done);
+    // "projects" under the chosen folder receives the copy (not the
+    // top-level "Projects"); "Sub" is created under it.
+    assert_eq!(server.create_calls, 1);
+    let sub = server.mailboxes.iter().find(|m| m.name == "Sub").unwrap();
+    assert_eq!(sub.parent, Some(RemoteMailboxId("p1".into())));
+    assert_eq!(
+        server.in_mailbox("projects"),
+        vec!["p/a@example.test", "p/b@example.test", "p/c@example.test"]
+    );
+    assert_eq!(server.in_mailbox("Sub"), vec!["s/d@example.test"]);
+    assert!(server.in_mailbox("Projects").is_empty());
+    // The duplicate was neither fetched nor read.
+    assert_eq!(
+        src.prepared,
+        vec![
+            vec!["p/b".to_owned(), "p/c".to_owned()],
+            vec!["s/d".to_owned()]
+        ]
+    );
+    assert!(!src.reads.contains(&"p/a".to_owned()));
+    let report = import::report(&store, job).unwrap();
+    let top = &report.folders[0];
+    assert_eq!((top.counts.done, top.counts.skipped), (2, 1));
+    assert_eq!(
+        top.classes,
+        vec![("skipped".to_owned(), import::DUPLICATE.to_owned(), 1)]
+    );
+}
+
+#[test]
+fn a_copy_skips_a_duplicate_found_only_by_reading_and_uses_up_one_copy_each() {
+    let (store, account) = store();
+    let folders = vec![folder("p", None, "Projects", 3, true)];
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("p", &["dupA", "dupB", "c"])]);
+    src.known_ids = false;
+    let mut server = Server {
+        mailboxes: vec![
+            mailbox("t1", "Target", None),
+            mailbox("p1", "Projects", Some("t1")),
+        ],
+        emails: vec![(
+            "e0".into(),
+            "p1".into(),
+            "same@example.test".into(),
+            Vec::new(),
+            None,
+        )],
+        ..Server::default()
+    };
+    let clock = TestClock(Cell::new(0));
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control(),
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Done);
+    // One copy was there: dupA matches it, dupB is copied.
+    assert_eq!(
+        server.in_mailbox("Projects"),
+        vec!["same@example.test", "same@example.test", "p/c@example.test"]
+    );
+    assert_eq!(src.reads.len(), 3);
+    // Only the system flags the source gave are sent.
+    assert!(
+        server
+            .emails
+            .iter()
+            .skip(1)
+            .all(|e| e.3 == vec!["$seen", "$flagged"])
+    );
+}
+
+#[test]
+fn a_resumed_copy_copies_nothing_twice_even_with_a_repeated_message_id() {
+    let (store, account) = store();
+    let mut keys: Vec<String> = (1..=24).map(|n| n.to_string()).collect();
+    keys.push("dupA".into());
+    keys.push("dupB".into());
+    keys.push("27".into());
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let folders = vec![folder("p", None, "Projects", 27, true)];
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("p", &refs)]);
+    let mut server = Server {
+        mailboxes: vec![mailbox("t1", "Target", None)],
+        ..Server::default()
+    };
+    let calls = Rc::clone(&server.calls);
+    let clock = TestClock(Cell::new(0));
+    let stopping = Control {
+        stop_after: None,
+        stop_after_calls: Some((calls, 1)),
+        reports: RefCell::new(Vec::new()),
+    };
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &stopping,
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Stopped);
+    assert_eq!(server.in_mailbox("Projects").len(), 25);
+    // Resume: the first 25 are done, among them dupA; dupB is copied too.
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control(),
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Done);
+    let copied = server.in_mailbox("Projects");
+    assert_eq!(copied.len(), 27);
+    assert_eq!(
+        copied.iter().filter(|m| *m == "same@example.test").count(),
+        2
+    );
+    assert_eq!(server.create_calls, 1);
+}
+
+#[test]
+fn a_copy_waits_while_the_source_cannot_be_reached_and_pauses_when_it_refuses() {
+    let (store, account) = store();
+    let folders = vec![folder("p", None, "Projects", 2, true)];
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("p", &["a", "b"])]);
+    src.prepare_script = vec![
+        Err(import::SourceError::Transient),
+        Err(import::SourceError::Transient),
+    ];
+    let mut server = Server {
+        mailboxes: vec![mailbox("t1", "Target", None)],
+        ..Server::default()
+    };
+    let clock = TestClock(Cell::new(0));
+    let control = control();
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control,
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Done);
+    assert_eq!(server.in_mailbox("Projects").len(), 2);
+    // Two waits of 5 and 15 seconds.
+    assert_eq!(clock.0.get(), 20_000);
+    assert!(control.reports.borrow().iter().any(|p| p.waiting));
+
+    let folders = vec![folder("q", None, "Other", 1, true)];
+    store.delete_import_job(job).unwrap();
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("q", &["a"])]);
+    src.prepare_script = vec![Err(import::SourceError::Fatal(
+        "The source refused the sign-in.".into(),
+    ))];
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control,
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(
+        end,
+        RunEnd::Paused("The source refused the sign-in.".into())
+    );
+    let info = store.import_job(job).unwrap().unwrap();
+    assert_eq!(info.state, JobState::Paused);
+    assert_eq!(
+        info.error.as_deref(),
+        Some("The source refused the sign-in.")
+    );
+}

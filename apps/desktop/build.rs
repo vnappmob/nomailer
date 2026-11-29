@@ -106,6 +106,7 @@ fn main() {
             "repair_account",
             "upload_local_folder",
             "upload_local_emails",
+            "copy_folder_to_account",
             "local_mail_status",
             "remove_local_duplicates",
             "dismiss_dropped_changes",

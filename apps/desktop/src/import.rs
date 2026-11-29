@@ -438,6 +438,11 @@ pub fn discard(app: &App, imports: &Imports, job: ImportJobId) -> Result<(), Str
 pub struct JobDto {
     id: i64,
     account_id: i64,
+    /// `pst`, `eml`, `upload` or `copy` (card ux-61), so the page words
+    /// the source.
+    kind: &'static str,
+    /// For a copy: the account the folder is copied from.
+    source_account_id: Option<i64>,
     name: String,
     size: u64,
     target: String,
@@ -462,9 +467,21 @@ fn job_dto(report: &ImportReport, active: bool) -> JobDto {
         failed += f.counts.failed;
         skipped += f.counts.skipped;
     }
+    let copied_from = nomailer_core::copy::parse_locator(&job.locator).map(|(a, _)| a.0);
+    let kind = if copied_from.is_some() {
+        "copy"
+    } else if job.locator.starts_with(EML_LOCATOR) {
+        "eml"
+    } else if job.locator.starts_with(crate::upload::LOCATOR) {
+        "upload"
+    } else {
+        "pst"
+    };
     JobDto {
         id: job.id.0,
         account_id: job.account.0,
+        kind,
+        source_account_id: copied_from,
         name: job.name.clone(),
         size: job.size,
         target: job.target.clone(),
@@ -765,6 +782,14 @@ fn work(
     };
     if let Some(file) = info.locator.strip_prefix(EML_LOCATOR) {
         return work_eml(app, handle, job, &info, Path::new(file), stop);
+    }
+    // A folder copied from another account (card ux-61, D66).
+    if info.locator.starts_with(nomailer_core::copy::LOCATOR) {
+        let control = Control {
+            stop,
+            handle: handle.clone(),
+        };
+        return crate::copy::work(app, &info, &control);
     }
     // Local mail uploaded to the server (card ux-41, slice 5).
     if let Some(mode) = info.locator.strip_prefix(crate::upload::LOCATOR) {
