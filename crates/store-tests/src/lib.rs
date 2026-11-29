@@ -4085,6 +4085,24 @@ pub fn a_repair_that_does_not_converge_waits_for_new_counts<S: Store>(store: &S)
         reconcile::suspects(store, account, &mut memo).unwrap(),
         [(inbox, 3)]
     );
+    // Counts that agree again through a sync forget the pair, so a later
+    // fault that lands on the same pair is checked.
+    set_totals(store, account, &mut backend, &[("a", 3)]);
+    assert!(
+        reconcile::suspects(store, account, &mut memo)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.repaired_counts(account).unwrap().is_empty());
+    store
+        .set_repaired_counts(inbox, Some((3, Some(4))))
+        .unwrap();
+    set_totals(store, account, &mut backend, &[("a", 5)]);
+    let mut memo = CheckMemo::default();
+    assert_eq!(
+        reconcile::suspects(store, account, &mut memo).unwrap(),
+        [(inbox, 3)]
+    );
     // So is a new stored count.
     set_totals(store, account, &mut backend, &[("a", 4)]);
     store.remove_emails(account, &[rid("in0")]).unwrap();

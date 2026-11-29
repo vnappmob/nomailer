@@ -112,7 +112,8 @@ pub async fn check<B: MailBackend, S: Store>(
 /// server's total of the last folder list, and that [`check`] has not
 /// found consistent at these counts before, nor a repair ended at (card
 /// ux-39), with their stored counts.
-/// Reads the store only, so the shell can skip connecting when there are
+/// Reads the store only (and forgets repaired counts that agree again, see
+/// [`remember_counts`]), so the shell can skip connecting when there are
 /// none. Empty while the account has a change waiting in the queue.
 ///
 /// # Errors
@@ -134,6 +135,14 @@ pub fn suspects<S: Store>(
         .map(|(id, stored, total)| (id, (stored, total)))
         .collect();
     let mailboxes = store.mailboxes(account)?;
+    // Counts a repair ended at are forgotten once they agree again, so the
+    // same pair reached later by another fault is not taken as known.
+    for m in &mailboxes {
+        let stored = counts.get(&m.id).copied().unwrap_or(0);
+        if repaired.contains_key(&m.id) && m.total == Some(stored) {
+            store.set_repaired_counts(m.id, None)?;
+        }
+    }
     memo.consistent
         .retain(|id, _| mailboxes.iter().any(|m| m.id == *id && m.backfill_done));
     Ok(mailboxes

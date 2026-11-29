@@ -203,6 +203,8 @@ impl State {
         self.fingerprints.remove(&account);
         self.pending_secrets.remove(&account);
         self.mailboxes.retain(|_, m| m.account != account);
+        let mailboxes = &self.mailboxes;
+        self.repaired.retain(|id, _| mailboxes.contains_key(id));
         let gone: Vec<EmailId> = self
             .emails
             .iter()
@@ -1153,6 +1155,7 @@ impl Store for MemStore {
                 .map(|m| m.id)
                 .collect();
             s.mailboxes.retain(|id, _| !gone.contains(id));
+            s.repaired.retain(|id, _| !gone.contains(id));
             for e in s.emails.values_mut() {
                 e.mailboxes.retain(|m| !gone.contains(m));
             }
