@@ -234,6 +234,7 @@ export const bridge: CoreBridge = {
     call(() => core.listConversations(mailboxId, offset, limit, read)),
   // The web client stores only the open folder (D49), so it offers no unified views.
   unifiedViews: false,
+  copyFolders: false,
   listViewEmails: () => Promise.reject(new Error("All Inboxes, Unread and Flagged are available in the desktop app.")),
   listViewConversations: () => Promise.reject(new Error("All Inboxes is available in the desktop app.")),
   listConversation: (emailId) => call(() => core.listConversation(emailId)),

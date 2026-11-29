@@ -777,7 +777,7 @@
 
   /** Whether a drop on `target` (from `folderDragAt`) copies the dragged folder to another account. */
   function copyDrop(target: string): { account: number; parent: number | null } | null {
-    if (!account) return null;
+    if (!account || !bridge?.copyFolders) return null;
     const id = Number(target.slice(2));
     if (target.startsWith("a:")) return acceptsCopy(accounts, account.id, id, null) ? { account: id, parent: null } : null;
     const owner = ownerOf(id);
@@ -3280,7 +3280,7 @@
       },
       { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
       { label: "Export as .mbox…", onselect: choose(() => void exportFolder(m)) },
-      ...(account && canCopyFolder(accounts, account) && !(m.local && m.parentId === null)
+      ...(account && bridge?.copyFolders && canCopyFolder(accounts, account) && !(m.local && m.parentId === null)
         ? [{ label: "Copy to account…", onselect: choose(() => openCopy(m, account!.id, null, null)) }]
         : []),
       ...(canEmpty(m) ? [{ label: "Empty folder…", onselect: choose(() => askEmpty(m)) }] : []),
@@ -3707,7 +3707,7 @@
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
     style:padding-left="{0.8 + depth * 0.9}rem"
-    onpointerdown={(e) => mine && (canEditFolder(m) || canCopyFolder(accounts, owner)) && folderPress(m, e)}
+    onpointerdown={(e) => mine && (canEditFolder(m) || (!!bridge?.copyFolders && canCopyFolder(accounts, owner))) && folderPress(m, e)}
     onclick={() => (owner && !mine ? selectFolder(owner, m.id) : selectMailbox(m.id))}
     oncontextmenu={async (e) => {
       e.preventDefault();

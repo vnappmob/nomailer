@@ -42,6 +42,8 @@ mod dev_server_contacts_test;
 #[cfg(test)]
 mod dev_server_conversation_test;
 #[cfg(test)]
+mod dev_server_copy_folder_test;
+#[cfg(test)]
 mod dev_server_directory_test;
 #[cfg(test)]
 mod dev_server_discovery_test;

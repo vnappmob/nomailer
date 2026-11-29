@@ -3048,7 +3048,7 @@ A message from a mailing list names how to leave it in `List-Unsubscribe` (RFC 2
 
 ## Copying a folder to another account (card ux-61, D66)
 
-Status: designed and built 2026-11-29 on desktop. The web client does not offer it (the import job is desktop only).
+Status: designed and built 2026-11-29 on desktop. The web client does not offer it: the import job is desktop only, and the web bridge's `copyFolders` is false, which hides the menu item and the drag.
 
 People who move to a JMAP server want to bring the mail of their old IMAP or POP3 account themselves, without a separate tool such as `imapsync`. "Move to folder" and moving a folder work inside one account only. This card copies a folder, optionally with its subfolders, from one of the user's own accounts into another, with the durable import job of D30 that already carries PST import and the upload of local mail (D51, slice 5): pacing, progress, Stop and Resume after a restart, a lost answer settled by `Message-ID`, and a per-folder report.
 

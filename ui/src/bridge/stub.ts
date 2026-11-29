@@ -717,6 +717,7 @@ const properties: Record<string, unknown> = {
   canDragOut: false,
   backfillOnScroll: false,
   unifiedViews: true,
+  copyFolders: true,
   oauth: null,
   "calendar.scheduling": true,
   "calendar.reminders.inPage": false,

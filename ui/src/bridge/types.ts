@@ -194,6 +194,8 @@ export interface CoreBridge {
    * partial results.
    */
   readonly unifiedViews: boolean;
+  /** The shell copies folders between accounts (card ux-61, D66): false for the web client. */
+  readonly copyFolders: boolean;
   /**
    * A page of a unified view over `accountIds` in the order of `sort`
    * (newest first without it); each row carries its `accountId`. Rejects

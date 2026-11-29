@@ -157,6 +157,7 @@ export const nativeBridge: CoreBridge = {
     invoke<EmailRow[]>("list_conversations", { mailboxId, offset, limit, read: read ?? null }),
   listConversation: (emailId) => invoke<EmailRow[]>("list_conversation", { emailId }),
   unifiedViews: true,
+  copyFolders: true,
   listViewEmails: (view, accountIds, offset, limit, sort) =>
     invoke<EmailRow[]>("list_view_emails", { view, accountIds, offset, limit, sort: sort ?? null }),
   listViewConversations: (accountIds, offset, limit, read) =>
