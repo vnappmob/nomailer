@@ -110,8 +110,10 @@ pub async fn check<B: MailBackend, S: Store>(
 
 /// The complete folders of the account whose stored count differs from the
 /// server's total of the last folder list, and that [`check`] has not
-/// found consistent at these counts before, with their stored counts.
-/// Reads the store only, so the shell can skip connecting when there are
+/// found consistent at these counts before, nor a repair ended at (card
+/// ux-39), with their stored counts.
+/// Reads the store only (and forgets repaired counts that agree again, see
+/// [`remember_counts`]), so the shell can skip connecting when there are
 /// none. Empty while the account has a change waiting in the queue.
 ///
 /// # Errors
@@ -127,7 +129,20 @@ pub fn suspects<S: Store>(
     }
     let counts: HashMap<MailboxId, u32> =
         store.mailbox_stored_counts(account)?.into_iter().collect();
+    let repaired: HashMap<MailboxId, (u32, Option<u32>)> = store
+        .repaired_counts(account)?
+        .into_iter()
+        .map(|(id, stored, total)| (id, (stored, total)))
+        .collect();
     let mailboxes = store.mailboxes(account)?;
+    // Counts a repair ended at are forgotten once they agree again, so the
+    // same pair reached later by another fault is not taken as known.
+    for m in &mailboxes {
+        let stored = counts.get(&m.id).copied().unwrap_or(0);
+        if repaired.contains_key(&m.id) && m.total == Some(stored) {
+            store.set_repaired_counts(m.id, None)?;
+        }
+    }
     memo.consistent
         .retain(|id, _| mailboxes.iter().any(|m| m.id == *id && m.backfill_done));
     Ok(mailboxes
@@ -135,8 +150,9 @@ pub fn suspects<S: Store>(
         .filter(|m| m.backfill_done && !m.local && !m.remote_id.0.starts_with("local:"))
         .filter_map(|m| {
             let stored = counts.get(&m.id).copied().unwrap_or(0);
-            let known =
-                m.total == Some(stored) || memo.consistent.get(&m.id) == Some(&(stored, m.total));
+            let known = m.total == Some(stored)
+                || memo.consistent.get(&m.id) == Some(&(stored, m.total))
+                || repaired.get(&m.id) == Some(&(stored, m.total));
             (!known).then_some((m.id, stored))
         })
         .collect())
@@ -309,5 +325,28 @@ pub async fn repair_step<B: MailBackend, S: Store>(
         report.removed += store.remove_emails(account, &gone)?;
         reapply_pending(store, account)?;
     }
+    remember_counts(store, account, repair.mailbox)?;
     Ok(RepairStep::Done(report))
+}
+
+/// Records the counts a finished repair leaves when they still differ, so
+/// that [`suspects`] does not start the same repair after every sync (card
+/// ux-39): something the repair cannot see makes them differ, for example
+/// a message the server counts but neither lists nor returns. It is tried
+/// again once the stored count or the server's total changes. Counts that
+/// agree are forgotten.
+fn remember_counts<S: Store>(
+    store: &S,
+    account: AccountId,
+    mailbox: MailboxId,
+) -> Result<(), SyncError> {
+    let stored = store
+        .mailbox_stored_counts(account)?
+        .into_iter()
+        .find(|(m, _)| *m == mailbox)
+        .map_or(0, |(_, n)| n);
+    let total = store.mailbox(mailbox)?.and_then(|m| m.total);
+    let counts = (total != Some(stored)).then_some((stored, total));
+    store.set_repaired_counts(mailbox, counts)?;
+    Ok(())
 }

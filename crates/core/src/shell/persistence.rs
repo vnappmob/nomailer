@@ -926,6 +926,23 @@ pub trait Store {
         done: bool,
     ) -> Result<(), StoreError>;
 
+    /// The stored count and the server's total at which the last repair of
+    /// each of the account's mailboxes ended without making them agree
+    /// (card ux-39, D49), so the check does not repeat it until either
+    /// changes. Mailboxes without such counts are left out.
+    fn repaired_counts(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(MailboxId, u32, Option<u32>)>, StoreError>;
+
+    /// Records the counts a repair of the mailbox ended at, or forgets them
+    /// with `None`. [`Store::clear_emails`] forgets them too.
+    fn set_repaired_counts(
+        &self,
+        mailbox: MailboxId,
+        counts: Option<(u32, Option<u32>)>,
+    ) -> Result<(), StoreError>;
+
     /// The ids of `ids` that the account has no stored email for, in the
     /// order given (the backfill's lacking-ids query, D49).
     fn missing_remote_ids(

@@ -491,6 +491,13 @@ ALTER TABLE pim_objects ADD COLUMN held_notify INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE emails ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]';
 ",
+    // Schema 27 (card ux-39, D49): the stored count and the server's total
+    // at which the last repair of a mailbox ended without making them
+    // agree; `repaired_stored` is NULL when there are none.
+    r"
+ALTER TABLE mailboxes ADD COLUMN repaired_stored INTEGER;
+ALTER TABLE mailboxes ADD COLUMN repaired_total INTEGER;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -1568,7 +1575,8 @@ impl Store for SqliteStore {
         .map_err(err)?;
         tx.execute(
             "UPDATE mailboxes SET list_before = NULL, list_complete = 0, sync_state = NULL,
-                                  backfill_cursor = NULL, backfill_done = 0
+                                  backfill_cursor = NULL, backfill_done = 0,
+                                  repaired_stored = NULL, repaired_total = NULL
              WHERE account_id = ?1 AND local = 0",
             [account.0],
         )
@@ -2455,6 +2463,39 @@ impl Store for SqliteStore {
             .execute(
                 "UPDATE mailboxes SET backfill_cursor = ?2, backfill_done = ?3 WHERE id = ?1",
                 params![mailbox.0, cursor, i64::from(done)],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    fn repaired_counts(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<(MailboxId, u32, Option<u32>)>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, repaired_stored, repaired_total FROM mailboxes
+                 WHERE account_id = ?1 AND repaired_stored IS NOT NULL ORDER BY id",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([account.0], |r| {
+                Ok((MailboxId(r.get(0)?), r.get(1)?, r.get(2)?))
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    fn set_repaired_counts(
+        &self,
+        mailbox: MailboxId,
+        counts: Option<(u32, Option<u32>)>,
+    ) -> Result<(), StoreError> {
+        self.conn()?
+            .execute(
+                "UPDATE mailboxes SET repaired_stored = ?2, repaired_total = ?3 WHERE id = ?1",
+                params![mailbox.0, counts.map(|c| c.0), counts.and_then(|c| c.1)],
             )
             .map_err(err)?;
         Ok(())

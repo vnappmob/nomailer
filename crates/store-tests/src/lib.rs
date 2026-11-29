@@ -115,6 +115,7 @@ macro_rules! conformance {
             backfilled_pages_keep_queued_changes,
             reconciliation_finds_an_id_the_second_cursor_skipped,
             repair_removes_what_the_server_lost_and_keeps_what_a_listing_skipped,
+            a_repair_that_does_not_converge_waits_for_new_counts,
             background_work_follows_the_designed_order,
             prefetch_keeps_the_cache_within_its_limit,
             prefetch_skips_what_the_server_no_longer_has_until_a_sync,
@@ -4030,6 +4031,100 @@ pub fn repair_removes_what_the_server_lost_and_keeps_what_a_listing_skipped<S: S
             .unwrap()
             .is_empty()
     );
+}
+
+/// A repair that cannot make the counts agree, here because the server
+/// counts a message it neither lists nor returns by id, is remembered in
+/// the store with the counts it ended at (card ux-39, D49): later checks
+/// leave the folder alone, even with a fresh memo (an app restart), until
+/// the stored count or the server's total changes.
+pub fn a_repair_that_does_not_converge_waits_for_new_counts<S: Store>(store: &S) {
+    let mut emails: Vec<EmailSummary> = (0..3)
+        .map(|i| email(&format!("in{i}"), &["a"], Some(100 + i), true))
+        .collect();
+    emails.push(email("phantom", &["a"], Some(50), true));
+    let mut backend = Paged::new(emails, 2);
+    backend.hidden.push(rid("phantom"));
+    backend.vanish.push(rid("phantom"));
+    let account = backfill_account(store, &backend);
+    set_totals(store, account, &mut backend, &[("a", 4)]);
+    let inbox = local(store, account, "a");
+    for _ in 0..20 {
+        if now(backfill_step(&mut backend, store, account, None)).unwrap() == BackfillStep::Done {
+            break;
+        }
+    }
+    assert_eq!(stored_in(store, inbox).len(), 3);
+    assert!(store.repaired_counts(account).unwrap().is_empty());
+
+    let mut memo = CheckMemo::default();
+    let check = now(reconcile::check(&mut backend, store, account, &mut memo)).unwrap();
+    assert_eq!(check.differ, [inbox]);
+    let report = repair_to_end(store, &mut backend, inbox);
+    assert_eq!(report, RepairReport::default());
+    assert_eq!(
+        store.repaired_counts(account).unwrap(),
+        [(inbox, 3, Some(4))]
+    );
+
+    // The next syncs find the same counts: no count, no repair.
+    for mut memo in [memo, CheckMemo::default()] {
+        assert!(
+            reconcile::suspects(store, account, &mut memo)
+                .unwrap()
+                .is_empty()
+        );
+        let again = now(reconcile::check(&mut backend, store, account, &mut memo)).unwrap();
+        assert_eq!((again.counted, again.differ.len()), (0, 0));
+    }
+
+    // A new total from the server: checked again.
+    set_totals(store, account, &mut backend, &[("a", 5)]);
+    let mut memo = CheckMemo::default();
+    assert_eq!(
+        reconcile::suspects(store, account, &mut memo).unwrap(),
+        [(inbox, 3)]
+    );
+    // Counts that agree again through a sync forget the pair, so a later
+    // fault that lands on the same pair is checked.
+    set_totals(store, account, &mut backend, &[("a", 3)]);
+    assert!(
+        reconcile::suspects(store, account, &mut memo)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.repaired_counts(account).unwrap().is_empty());
+    store
+        .set_repaired_counts(inbox, Some((3, Some(4))))
+        .unwrap();
+    set_totals(store, account, &mut backend, &[("a", 5)]);
+    let mut memo = CheckMemo::default();
+    assert_eq!(
+        reconcile::suspects(store, account, &mut memo).unwrap(),
+        [(inbox, 3)]
+    );
+    // So is a new stored count.
+    set_totals(store, account, &mut backend, &[("a", 4)]);
+    store.remove_emails(account, &[rid("in0")]).unwrap();
+    assert_eq!(
+        reconcile::suspects(store, account, &mut memo).unwrap(),
+        [(inbox, 2)]
+    );
+
+    // A repair that makes the counts agree forgets them.
+    store
+        .set_repaired_counts(inbox, Some((2, Some(4))))
+        .unwrap();
+    backend.hidden.clear();
+    backend.vanish.clear();
+    let report = repair_to_end(store, &mut backend, inbox);
+    assert_eq!(report.fetched, 2);
+    assert!(store.repaired_counts(account).unwrap().is_empty());
+
+    // Starting the account's mail again forgets them too.
+    store.set_repaired_counts(inbox, Some((5, None))).unwrap();
+    store.clear_emails(account).unwrap();
+    assert!(store.repaired_counts(account).unwrap().is_empty());
 }
 
 /// 2026-11-28T00:00:00Z, the time the prefetch tests run at.
