@@ -68,6 +68,10 @@ pub struct RenderedMessage {
     pub trackers: crate::trackers::TrackerReport,
     /// The attachments, for the list under the header.
     pub attachments: Vec<AttachmentInfo>,
+    /// How to leave the mailing list the message came from (card ux-59),
+    /// read from its header only. A shell drops it for mail in Junk
+    /// ([`crate::unsubscribe::may_offer`]).
+    pub unsubscribe: Option<crate::unsubscribe::Unsubscribe>,
 }
 
 /// Parses and sanitizes a raw RFC 5322 message. A message that cannot be
@@ -114,6 +118,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
             blocked_remote: 0,
             trackers: crate::trackers::TrackerReport::default(),
             attachments: Vec::new(),
+            unsubscribe: None,
         };
     };
     let has_html = message
@@ -158,6 +163,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         blocked_remote,
         trackers,
         attachments,
+        unsubscribe: crate::unsubscribe::of(raw),
     }
 }
 

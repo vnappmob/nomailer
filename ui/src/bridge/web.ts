@@ -303,6 +303,12 @@ export const bridge: CoreBridge = {
   markMailboxRead: (mailboxId) => call(() => core.markMailboxRead(mailboxId)),
   emptyMailbox: (mailboxId) => call(() => core.emptyMailbox(mailboxId)),
   markJunk: (emailId, fromMailboxId, junk) => call(() => core.markJunk(emailId, fromMailboxId ?? undefined, junk)),
+  // The page opens in a new tab with no opener or referrer; one-click is
+  // never offered on the web (card ux-59).
+  unsubscribe: (emailId, kind, domain) =>
+    call<{ open?: string }>(() => core.unsubscribe(emailId, kind, domain)).then((answer) => {
+      if (answer?.open?.startsWith("https://")) window.open(answer.open, "_blank", "noopener,noreferrer");
+    }),
   blockSender: (accountId, address) => call(() => core.blockSender(accountId, address)),
   unblockSender: (accountId, address) => call(() => core.unblockSender(accountId, address)),
   loadOlder: (mailboxId) => call(() => core.loadOlder(mailboxId)),

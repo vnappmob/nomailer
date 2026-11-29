@@ -267,6 +267,8 @@
             {onaddcontact}
             {tags}
             actions={readerActions}
+            emailId={row.id}
+            unsubscribe={message?.unsubscribe ?? null}
           />
         {/key}
         {#if files.length > 0 || pictureToggle}

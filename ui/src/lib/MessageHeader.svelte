@@ -5,10 +5,14 @@
    * initials or photo, the sender (a button that opens the contact card when
    * the reader can show one), the address, To and Cc, the date, and the
    * view's own buttons at the end. Every piece of text is selectable; see
-   * "Message header" in docs/06-design-system.md.
+   * "Message header" in docs/06-design-system.md. A message from a mailing
+   * list has a quiet Unsubscribe after the sender, confirmed in a dialog
+   * (card ux-59; "Unsubscribe" in the same document).
    */
   import type { Snippet } from "svelte";
-  import type { Address, CoreBridge } from "../bridge";
+  import type { Address, CoreBridge, Unsubscribe } from "../bridge";
+  import AskDialog from "./AskDialog.svelte";
+  import { unsubscribeDone, unsubscribeQuestion } from "./unsubscribe";
   import { categoryStyle, type ShownCategory } from "./categories";
   import { addressLabel, addressList, initials, longDate, readingDate, senderTint } from "./format";
   import { safeImageSrc } from "./safeImage";
@@ -28,6 +32,8 @@
     onaddcontact,
     tags = [],
     actions,
+    emailId = null,
+    unsubscribe = null,
   }: {
     bridge: CoreBridge;
     sender: Address | null;
@@ -46,7 +52,36 @@
     tags?: ShownCategory[];
     /** The view's buttons after the date. */
     actions?: Snippet;
+    /** The message, for Unsubscribe. */
+    emailId?: number | null;
+    /** What Unsubscribe does for this message; none hides the button. */
+    unsubscribe?: Unsubscribe | null;
   } = $props();
+
+  /** The Unsubscribe confirmation, while open. */
+  let asking = $state(false);
+  let unsubscribing = $state(false);
+  let unsubscribeError = $state<string | null>(null);
+  /** What was done, shown in place of the button. */
+  let unsubscribed = $state<string | null>(null);
+  const offer = $derived(unsubscribe && emailId !== null && bridge.unsubscribe ? unsubscribe : null);
+  const senderDomain = $derived(sender?.email.includes("@") ? sender.email.slice(sender.email.lastIndexOf("@") + 1) : null);
+  const question = $derived(offer ? unsubscribeQuestion(offer, senderDomain) : null);
+
+  async function confirmUnsubscribe() {
+    if (!offer || emailId === null || !bridge.unsubscribe) return;
+    unsubscribing = true;
+    unsubscribeError = null;
+    try {
+      await bridge.unsubscribe(emailId, offer.kind, offer.domain);
+      unsubscribed = unsubscribeDone(offer);
+      asking = false;
+    } catch (e) {
+      unsubscribeError = e instanceof Error ? e.message : String(e);
+    } finally {
+      unsubscribing = false;
+    }
+  }
 
   let cardOpen = $state(false);
   /** Which long recipient fields the user expanded (card ux-52). */
@@ -117,6 +152,20 @@
         </span>
       {:else if sender}<span class="name selectable">{addressLabel(sender)}</span>{:else}<span class="name">(unknown sender)</span>{/if}
       {#if sender?.name}<span class="addr selectable">{sender.email}</span>{/if}
+      {#if unsubscribed}
+        <span class="unsubscribed" role="status">{unsubscribed}</span>
+      {:else if offer}
+        <button
+          class="unsubscribe"
+          aria-haspopup="dialog"
+          title="Unsubscribe from {offer.domain}"
+          onclick={(e) => {
+            e.stopPropagation();
+            unsubscribeError = null;
+            asking = true;
+          }}>Unsubscribe</button
+        >
+      {/if}
     </div>
     {#if to.length > 0 || cc.length > 0}
       <div class="recipients selectable">
@@ -146,7 +195,43 @@
   </div>
 </div>
 
+{#if asking && question}
+  <!-- Keeps clicks in the dialog from reaching the conversation card's header, which toggles. -->
+  <div class="ask-host" role="presentation" onclick={(e) => e.stopPropagation()} onpointerdown={(e) => e.stopPropagation()}>
+    <AskDialog
+      title={question.title}
+      text={question.text}
+      detail={question.detail}
+      action={question.action}
+      busy={unsubscribing}
+      error={unsubscribeError}
+      onconfirm={() => void confirmUnsubscribe()}
+      oncancel={() => (asking = false)}
+    />
+  </div>
+{/if}
+
 <style>
+  .unsubscribe {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .unsubscribe:hover:not(:disabled) {
+    background: none;
+    color: var(--text-secondary);
+  }
+  .unsubscribed {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
   .message-head {
     display: flex;
     flex-wrap: wrap;

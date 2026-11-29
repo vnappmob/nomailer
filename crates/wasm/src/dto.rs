@@ -342,6 +342,42 @@ pub struct MessageDto {
     trust: bool,
     trust_domain: Option<String>,
     attachments: Vec<AttachmentDto>,
+    /// How to leave the list (card ux-59): never one-click on the web,
+    /// where the browser's cross-origin rules stop the POST.
+    unsubscribe: Option<UnsubscribeDto>,
+}
+
+/// The action Unsubscribe offers; the shape matches the desktop's.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsubscribeDto {
+    kind: &'static str,
+    domain: String,
+    to: Option<String>,
+    subject: Option<String>,
+    body: Option<String>,
+}
+
+impl UnsubscribeDto {
+    #[must_use]
+    pub fn of(action: &nomailer_core::unsubscribe::UnsubscribeAction) -> Self {
+        use nomailer_core::unsubscribe::UnsubscribeAction;
+        let (to, subject, body) = match action {
+            UnsubscribeAction::Mail(m) => (
+                Some(m.to.clone()),
+                Some(m.subject.clone()),
+                Some(m.body.clone()),
+            ),
+            _ => (None, None, None),
+        };
+        Self {
+            kind: action.kind(),
+            domain: action.domain(),
+            to,
+            subject,
+            body,
+        }
+    }
 }
 
 impl MessageDto {
@@ -380,6 +416,10 @@ impl From<RenderedMessage> for MessageDto {
             tracker_hosts: m.trackers.hosts,
             tracker_host_total: m.trackers.host_total,
             attachments: m.attachments.into_iter().map(Into::into).collect(),
+            unsubscribe: m
+                .unsubscribe
+                .and_then(|u| u.action(false))
+                .map(|a| UnsubscribeDto::of(&a)),
         }
     }
 }

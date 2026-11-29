@@ -216,6 +216,7 @@ export const nativeBridge: CoreBridge = {
   markMailboxRead: (mailboxId) => invoke<void>("mark_mailbox_read", { mailboxId }),
   emptyMailbox: (mailboxId) => invoke<void>("empty_mailbox", { mailboxId }),
   markJunk: (emailId, fromMailboxId, junk) => invoke<void>("mark_junk", { emailId, fromMailboxId, junk }),
+  unsubscribe: (emailId, kind, domain) => invoke<void>("unsubscribe", { emailId, kind, domain }),
   blockSender: (accountId, address) => invoke<void>("block_sender", { accountId, address }),
   unblockSender: (accountId, address) => invoke<void>("unblock_sender", { accountId, address }),
   loadOlder: (mailboxId) => invoke<OlderReport>("load_older", { mailboxId }),

@@ -69,6 +69,7 @@
     "allow-mark-mailbox-read",
     "allow-empty-mailbox",
     "allow-mark-junk",
+    "allow-unsubscribe",
     "allow-block-sender",
     "allow-unblock-sender",
     "allow-delete-email",

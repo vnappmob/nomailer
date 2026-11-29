@@ -2297,3 +2297,114 @@ fn pinning_marks_one_message_and_unpinning_clears_the_conversation() {
         .collect();
     assert_eq!(rows, [local(&env, "c"), local(&env, "b"), local(&env, "a")]);
 }
+
+// ---- unsubscribe by mail (card ux-59) -----------------------------------------
+
+const LIST_MESSAGE: &[u8] = b"From: News <news@example.org>\r\n\
+To: alice@example.test\r\n\
+Subject: Weekly news\r\n\
+List-Unsubscribe: <http://example.org/u>, <mailto:leave@example.org?subject=unsubscribe%20weekly&body=please%0D%0Aremove&bcc_not=x>\r\n\
+\r\n\
+News\r\n";
+
+#[test]
+fn unsubscribing_by_mail_queues_one_message_to_the_list() {
+    let env = env();
+    let email = stored(&env, "list", LIST_MESSAGE);
+    queue::unsubscribe_by_mail(&env.store, &env.random, &env.clock, email).unwrap();
+    let fake = Fake::default();
+    env.run(&fake);
+    assert_eq!(fake.kinds(), ["checkpoint", "send"]);
+    assert_eq!(
+        fake.calls.borrow()[1].subject.as_deref(),
+        Some("unsubscribe weekly")
+    );
+    let (html, _) = fake.inline.borrow()[0].clone();
+    assert!(html.contains("please<br>remove"), "{html}");
+    assert!(env.store.operations(env.account).unwrap().is_empty());
+}
+
+#[test]
+fn unsubscribing_by_mail_is_refused_for_junk_and_without_a_mail_target() {
+    let env = env();
+    // Marked as junk.
+    let summary = EmailSummary {
+        id: RemoteEmailId("junk".into()),
+        mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
+        message_id: Some("j@example.org".into()),
+        thread_id: None,
+        references: Vec::new(),
+        subject: Some("Weekly news".into()),
+        from: Vec::new(),
+        to: Vec::new(),
+        received_at: Some(1),
+        keywords: [Keyword::new("$junk")].into_iter().collect(),
+        size: 1,
+        preview: None,
+        has_attachment: false,
+    };
+    env.store.upsert_emails(env.account, &[summary]).unwrap();
+    let junk = env
+        .store
+        .email_by_remote(env.account, &RemoteEmailId("junk".into()))
+        .unwrap()
+        .unwrap();
+    env.store.set_raw_body(junk, LIST_MESSAGE, 0).unwrap();
+    assert!(matches!(
+        queue::unsubscribe_by_mail(&env.store, &env.random, &env.clock, junk),
+        Err(QueueError::Invalid(_))
+    ));
+    // Only a web page to unsubscribe on.
+    let page = stored(
+        &env,
+        "page",
+        b"From: news@example.org\r\nList-Unsubscribe: <https://example.org/u>\r\n\r\nx\r\n",
+    );
+    assert!(matches!(
+        queue::unsubscribe_by_mail(&env.store, &env.random, &env.clock, page),
+        Err(QueueError::Invalid(_))
+    ));
+    assert!(env.store.operations(env.account).unwrap().is_empty());
+    assert!(env.store.drafts(env.account).unwrap().is_empty());
+}
+
+#[test]
+fn unsubscribing_by_mail_is_refused_in_deleted_items() {
+    let env = env();
+    let mut boxes: Vec<RemoteMailbox> = Vec::new();
+    for (id, role) in [
+        ("mb-inbox", MailboxRole::Inbox),
+        ("mb-drafts", MailboxRole::Drafts),
+        ("mb-sent", MailboxRole::Sent),
+        ("mb-trash", MailboxRole::Trash),
+    ] {
+        boxes.push(mailbox(id, role));
+    }
+    env.store.replace_mailboxes(env.account, &boxes).unwrap();
+    let summary = EmailSummary {
+        id: RemoteEmailId("trashed".into()),
+        mailboxes: vec![RemoteMailboxId("mb-trash".into())],
+        message_id: Some("t@example.org".into()),
+        thread_id: None,
+        references: Vec::new(),
+        subject: Some("Weekly news".into()),
+        from: Vec::new(),
+        to: Vec::new(),
+        received_at: Some(1),
+        keywords: Default::default(),
+        size: 1,
+        preview: None,
+        has_attachment: false,
+    };
+    env.store.upsert_emails(env.account, &[summary]).unwrap();
+    let email = env
+        .store
+        .email_by_remote(env.account, &RemoteEmailId("trashed".into()))
+        .unwrap()
+        .unwrap();
+    env.store.set_raw_body(email, LIST_MESSAGE, 0).unwrap();
+    assert!(matches!(
+        queue::unsubscribe_by_mail(&env.store, &env.random, &env.clock, email),
+        Err(QueueError::Invalid(_))
+    ));
+}

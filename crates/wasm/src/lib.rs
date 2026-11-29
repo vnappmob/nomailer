@@ -254,6 +254,46 @@ pub async fn load_message(email_id: f64, show_images: Option<bool>) -> Answer {
     json(&MessageDto::shown(message, show, junk))
 }
 
+/// The Unsubscribe the reader confirmed (card ux-59), for `kind` `mail` or
+/// `page` and the `domain` the confirmation named: a mail target is queued; a page answers `{"open": url}` for the
+/// bridge to open in a new tab. One-click is never offered on the web.
+#[wasm_bindgen]
+pub fn unsubscribe(email_id: f64, kind: String, domain: String) -> Answer {
+    use nomailer_core::unsubscribe::UnsubscribeAction;
+    let app = app();
+    let email = EmailId(id(email_id));
+    let gone = || fail("This message no longer offers a way to unsubscribe.".into());
+    if !app::may_unsubscribe(&app, email).map_err(|e| fail(store_error(&e)))? {
+        return Err(gone());
+    }
+    let raw = app
+        .store
+        .raw_body(email)
+        .map_err(|e| fail(store_error(&e)))?
+        .ok_or_else(gone)?;
+    let action = nomailer_core::unsubscribe::of(&raw)
+        .and_then(|u| u.action(false))
+        .ok_or_else(gone)?;
+    if action.kind() != kind || action.domain() != domain {
+        return Err(fail(
+            "The way to unsubscribe changed; open the message again.".into(),
+        ));
+    }
+    match action {
+        UnsubscribeAction::Mail(_) => {
+            queued(queue::unsubscribe_by_mail(
+                &app.store,
+                &BrowserRandom,
+                &BrowserClock,
+                email,
+            ))?;
+            json(&serde_json::json!({}))
+        }
+        UnsubscribeAction::Page { url } => json(&serde_json::json!({ "open": url })),
+        UnsubscribeAction::OneClick { .. } => Err(gone()),
+    }
+}
+
 #[wasm_bindgen(js_name = listIdentities)]
 pub fn list_identities(account_id: f64) -> Answer {
     let list = app()

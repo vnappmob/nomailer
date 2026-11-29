@@ -11,6 +11,7 @@
   let {
     title,
     text = "",
+    detail = null,
     field = null,
     action,
     danger = false,
@@ -21,6 +22,8 @@
   }: {
     title: string;
     text?: string;
+    /** Preformatted text shown under `text`, such as a message about to be sent. */
+    detail?: string | null;
     /** A name to type, with its label and starting value. */
     field?: { label: string; value: string } | null;
     action: string;
@@ -70,6 +73,7 @@
   >
     <h2 id="ask-title">{title}</h2>
     {#if text}<p id="ask-text">{text}</p>{/if}
+    {#if detail}<pre class="detail selectable">{detail}</pre>{/if}
     {#if field}
       <label for="ask-field">{field.label}</label>
       <input id="ask-field" bind:this={input} bind:value type="text" maxlength="255" autocomplete="off" spellcheck="false" />
@@ -102,6 +106,19 @@
   label {
     font-size: var(--text-sm);
     color: var(--text-secondary);
+  }
+  .detail {
+    margin: 0;
+    max-height: 8rem;
+    overflow: auto;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    font: inherit;
+    font-size: var(--text-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .error {
     color: var(--danger);

@@ -1020,6 +1020,71 @@ pub fn answer_receipt<S: Store, R: Random, C: Clock>(
     Ok(())
 }
 
+/// Unsubscribes from the list of a stored email by mail (card ux-59): the
+/// `mailto:` target of its `List-Unsubscribe` field, read again from the
+/// stored message (never taken from the caller), is sent as an ordinary
+/// message through the send queue, from the identity the email was
+/// addressed to, or the account's first. Refused for mail in Junk or marked
+/// `$junk`, and when the message names no mail target.
+///
+/// # Errors
+///
+/// Fails if the email is gone or not downloaded, may not be unsubscribed
+/// from, names no mail target, the account has no identity, or the store
+/// fails.
+pub fn unsubscribe_by_mail<S: Store, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    email: EmailId,
+) -> Result<(), QueueError> {
+    if !crate::unsubscribe::may_offer_stored(store, email)? {
+        return Err(QueueError::Invalid(
+            "Unsubscribing is not offered for this message.".into(),
+        ));
+    }
+    let locator = store.email_locator(email)?.ok_or(QueueError::NotFound)?;
+    let raw = store.raw_body(email)?.ok_or_else(|| {
+        QueueError::Invalid("The message is not downloaded yet; open it again.".into())
+    })?;
+    let mail = crate::unsubscribe::of(&raw)
+        .and_then(|u| u.mail)
+        .ok_or_else(|| {
+            QueueError::Invalid("This message gives no address to unsubscribe by mail.".into())
+        })?;
+    let addressed = crate::message::render(&raw);
+    let draft = create_draft(store, random, clock, locator.account)?;
+    let sent = (|| {
+        let stored = store.draft(draft)?.ok_or(QueueError::NotFound)?;
+        let identities = store.identities(stored.account)?;
+        let identity = identities
+            .iter()
+            .find(|i| {
+                addressed
+                    .to
+                    .iter()
+                    .chain(&addressed.cc)
+                    .any(|a| a.email.eq_ignore_ascii_case(&i.email))
+            })
+            .or_else(|| identities.first())
+            .map(|i| i.id);
+        let mut content = stored.content;
+        content.identity = identity;
+        content.to = vec![EmailAddress {
+            name: None,
+            email: mail.to,
+        }];
+        content.subject = mail.subject;
+        content.body_html = crate::compose::escape_html(&mail.body).replace('\n', "<br>");
+        send_draft(store, clock, draft, content)
+    })();
+    if sent.is_err() {
+        // Best effort: an unsent draft would otherwise stay in Drafts.
+        let _ = discard_draft(store, clock, draft);
+    }
+    sent
+}
+
 /// Most messages of one folder a rule is run on: the newest ones the store
 /// holds. A folder is only partly stored until it has been listed to its end.
 pub const RULE_SCAN_LIMIT: u32 = 5000;

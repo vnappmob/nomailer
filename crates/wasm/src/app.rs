@@ -637,12 +637,21 @@ pub async fn load_message(
 ) -> Result<(RenderedMessage, bool), String> {
     let raw = raw(app, email).await?;
     let junk = in_junk(app, email).map_err(|e| store_error(&e))?;
-    let message = if show_images && !junk {
+    let mut message = if show_images && !junk {
         render_with(&raw, true)
     } else {
         render(&raw)
     };
+    if message.unsubscribe.is_some() && !may_unsubscribe(app, email).map_err(|e| store_error(&e))? {
+        message.unsubscribe = None;
+    }
     Ok((message, junk))
+}
+
+/// Whether Unsubscribe may be offered for a stored email (card ux-59):
+/// not junk, not in Deleted Items, not in a linked account.
+pub fn may_unsubscribe(app: &Rc<App>, email: EmailId) -> Result<bool, StoreError> {
+    nomailer_core::unsubscribe::may_offer_stored(&app.store, email)
 }
 
 /// Whether a stored email is in a mailbox with the role Junk.

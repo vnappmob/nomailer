@@ -278,6 +278,9 @@ pub(crate) struct MessageDto {
     /// for a public mail provider.
     trust_domain: Option<String>,
     attachments: Vec<AttachmentDto>,
+    /// How to leave the list the message came from, when offered (card
+    /// ux-59): never for junk mail.
+    unsubscribe: Option<crate::unsubscribe::UnsubscribeDto>,
 }
 
 #[derive(Serialize)]
@@ -1398,6 +1401,10 @@ pub(crate) fn message_dto(
         tracker_hosts: m.trackers.hosts,
         tracker_host_total: m.trackers.host_total,
         attachments: m.attachments.into_iter().map(Into::into).collect(),
+        unsubscribe: m
+            .unsubscribe
+            .and_then(|u| u.action(true))
+            .map(|a| crate::unsubscribe::UnsubscribeDto::of(&a)),
     }
 }
 
@@ -1416,6 +1423,22 @@ pub async fn load_message(
         blocking(move || block_on(mail::load_message_shown(&app, EmailId(email_id), show_now)))
             .await?;
     Ok(message_dto(shown.message, remote_policy, shown.images))
+}
+
+/// The Unsubscribe the reader confirmed (card ux-59): `kind` (`oneClick`,
+/// `mail` or `page`) and `domain` are what the confirmation named. The
+/// target is read again from the stored message.
+#[tauri::command]
+pub async fn unsubscribe(
+    webview: tauri::Webview,
+    app: AppState<'_>,
+    email_id: i64,
+    kind: String,
+    domain: String,
+) -> Result<(), String> {
+    crate::windows::own_message(webview.label(), email_id)?;
+    let app = Arc::clone(&app);
+    crate::unsubscribe::run(&app, EmailId(email_id), &kind, &domain).await
 }
 
 /// Saves attachment `index` of a message where the user chooses, or, with
