@@ -23,6 +23,10 @@ interface ShellOptions {
   partial?: boolean;
   sender?: string;
   junk?: boolean;
+  /** Trackers the core removed (card ux-60, D63), in every image state. */
+  trackers?: number;
+  /** Other remote references while blocked (default 2). */
+  blocked?: number;
 }
 
 /** The stub's `loadMessage` and trust calls as the shell answers them; each message has two remote images. */
@@ -55,7 +59,10 @@ async function stubShell(page: Page, opts: ShellOptions = {}) {
           date: Math.floor(Date.now() / 1000),
           text: null,
           html: `<!doctype html><html><body><p class="marker">${allowed ? "with images" : "blocked"}</p></body></html>`,
-          blockedRemote: allowed ? (o.partial ? 1 : 0) : 2,
+          blockedRemote: allowed ? (o.partial ? 1 : 0) : (o.blocked ?? 2),
+          trackersBlocked: o.trackers ?? 0,
+          trackerHosts: o.trackers ? ["open.example.test", "t.example.test"] : [],
+          trackerHostTotal: o.trackers ? 2 : 0,
           remotePolicy: policy,
           images: o.junk ? "junk" : allowed ? "allowed" : "blocked",
           trust: true,
@@ -204,4 +211,31 @@ test("the message window has the same notice", async ({ page }) => {
   await button(page, "Show images").click();
   await expect(marker(page)).toHaveText("with images");
   await expect(notice(page)).toHaveCount(0);
+});
+
+// Card ux-60 (D63): trackers stay blocked after Show images, and the line says so.
+const trackersLine = (page: Page) => page.locator(".trackers");
+
+test("the trackers line lists the hosts and stays after Show images", async ({ page }) => {
+  await stubShell(page, { trackers: 3 });
+  await openFirst(page);
+  await expect(trackersLine(page)).toContainText("3 trackers blocked");
+  await expect(page.locator(".trackers .hosts")).toHaveCount(0);
+  const toggle = page.getByRole("button", { name: "Show the blocked trackers" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(page.getByRole("button", { name: "Hide the blocked trackers" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".trackers .hosts li")).toHaveText(["open.example.test", "t.example.test"]);
+  await button(page, "Show images").click();
+  await expect(marker(page)).toHaveText("with images");
+  await expect(notice(page)).toHaveCount(0);
+  await expect(trackersLine(page)).toContainText("3 trackers blocked");
+});
+
+test("a message with only trackers shows the line without Show images", async ({ page }) => {
+  await stubShell(page, { trackers: 1, blocked: 0 });
+  await openFirst(page);
+  await expect(trackersLine(page)).toContainText("1 tracker blocked");
+  await expect(notice(page)).toHaveCount(0);
+  await expect(button(page, "Show images")).toHaveCount(0);
 });

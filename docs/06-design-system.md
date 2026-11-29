@@ -409,6 +409,8 @@ A shared frame (`.backdrop`, `.dialog` in `app.css`): `--surface-raised`, `--rad
 
 Inline messages that need attention but are not errors (blocked remote content, removal confirmations, a refused save) use the notice style: `--sun-soft` background, `--sun-line` border, `--sun-text`, `--radius-md`.
 
+**Trackers line (ux-60, D63).** When the core removed trackers from a message (tracking pixels and images from known open-tracking hosts; "Trackers" in the architecture document), the remote-content notice component (`RemoteNotice.svelte`) adds one quiet line under the notice, or on its own when there is no notice: the 12 px shield icon and "3 trackers blocked" ("1 tracker blocked") in `--text-sm` `--text-tertiary`, then a quiet text button "Show" (`aria-expanded`, "Hide" while open, labelled "Show the blocked trackers"). Open, it lists the hosts under the line, one per row, in `--text-xs` `--text-secondary`, at most ten, and "and n more" when the count of hosts is larger. The line is the same whatever the image state: while images are blocked, after Show images or a trusted sender (trackers stay blocked, so the line stays), in Junk, and in a message that has trackers and no other remote content, where it is the only line. It never offers a button that would load a tracker. Same margins as the muted line of the notice (`compact` in a conversation). No new tokens.
+
 ### Conversation
 
 Each message is a card on the canvas (`--surface`, `--radius-lg`, `--shadow-1`). Collapsed cards show sender, preview and date on one line; an unread card has the accent dot.

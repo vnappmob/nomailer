@@ -44,6 +44,7 @@ pub mod snooze;
 pub mod sync;
 pub mod templates;
 pub mod thread;
+pub mod trackers;
 pub mod unified;
 
 /// Returns the version of the core crate.

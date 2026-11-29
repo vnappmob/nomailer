@@ -51,6 +51,26 @@ export function imageNotice(m: Message, failed: number, canChoose: boolean, canO
   return { kind: "blocked", text, choices };
 }
 
+/** The trackers line under the notice (card ux-60, D63). */
+export interface TrackerLine {
+  text: string;
+  hosts: string[];
+  /** Hosts beyond the listed ones, for "and n more". */
+  more: number;
+}
+
+/**
+ * The trackers line for `m`, or `null` when none were removed. The same in
+ * every image state: trackers stay blocked after Show images.
+ */
+export function trackerLine(m: Message): TrackerLine | null {
+  const count = m.trackersBlocked ?? 0;
+  if (count <= 0) return null;
+  const hosts = m.trackerHosts ?? [];
+  const total = Math.max(m.trackerHostTotal ?? hosts.length, hosts.length);
+  return { text: `${plural(count, "tracker", "trackers")} blocked`, hosts, more: total - hosts.length };
+}
+
 /** Images of a frame's document that finished without loading. */
 export function failedImages(doc: Document | null): number {
   if (!doc) return 0;
