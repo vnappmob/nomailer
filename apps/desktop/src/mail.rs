@@ -1869,6 +1869,7 @@ mod tests {
                 subject: None,
                 from: Vec::new(),
                 to: Vec::new(),
+                cc: Vec::new(),
                 received_at: Some(1),
                 keywords: if junk {
                     [nomailer_core::backend::mail::Keyword::new("$junk")]
