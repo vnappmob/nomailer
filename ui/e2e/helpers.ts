@@ -1,5 +1,26 @@
 import type { Locator, Page } from "@playwright/test";
 
+/**
+ * The instant the e2e tests run at: Wednesday 2026-11-18, 12:00 local time.
+ * The stub bridge's synthetic mail and events are dated relative to "now", so
+ * a test that reads the real clock passes or fails with the day it runs on:
+ * after midnight "Today" turns into "Yesterday", and on a Saturday or Sunday
+ * the Work week and Week views open on the coming week (`todayAnchor`) and
+ * leave today's events off the grid. Specs that look at dates therefore call
+ * {@link pinClock} before the page loads. `NOMAILER_E2E_NOW` (anything `Date`
+ * parses, read as local time when it has no offset) moves the instant, to run
+ * the suite at awkward ones (see "Test automation" in docs/02-architecture.md).
+ */
+export const PINNED_NOW = new Date(
+  (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.NOMAILER_E2E_NOW ??
+    new Date(2026, 10, 18, 12, 0),
+);
+
+/** Fixes the page's clock at {@link PINNED_NOW} (it keeps running from there); call before `page.goto`. */
+export async function pinClock(page: Page, at: Date = PINNED_NOW): Promise<void> {
+  await page.clock.install({ time: at });
+}
+
 /** Methods the stub bridge was called with, in order. */
 export async function calls(page: Page): Promise<string[]> {
   return page.evaluate(() => (window.__nomailerStub?.calls ?? []).map((c) => c.method));

@@ -5,7 +5,12 @@
  * are listed in "Keyboard and screen-reader pass" in docs/02-architecture.md.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { pinClock } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await pinClock(page);
+});
 
 /** The problems on the page, each as "rule: element". */
 async function audit(page: Page): Promise<string[]> {
