@@ -124,6 +124,7 @@ fn mailbox(id: &str, role: Option<MailboxRole>) -> RemoteMailbox {
 
 fn summary(id: &str, mailboxes: &[&str], at: i64, thread: &str) -> EmailSummary {
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes
@@ -674,6 +675,7 @@ impl Env {
 
     fn content(&self, subject: &str) -> DraftContent {
         DraftContent {
+            importance: Default::default(),
             on_behalf_of: None,
             identity: Some(self.store.identities(self.account).unwrap()[0].id),
             to: vec![EmailAddress {

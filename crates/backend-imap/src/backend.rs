@@ -24,9 +24,10 @@ use crate::{Endpoint, Security, StreamConnector, headers, utf7};
 /// Attributes fetched for a message summary. `References` and the
 /// envelope's `In-Reply-To` feed local threading (see "Local threading" in
 /// the architecture document); `BODYSTRUCTURE` tells whether the message
-/// has a file attached (card ux-18).
+/// has a file attached (card ux-18); the three fields that carry importance
+/// come with `References` in one header fetch (card ux-21, D67).
 pub(crate) const SUMMARY_ITEMS: &str = "(UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE \
-     BODY.PEEK[HEADER.FIELDS (REFERENCES)])";
+     BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])";
 
 /// What the server advertised after login.
 #[derive(Debug, Clone, Copy, Default)]
@@ -725,6 +726,10 @@ fn summary(fetch: &Fetch, mailbox: &str, uid_validity: u32) -> Option<EmailSumma
         references.extend(in_reply_to);
     }
     Some(EmailSummary {
+        importance: fetch
+            .header()
+            .map(nomailer_core::importance::Importance::of)
+            .unwrap_or_default(),
         id: EmailRef {
             mailbox: mailbox.to_owned(),
             uid_validity,
@@ -1761,6 +1766,33 @@ mod tests {
         assert_eq!(got[0].message_id, got[1].message_id);
         assert_ne!(got[0].keywords, got[1].keywords);
         assert!(got.iter().all(|e| e.mailboxes.len() == 1));
+        assert!(stream.remaining().is_empty());
+    }
+
+    #[tokio::test]
+    async fn importance_is_read_from_the_header_fields_fetched_with_the_summary() {
+        use nomailer_core::importance::Importance;
+        let (mut b, stream) = open(include_str!("../fixtures/get-emails-importance.imap")).await;
+        let got = b
+            .get_emails(&[
+                id(1_700_000_001, 1, "INBOX"),
+                id(1_700_000_001, 2, "INBOX"),
+                id(1_700_000_001, 3, "INBOX"),
+            ])
+            .await
+            .unwrap();
+        let level = |subject: &str| {
+            got.iter()
+                .find(|e| e.subject.as_deref() == Some(subject))
+                .map(|e| e.importance)
+        };
+        // Importance beats X-Priority; X-Priority's text after the digit is
+        // ignored; a message with neither is normal.
+        assert_eq!(level("Urgent"), Some(Importance::High));
+        assert_eq!(level("Later"), Some(Importance::Low));
+        assert_eq!(level("Plain"), Some(Importance::Normal));
+        let plain = got.iter().find(|e| e.subject.as_deref() == Some("Plain"));
+        assert_eq!(plain.unwrap().references, ["one@example.org"]);
         assert!(stream.remaining().is_empty());
     }
 

@@ -48,6 +48,7 @@ pub(crate) fn summarize(id: &RemoteEmailId, header: &[u8], size: u64, now: i64) 
         references
     };
     EmailSummary {
+        importance: nomailer_core::importance::Importance::of(header),
         id: id.clone(),
         mailboxes: vec![RemoteMailboxId(INBOX.into())],
         message_id,
@@ -93,6 +94,19 @@ Date: Mon, 02 Jan 2027 10:00:00 +0000\r\n\r\n";
         assert_eq!(s.received_at, Some(1_798_884_000));
         assert_eq!(s.size, 1234);
         assert!(s.keywords.is_empty());
+    }
+
+    #[test]
+    fn importance_is_read_from_the_downloaded_header() {
+        use nomailer_core::importance::Importance;
+        let level = |fields: &str| {
+            let header = format!("Subject: x\r\n{fields}\r\n\r\n");
+            summarize(&RemoteEmailId("u:9".into()), header.as_bytes(), 1, 0).importance
+        };
+        assert_eq!(level("Importance: High\r\n"), Importance::High);
+        assert_eq!(level("X-Priority: 5 (Lowest)\r\n"), Importance::Low);
+        assert_eq!(level("Priority: urgent\r\n"), Importance::High);
+        assert_eq!(level(""), Importance::Normal);
     }
 
     #[test]

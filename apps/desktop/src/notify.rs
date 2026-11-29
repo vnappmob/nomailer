@@ -231,6 +231,7 @@ mod tests {
             keywords.insert(Keyword::new(Keyword::SEEN));
         }
         EmailListItem {
+            importance: Default::default(),
             id: EmailId(id),
             subject: subject.map(str::to_owned),
             from: vec![EmailAddress {

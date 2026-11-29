@@ -130,6 +130,7 @@ fn dev_server_imap_sync_send_change_and_idle() {
         let message_id = new_message_id(&OsRandom, &address);
         let subject = format!("nomailer imap test {}", &message_id[..8]);
         let message = OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: message_id.clone(),
             identity: None,
@@ -297,6 +298,7 @@ fn dev_server_imap_app_add_read_send_change() {
         let tag = new_message_id(&OsRandom, &s.address.address);
         let subject = format!("nomailer imap app test {}", &tag[..8]);
         let content = DraftContent {
+            importance: Default::default(),
             on_behalf_of: None,
             identity: Some(identity),
             to: vec![EmailAddress {

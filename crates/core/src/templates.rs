@@ -275,6 +275,7 @@ pub fn build_message(template: &Template, from: &str) -> Vec<u8> {
         template.subject.clone()
     };
     let outgoing = OutgoingMessage {
+        importance: Default::default(),
         message_id,
         identity: None,
         from: EmailAddress {

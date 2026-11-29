@@ -204,6 +204,7 @@ fn dev_server_imap_bench() {
             &SystemClock,
             draft,
             DraftContent {
+                importance: Default::default(),
                 on_behalf_of: None,
                 identity: Some(identity),
                 to: vec![EmailAddress {

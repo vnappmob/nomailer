@@ -196,6 +196,10 @@ pub struct EmailRowDto {
     /// folder, has a file attached (card ux-18).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     has_attachment: bool,
+    /// `high` or `low` when the sender marked the message so (card ux-21,
+    /// D67); absent for normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    importance: Option<&'static str>,
     /// The email is in a Sent or Drafts folder (card ux-15).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     in_sent_or_drafts: bool,
@@ -217,6 +221,12 @@ impl From<Conversation> for EmailRowDto {
             ..Self::from(c.latest)
         }
     }
+}
+
+/// The importance as the UI reads it: only High and Low are sent (card
+/// ux-21, D67).
+fn importance_name(i: nomailer_core::importance::Importance) -> Option<&'static str> {
+    (i != nomailer_core::importance::Importance::Normal).then(|| i.as_str())
 }
 
 impl From<EmailListItem> for EmailRowDto {
@@ -241,6 +251,7 @@ impl From<EmailListItem> for EmailRowDto {
             from: addresses(e.from),
             to: addresses(e.to),
             has_attachment: e.has_attachment,
+            importance: importance_name(e.importance),
             in_sent_or_drafts: e.in_sent_or_drafts,
             received_at: e.received_at,
             preview: e.preview,
@@ -281,6 +292,10 @@ pub(crate) struct MessageDto {
     /// How to leave the list the message came from, when offered (card
     /// ux-59): never for junk mail.
     unsubscribe: Option<crate::unsubscribe::UnsubscribeDto>,
+    /// `high` or `low` when the sender marked the message so (card ux-21,
+    /// D67); absent for normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    importance: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -1401,6 +1416,7 @@ pub(crate) fn message_dto(
         tracker_hosts: m.trackers.hosts,
         tracker_host_total: m.trackers.host_total,
         attachments: m.attachments.into_iter().map(Into::into).collect(),
+        importance: importance_name(m.importance),
         unsubscribe: m
             .unsubscribe
             .and_then(|u| u.action(true))
@@ -1581,6 +1597,8 @@ pub struct DraftDto {
     /// Queued for sending; the content can no longer change.
     sending: bool,
     receipts: ReceiptsDto,
+    /// `low`, `normal` or `high` (card ux-21, D67).
+    importance: &'static str,
     /// Sent on behalf of this address (card p4-16).
     on_behalf_of: Option<AddressDto>,
 }
@@ -1619,6 +1637,7 @@ impl From<Draft> for DraftDto {
                 read: d.content.receipts.read,
                 delivery: d.content.receipts.delivery,
             },
+            importance: d.content.importance.as_str(),
         }
     }
 }
@@ -1636,6 +1655,9 @@ pub struct DraftFieldsDto {
     /// Missing keeps none asked for, as before card p4-14.
     #[serde(default)]
     receipts: ReceiptsDto,
+    /// `low`, `normal` or `high`; absent is normal (card ux-21, D67).
+    #[serde(default)]
+    importance: Option<String>,
     /// Send on behalf of this address (card p4-16); absent for none.
     #[serde(default)]
     on_behalf_of: Option<AddressInputDto>,
@@ -1655,6 +1677,11 @@ impl DraftFieldsDto {
                 .map_err(|e| format!("\u{201c}{}\u{201d} is not a valid email address.", e.entry))
         };
         Ok(DraftContent {
+            importance: self
+                .importance
+                .as_deref()
+                .map(nomailer_core::importance::Importance::from_name)
+                .unwrap_or_default(),
             on_behalf_of: match self.on_behalf_of {
                 Some(a) if !a.email.trim().is_empty() => Some(EmailAddress {
                     name: a.name.filter(|n| !n.trim().is_empty()),

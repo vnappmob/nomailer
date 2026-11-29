@@ -2,7 +2,7 @@
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
   import { Editor, type JSONContent } from "@tiptap/core";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -137,6 +137,9 @@
   /** The receipts the message asks for (card p4-14), in the Options area. */
   // svelte-ignore state_referenced_locally
   let receipts = $state({ read: draft.receipts?.read ?? false, delivery: draft.receipts?.delivery ?? false });
+  /** The importance the message is sent with (card ux-21, D67), in the Options area. */
+  // svelte-ignore state_referenced_locally
+  let importance = $state<Importance>(draft.importance ?? "normal");
   let optionsOpen = $state(false);
   /** The account's server returns delivery receipts. */
   let deliveryOffered = $state(false);
@@ -574,6 +577,7 @@
       subject,
       bodyHtml: editor?.getHTML() ?? "",
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
+      importance,
       onBehalfOf,
     };
   }
@@ -869,10 +873,27 @@
 
   <details class="options" bind:open={optionsOpen}>
     <summary
-      >Options{#if !optionsOpen && (receipts.read || (receipts.delivery && deliveryOffered))}<span class="requested"
+      >Options{#if !optionsOpen && importance !== "normal"}<span class="requested"
+          >{importance === "high" ? "High" : "Low"} importance</span
+        >{/if}{#if !optionsOpen && (receipts.read || (receipts.delivery && deliveryOffered))}<span class="requested"
           >Receipts requested</span
         >{/if}</summary
     >
+    <div class="option">
+      <label for="{idPrefix}-importance">Importance</label>
+      <select
+        id="{idPrefix}-importance"
+        value={importance}
+        onchange={(e) => {
+          importance = e.currentTarget.value as Importance;
+          changed();
+        }}
+      >
+        <option value="high">High</option>
+        <option value="normal">Normal</option>
+        <option value="low">Low</option>
+      </select>
+    </div>
     <div class="option">
       <label
         ><input

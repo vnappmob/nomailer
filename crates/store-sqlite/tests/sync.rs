@@ -49,6 +49,7 @@ fn email(id: &str, mailboxes: &[&str], received_at: i64, seen: bool) -> EmailSum
         keywords.insert(Keyword::new(Keyword::SEEN));
     }
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes

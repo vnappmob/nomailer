@@ -154,6 +154,7 @@ pub(crate) async fn setup_as(store: SqliteStore, user: &str, password: &str) -> 
 impl Env {
     pub(crate) fn content(&self, subject: &str, body: &str) -> DraftContent {
         DraftContent {
+            importance: Default::default(),
             on_behalf_of: None,
             identity: Some(self.store.identities(self.account).unwrap()[0].id),
             to: vec![EmailAddress {

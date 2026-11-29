@@ -70,6 +70,8 @@ macro_rules! conformance {
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
             list_filters_select_flagged_to_me_and_attachments,
+            importance_is_kept_listed_and_learned_from_the_stored_message,
+            drafts_keep_their_importance,
             pinned_emails_and_conversations_come_first,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
             folder_lists_follow_dates_through_moves_and_updates,
@@ -203,6 +205,7 @@ fn email(id: &str, mailboxes: &[&str], received_at: Option<i64>, seen: bool) -> 
         keywords.insert(Keyword::new(Keyword::SEEN));
     }
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes
@@ -1632,6 +1635,97 @@ pub fn list_rows_carry_recipients_attachments_and_sent_or_drafts<S: Store>(store
     store
         .set_has_attachment(nomailer_core::model::EmailId(-1), true)
         .unwrap();
+}
+
+/// Importance (card ux-21, D67): the list rows carry what the summary said
+/// (also on a conversation row and after an update), and storing a message
+/// sets it from the message's own header, for a row listed without it.
+pub fn importance_is_kept_listed_and_learned_from_the_stored_message<S: Store>(store: &S) {
+    use nomailer_core::importance::Importance;
+    let account = with_mailboxes(store);
+    let inbox = local(store, account, "a");
+    let mut high = email("hi", &["a"], Some(300), false);
+    high.importance = Importance::High;
+    let mut low = email("lo", &["a"], Some(200), false);
+    low.importance = Importance::Low;
+    let plain = email("no", &["a"], Some(100), false);
+    store.upsert_emails(account, &[high, low, plain]).unwrap();
+    let levels = |store: &S| -> Vec<Importance> {
+        store
+            .emails_in_mailbox(inbox, nomailer_core::model::ListSort::default(), 0, 10)
+            .unwrap()
+            .iter()
+            .map(|e| e.importance)
+            .collect()
+    };
+    assert_eq!(
+        levels(store),
+        [Importance::High, Importance::Low, Importance::Normal]
+    );
+    let row = |store: &S, id: &str| {
+        store
+            .emails_by_remote(account, &[rid(id)])
+            .unwrap()
+            .remove(0)
+    };
+    assert_eq!(row(store, "lo").importance, Importance::Low);
+
+    // A later listing replaces it.
+    let mut changed = email("no", &["a"], Some(100), false);
+    changed.importance = Importance::High;
+    store.upsert_emails(account, &[changed]).unwrap();
+    assert_eq!(row(store, "no").importance, Importance::High);
+
+    // A conversation row shows its newest message's level.
+    let mut newest = threaded(email("c2", &["a"], Some(900), false), "t1");
+    newest.importance = Importance::Low;
+    let oldest = threaded(email("c1", &["a"], Some(800), false), "t1");
+    store.upsert_emails(account, &[oldest, newest]).unwrap();
+    let conversations = store.conversations_in_mailbox(inbox, 0, 10).unwrap();
+    assert_eq!(conversations[0].latest.importance, Importance::Low);
+
+    // The stored message is the authority: a row stored without importance
+    // learns it from the header, and loses it when the header has none.
+    let id = row(store, "c1").id;
+    store
+        .set_raw_body(id, b"Importance: high\r\nSubject: x\r\n\r\nBody", 1)
+        .unwrap();
+    assert_eq!(row(store, "c1").importance, Importance::High);
+    store
+        .set_raw_body(id, b"X-Priority: 5\r\nSubject: x\r\n\r\nBody", 1)
+        .unwrap();
+    assert_eq!(row(store, "c1").importance, Importance::Low);
+    store
+        .set_raw_body(id, b"Subject: x\r\n\r\nBody", 1)
+        .unwrap();
+    assert_eq!(row(store, "c1").importance, Importance::Normal);
+}
+
+/// A draft keeps the importance chosen in the composer through saves and
+/// reads (card ux-21, D67).
+pub fn drafts_keep_their_importance<S: Store>(store: &S) {
+    use nomailer_core::importance::Importance;
+    let account = account(store);
+    let mut new = new_draft(account, "imp@example.test");
+    new.content.importance = Importance::High;
+    let id = store.create_draft(&new).unwrap();
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.importance,
+        Importance::High
+    );
+    let mut content = content("Hello");
+    content.importance = Importance::Low;
+    assert!(store.save_draft(id, &content, 20).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.importance,
+        Importance::Low
+    );
+    content.importance = Importance::Normal;
+    assert!(store.save_draft(id, &content, 30).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.importance,
+        Importance::Normal
+    );
 }
 
 /// The order and grouping of a folder's lists follow each email's date

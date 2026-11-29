@@ -276,6 +276,7 @@
             {onaddcontact}
             emailId={row.id}
             unsubscribe={typeof m === "object" ? (m.unsubscribe ?? null) : null}
+            importance={(typeof m === "object" ? m.importance : null) ?? row.importance ?? null}
           />
         {:else}
           <span class="from selectable">{label}</span>

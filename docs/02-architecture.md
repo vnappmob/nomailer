@@ -3048,6 +3048,39 @@ A message from a mailing list names how to leave it in `List-Unsubscribe` (RFC 2
 - **Tests.** Core: the rules of RFC 2369 section 2 and its examples, schemes, one-click conditions, refused hosts and addresses, header injection through `subject`, caps, the request shape and the outcome messages. Store: the mail path through the queue and its refusals. Shell: the public-address check, the resolver's refusal, the URL check, a request on the wire to a local test server (headers, body, no redirect followed), and that Junk and `$junk` mail offer nothing. UI: the confirmation texts (unit) and the button, dialog and each path with the stub bridge (end-to-end).
 - **Not covered.** DKIM verification (above); unsubscribing from several messages or a whole sender at once; remembering that a list was left, so a second confirmation (the message reopened, or open in two windows) sends again; a popup blocker on the web, which `noopener` keeps the bridge from detecting, so the status line may say the page opened when it did not; `List-Unsubscribe` in other header encodings; a real list (only synthetic messages and a local test server were used).
 
+## Message importance (card ux-21, D67)
+
+Status: built 2026-11-29 on desktop and web; not checked against Outlook or a real server's header handling.
+
+A sender can mark a message High or Low. Outlook shows a red exclamation mark for High and a down arrow for Low and lets the composer set it; the Outlook parity review of 2026-11-23 (findings F8 and F17) found the gap. Importance is a property of the message as received, read from its header and kept on the list row, so the list never reads a message body to draw it (invariant 1). It is read with three fields, tried in this order, the first with a usable value deciding (`nomailer_core::importance`):
+
+| Field | Values | Source |
+|---|---|---|
+| `Importance` | `low`, `normal`, `high` (case-insensitive) | RFC 2156 section 5.3.4 (read 2026-11-29: the field and its EBNF), registered for mail by RFC 4021 (read 2026-11-29: the registration table lists it) |
+| `X-Priority` | A digit 1 to 5, optionally followed by text such as `(Highest)`: 1 and 2 high, 3 normal, 4 and 5 low | No specification: a de facto field of many mail clients. The scale is common practice and is **unverified** against any document. |
+| `Priority` | `normal`, `non-urgent`, `urgent` | RFC 2156 (the EBNF read 2026-11-29), registered by RFC 4021 |
+
+The order follows Microsoft's description of how Exchange maps these fields to a message's importance (MS-OXCMAIL section 2.2.3.2.5, found by a search 2026-11-29: a client may use `Priority`, `X-Priority` or `X-MSMail-Priority` instead of `Importance`, and the `Importance` text values are Low, Normal and High; the page's exact wording was not read in full). `X-MSMail-Priority` is not read: its values are not specified anywhere read, and a message that carries it carries `Importance` or `X-Priority` too in practice (unverified). A value that is not understood counts as absent, so the next field is tried; a message with none is Normal.
+
+**Data model.** `Importance { Low, Normal, High }` is a field of `EmailSummary` (what a backend reports), of `EmailListItem` (the list row; a conversation row shows its newest message's), of `RenderedMessage` (the reading pane's header) and of `DraftContent` and `OutgoingMessage` (what is written). The SQLite store keeps it as `emails.importance` and `drafts.importance`, an integer (-1 low, 0 normal, 1 high), added by schema version 28 (26 holds the Cc of card ux-20, D63, and 27 the repair counts of card ux-39), and the in-memory store as a field of its row; both run the same conformance tests. The list queries select it with the other list columns.
+
+**Where each backend reads it.**
+
+| Backend | Source | When |
+|---|---|---|
+| JMAP | `header:Importance:asText`, `header:X-Priority:asText` and `header:Priority:asText` in the `Email/get` of the list properties (RFC 8621 section 4.1.3 header properties; the form is the one the backend already uses to write `header:Disposition-Notification-To:asAddresses`) | Every summary fetched from this change on |
+| IMAP | The three field names added to the `BODY.PEEK[HEADER.FIELDS (…)]` that already fetches `References` | Every summary fetched from this change on |
+| POP3 | The `TOP n 0` header of each message, at parse time | Each message as it is listed |
+| Any, from the stored message | `Importance::of(raw)` whenever a message body is stored (`set_raw_body`) | Each body stored or downloaded, including the background prefetch (D49) |
+
+**Existing data.** Messages stored before schema version 28 are filled where the app already holds the message: the migration reads the header block of every stored body once (`after_migration`, the same way schema 3 indexed stored bodies). The rest, headers without a body, read as Normal until the message is listed again by a sync (JMAP lists only changed messages, IMAP only new ones and flag changes) or its body is stored (opening it, the background prefetch, a POP3 download). There is no backfill pass over the server: a quiet mark on old mail is not worth a full re-fetch of every folder, and the mark appears on the mail a user is about to read, since opening stores the body. The conformance and migration tests cover this.
+
+**Writing it.** The composer's Options hold Importance (High, Normal, Low), kept on the draft (a column), saved and restored with it. A message that is not Normal carries two fields: `Importance: high|low` and `X-Priority: 1|5`, in the message the core builds (`mime.rs`, for IMAP, POP3 and the local Sent copy) and as `header:Importance:asText` and `header:X-Priority:asText` in the JMAP `Email/set`. Normal writes nothing, as most clients do. A saved draft carries them too, so a draft opened on the server keeps its mark. Outlook reads `Importance` first (MS-OXCMAIL, as above); the two numbers are what other clients read. That Outlook shows a message so written as High or Low is **unverified**: it was not tried against an Outlook installation.
+
+**Not built.** Sorting or filtering by importance (the card's optional part), `Sensitivity`, `X-MSMail-Priority`, and a per-message importance on a draft opened from the server's Drafts folder (a draft is the local one the composer holds).
+
+**Tests.** Core: the field parser (order, `X-Priority` scale and text, `Priority`, case, body ignored) and the outgoing fields. JMAP: a recorded `Email/get` with the three properties and the `Email/set` fields. IMAP: a transcript with the header literal. POP3: the summary. Stores: the shared conformance tests (list rows, an update, a conversation row, a body setting and clearing it, drafts) and a SQLite test of the version 26 to 27 migration. UI: WebKit end-to-end `ui/e2e/ux-21.spec.ts`.
+
 ## Open technical questions
 
 Each of these is answered in phase P0, in writing, before feature work begins.
@@ -3100,6 +3133,8 @@ Each of these is answered in phase P0, in writing, before feature work begins.
 | Do the Windows and Linux builds made by the release workflow work: the Windows Credential Manager and the Linux Secret Service for passwords (and whether every token fits the Credential Manager's size limit), the XDG portal file dialogs, dragging files out, notifications and updating? Compiled on CI only; nobody has run them (D54). (Unverified.) | Mark the affected platform's build as not working in the release notes and fix it before its phase (P3 for Windows); stop shipping the Linux packages if the Secret Service cannot be relied on |
 | Is there a maintained list of email open-tracking hosts with a licence compatible with Apache-2.0 distribution, and are the hand-made entries of `trackers::KNOWN` (card ux-60, D64) accurate? (Unverified.) | Keep the hand-made list, correct entries when pilot users report one, and rely on pixel detection |
 | Can the app know that a message passed DKIM with a signature covering `List-Unsubscribe` and `List-Unsubscribe-Post`, as RFC 8058 section 4 asks before one-click is offered? The core and the shells do not verify DKIM, and an `Authentication-Results` field cannot be trusted without the receiving server's `authserv-id` (RFC 8601). One-click is offered when a `DKIM-Signature` names both fields, which a forged message can satisfy. (Unverified; see [Unsubscribe](#unsubscribe-card-ux-59-d63).) | Verify DKIM in the shell (DNS lookup of the key), or trust `Authentication-Results` only from a configured `authserv-id`; otherwise offer the mail target or the page instead of one-click |
+| Does Outlook show a message written with `Importance: high` and `X-Priority: 1` (or the Low pair) as High (Low) importance, and is `X-Priority`'s scale (1 and 2 high, 4 and 5 low) what other clients write? The scale is common practice, not specified; `X-MSMail-Priority` is not read or written. (Unverified; card ux-21, D67.) | Send to an Outlook account and compare; add `X-MSMail-Priority` if it matters |
+| Does every IMAP server that answers `BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)]` return the fields it holds (a server may reply with the section name in another case or order), and does a JMAP server return `header:…:asText` as `null` for a missing field? Checked only against synthetic transcripts and responses. (Unverified; card ux-21, D67.) | Treat a missing or unreadable value as Normal, as built |
 
 ## P0 findings
 

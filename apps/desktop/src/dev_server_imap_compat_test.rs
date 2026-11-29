@@ -144,6 +144,7 @@ fn find(
 
 fn message(address: &str, id: &str, subject: &str, parent: Option<&str>) -> OutgoingMessage {
     OutgoingMessage {
+        importance: Default::default(),
         sender: None,
         message_id: id.to_owned(),
         identity: None,

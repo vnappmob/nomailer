@@ -316,6 +316,7 @@ fn store_downloaded(app: &App, id: AccountId, tag: &str, part: &str, flagged: bo
         .upsert_emails(
             id,
             &[EmailSummary {
+                importance: Default::default(),
                 cc: Vec::new(),
                 id: remote.clone(),
                 mailboxes: vec![inbox.remote_id],

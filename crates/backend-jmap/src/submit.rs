@@ -127,6 +127,14 @@ fn email_object(message: &OutgoingMessage, mailbox: &str, blobs: &[String]) -> V
             json!([address(to)]),
         );
     }
+    // Importance (card ux-21, D67): nothing for Normal.
+    if let Some(x_priority) = message.importance.x_priority() {
+        email.insert(
+            "header:Importance:asText".into(),
+            json!(message.importance.as_str()),
+        );
+        email.insert("header:X-Priority:asText".into(), json!(x_priority));
+    }
     let mut alternative = vec![
         json!({ "partId": "text", "type": "text/plain" }),
         json!({ "partId": "html", "type": "text/html" }),
@@ -944,6 +952,7 @@ mod tests {
     #[test]
     fn email_object_leaves_out_empty_headers() {
         let message = OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -978,8 +987,46 @@ mod tests {
     }
 
     #[test]
+    fn importance_is_written_only_when_it_is_not_normal() {
+        use nomailer_core::importance::Importance;
+        let mut message = OutgoingMessage {
+            importance: Default::default(),
+            sender: None,
+            message_id: "abc@example.test".into(),
+            identity: None,
+            from: EmailAddress {
+                name: None,
+                email: "alice@example.test".into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Hi".into(),
+            html: "<p>x</p>".into(),
+            text: "x".into(),
+            in_reply_to: Vec::new(),
+            references: Vec::new(),
+            attachments: Vec::new(),
+            read_receipt_to: None,
+            delivery_receipt: false,
+        };
+        let normal = email_object(&message, "d", &[]);
+        assert!(normal.get("header:Importance:asText").is_none());
+        assert!(normal.get("header:X-Priority:asText").is_none());
+        message.importance = Importance::High;
+        let high = email_object(&message, "d", &[]);
+        assert_eq!(high["header:Importance:asText"], "high");
+        assert_eq!(high["header:X-Priority:asText"], "1");
+        message.importance = Importance::Low;
+        let low = email_object(&message, "d", &[]);
+        assert_eq!(low["header:Importance:asText"], "low");
+        assert_eq!(low["header:X-Priority:asText"], "5");
+    }
+
+    #[test]
     fn attachments_make_a_mixed_message_of_uploaded_blobs() {
         let message = OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1024,6 +1071,7 @@ mod tests {
     #[test]
     fn inline_pictures_go_into_a_related_part_with_the_html() {
         let message = OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1073,6 +1121,7 @@ mod tests {
     #[test]
     fn an_imip_reply_goes_inside_the_alternative_part() {
         let message = OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,

@@ -181,6 +181,8 @@ pub struct EmailListItem {
     /// "Message list rows: recipients and attachments" in the architecture
     /// document (card ux-18).
     pub has_attachment: bool,
+    /// How important the sender marked the message (card ux-21, D67).
+    pub importance: crate::importance::Importance,
     /// The email is in a folder whose role is Sent or Drafts, so a search
     /// result can show its recipients like those folders do (card ux-15).
     pub in_sent_or_drafts: bool,
@@ -436,6 +438,9 @@ pub struct DraftContent {
     pub body_html: String,
     /// The receipts asked for in the composer's Options (card p4-14).
     pub receipts: ReceiptRequests,
+    /// The importance the message is sent with (card ux-21, D67); kept on
+    /// the saved draft too.
+    pub importance: crate::importance::Importance,
     /// Send on behalf of this address (card p4-16): it becomes From and the
     /// identity becomes Sender.
     pub on_behalf_of: Option<EmailAddress>,

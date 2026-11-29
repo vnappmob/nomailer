@@ -12,6 +12,7 @@
   import type { Snippet } from "svelte";
   import type { Address, CoreBridge, Unsubscribe } from "../bridge";
   import AskDialog from "./AskDialog.svelte";
+  import Icon from "./Icon.svelte";
   import { unsubscribeDone, unsubscribeQuestion } from "./unsubscribe";
   import { categoryStyle, type ShownCategory } from "./categories";
   import { addressLabel, addressList, initials, longDate, readingDate, senderTint } from "./format";
@@ -34,6 +35,7 @@
     actions,
     emailId = null,
     unsubscribe = null,
+    importance = null,
   }: {
     bridge: CoreBridge;
     sender: Address | null;
@@ -56,6 +58,8 @@
     emailId?: number | null;
     /** What Unsubscribe does for this message; none hides the button. */
     unsubscribe?: Unsubscribe | null;
+    /** The sender's importance mark (card ux-21); none for normal. */
+    importance?: "high" | "low" | null;
   } = $props();
 
   /** The Unsubscribe confirmation, while open. */
@@ -190,6 +194,11 @@
     {/if}
   </div>
   <div class="when">
+    {#if importance}
+      <span class="importance {importance}" role="img" aria-label="{importance === 'high' ? 'High' : 'Low'} importance" title="{importance === 'high' ? 'High' : 'Low'} importance"
+        ><Icon name={importance === "high" ? "importanceHigh" : "importanceLow"} size={12} />{importance === "high" ? "High importance" : "Low importance"}</span
+      >
+    {/if}
     <span class="date selectable" title={longDate(date)}>{readingDate(date)}</span>
     {@render actions?.()}
   </div>
@@ -212,6 +221,20 @@
 {/if}
 
 <style>
+  /* Card ux-21: the sender's importance mark, before the date. */
+  .importance {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    margin-right: var(--space-3);
+    font-size: var(--text-sm);
+  }
+  .importance.high {
+    color: var(--danger);
+  }
+  .importance.low {
+    color: var(--text-tertiary);
+  }
   .unsubscribe {
     min-height: 0;
     padding: 0;
