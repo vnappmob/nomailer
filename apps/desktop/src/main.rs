@@ -383,6 +383,7 @@ fn main() {
             commands::load_older,
             commands::focus_mailbox,
             commands::save_attachment,
+            commands::save_all_attachments,
             commands::attachment_data,
             commands::mute_conversation,
             commands::snooze_email,

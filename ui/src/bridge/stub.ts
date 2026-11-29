@@ -694,6 +694,11 @@ const answers: Record<string, Answer> = {
   // bytes are a short text file.
   contactPhotos: {},
   attachmentData: () => new TextEncoder().encode("Synthetic attachment text.\nSecond line."),
+  saveAllAttachments: (_id: unknown, indexes: unknown) => ({
+    folder: "Reports",
+    saved: Array.isArray(indexes) ? indexes.length : 0,
+    failed: [],
+  }),
   eventAttachmentData: () => new TextEncoder().encode("Synthetic event attachment."),
   saveEventAttachment: (_e: unknown, _k: unknown, name: unknown) => String(name),
   removeAttachment: [],

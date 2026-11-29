@@ -120,6 +120,7 @@
     "allow-drag-messages",
     "allow-drag-attachment",
     "allow-save-attachment",
+    "allow-save-all-attachments",
     "allow-attachment-data",
     "allow-mute-conversation",
     "allow-snooze-email",

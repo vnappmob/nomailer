@@ -1462,6 +1462,56 @@ pub async fn save_attachment(
     .await
 }
 
+/// One attachment that "Save all" could not write (card ux-26).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotSavedDto {
+    name: String,
+    reason: String,
+}
+
+/// The outcome of "Save all" (card ux-26): the folder's name (never its
+/// path), how many files were written and which were not.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAllDto {
+    folder: Option<String>,
+    saved: usize,
+    failed: Vec<NotSavedDto>,
+}
+
+/// Saves the attachments `indexes` of a message into a folder the user
+/// chooses (card ux-26). Returns `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn save_all_attachments(
+    webview: tauri::Webview,
+    app: AppState<'_>,
+    email_id: i64,
+    indexes: Vec<usize>,
+) -> Result<Option<SaveAllDto>, String> {
+    crate::windows::own_message(webview.label(), email_id)?;
+    let app = Arc::clone(&app);
+    blocking(move || {
+        let chosen = crate::files::save_all_in_chosen_folder(
+            || block_on(mail::raw(&app, EmailId(email_id))),
+            &indexes,
+        )?;
+        Ok(chosen.map(|(folder, done)| SaveAllDto {
+            folder: Some(folder),
+            saved: done.saved.len(),
+            failed: done
+                .failed
+                .into_iter()
+                .map(|f| NotSavedDto {
+                    name: f.name,
+                    reason: f.reason,
+                })
+                .collect(),
+        }))
+    })
+    .await
+}
+
 // ---- composing (slice 2) --------------------------------------------------------
 
 #[derive(Serialize)]

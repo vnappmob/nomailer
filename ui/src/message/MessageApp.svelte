@@ -244,6 +244,7 @@
           onconfirm={() => void remove()}
           oncancel={() => (confirmDelete = false)}
           onattachment={attachment}
+          onsaveall={(indexes) => bridge!.saveAllAttachments(emailId, indexes)}
           onshowimages={(choice) => void showImages(choice)}
           ondragattachment={bridge.canDragOut ? (index) => void act(() => bridge!.dragAttachment(emailId, index)) : undefined}
         />

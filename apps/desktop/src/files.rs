@@ -139,6 +139,138 @@ fn quarantine(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Like [`write_untrusted`], but fails with `AlreadyExists` instead of
+/// replacing a file: the check and the creation are one step, so two writers
+/// cannot pick the same name.
+fn write_untrusted_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    drop(file);
+    quarantine(path)
+}
+
+/// Names that Windows reserves for devices, with or without an extension.
+fn is_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            upper
+                .strip_prefix(p)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        })
+}
+
+/// The file name to use for an attachment saved into a folder: the core's
+/// safe name, with `_` in front of a name Windows reserves (on every system,
+/// so that the folder can be copied to any other).
+fn save_name(name: &str) -> String {
+    let safe = safe_file_name(name);
+    if is_reserved_name(&safe) {
+        format!("_{safe}")
+    } else {
+        safe
+    }
+}
+
+/// `name` with " (n)" before the extension: `report.pdf` becomes
+/// `report (1).pdf`. `n` of 0 is the name itself.
+fn numbered(name: &str, n: u32) -> String {
+    if n == 0 {
+        return name.to_owned();
+    }
+    match name.rfind('.').filter(|&dot| dot > 0) {
+        Some(dot) => format!("{} ({n}){}", &name[..dot], &name[dot..]),
+        None => format!("{name} ({n})"),
+    }
+}
+
+/// An attachment that [`save_all`] could not write.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotSaved {
+    pub name: String,
+    pub reason: String,
+}
+
+/// What [`save_all`] did.
+#[derive(Debug, Default)]
+pub struct SavedAll {
+    /// The names the files were written under, in order.
+    pub saved: Vec<String>,
+    pub failed: Vec<NotSaved>,
+}
+
+/// How many " (n)" names are tried before a file is given up on.
+const MAX_CLASHES: u32 = 999;
+
+/// Writes the attachments `indexes` of `raw` into `dir`, never replacing a
+/// file: a taken name gets " (1)", " (2)" and so on. One that cannot be
+/// written does not stop the others. Repeated indexes are written once.
+pub fn save_all(raw: &[u8], indexes: &[usize], dir: &Path) -> SavedAll {
+    let mut done = SavedAll::default();
+    let mut seen = Vec::new();
+    for &index in indexes {
+        if seen.contains(&index) {
+            continue;
+        }
+        seen.push(index);
+        let Some((info, bytes)) = attachment::extract(raw, index) else {
+            done.failed.push(NotSaved {
+                name: format!("attachment {}", index + 1),
+                reason: "The attachment no longer exists.".into(),
+            });
+            continue;
+        };
+        let name = save_name(&info.name);
+        match write_unique(dir, &name, &bytes) {
+            Ok(used) => done.saved.push(used),
+            Err(e) => done.failed.push(NotSaved {
+                name,
+                reason: format!("Cannot save the file: {e}"),
+            }),
+        }
+    }
+    done
+}
+
+fn write_unique(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<String> {
+    for n in 0..=MAX_CLASHES {
+        let candidate = numbered(name, n);
+        match write_untrusted_new(&dir.join(&candidate), bytes) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "too many files with this name",
+    ))
+}
+
+/// Asks for a folder and writes the attachments `indexes` of `raw` there.
+/// Returns the folder's name and the outcome, or `None` when the user
+/// cancelled the dialog. `raw` is read after the dialog, so a cancel costs
+/// no download.
+pub fn save_all_in_chosen_folder<E>(
+    raw: impl FnOnce() -> Result<Vec<u8>, E>,
+    indexes: &[usize],
+) -> Result<Option<(String, SavedAll)>, E> {
+    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+        return Ok(None);
+    };
+    let raw = raw()?;
+    let folder = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map_or_else(|| "the chosen folder".to_owned(), str::to_owned);
+    Ok(Some((folder, save_all(&raw, indexes, &dir))))
+}
+
 /// Saves `bytes` as `name` where the user chooses, or with `open` writes
 /// them to a private temporary folder (named after `tag`, which keeps two
 /// files of the same name apart) and opens them with the system's default
@@ -414,5 +546,94 @@ mod tests {
         assert!(value.starts_with("0081;"), "{value}");
         assert!(value.ends_with(";nomailer;"), "{value}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn two_attachments(first: &str, second: &str) -> Vec<u8> {
+        format!(
+            "From: carol@example.org\r\nTo: alice@example.test\r\nSubject: Files\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+--m\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n\
+--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"{first}\"\r\n\r\none\r\n\
+--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"{second}\"\r\n\r\ntwo\r\n\
+--m--\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("nomailer-saveall-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clashing_names_are_numbered_before_the_extension() {
+        assert_eq!(numbered("report.pdf", 0), "report.pdf");
+        assert_eq!(numbered("report.pdf", 1), "report (1).pdf");
+        assert_eq!(numbered("archive.tar.gz", 2), "archive.tar (2).gz");
+        assert_eq!(numbered("README", 3), "README (3)");
+        assert_eq!(numbered(".profile", 1), ".profile (1)");
+    }
+
+    #[test]
+    fn windows_device_names_get_a_prefix() {
+        for name in ["CON", "con.txt", "Nul.tar.gz", "COM1", "lpt9.doc", "AUX "] {
+            assert!(is_reserved_name(name), "{name}");
+            assert!(save_name(name).starts_with('_'), "{name}");
+        }
+        for name in ["COM0", "COM10.txt", "console.txt", "report.pdf", "xcon"] {
+            assert!(!is_reserved_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn save_names_have_no_path_parts() {
+        for name in ["../../etc/passwd", "..\\..\\boot.ini", "a\u{0}b.txt", ".."] {
+            let safe = save_name(name);
+            assert!(!safe.contains(['/', '\\', '\0']), "{safe}");
+            assert!(safe != ".." && safe != ".", "{safe}");
+        }
+    }
+
+    #[test]
+    fn save_all_numbers_clashes_and_never_overwrites() {
+        let dir = temp_dir("clash");
+        std::fs::write(dir.join("a.txt"), b"mine").unwrap();
+        let raw = two_attachments("a.txt", "a.txt");
+        let done = save_all(&raw, &[0, 1], &dir);
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert_eq!(done.saved, ["a (1).txt", "a (2).txt"]);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(dir.join("a (1).txt")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("a (2).txt")).unwrap(), b"two");
+        // A second run adds more copies instead of replacing any.
+        let again = save_all(&raw, &[0], &dir);
+        assert_eq!(again.saved, ["a (3).txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_all_stays_in_the_folder_and_reports_missing_parts() {
+        let dir = temp_dir("sanitize");
+        let raw = two_attachments("../../escape.txt", "CON.txt");
+        let done = save_all(&raw, &[0, 0, 1, 7], &dir);
+        assert_eq!(done.saved, ["escape.txt", "_CON.txt"]);
+        assert_eq!(done.failed.len(), 1);
+        assert_eq!(done.failed[0].name, "attachment 8");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(!dir.parent().unwrap().join("escape.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_all_reports_a_folder_that_cannot_be_written() {
+        let dir = temp_dir("missing");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let done = save_all(&two_attachments("a.txt", "b.txt"), &[0, 1], &dir);
+        assert!(done.saved.is_empty());
+        assert_eq!(done.failed.len(), 2);
+        assert!(done.failed[0].reason.starts_with("Cannot save the file"));
     }
 }
