@@ -778,6 +778,8 @@
   /** Whether a drop on `target` (from `folderDragAt`) copies the dragged folder to another account. */
   function copyDrop(target: string): { account: number; parent: number | null } | null {
     if (!account || !bridge?.copyFolders) return null;
+    // "On this computer" itself holds no mail and is never copied (card ux-41).
+    if (draggingFolder?.local && draggingFolder.parentId === null) return null;
     const id = Number(target.slice(2));
     if (target.startsWith("a:")) return acceptsCopy(accounts, account.id, id, null) ? { account: id, parent: null } : null;
     const owner = ownerOf(id);

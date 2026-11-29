@@ -868,12 +868,9 @@ where
             if let Some(copies) = existing.as_mut() {
                 let mut left = Vec::with_capacity(pending.len());
                 for item in pending {
-                    if source
-                        .message_id(&item.key)
-                        .is_some_and(|id| take_copy(copies, &id))
-                    {
-                        store
-                            .finish_import_item(item.id, &ItemOutcome::Skipped(DUPLICATE.into()))?;
+                    let known = source.message_id(&item.key);
+                    if let Some(id) = known.filter(|id| take_copy(copies, id)) {
+                        skip_duplicate(store, &item, &id)?;
                         totals.skipped += 1;
                     } else {
                         left.push(item);
@@ -885,35 +882,22 @@ where
                     continue;
                 }
             }
-            let keys: Vec<String> = pending.iter().map(|i| i.key.clone()).collect();
-            match source.prepare(&keys).await {
-                Ok(()) => source_waits = 0,
-                Err(SourceError::Transient) => {
-                    source_waits += 1;
-                    control.progress(&ImportProgress {
-                        job,
-                        state: JobState::Running,
-                        total: totals.total,
-                        done: totals.done,
-                        failed: totals.failed,
-                        skipped: totals.skipped,
-                        folder: u32::try_from(index + 1).unwrap_or(u32::MAX),
-                        folders: count,
-                        folder_name: folder.name.clone(),
-                        waiting: true,
-                    });
-                    if !wait(clock, control, backoff(source_waits)).await {
-                        return Ok(RunEnd::Stopped);
-                    }
-                    continue;
-                }
-                Err(SourceError::Fatal(why)) => return Ok(RunEnd::Paused(why)),
-            }
             let mut batch: Vec<(ImportItem, SourceMessage)> = Vec::new();
             let mut bytes = 0usize;
+            let mut source_down = false;
             for item in pending {
                 if !batch.is_empty() && bytes >= BATCH_BYTES {
                     break;
+                }
+                // One item at a time, so a source that fetches holds at
+                // most one message beyond the batch (D66).
+                match source.prepare(std::slice::from_ref(&item.key)).await {
+                    Ok(()) => source_waits = 0,
+                    Err(SourceError::Transient) => {
+                        source_down = true;
+                        break;
+                    }
+                    Err(SourceError::Fatal(why)) => return Ok(RunEnd::Paused(why)),
                 }
                 match source.read(&item.key) {
                     SourceItem::Mail(m)
@@ -921,8 +905,7 @@ where
                             .as_mut()
                             .is_some_and(|copies| take_copy(copies, &m.message_id)) =>
                     {
-                        store
-                            .finish_import_item(item.id, &ItemOutcome::Skipped(DUPLICATE.into()))?;
+                        skip_duplicate(store, &item, &m.message_id)?;
                         totals.skipped += 1;
                     }
                     SourceItem::Mail(m) => {
@@ -947,6 +930,26 @@ where
                         totals.skipped += 1;
                     }
                 }
+            }
+            if source_down {
+                // The items read so far stay pending and are read again.
+                source_waits += 1;
+                control.progress(&ImportProgress {
+                    job,
+                    state: JobState::Running,
+                    total: totals.total,
+                    done: totals.done,
+                    failed: totals.failed,
+                    skipped: totals.skipped,
+                    folder: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                    folders: count,
+                    folder_name: folder.name.clone(),
+                    waiting: true,
+                });
+                if !wait(clock, control, backoff(source_waits)).await {
+                    return Ok(RunEnd::Stopped);
+                }
+                continue;
             }
             if batch.is_empty() {
                 report(&totals);
@@ -1328,6 +1331,17 @@ fn has_selected_below(folders: &[ImportFolder], id: ImportFolderId) -> bool {
 /// its `Message-ID` (D66).
 pub const DUPLICATE: &str = "already in the folder";
 
+/// Records an item as skipped because the target holds its `Message-ID`,
+/// keeping the id so a resumed run counts the copy it matched.
+fn skip_duplicate<S: ImportStore>(
+    store: &S,
+    item: &ImportItem,
+    id: &str,
+) -> Result<(), StoreError> {
+    store.mark_import_in_flight(&[(item.id, id.to_owned())])?;
+    store.finish_import_item(item.id, &ItemOutcome::Skipped(DUPLICATE.into()))
+}
+
 /// Uses up one copy of `id`; false when none is left.
 fn take_copy(copies: &mut HashMap<String, u32>, id: &str) -> bool {
     match copies.get_mut(id) {
@@ -1376,9 +1390,13 @@ where
             None => break,
         }
     }
-    for done in store.import_items(folder, ItemState::Done, usize::MAX)? {
-        if let Some(id) = &done.message_id {
-            take_copy(&mut copies, id);
+    // Items done, and items skipped as duplicates (the only skipped items
+    // with a Message-ID), each explain one copy.
+    for state in [ItemState::Done, ItemState::Skipped] {
+        for item in store.import_items(folder, state, usize::MAX)? {
+            if let Some(id) = &item.message_id {
+                take_copy(&mut copies, id);
+            }
         }
     }
     Ok(Ok(copies))
@@ -1429,11 +1447,14 @@ where
             None => break,
         }
     }
-    // Copies that explain items already done are not evidence for items
-    // still in flight: two messages of the file may share a Message-ID.
-    for done in store.import_items(folder, ItemState::Done, usize::MAX)? {
-        if let Some(copies) = done.message_id.as_ref().and_then(|m| on_server.get_mut(m)) {
-            copies.pop();
+    // Copies that explain items already done, or that items skipped as
+    // duplicates matched (D66), are not evidence for items still in
+    // flight: two messages of the file may share a Message-ID.
+    for state in [ItemState::Done, ItemState::Skipped] {
+        for item in store.import_items(folder, state, usize::MAX)? {
+            if let Some(copies) = item.message_id.as_ref().and_then(|m| on_server.get_mut(m)) {
+                copies.pop();
+            }
         }
     }
     let mut back = Vec::new();

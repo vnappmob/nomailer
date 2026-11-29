@@ -110,17 +110,36 @@ impl ImportSource for CopySource<'_> {
         self.stored_message_id(item)
     }
 
+    /// Reads each item's content now (stored, or fetched from the source
+    /// server), so `read` never depends on the body cache staying put.
     async fn prepare(&mut self, items: &[String]) -> Result<(), SourceError> {
+        let store_failed = |_| {
+            SourceError::Fatal(
+                "nomailer could not read its local copy of the account the folder is copied from. Resume the copy; if this repeats, save a problem report.".into(),
+            )
+        };
         self.fetched.retain(|k, _| items.contains(k));
+        let store = &self.app.store;
+        if store.account(self.account).map_err(store_failed)?.is_none() {
+            return Err(SourceError::Fatal(
+                "The account the folder was copied from no longer exists. Discard this copy."
+                    .into(),
+            ));
+        }
         for item in items {
             if self.fetched.contains_key(item) {
                 continue;
             }
             let store = &self.app.store;
-            let Ok(Some(email)) = store.email_by_remote(self.account, &Self::remote(item)) else {
+            let Some(email) = store
+                .email_by_remote(self.account, &Self::remote(item))
+                .map_err(store_failed)?
+            else {
+                self.fetched.insert(item.clone(), Err(GONE.to_owned()));
                 continue;
             };
-            if matches!(store.raw_body(email), Ok(Some(_))) {
+            if let Some(raw) = store.raw_body(email).map_err(store_failed)? {
+                self.fetched.insert(item.clone(), Ok(raw));
                 continue;
             }
             self.fetch(item).await?;
@@ -129,21 +148,28 @@ impl ImportSource for CopySource<'_> {
     }
 
     fn read(&mut self, item: &str) -> SourceItem {
+        const STORE: &str = "the local store failed";
         let store = &self.app.store;
-        let Ok(Some(email)) = store.email_by_remote(self.account, &Self::remote(item)) else {
-            return SourceItem::Skip(GONE.into());
+        let email = match store.email_by_remote(self.account, &Self::remote(item)) {
+            Ok(Some(email)) => email,
+            Ok(None) => return SourceItem::Skip(GONE.into()),
+            Err(_) => return SourceItem::Failed(STORE.into()),
         };
         let raw = match self.fetched.remove(item) {
             Some(Ok(raw)) => raw,
             Some(Err(class)) if class == GONE => return SourceItem::Skip(class),
             Some(Err(class)) => return SourceItem::Failed(class),
+            // `prepare` reads every item first; without it, only the store.
             None => match store.raw_body(email) {
                 Ok(Some(raw)) => raw,
-                _ => return SourceItem::Failed("the content is not stored".into()),
+                Ok(None) => return SourceItem::Failed("the content is not stored".into()),
+                Err(_) => return SourceItem::Failed(STORE.into()),
             },
         };
-        let Ok(Some(row)) = store.email(email) else {
-            return SourceItem::Skip(GONE.into());
+        let row = match store.email(email) {
+            Ok(Some(row)) => row,
+            Ok(None) => return SourceItem::Skip(GONE.into()),
+            Err(_) => return SourceItem::Failed(STORE.into()),
         };
         let message_id = self
             .stored_message_id(item)
@@ -230,7 +256,21 @@ fn target_folder(app: &App, account: AccountId, id: MailboxId) -> Result<Mailbox
         .mailbox(id)
         .map_err(|e| store_error(&e))?
         .filter(|m| m.account == account && !m.local && !m.remote_id.0.starts_with("local:"))
-        .ok_or_else(|| "Choose a folder on that account's server.".into())
+        .ok_or_else(|| "Choose a folder on that account's server.".to_owned())
+        .and_then(|m| {
+            // Rights are known only for shared folders; a folder without them
+            // is the user's own.
+            let may_create = m.access.as_ref().is_none_or(|a| {
+                a.rights
+                    .iter()
+                    .any(|r| r == nomailer_core::share::mailbox::CREATE_CHILD)
+            });
+            if may_create {
+                Ok(m)
+            } else {
+                Err("You cannot create folders in that folder. Choose another.".into())
+            }
+        })
 }
 
 /// Checks the copy and creates its job without running it.

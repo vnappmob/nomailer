@@ -1415,7 +1415,8 @@ fn a_copy_goes_under_the_chosen_folder_reuses_one_of_the_same_name_and_skips_dup
     assert_eq!(
         src.prepared,
         vec![
-            vec!["p/b".to_owned(), "p/c".to_owned()],
+            vec!["p/b".to_owned()],
+            vec!["p/c".to_owned()],
             vec!["s/d".to_owned()]
         ]
     );
@@ -1591,5 +1592,72 @@ fn a_copy_waits_while_the_source_cannot_be_reached_and_pauses_when_it_refuses() 
     assert_eq!(
         info.error.as_deref(),
         Some("The source refused the sign-in.")
+    );
+}
+
+#[test]
+fn a_resumed_copy_counts_the_copy_a_skipped_duplicate_matched() {
+    // Source A, A, c; the target holds one A. The first A is skipped, the
+    // second must be copied, also when the job stops in between.
+    let (store, account) = store();
+    let folders = vec![folder("p", None, "Projects", 3, true)];
+    let job = copy_job(&store, account, &folders);
+    let mut src = copy_src(&[("p", &["dupA", "dupB", "c"])]);
+    let mut server = Server {
+        mailboxes: vec![
+            mailbox("t1", "Target", None),
+            mailbox("p1", "Projects", Some("t1")),
+        ],
+        emails: vec![(
+            "e0".into(),
+            "p1".into(),
+            "same@example.test".into(),
+            Vec::new(),
+            None,
+        )],
+        ..Server::default()
+    };
+    let clock = TestClock(Cell::new(0));
+    // Skip the first A by hand, as a run stopped right after it would.
+    let first = store.import_folders(job).unwrap()[0].id;
+    let keys: Vec<String> = src.items["p"].clone();
+    store.add_import_items(first, &keys).unwrap();
+    let item = store
+        .import_items(first, ItemState::Pending, 1)
+        .unwrap()
+        .remove(0);
+    store
+        .mark_import_in_flight(&[(item.id, "same@example.test".into())])
+        .unwrap();
+    store
+        .finish_import_item(
+            item.id,
+            &import::ItemOutcome::Skipped(import::DUPLICATE.into()),
+        )
+        .unwrap();
+    let end = now(import::run_with(
+        &mut server,
+        &store,
+        &mut src,
+        &clock,
+        &control(),
+        job,
+        &copy_options(),
+    ))
+    .unwrap();
+    assert_eq!(end, RunEnd::Done);
+    let copied = server.in_mailbox("Projects");
+    assert_eq!(
+        copied.iter().filter(|m| *m == "same@example.test").count(),
+        2
+    );
+    assert_eq!(copied.len(), 3);
+    let report = import::report(&store, job).unwrap();
+    assert_eq!(
+        (
+            report.folders[0].counts.done,
+            report.folders[0].counts.skipped
+        ),
+        (2, 1)
     );
 }
