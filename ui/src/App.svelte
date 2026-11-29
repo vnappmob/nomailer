@@ -159,6 +159,7 @@
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, incompleteNote, READ_FILTERS } from "./lib/readFilter";
+  import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
     PANE_LIMITS,
@@ -1728,18 +1729,42 @@
     }
   }
 
-  /** Marks an opened message as read at once, after the chosen delay, or never. */
+  /**
+   * Marks an opened message as read at once, after the chosen delay, or never.
+   * For a conversation, every message the view shows expanded at open is
+   * marked (ux-58); collapsed ones are read when expanded.
+   */
   function scheduleRead(row: EmailRow) {
     clearTimeout(readTimer);
-    if (!row.unread) return;
+    const conversation = row.count !== undefined && row.count > 1;
+    if (!row.unread && !(conversation && (row.unreadCount ?? 0) > 0)) return;
     const plan = readPlan(prefs.markReadAfter);
-    if (plan.kind === "now") void changeRead(row, true);
+    if (plan.kind === "now") void markOpenedRead(row);
     else if (plan.kind === "after") {
       readTimer = setTimeout(() => {
         const current = selected;
-        if (current?.id === row.id && !multi && !composing) void changeRead(current, true);
+        if (current?.id === row.id && !multi && !composing) void markOpenedRead(current);
       }, plan.ms);
     }
+  }
+
+  /** Marks the unread messages a conversation opened expanded, or the single message, as read. */
+  async function markOpenedRead(row: EmailRow) {
+    if (row.count === undefined || row.count < 2 || !bridge) return changeRead(row, true);
+    let all: EmailRow[];
+    try {
+      all = selected?.id === row.id && thread.length > 1 ? thread : await bridge.listConversation(row.id);
+    } catch {
+      return;
+    }
+    // The user may have moved on while the conversation was read from the store.
+    if (selected?.id !== row.id || multi || composing) return;
+    const ids = new Set(unreadOnOpen(all, recall(conversationKey(all))));
+    if (ids.size === 0) return;
+    if (readFilter !== "all") heldRows.add(row.id);
+    await change(async (b) => {
+      for (const id of ids) await b.setRead(id, true);
+    });
   }
 
   /** `view` is false for a move through the list by keyboard, which must not leave the list in one-pane layouts. */

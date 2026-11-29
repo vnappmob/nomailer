@@ -45,6 +45,16 @@ export function expandedSet(rows: readonly EmailRow[], overrides: Overrides): Se
   return new Set(rows.filter((r) => overrides.get(r.id) ?? rule.has(r.id)).map((r) => r.id));
 }
 
+/**
+ * The unread messages the view shows expanded when the conversation opens
+ * (ux-58): these are marked read under the "Mark as read" setting. Collapsed
+ * messages stay unread until they are expanded.
+ */
+export function unreadOnOpen(rows: readonly EmailRow[], overrides: Overrides): number[] {
+  const open = expandedSet(rows, overrides);
+  return rows.filter((r) => r.unread && open.has(r.id)).map((r) => r.id);
+}
+
 /** The message the view opens at: the first unread one, else the newest. */
 export function openingMessage(rows: readonly EmailRow[]): number | null {
   return (rows.find((r) => r.unread) ?? rows[rows.length - 1])?.id ?? null;

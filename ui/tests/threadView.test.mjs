@@ -12,6 +12,7 @@ import {
   recall,
   remember,
   setAll,
+  unreadOnOpen,
 } from "../src/lib/threadView.ts";
 
 const rows = (n, unread = []) =>
@@ -78,4 +79,15 @@ test("a click that ends a drag, a double click, or one on a control never toggle
       assert.equal(headClickToggles({ expanded, onText, onControl: true, selecting: false }), false);
     }
   }
+});
+
+test("only unread messages that open expanded are marked read on open (ux-58)", () => {
+  // Five messages, 0, 1 and 4 unread: 4 is the newest and 1 is unread, so both open expanded; 0 too.
+  assert.deepEqual(unreadOnOpen(rows(5, [0, 1, 4]), new Map()), [100, 101, 104]);
+  // A read older message stays out, and a message the user collapsed is not marked.
+  assert.deepEqual(unreadOnOpen(rows(5, [1]), new Map()), [101]);
+  assert.deepEqual(unreadOnOpen(rows(5, [1, 4]), new Map([[101, false]])), [104]);
+  // A short conversation opens fully expanded.
+  assert.deepEqual(unreadOnOpen(rows(3, [0]), new Map()), [100]);
+  assert.deepEqual(unreadOnOpen(rows(4), new Map()), []);
 });
