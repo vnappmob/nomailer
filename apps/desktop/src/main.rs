@@ -20,6 +20,7 @@ mod conditions;
 mod config;
 mod connector;
 mod contacts;
+mod copy;
 #[cfg(test)]
 mod dev_server_account_settings_test;
 #[cfg(test)]
@@ -40,6 +41,8 @@ mod dev_server_changes_test;
 mod dev_server_contacts_test;
 #[cfg(test)]
 mod dev_server_conversation_test;
+#[cfg(test)]
+mod dev_server_copy_folder_test;
 #[cfg(test)]
 mod dev_server_directory_test;
 #[cfg(test)]
@@ -374,6 +377,7 @@ fn main() {
             commands::repair_account,
             commands::upload_local_folder,
             commands::upload_local_emails,
+            commands::copy_folder_to_account,
             commands::local_mail_status,
             commands::remove_local_duplicates,
             commands::dismiss_dropped_changes,

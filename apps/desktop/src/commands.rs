@@ -1001,6 +1001,35 @@ pub async fn upload_local_folder(
     .await
 }
 
+/// Copies a folder (with its subfolders when asked) into another of the
+/// user's own accounts, under `target_parent_id` or at its top level, with
+/// the import job (card ux-61, D66); returns the job's id. Progress arrives
+/// as `import-progress`.
+#[tauri::command]
+pub async fn copy_folder_to_account(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    imports: State<'_, Arc<crate::import::Imports>>,
+    folder_id: i64,
+    include_subfolders: bool,
+    target_account_id: i64,
+    target_parent_id: Option<i64>,
+) -> Result<i64, String> {
+    let (app, imports) = (Arc::clone(&app), Arc::clone(&imports));
+    blocking(move || {
+        crate::copy::start(
+            &app,
+            &imports,
+            &handle,
+            MailboxId(folder_id),
+            include_subfolders,
+            AccountId(target_account_id),
+            target_parent_id.map(MailboxId),
+        )
+    })
+    .await
+}
+
 /// Uploads chosen local messages (dragged onto a server folder) with the
 /// import job (card ux-41, D51, slice 5); returns the job's id.
 #[tauri::command]

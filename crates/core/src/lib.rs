@@ -17,6 +17,7 @@ pub mod autoconfig;
 pub mod backend;
 pub mod category;
 pub mod compose;
+pub mod copy;
 pub mod css;
 pub mod directory;
 pub mod export;

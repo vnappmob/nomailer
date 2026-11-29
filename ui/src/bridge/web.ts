@@ -234,6 +234,7 @@ export const bridge: CoreBridge = {
     call(() => core.listConversations(mailboxId, offset, limit, read)),
   // The web client stores only the open folder (D49), so it offers no unified views.
   unifiedViews: false,
+  copyFolders: false,
   listViewEmails: () => Promise.reject(new Error("All Inboxes, Unread and Flagged are available in the desktop app.")),
   listViewConversations: () => Promise.reject(new Error("All Inboxes is available in the desktop app.")),
   listConversation: (emailId) => call(() => core.listConversation(emailId)),
@@ -533,6 +534,7 @@ export const bridge: CoreBridge = {
   // Local mail exists only on desktop (card ux-41, D51).
   uploadLocalFolder: notYet("Uploading mail from this computer"),
   uploadLocalEmails: notYet("Uploading mail from this computer"),
+  copyFolderToAccount: notYet("Copying a folder to another account"),
   removeLocalDuplicates: notYet("Uploading mail from this computer"),
   exportContacts: async (accountId, addressBookId, contactIds) => {
     await ready;

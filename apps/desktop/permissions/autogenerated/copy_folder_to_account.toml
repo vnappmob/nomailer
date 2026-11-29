@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-copy-folder-to-account"
+description = "Enables the copy_folder_to_account command without any pre-configured scope."
+commands.allow = ["copy_folder_to_account"]
+
+[[permission]]
+identifier = "deny-copy-folder-to-account"
+description = "Denies the copy_folder_to_account command without any pre-configured scope."
+commands.deny = ["copy_folder_to_account"]

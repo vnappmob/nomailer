@@ -194,6 +194,8 @@ export interface CoreBridge {
    * partial results.
    */
   readonly unifiedViews: boolean;
+  /** The shell copies folders between accounts (card ux-61, D66): false for the web client. */
+  readonly copyFolders: boolean;
   /**
    * A page of a unified view over `accountIds` in the order of `sort`
    * (newest first without it); each row carries its `accountId`. Rejects
@@ -569,6 +571,18 @@ export interface CoreBridge {
   uploadLocalFolder(accountId: number, folderId: number, targetId: number, keepCopy: boolean): Promise<number>;
   /** Uploads chosen local messages, for example dragged onto a server folder. */
   uploadLocalEmails(accountId: number, emailIds: number[], targetId: number, keepCopy: boolean): Promise<number>;
+  /**
+   * Copies a folder (with its subfolders when asked) into another of the
+   * user's own accounts, under `targetParentId` or at its top level when
+   * null, with the import job (card ux-61, D66); resolves to the job's id,
+   * whose progress arrives as an import's. The source is not changed.
+   */
+  copyFolderToAccount(
+    folderId: number,
+    includeSubfolders: boolean,
+    targetAccountId: number,
+    targetParentId: number | null,
+  ): Promise<number>;
   /** Deletes the local copies of messages the server also holds; resolves to how many went. */
   removeLocalDuplicates(accountId: number): Promise<number>;
   /**
@@ -1781,6 +1795,10 @@ export type ImportState = "running" | "paused" | "done";
 export interface ImportJob {
   id: number;
   accountId: number;
+  /** What the job reads: a PST file, an opened message, local mail, or another account's folder (card ux-61). Missing means `pst`. */
+  kind?: "pst" | "eml" | "upload" | "copy";
+  /** For a copy: the account the folder is copied from. */
+  sourceAccountId?: number | null;
   name: string;
   size: number;
   target: string;

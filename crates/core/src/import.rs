@@ -10,6 +10,7 @@
 //! the source's keys, failures by classes.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
 
 use crate::backend::import::{ImportRequest, ImportResult, MailImport};
@@ -362,7 +363,17 @@ pub struct SourceMessage {
     pub left_out: Vec<String>,
 }
 
-/// Messages from a file, supplied by the shell.
+/// Why a source could not make a batch readable (see
+/// [`ImportSource::prepare`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceError {
+    /// The source cannot be reached now; the job waits and tries again.
+    Transient,
+    /// The job pauses; user-facing text.
+    Fatal(String),
+}
+
+/// Messages from a file or another account, supplied by the shell.
 pub trait ImportSource {
     /// The keys of a folder's items, in order.
     ///
@@ -371,6 +382,34 @@ pub trait ImportSource {
     /// The class of the failure.
     fn items(&mut self, folder: &str) -> Result<Vec<String>, String>;
     fn read(&mut self, item: &str) -> SourceItem;
+
+    /// The `Message-ID` of an item when the source knows it without
+    /// reading the item, so a duplicate is skipped without its content
+    /// (D66). `None` means unknown, not absent.
+    fn message_id(&mut self, _item: &str) -> Option<String> {
+        None
+    }
+
+    /// Called with the keys of a batch before they are read: a source that
+    /// reads from a server fetches what it does not hold here (D66).
+    ///
+    /// # Errors
+    ///
+    /// When the batch cannot be read now.
+    fn prepare(&mut self, _items: &[String]) -> impl Future<Output = Result<(), SourceError>> {
+        async { Ok(()) }
+    }
+}
+
+/// How a job runs, beyond what the store holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// The server folder the job's top folder is found or created in;
+    /// `None` for the top level (D66).
+    pub top_parent: Option<RemoteMailboxId>,
+    /// Skips a message whose `Message-ID` the target folder already holds
+    /// (D66).
+    pub skip_existing: bool,
 }
 
 /// Progress of a running job.
@@ -641,8 +680,42 @@ where
     C: Clock,
     K: ImportControl,
 {
+    run_with(
+        backend,
+        store,
+        source,
+        clock,
+        control,
+        job,
+        &RunOptions::default(),
+    )
+    .await
+}
+
+/// [`run`] with options: a parent for the top folder and the skipping of
+/// messages the target already holds (D66).
+///
+/// # Errors
+///
+/// Fails only if the store fails.
+pub async fn run_with<B, S, Src, C, K>(
+    backend: &mut B,
+    store: &S,
+    source: &mut Src,
+    clock: &C,
+    control: &K,
+    job: ImportJobId,
+    options: &RunOptions,
+) -> Result<RunEnd, StoreError>
+where
+    B: MailBackend + MailImport,
+    S: Store + ImportStore + PimStore,
+    Src: ImportSource,
+    C: Clock,
+    K: ImportControl,
+{
     store.set_import_job_state(job, JobState::Running, None, clock.now_unix_millis())?;
-    let end = run_inner(backend, store, source, clock, control, job).await?;
+    let end = run_inner(backend, store, source, clock, control, job, options).await?;
     let (state, error) = match &end {
         RunEnd::Done => (JobState::Done, None),
         RunEnd::Stopped => (JobState::Paused, None),
@@ -659,6 +732,7 @@ async fn run_inner<B, S, Src, C, K>(
     clock: &C,
     control: &K,
     job: ImportJobId,
+    options: &RunOptions,
 ) -> Result<RunEnd, StoreError>
 where
     B: MailBackend + MailImport,
@@ -674,7 +748,16 @@ where
     if mail_selected && !backend.import_supported() {
         return Ok(RunEnd::Paused(describe(&MailError::Unsupported("import"))));
     }
-    if let Some(end) = ensure_mailboxes(backend, store, clock, control, &folders).await? {
+    if let Some(end) = ensure_mailboxes(
+        backend,
+        store,
+        clock,
+        control,
+        &folders,
+        options.top_parent.as_ref(),
+    )
+    .await?
+    {
         return Ok(end);
     }
     let folders = store.import_folders(job)?;
@@ -763,22 +846,68 @@ where
         {
             return Ok(end);
         }
+        // Copies of each Message-ID in the target folder that no item of
+        // this job explains (D66).
+        let mut existing: Option<HashMap<String, u32>> = None;
+        if options.skip_existing {
+            match target_copies(backend, store, clock, control, folder.id, &mailbox).await? {
+                Ok(copies) => existing = Some(copies),
+                Err(end) => return Ok(end),
+            }
+        }
         let mut transient = 0u32;
+        let mut source_waits = 0u32;
         loop {
             if control.stop_requested() {
                 return Ok(RunEnd::Stopped);
             }
-            let pending = store.import_items(folder.id, ItemState::Pending, BATCH_ITEMS)?;
+            let mut pending = store.import_items(folder.id, ItemState::Pending, BATCH_ITEMS)?;
             if pending.is_empty() {
                 break;
             }
+            if let Some(copies) = existing.as_mut() {
+                let mut left = Vec::with_capacity(pending.len());
+                for item in pending {
+                    let known = source.message_id(&item.key);
+                    if let Some(id) = known.filter(|id| take_copy(copies, id)) {
+                        skip_duplicate(store, &item, &id)?;
+                        totals.skipped += 1;
+                    } else {
+                        left.push(item);
+                    }
+                }
+                pending = left;
+                if pending.is_empty() {
+                    report(&totals);
+                    continue;
+                }
+            }
             let mut batch: Vec<(ImportItem, SourceMessage)> = Vec::new();
             let mut bytes = 0usize;
+            let mut source_down = false;
             for item in pending {
                 if !batch.is_empty() && bytes >= BATCH_BYTES {
                     break;
                 }
+                // One item at a time, so a source that fetches holds at
+                // most one message beyond the batch (D66).
+                match source.prepare(std::slice::from_ref(&item.key)).await {
+                    Ok(()) => source_waits = 0,
+                    Err(SourceError::Transient) => {
+                        source_down = true;
+                        break;
+                    }
+                    Err(SourceError::Fatal(why)) => return Ok(RunEnd::Paused(why)),
+                }
                 match source.read(&item.key) {
+                    SourceItem::Mail(m)
+                        if existing
+                            .as_mut()
+                            .is_some_and(|copies| take_copy(copies, &m.message_id)) =>
+                    {
+                        skip_duplicate(store, &item, &m.message_id)?;
+                        totals.skipped += 1;
+                    }
                     SourceItem::Mail(m) => {
                         bytes += m.raw.len();
                         batch.push((item, m));
@@ -801,6 +930,26 @@ where
                         totals.skipped += 1;
                     }
                 }
+            }
+            if source_down {
+                // The items read so far stay pending and are read again.
+                source_waits += 1;
+                control.progress(&ImportProgress {
+                    job,
+                    state: JobState::Running,
+                    total: totals.total,
+                    done: totals.done,
+                    failed: totals.failed,
+                    skipped: totals.skipped,
+                    folder: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                    folders: count,
+                    folder_name: folder.name.clone(),
+                    waiting: true,
+                });
+                if !wait(clock, control, backoff(source_waits)).await {
+                    return Ok(RunEnd::Stopped);
+                }
+                continue;
             }
             if batch.is_empty() {
                 report(&totals);
@@ -1051,6 +1200,7 @@ async fn ensure_mailboxes<B, S, C, K>(
     clock: &C,
     control: &K,
     folders: &[ImportFolder],
+    top_parent: Option<&RemoteMailboxId>,
 ) -> Result<Option<RunEnd>, StoreError>
 where
     B: MailBackend + MailImport,
@@ -1084,7 +1234,7 @@ where
             continue;
         }
         let parent = match folder.parent {
-            None => None,
+            None => top_parent.cloned(),
             Some(p) => match remote.get(&p) {
                 Some(m) => Some(m.clone()),
                 // Parents come first and are needed whenever a child is.
@@ -1177,6 +1327,81 @@ fn has_selected_below(folders: &[ImportFolder], id: ImportFolderId) -> bool {
         .any(|f| (f.kind == FolderKind::Mail && f.selected) || has_selected_below(folders, f.id))
 }
 
+/// The class of an item skipped because the target folder already holds
+/// its `Message-ID` (D66).
+pub const DUPLICATE: &str = "already in the folder";
+
+/// Records an item as skipped because the target holds its `Message-ID`,
+/// keeping the id so a resumed run counts the copy it matched.
+fn skip_duplicate<S: ImportStore>(
+    store: &S,
+    item: &ImportItem,
+    id: &str,
+) -> Result<(), StoreError> {
+    store.mark_import_in_flight(&[(item.id, id.to_owned())])?;
+    store.finish_import_item(item.id, &ItemOutcome::Skipped(DUPLICATE.into()))
+}
+
+/// Uses up one copy of `id`; false when none is left.
+fn take_copy(copies: &mut HashMap<String, u32>, id: &str) -> bool {
+    match copies.get_mut(id) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Counts the copies of each `Message-ID` in the target folder, less one
+/// for each item of the job's folder already done, which explains it.
+async fn target_copies<B, S, C, K>(
+    backend: &mut B,
+    store: &S,
+    clock: &C,
+    control: &K,
+    folder: ImportFolderId,
+    mailbox: &RemoteMailboxId,
+) -> Result<Result<HashMap<String, u32>, RunEnd>, StoreError>
+where
+    B: MailBackend,
+    S: ImportStore,
+    C: Clock,
+    K: ImportControl,
+{
+    let mut copies: HashMap<String, u32> = HashMap::new();
+    let mut page = PageRequest {
+        limit: 500,
+        after: None,
+    };
+    loop {
+        let listed = match retrying!(clock, control, backend.list_emails(mailbox, &page)) {
+            Ok(Some(p)) => p,
+            Ok(None) => return Ok(Err(RunEnd::Stopped)),
+            Err(e) => return Ok(Err(RunEnd::Paused(describe(&e)))),
+        };
+        for email in listed.emails {
+            if let Some(id) = email.message_id {
+                *copies.entry(id).or_default() += 1;
+            }
+        }
+        match listed.next {
+            Some(next) => page.after = Some(next),
+            None => break,
+        }
+    }
+    // Items done, and items skipped as duplicates (the only skipped items
+    // with a Message-ID), each explain one copy.
+    for state in [ItemState::Done, ItemState::Skipped] {
+        for item in store.import_items(folder, state, usize::MAX)? {
+            if let Some(id) = &item.message_id {
+                take_copy(&mut copies, id);
+            }
+        }
+    }
+    Ok(Ok(copies))
+}
+
 /// Settles items whose outcome is unknown: as many as there are copies of
 /// their Message-ID in the mailbox are done, the rest go back to pending.
 async fn reconcile<B, S, C, K>(
@@ -1222,11 +1447,14 @@ where
             None => break,
         }
     }
-    // Copies that explain items already done are not evidence for items
-    // still in flight: two messages of the file may share a Message-ID.
-    for done in store.import_items(folder, ItemState::Done, usize::MAX)? {
-        if let Some(copies) = done.message_id.as_ref().and_then(|m| on_server.get_mut(m)) {
-            copies.pop();
+    // Copies that explain items already done, or that items skipped as
+    // duplicates matched (D66), are not evidence for items still in
+    // flight: two messages of the file may share a Message-ID.
+    for state in [ItemState::Done, ItemState::Skipped] {
+        for item in store.import_items(folder, state, usize::MAX)? {
+            if let Some(copies) = item.message_id.as_ref().and_then(|m| on_server.get_mut(m)) {
+                copies.pop();
+            }
         }
     }
     let mut back = Vec::new();

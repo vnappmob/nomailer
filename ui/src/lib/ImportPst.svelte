@@ -161,6 +161,8 @@
     counts && counts.total > 0 ? Math.min(100, Math.round((handled / counts.total) * 100)) : 0,
   );
   let interrupted = $derived(job !== null && !job.active && job.state !== "done");
+  /** A folder copied from another account (card ux-61, D66), worded as a copy. */
+  let copying = $derived(job?.kind === "copy");
 
   function accountName(id: number): string {
     return accounts.find((a) => a.id === id)?.name ?? "the account";
@@ -174,12 +176,16 @@
 <svelte:window onkeydown={key} />
 
 <div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Import a data file">
-    <h2>Import a data file (.pst)</h2>
+  <div class="dialog" role="dialog" aria-modal="true" aria-label={copying ? "Copy to another account" : "Import a data file"}>
+    <h2>{copying ? "Copy to another account" : "Import a data file (.pst)"}</h2>
 
     {#if job}
-      <p class="muted">
-        <strong>{job.name}</strong> into {accountName(job.accountId)}.
+      <p class="muted" data-import-source>
+        {#if copying}
+          <strong>{job.name}</strong>, copied from {accountName(job.sourceAccountId ?? -1)} into {accountName(job.accountId)}.
+        {:else}
+          <strong>{job.name}</strong> into {accountName(job.accountId)}.
+        {/if}
       </p>
       <div
         class="bar"
@@ -193,8 +199,8 @@
       </div>
       {#if counts}
         <p>
-          {n(counts.done)} imported, {n(counts.skipped)} skipped, {n(counts.failed)} failed, of
-          {n(counts.total)} items.
+          {n(counts.done)} {copying ? "copied" : "imported"}, {n(counts.skipped)} skipped, {n(counts.failed)} failed, of
+          {n(counts.total)} {copying ? "messages" : "items"}.
         </p>
       {/if}
       {#if job.active && progress && progress.job === job.id && progress.folders > 0}
@@ -209,11 +215,16 @@
         {/if}
       {/if}
       {#if job.state === "done"}
-        <p>The import is finished.</p>
+        <p>{copying ? "The copy is finished." : "The import is finished."}</p>
       {:else if interrupted}
         <p>
-          {job.state === "running" ? "This import was interrupted." : "This import is stopped."}
-          Resume continues where it stopped, without importing anything twice.
+          {#if copying}
+            {job.state === "running" ? "This copy was interrupted." : "This copy is stopped."}
+            Resume continues where it stopped, without copying anything twice.
+          {:else}
+            {job.state === "running" ? "This import was interrupted." : "This import is stopped."}
+            Resume continues where it stopped, without importing anything twice.
+          {/if}
         </p>
       {/if}
       {#if job.error}
@@ -230,8 +241,8 @@
             <thead>
               <tr>
                 <th>Folder</th>
-                <th>In file</th>
-                <th>Imported</th>
+                <th>{copying ? "In folder" : "In file"}</th>
+                <th>{copying ? "Copied" : "Imported"}</th>
                 <th>Skipped</th>
                 <th>Failed</th>
                 <th>On server</th>
@@ -255,11 +266,18 @@
               {/each}
             </tbody>
           </table>
-          <p class="muted">
-            Skipped items are tasks, notes, distribution lists and other items nomailer does not
-            keep. Events and contacts are saved here first and sent to the server in the
-            background, so “On server” counts only mail.
-          </p>
+          {#if copying}
+            <p class="muted">
+              Skipped messages were already in the folder they were copied to, or are no longer in
+              the account they were copied from. The folders copied from are not changed.
+            </p>
+          {:else}
+            <p class="muted">
+              Skipped items are tasks, notes, distribution lists and other items nomailer does not
+              keep. Events and contacts are saved here first and sent to the server in the
+              background, so “On server” counts only mail.
+            </p>
+          {/if}
         </details>
       {/if}
 
@@ -277,7 +295,11 @@
         {/if}
       </div>
       {#if interrupted}
-        <p class="muted small">Discard forgets this import. Mail already imported stays on the server.</p>
+        <p class="muted small">
+          {copying
+            ? "Discard forgets this copy. Mail already copied stays on the server."
+            : "Discard forgets this import. Mail already imported stays on the server."}
+        </p>
       {/if}
     {:else if preview}
       <p class="muted">
