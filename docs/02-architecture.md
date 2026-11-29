@@ -2986,7 +2986,7 @@ Outlook users reuse text in two ways: a whole message saved as a template, and s
 - **Security.** HTML from the server and from files is sanitized by the composer's allow-list (no remote or relative images, no styles beyond the allowed set, links to web and mail addresses only) before it is stored, and again by the composer when inserted. A template never loads anything. Names, subjects, recipients and bodies stay out of logs and the problem report (the report counts templates only).
 - **Not covered.** Attachments in templates; placeholders such as the recipient's name or the date; templates shared between accounts other than by export and import; a separate templates folder name; importing Outlook `.oft` files (the format is not read; unverified how Outlook stores them); templates in the composer window of a different account than the From account.
 
-## Unsubscribe (card ux-59, D63)
+## Unsubscribe (card ux-59, D65)
 
 Status: built 2026-11-29 on desktop and web; not checked against a real list.
 

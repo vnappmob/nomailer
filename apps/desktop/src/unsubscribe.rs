@@ -1,4 +1,4 @@
-//! The Unsubscribe helper in the desktop shell (card ux-59, D63).
+//! The Unsubscribe helper in the desktop shell (card ux-59, D65).
 //!
 //! The target is read again from the stored message on every call, never
 //! taken from the UI, and only for mail that is not junk. The one-click
@@ -6,7 +6,7 @@
 //! no redirects, no cookies or credentials, a short timeout, and a resolver
 //! that refuses any name with an address that is not public, so a message
 //! cannot make the app reach the user's own network. See "Unsubscribe (card
-//! ux-59, D63)" in the architecture document.
+//! ux-59, D65)" in the architecture document.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;

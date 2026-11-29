@@ -1,4 +1,4 @@
-//! The Unsubscribe helper of the reading pane (card ux-59, D63).
+//! The Unsubscribe helper of the reading pane (card ux-59, D65).
 //!
 //! A mailing list names how to leave it in `List-Unsubscribe` (RFC 2369
 //! section 3.2) and, for an HTTPS address that takes a POST without any
@@ -6,7 +6,7 @@
 //! input: anyone can write them into a message. This module reads them
 //! strictly, keeps only targets the app can act on safely, and builds the
 //! one-click request; it never sends anything itself. See "Unsubscribe
-//! (card ux-59, D63)" in the architecture document.
+//! (card ux-59, D65)" in the architecture document.
 //!
 //! What is kept, in this order of preference:
 //!
@@ -71,7 +71,7 @@ pub struct Unsubscribe {
     /// An `https:` address for an RFC 8058 POST. The message has a
     /// `DKIM-Signature` that names both fields, but the core does not verify
     /// signatures, and no shell knows whether the receiving server did: this
-    /// is necessary, not sufficient (see D63).
+    /// is necessary, not sufficient (see D65).
     pub one_click: Option<String>,
     /// A `mailto:` address with one recipient.
     pub mail: Option<UnsubscribeMail>,
