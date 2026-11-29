@@ -242,7 +242,7 @@
               <span class="line">
                 <span class="from">{#if line.draft}<span class="draft">Draft</span>{" "}{/if}<Marked text={line.text} words={highlight} /></span>
                 {#if showCount && (row.count ?? 1) > 1}<span class="n" title="{row.count} messages{(row.unreadCount ?? 0) > 0 ? `, ${row.unreadCount} unread` : ''}">{row.count}</span>{/if}
-                <span class="date" title={longDate(row.receivedAt)}>{#if tags.length > 0}<span class="dots" title={tags.map((t) => t.name).join(", ")} aria-label="Categories: {tags.map((t) => t.name).join(', ')}">{#each tags.slice(0, 3) as t (t.name)}<span class="dot" style={categoryStyle(t.colour)}></span>{/each}</span>{/if}{#if row.pinned}<span class="state pin" role="img" title="Pinned" aria-label="Pinned"><Icon name="pin" size={12} /></span>{/if}{#if snoozed}<span class="snoozed" title="Snoozed">{snoozed}</span>{/if}{#if row.muted}<span class="state" title="Muted" aria-label="Muted"><Icon name="bellOff" size={12} /></span>{/if}{#if row.answered}<span class="state" title="Replied" aria-label="Replied"><Icon name="reply" size={12} /></span>{:else if row.forwarded}<span class="state" title="Forwarded" aria-label="Forwarded"><Icon name="forward" size={12} /></span>{/if}{#if row.flagged}<span class="flag" title="Flagged"><Icon name="flag" size={12} /></span>{#if due}<span class="due" class:overdue={due.overdue}>{due.text}</span>{/if}{:else if row.complete}<span class="done" title="Follow-up complete" aria-label="Follow-up complete"><Icon name="check" size={12} /></span>{/if}{#if row.hasAttachment}<span class="clip" role="img" title="Has attachments" aria-label="Has attachments"><Icon name="attach" size={12} /></span>{/if}{shortDate(row.receivedAt)}</span>
+                <span class="date" title={longDate(row.receivedAt)}>{#if tags.length > 0}<span class="dots" title={tags.map((t) => t.name).join(", ")} aria-label="Categories: {tags.map((t) => t.name).join(', ')}">{#each tags.slice(0, 3) as t (t.name)}<span class="dot" style={categoryStyle(t.colour)}></span>{/each}</span>{/if}{#if row.pinned}<span class="state pin" role="img" title="Pinned" aria-label="Pinned"><Icon name="pin" size={12} /></span>{/if}{#if snoozed}<span class="snoozed" title="Snoozed">{snoozed}</span>{/if}{#if row.muted}<span class="state" title="Muted" aria-label="Muted"><Icon name="bellOff" size={12} /></span>{/if}{#if row.answered}<span class="state" title="Replied" aria-label="Replied"><Icon name="reply" size={12} /></span>{:else if row.forwarded}<span class="state" title="Forwarded" aria-label="Forwarded"><Icon name="forward" size={12} /></span>{/if}{#if row.flagged}<span class="flag" title="Flagged"><Icon name="flag" size={12} /></span>{#if due}<span class="due" class:overdue={due.overdue}>{due.text}</span>{/if}{:else if row.complete}<span class="done" title="Follow-up complete" aria-label="Follow-up complete"><Icon name="check" size={12} /></span>{/if}{#if row.importance === "high"}<span class="importance high" role="img" title="High importance" aria-label="High importance"><Icon name="importanceHigh" size={12} /></span>{:else if row.importance === "low"}<span class="importance low" role="img" title="Low importance" aria-label="Low importance"><Icon name="importanceLow" size={12} /></span>{/if}{#if row.hasAttachment}<span class="clip" role="img" title="Has attachments" aria-label="Has attachments"><Icon name="attach" size={12} /></span>{/if}{shortDate(row.receivedAt)}</span>
               </span>
               <span class="second" class:with-acct={acct !== null}>
                 <span class="subject"><Marked text={row.subject ?? "(no subject)"} words={highlight} /></span>
@@ -469,6 +469,16 @@
   .flag {
     display: inline-flex;
     color: var(--flag);
+  }
+  /* Importance (card ux-21): a red exclamation mark for High, a quiet down arrow for Low. */
+  .importance {
+    display: inline-flex;
+  }
+  .importance.high {
+    color: var(--danger);
+  }
+  .importance.low {
+    color: var(--text-tertiary);
   }
   /* A file attached (card ux-18). */
   .clip {

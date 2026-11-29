@@ -3,6 +3,7 @@
 //! Each function takes a connection or transaction from the store; methods
 //! that change a draft and its operations together run in one transaction.
 
+use nomailer_core::importance::Importance;
 use std::collections::HashSet;
 
 use nomailer_core::backend::mail::{EmailAddress, Keyword, RemoteEmailId};
@@ -133,9 +134,9 @@ pub fn create_draft(conn: &Connection, draft: &NewDraft) -> Result<DraftId, Stor
         "INSERT INTO drafts (account_id, message_id, identity_id, to_json, cc_json, bcc_json,
                              subject, body_html, quote_html, quote_text, in_reply_to,
                              references_json, status, updated_at, source_remote_id,
-                             source_keyword, on_behalf_name, on_behalf_email, receipts)
+                             source_keyword, on_behalf_name, on_behalf_email, receipts, importance)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19)",
+                 ?18, ?19, ?20)",
         params![
             draft.account.0,
             draft.message_id,
@@ -156,6 +157,7 @@ pub fn create_draft(conn: &Connection, draft: &NewDraft) -> Result<DraftId, Stor
             c.on_behalf_of.as_ref().and_then(|a| a.name.as_deref()),
             c.on_behalf_of.as_ref().map(|a| a.email.as_str()),
             c.receipts.bits(),
+            c.importance.bits(),
         ],
     )
     .map_err(err)?;
@@ -165,7 +167,7 @@ pub fn create_draft(conn: &Connection, draft: &NewDraft) -> Result<DraftId, Stor
 const DRAFT_COLUMNS: &str = "id, account_id, message_id, identity_id, to_json, cc_json, bcc_json,
     subject, body_html, quote_html, quote_text, in_reply_to, references_json, remote_id,
     checkpoint, unconfirmed, status, updated_at, source_remote_id, source_keyword, send_at, held,
-    on_behalf_name, on_behalf_email, receipts";
+    on_behalf_name, on_behalf_email, receipts, importance";
 
 fn draft_row(r: &Row<'_>) -> rusqlite::Result<Draft> {
     let quote_html: Option<String> = r.get(9)?;
@@ -176,6 +178,7 @@ fn draft_row(r: &Row<'_>) -> rusqlite::Result<Draft> {
         account: AccountId(r.get(1)?),
         message_id: r.get(2)?,
         content: DraftContent {
+            importance: Importance::from_bits(r.get(25)?),
             identity: r.get::<_, Option<i64>>(3)?.map(IdentityId),
             to: addresses_from_json(&r.get::<_, String>(4)?),
             cc: addresses_from_json(&r.get::<_, String>(5)?),
@@ -265,7 +268,8 @@ fn update_content(
         .execute(
             "UPDATE drafts SET identity_id = ?2, to_json = ?3, cc_json = ?4, bcc_json = ?5,
                 subject = ?6, body_html = ?7, status = ?8, updated_at = ?9,
-                on_behalf_name = ?11, on_behalf_email = ?12, receipts = ?13
+                on_behalf_name = ?11, on_behalf_email = ?12, receipts = ?13,
+                importance = ?14
              WHERE id = ?1 AND status = ?10",
             params![
                 draft.0,
@@ -284,6 +288,7 @@ fn update_content(
                     .and_then(|a| a.name.as_deref()),
                 content.on_behalf_of.as_ref().map(|a| a.email.as_str()),
                 content.receipts.bits(),
+                content.importance.bits(),
             ],
         )
         .map_err(err)?;

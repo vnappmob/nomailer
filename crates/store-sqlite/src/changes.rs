@@ -515,6 +515,40 @@ pub fn index_stored_bodies(conn: &Connection) -> Result<(), StoreError> {
     }
 }
 
+/// Fills the importance of the emails whose message is stored, for schema 27
+/// (card ux-21, D67): a page at a time, reading only the header block of each
+/// stored message. Runs inside the migration's transaction.
+pub fn backfill_importance(conn: &Connection) -> Result<(), StoreError> {
+    const PAGE: i64 = 200;
+    let mut stmt = conn
+        .prepare(
+            "SELECT email_id, substr(raw, 1, 65536) FROM bodies
+             WHERE email_id > ?1 ORDER BY email_id LIMIT ?2",
+        )
+        .map_err(err)?;
+    let mut set = conn
+        .prepare("UPDATE emails SET importance = ?2 WHERE id = ?1")
+        .map_err(err)?;
+    let mut after = 0_i64;
+    loop {
+        let rows: Vec<(i64, Vec<u8>)> = stmt
+            .query_map(params![after, PAGE], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let Some(last) = rows.last().map(|r| r.0) else {
+            return Ok(());
+        };
+        for (id, head) in rows {
+            let importance = nomailer_core::importance::Importance::of(&head);
+            if importance != nomailer_core::importance::Importance::Normal {
+                set.execute(params![id, importance.bits()]).map_err(err)?;
+            }
+        }
+        after = last;
+    }
+}
+
 /// Remote ids of folders that exist only locally, until the server creates
 /// them, start with this.
 pub const PLACEHOLDER: &str = "local:";

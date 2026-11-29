@@ -333,6 +333,7 @@ pub fn queue<S: Store, R: Random, C: Clock>(
         clock,
         draft,
         DraftContent {
+            importance: Default::default(),
             on_behalf_of: None,
             identity: Some(identity.id),
             to: vec![EmailAddress {

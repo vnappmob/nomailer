@@ -269,6 +269,7 @@
             actions={readerActions}
             emailId={row.id}
             unsubscribe={message?.unsubscribe ?? null}
+            importance={message?.importance ?? row.importance ?? null}
           />
         {/key}
         {#if files.length > 0 || pictureToggle}

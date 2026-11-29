@@ -2,6 +2,7 @@
 //! window and limit of each account, and eviction. See "Body cache and
 //! eviction" in the architecture document.
 
+use nomailer_core::importance::Importance;
 use nomailer_core::model::{AccountId, EmailId};
 use nomailer_core::shell::persistence::{
     BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError,
@@ -39,6 +40,14 @@ pub(crate) fn set_raw_body(
                                               fetched_at = excluded.fetched_at,
                                               opened_at = NULL",
         params![email.0, raw, fetched_at],
+    )
+    .map_err(err)?;
+    // The stored message is the authority on its own header fields, so a
+    // row listed without importance (an email stored before schema 27)
+    // gets it as soon as its body is held (card ux-21, D67).
+    conn.execute(
+        "UPDATE emails SET importance = ?2 WHERE id = ?1 AND importance <> ?2",
+        params![email.0, Importance::of(raw).bits()],
     )
     .map_err(err)?;
     Ok(())

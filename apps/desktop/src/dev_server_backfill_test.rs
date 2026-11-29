@@ -298,6 +298,7 @@ fn fake_summary(app: &App, folder: MailboxId, like: &RemoteEmailId) -> EmailSumm
         None => RemoteEmailId("Mnomailerfake0000".into()),
     };
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id,
         mailboxes: vec![remote],

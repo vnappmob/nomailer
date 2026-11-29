@@ -470,6 +470,7 @@ impl Env {
 
     fn content(&self, subject: &str) -> DraftContent {
         DraftContent {
+            importance: Default::default(),
             on_behalf_of: None,
             identity: Some(self.store.identities(self.account).unwrap()[0].id),
             to: vec![EmailAddress {
@@ -838,6 +839,7 @@ fn forward_as_attachment_attaches_the_original_unquoted() {
         Subject: Q3 / plans\r\nMessage-ID: <m3@example.org>\r\nContent-Type: text/plain\r\n\r\n\
         Bcc: in the body stays\r\n";
     let summary = EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId("orig".into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
@@ -895,6 +897,7 @@ fn a_reply_threads_and_is_matched_to_its_draft_folder_copy() {
     let raw = b"From: Carol <carol@example.org>\r\nTo: alice@example.test\r\n\
         Subject: Plans\r\nMessage-ID: <m2@example.org>\r\nContent-Type: text/plain\r\n\r\nHi\r\n";
     let summary = EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId("orig".into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
@@ -935,6 +938,7 @@ fn a_reply_threads_and_is_matched_to_its_draft_folder_copy() {
 
     // The server's copy of the draft, once synced, leads back to it.
     let copy = EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId("copy".into()),
         mailboxes: vec![RemoteMailboxId("mb-drafts".into())],
@@ -1756,6 +1760,7 @@ fn receipt_request(env: &Env) -> nomailer_core::model::EmailId {
 
 fn stored(env: &Env, id: &str, raw: &[u8]) -> nomailer_core::model::EmailId {
     let summary = EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
@@ -1921,6 +1926,7 @@ fn a_follow_up_reminder_comes_due_and_is_dismissed_or_snoozed_through_the_queue(
 
 fn threaded(id: &str, mailbox: &str, thread: &str, keywords: &[&str], at: i64) -> EmailSummary {
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: vec![RemoteMailboxId(mailbox.into())],
@@ -2329,6 +2335,7 @@ fn unsubscribing_by_mail_is_refused_for_junk_and_without_a_mail_target() {
     let env = env();
     // Marked as junk.
     let summary = EmailSummary {
+        importance: Default::default(),
         id: RemoteEmailId("junk".into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
         message_id: Some("j@example.org".into()),
@@ -2383,6 +2390,7 @@ fn unsubscribing_by_mail_is_refused_in_deleted_items() {
     }
     env.store.replace_mailboxes(env.account, &boxes).unwrap();
     let summary = EmailSummary {
+        importance: Default::default(),
         id: RemoteEmailId("trashed".into()),
         mailboxes: vec![RemoteMailboxId("mb-trash".into())],
         message_id: Some("t@example.org".into()),

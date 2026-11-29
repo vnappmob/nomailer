@@ -36,6 +36,7 @@ fn email(
         keywords.insert(Keyword::new(Keyword::SEEN));
     }
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes

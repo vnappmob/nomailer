@@ -238,6 +238,7 @@ pub fn create_reply<S: Store, R: Random, C: Clock>(
         account,
         message_id: new_message_id(random, &sender),
         content: DraftContent {
+            importance: Default::default(),
             on_behalf_of,
             identity: identity.map(|i| i.id),
             to: seed.to,
@@ -2134,6 +2135,7 @@ fn outgoing<S: Store>(
             .collect::<Result<_, OpError>>()?,
         read_receipt_to: (sending && draft.content.receipts.read).then(|| from.clone()),
         delivery_receipt: sending && draft.content.receipts.delivery,
+        importance: draft.content.importance,
         from,
         sender,
     };
@@ -2552,6 +2554,7 @@ fn store_sent_copy<S: Store>(
     };
     let id = RemoteEmailId(format!("l:{}", message.message_id));
     let summary = EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: id.clone(),
         mailboxes: vec![sent],

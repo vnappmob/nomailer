@@ -33,6 +33,9 @@ const EMAIL_PROPERTIES: &[&str] = &[
     "size",
     "preview",
     "hasAttachment",
+    "header:Importance:asText",
+    "header:X-Priority:asText",
+    "header:Priority:asText",
 ];
 
 const MAILBOX_PROPERTIES: &[&str] = &[
@@ -180,6 +183,14 @@ struct JmapEmail {
     preview: Option<String>,
     #[serde(default)]
     has_attachment: bool,
+    // The fields that carry importance (card ux-21, D67); `None` when the
+    // message has no such field.
+    #[serde(rename = "header:Importance:asText")]
+    importance_field: Option<String>,
+    #[serde(rename = "header:X-Priority:asText")]
+    x_priority_field: Option<String>,
+    #[serde(rename = "header:Priority:asText")]
+    priority_field: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +235,11 @@ impl From<JmapEmail> for EmailSummary {
             .collect();
         mailboxes.sort();
         Self {
+            importance: nomailer_core::importance::Importance::from_fields(
+                e.importance_field.as_deref(),
+                e.x_priority_field.as_deref(),
+                e.priority_field.as_deref(),
+            ),
             id: RemoteEmailId(e.id),
             mailboxes,
             message_id: e.message_id.and_then(|ids| ids.into_iter().next()),

@@ -285,6 +285,7 @@ fn outgoing() -> OutgoingMessage {
         email: email.into(),
     };
     OutgoingMessage {
+        importance: Default::default(),
         sender: None,
         message_id: "m1@example.test".into(),
         identity: Some(RemoteIdentityId("primary".into())),

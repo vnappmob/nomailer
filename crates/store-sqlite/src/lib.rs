@@ -16,6 +16,7 @@ use nomailer_core::backend::mail::{
 };
 use nomailer_core::backend::submit::{RemoteIdentity, WriteCheckpoint};
 use nomailer_core::backend::vacation::AutoReplySettings;
+use nomailer_core::importance::Importance;
 use nomailer_core::model::LinkedAccount;
 use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
@@ -491,6 +492,14 @@ ALTER TABLE pim_objects ADD COLUMN held_notify INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE emails ADD COLUMN cc_json TEXT NOT NULL DEFAULT '[]';
 ",
+    // Schema 27 (card ux-21, D67): the importance of an email (-1 low, 0
+    // normal, 1 high) and of a draft. Emails stored earlier are filled from
+    // their stored message by `after_migration`, and from the server's copy
+    // when it is listed again; the rest read as normal.
+    r"
+ALTER TABLE emails ADD COLUMN importance INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE drafts ADD COLUMN importance INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -499,6 +508,7 @@ fn after_migration(version: usize, tx: &Connection) -> Result<(), StoreError> {
         3 => changes::index_stored_bodies(tx),
         11 => threading::fill_subject_bases(tx),
         12 => pim::backfill_participants(tx),
+        27 => changes::backfill_importance(tx),
         _ => Ok(()),
     }
 }
@@ -842,10 +852,11 @@ fn uncount(value: Option<i64>) -> Option<u32> {
 pub(crate) const LIST_COLUMNS: &str = "e.id, e.subject, e.from_json, e.received_at, e.keywords, \
      e.preview, e.to_json, e.has_attachment, \
      EXISTS (SELECT 1 FROM email_mailboxes sx JOIN mailboxes sb ON sb.id = sx.mailbox_id \
-             WHERE sx.email_id = e.id AND sb.role IN ('sent', 'drafts'))";
+             WHERE sx.email_id = e.id AND sb.role IN ('sent', 'drafts')), \
+     e.importance";
 
 /// The number of columns in [`LIST_COLUMNS`]; a query's own columns follow.
-pub(crate) const LIST_COLUMN_COUNT: usize = 9;
+pub(crate) const LIST_COLUMN_COUNT: usize = 10;
 
 /// The SQL condition on an `emails` row (named by `alias`) for a list filter
 /// (card ux-20, D57): keywords are stored space-separated; addresses are
@@ -887,6 +898,7 @@ pub(crate) fn list_item(row: &Row<'_>) -> rusqlite::Result<EmailListItem> {
     let keywords: String = row.get(4)?;
     let to: String = row.get(6)?;
     Ok(EmailListItem {
+        importance: Importance::from_bits(row.get(9)?),
         id: EmailId(row.get(0)?),
         subject: row.get(1)?,
         from: addresses_from_json(&from),
@@ -1465,8 +1477,8 @@ impl Store for SqliteStore {
                 .prepare(
                     "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
                                          received_at, keywords, size, preview, to_json, thread_id,
-                                         has_attachment, subject_base, cc_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                                         has_attachment, subject_base, cc_json, importance)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                      ON CONFLICT (account_id, remote_id) DO UPDATE SET
                         message_id = excluded.message_id,
                         subject = excluded.subject,
@@ -1479,6 +1491,7 @@ impl Store for SqliteStore {
                         preview = excluded.preview,
                         thread_id = COALESCE(excluded.thread_id, emails.thread_id),
                         has_attachment = excluded.has_attachment,
+                        importance = excluded.importance,
                         subject_base = excluded.subject_base
                      RETURNING id",
                 )
@@ -1514,6 +1527,7 @@ impl Store for SqliteStore {
                             e.has_attachment,
                             threading::subject_base(e.subject.as_deref()),
                             cc,
+                            e.importance.bits(),
                         ],
                         |r| r.get(0),
                     )
@@ -2915,6 +2929,7 @@ mod tests {
 
     fn summary_for_threading(remote: &str, message_id: &str, at: i64) -> EmailSummary {
         EmailSummary {
+            importance: Default::default(),
             cc: Vec::new(),
             id: RemoteEmailId(remote.into()),
             mailboxes: vec![RemoteMailboxId("INBOX".into())],
@@ -3061,6 +3076,7 @@ mod tests {
             .upsert_emails(
                 account,
                 &[EmailSummary {
+                    importance: Default::default(),
                     cc: Vec::new(),
                     id: RemoteEmailId("e1".into()),
                     mailboxes: vec![RemoteMailboxId("a".into())],
@@ -3241,6 +3257,68 @@ mod tests {
     }
 
     #[test]
+    fn version_26_databases_get_importance_from_their_stored_messages() {
+        use nomailer_core::importance::Importance;
+        let path = std::env::temp_dir().join(format!("nomailer-v26-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            for (index, migration) in MIGRATIONS.iter().take(26).enumerate() {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(migration).unwrap();
+                after_migration(index + 1, &tx).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, name, session_url, username)
+                 VALUES (1, 'A', 'https://jmap.example.test', 'a@example.test')",
+                [],
+            )
+            .unwrap();
+            // Three emails with a stored message and one without.
+            for (id, raw) in [
+                (1_i64, Some("Importance: high\r\nSubject: x\r\n\r\nBody")),
+                (2, Some("X-Priority: 5\r\n\r\nImportance: high")),
+                (3, Some("Subject: plain\r\n\r\nBody")),
+                (4, None),
+            ] {
+                conn.execute(
+                    "INSERT INTO emails (id, account_id, remote_id, from_json, keywords, size)
+                     VALUES (?1, 1, ?1, '[]', '', 1)",
+                    [id],
+                )
+                .unwrap();
+                if let Some(raw) = raw {
+                    conn.execute(
+                        "INSERT INTO bodies (email_id, raw) VALUES (?1, ?2)",
+                        params![id, raw.as_bytes()],
+                    )
+                    .unwrap();
+                }
+            }
+            conn.execute_batch("PRAGMA user_version = 26;").unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        let levels: Vec<Importance> = (1..=4)
+            .map(|id| store.email(EmailId(id)).unwrap().unwrap().importance)
+            .collect();
+        // The body of an email is read to its header only, and an email
+        // with no stored message stays normal until it is listed again.
+        assert_eq!(
+            levels,
+            [
+                Importance::High,
+                Importance::Low,
+                Importance::Normal,
+                Importance::Normal
+            ]
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_newer_schema_is_told_without_changing_the_file() {
         let path = std::env::temp_dir().join(format!("nomailer-newer-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -3340,6 +3418,7 @@ mod tests {
             })
             .unwrap();
         let summary = EmailSummary {
+            importance: Default::default(),
             cc: Vec::new(),
             id: RemoteEmailId("e1".into()),
             mailboxes: Vec::new(),
@@ -3379,6 +3458,7 @@ mod tests {
             })
             .unwrap();
         let email = |id: &str| EmailSummary {
+            importance: Default::default(),
             cc: Vec::new(),
             id: RemoteEmailId(id.into()),
             mailboxes: Vec::new(),

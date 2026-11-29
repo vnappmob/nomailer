@@ -136,6 +136,9 @@ pub struct EmailSummary {
     pub preview: Option<String>,
     /// Whether the server reports an attachment (JMAP `hasAttachment`).
     pub has_attachment: bool,
+    /// How important the sender marked the message (card ux-21, D67),
+    /// read from its header fields.
+    pub importance: crate::importance::Importance,
 }
 
 /// Which page of a mailbox listing to return. Listings are ordered newest
@@ -800,6 +803,7 @@ mod tests {
 
     fn summary(id: &str, mailboxes: &[&str]) -> EmailSummary {
         EmailSummary {
+            importance: Default::default(),
             cc: Vec::new(),
             id: RemoteEmailId(id.into()),
             mailboxes: mailboxes

@@ -1000,6 +1000,7 @@ fn recipient_suggestions_come_from_contacts_groups_and_recent_senders() {
     );
     e.sync(PimKind::Contacts);
     let mail = |id: &str, name: &str, address: &str, at: i64| EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: Vec::new(),

@@ -68,6 +68,12 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
             &address_list(std::slice::from_ref(to)),
         );
     }
+    // Importance (card ux-21, D67): the standard field and the one
+    // clients without it read; nothing for Normal.
+    if let Some(x_priority) = message.importance.x_priority() {
+        header(&mut out, "Importance", message.importance.as_str());
+        header(&mut out, "X-Priority", x_priority);
+    }
     header(&mut out, "MIME-Version", "1.0");
 
     let (inline, rest): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) = message
@@ -489,6 +495,7 @@ mod tests {
 
     fn message() -> OutgoingMessage {
         OutgoingMessage {
+            importance: Default::default(),
             sender: None,
             message_id: "m1@example.test".into(),
             identity: None,
@@ -535,6 +542,30 @@ mod tests {
         );
         assert_eq!(parsed.body_html(0).as_deref(), Some("<p>Hello =</p>"));
         assert!(text.contains("Date: Sun, 22 Nov 2026 09:05:00 +0000"));
+    }
+
+    #[test]
+    fn importance_is_written_as_importance_and_x_priority() {
+        use crate::importance::Importance;
+        let header_of = |importance: Importance| {
+            let mut m = message();
+            m.importance = importance;
+            let raw = build(&m, 0, &Counter, Copy::Delivery);
+            // What a receiving client reads back.
+            (
+                Importance::of(&raw),
+                String::from_utf8(raw).unwrap().contains("\r\nX-Priority:"),
+            )
+        };
+        assert_eq!(header_of(Importance::High), (Importance::High, true));
+        assert_eq!(header_of(Importance::Low), (Importance::Low, true));
+        // Normal writes nothing.
+        assert_eq!(header_of(Importance::Normal), (Importance::Normal, false));
+        let mut m = message();
+        m.importance = Importance::High;
+        let text = String::from_utf8(build(&m, 0, &Counter, Copy::Stored)).unwrap();
+        assert!(text.contains("\r\nImportance: high\r\n"));
+        assert!(text.contains("\r\nX-Priority: 1\r\n"));
     }
 
     #[test]

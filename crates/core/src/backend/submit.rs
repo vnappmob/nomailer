@@ -66,6 +66,10 @@ pub struct OutgoingMessage {
     /// `NOTIFY=SUCCESS,FAILURE`. Honoured only when the server offers them
     /// ([`MailSubmission::delivery_receipts`]). Set only when sending.
     pub delivery_receipt: bool,
+    /// The importance to write (card ux-21, D67): `Importance` and
+    /// `X-Priority` for High and Low, nothing for Normal. Set on drafts
+    /// too.
+    pub importance: crate::importance::Importance,
 }
 
 /// A report the user's client sends of its own accord, such as a read

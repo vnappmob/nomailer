@@ -19,6 +19,7 @@ use nomailer_core::backend::mail::{
 };
 use nomailer_core::backend::submit::{RemoteIdentity, WriteCheckpoint};
 use nomailer_core::backend::vacation::AutoReplySettings;
+use nomailer_core::importance::Importance;
 use nomailer_core::model::LinkedAccount;
 use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
@@ -51,6 +52,7 @@ struct EmailRow {
     to: Vec<EmailAddress>,
     cc: Vec<EmailAddress>,
     has_attachment: bool,
+    importance: Importance,
     received_at: Option<i64>,
     keywords: BTreeSet<Keyword>,
     preview: Option<String>,
@@ -65,6 +67,7 @@ impl EmailRow {
     /// email is in Sent or Drafts.
     fn item(&self, id: EmailId, mailboxes: &BTreeMap<MailboxId, Mailbox>) -> EmailListItem {
         EmailListItem {
+            importance: self.importance,
             id,
             subject: self.subject.clone(),
             from: self.from.clone(),
@@ -1193,6 +1196,7 @@ impl Store for MemStore {
                     to: e.to.clone(),
                     cc: e.cc.clone(),
                     has_attachment: e.has_attachment,
+                    importance: e.importance,
                     received_at: e.received_at,
                     keywords: e.keywords.clone(),
                     preview: e.preview.clone(),
@@ -1723,7 +1727,10 @@ impl Store for MemStore {
 
     fn set_raw_body(&self, email: EmailId, raw: &[u8], fetched_at: i64) -> Result<(), StoreError> {
         self.with(|s| {
-            if s.emails.contains_key(&email) {
+            if let Some(row) = s.emails.get_mut(&email) {
+                // The stored message is the authority on its header fields
+                // (card ux-21, D67), as in the SQLite store.
+                row.importance = Importance::of(raw);
                 s.bodies.insert(
                     email,
                     Body {

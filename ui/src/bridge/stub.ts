@@ -91,6 +91,7 @@ const inbox: EmailRow[] = [
     flagged: false,
     preview: "The agenda for next week is attached.",
     hasAttachment: true,
+    importance: "high",
   },
   {
     id: 12,
@@ -109,6 +110,7 @@ const inbox: EmailRow[] = [
     unread: false,
     flagged: false,
     preview: "All checks passed.",
+    importance: "low",
   },
 ];
 
@@ -263,6 +265,7 @@ function message(id: number): Message {
     blockedRemote: 0,
     remotePolicy: "ask",
     attachments: [],
+    importance: row.importance,
   };
 }
 

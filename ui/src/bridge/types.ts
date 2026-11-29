@@ -1032,9 +1032,14 @@ export interface Draft {
   sending: boolean;
   /** The receipts the message asks for (card p4-14); missing means none. */
   receipts?: Receipts;
+  /** The importance the message is sent with (card ux-21, D67); missing means normal. */
+  importance?: Importance;
   /** Sent on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
 }
+
+/** The importance a message is composed with (card ux-21, D67). */
+export type Importance = "low" | "normal" | "high";
 
 /** The receipts a message asks for when it is sent (card p4-14). */
 export interface Receipts {
@@ -1051,6 +1056,8 @@ export interface DraftFields {
   bodyHtml: string;
   /** Missing asks for none. */
   receipts?: Receipts;
+  /** Missing is normal. */
+  importance?: Importance;
   /** Send on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
 }
@@ -1554,6 +1561,8 @@ export interface EmailRow {
   inSentOrDrafts?: boolean;
   /** The message has the `$draft` keyword (card ux-15). */
   draft?: boolean;
+  /** Marked high or low by its sender (card ux-21, D67); missing means normal. */
+  importance?: "high" | "low";
   /** The account that holds the message; only on rows of a unified view (card ux-38, D50). */
   accountId?: number;
 }
@@ -1633,6 +1642,8 @@ export interface Message {
   attachments: Attachment[];
   /** How to leave the list the message came from (card ux-59); never for junk mail. */
   unsubscribe?: Unsubscribe | null;
+  /** Marked high or low by its sender (card ux-21, D67); missing means normal. */
+  importance?: "high" | "low";
 }
 
 /**

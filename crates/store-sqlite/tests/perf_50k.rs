@@ -128,6 +128,7 @@ fn emails(names: &[&str], folder: impl Fn(usize) -> usize) -> Vec<EmailSummary> 
             }
             let rare = if i == 31_337 { " zyxwvuq" } else { "" };
             EmailSummary {
+                importance: Default::default(),
                 cc: Vec::new(),
                 id: RemoteEmailId(format!("e{i}")),
                 mailboxes: [RemoteMailboxId(names[folder(i)].into())]

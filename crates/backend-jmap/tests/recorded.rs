@@ -469,6 +469,7 @@ fn methods(http: &Scripted, index: usize) -> Vec<String> {
 
 fn outgoing() -> OutgoingMessage {
     OutgoingMessage {
+        importance: Default::default(),
         sender: None,
         message_id: "4d499ce7768e934a0f62082a7e248add@example.test".into(),
         identity: Some(RemoteIdentityId("b".into())),
@@ -1157,6 +1158,39 @@ fn summaries_carry_the_thread_id() {
     assert_eq!(emails[0].thread_id.as_deref(), Some("c09g"));
     assert_eq!(emails[0].thread_id, emails[1].thread_id);
     assert!(backend.capabilities().server_threads);
+}
+
+#[test]
+fn summaries_carry_the_importance_from_the_header_fields() {
+    use nomailer_core::importance::Importance;
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    http.push(200, fixture!("email-get-importance.json"));
+    let ids: Vec<_> = ["imp1", "imp2", "imp3", "imp4"]
+        .into_iter()
+        .map(|id| RemoteEmailId(id.into()))
+        .collect();
+    let emails = now(backend.get_emails(&ids)).unwrap();
+    let properties = http.body(1)["methodCalls"][0][1]["properties"].clone();
+    for field in [
+        "header:Importance:asText",
+        "header:X-Priority:asText",
+        "header:Priority:asText",
+    ] {
+        assert!(properties.as_array().unwrap().iter().any(|p| p == field));
+    }
+    // Importance wins over X-Priority (a message that says both); the
+    // fields are tried in order; a message with none is normal.
+    let levels: Vec<_> = emails.iter().map(|e| e.importance).collect();
+    assert_eq!(
+        levels,
+        [
+            Importance::High,
+            Importance::Low,
+            Importance::High,
+            Importance::Normal
+        ]
+    );
 }
 
 #[test]

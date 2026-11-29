@@ -302,6 +302,14 @@ Sender images (D28): each row shows the sender's initials in a 30 px circle tint
 
 A "Filter" button in the list header, after the sort button, with the same size, quiet style and menu as sort. It reads "Filter" while All is chosen and the choice otherwise ("Unread", "Read", "Flagged", "To me", "Has attachments"), in `--accent` text so the active filter is visible at a glance. The menu has the radio items All, Unread, Read, Flagged, To me and Has attachments, one choice at a time, with a check mark on the current one (D63). It is hidden in the Unread view and while search results are shown. Accessible name "Filter: Unread" (or "Filter: all messages"); the menu is "Filter messages". The empty state for Unread is the title "No unread messages" with the text "Messages you have not read will appear here." and a "Show all" button; for Read, "No read messages"; for Flagged, "No flagged messages" ("Messages you flag will appear here."); for To me, "No messages to you" ("Messages with your address in To or Cc will appear here."); for Has attachments, "No messages with attachments" ("Messages with files attached will appear here."). In the web client, while the folder is incomplete, a one-line note in `--text-tertiary` under the header says "Showing unread messages loaded so far." The behaviour (reset on folder change, a row you read stays until you move away) is in "Read-state filter of the message list" in the architecture document.
 
+### Message importance (card ux-21, D67)
+
+A sender's mark is shown in three places and never for Normal mail.
+
+- **List row.** An icon in the date cluster, before the paperclip and after the flag, 12 px: for High a red exclamation mark (`importanceHigh`, `--danger`), for Low a down arrow (`importanceLow`, `--text-tertiary`). Each is an `img` with the accessible name and title "High importance" or "Low importance". On a conversation row it is the newest message's.
+- **Reading pane.** The message header (single reader and each expanded message of a conversation) shows the same icon with the words "High importance" or "Low importance" at the start of the date group, `--text-sm`, in the same two colours. A mark never changes the row's weight or the unread dot.
+- **Composer.** Options gain an "Importance" choice above the receipts: a select with High, Normal and Low (Normal chosen for a new draft). While Options are closed, the summary says "High importance" or "Low importance" beside "Receipts requested" when it is not Normal. The choice is saved with the draft.
+
 ### Attachment chip
 
 A bordered card (`--surface`, `--line`, `--radius-md`, `--shadow-1`) with a 32 px type badge (PDF, XLS, DOC, PPT, IMG, ZIP or the extension, tinted with a calendar `-soft` / `-text` pair), the file name and size. Clicking the chip opens the file; the arrow beside it opens a menu with Open and Save.

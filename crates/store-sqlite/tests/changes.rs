@@ -67,6 +67,7 @@ fn mailbox(id: &str, role: Option<MailboxRole>) -> RemoteMailbox {
 
 fn summary(id: &str, mailboxes: &[&str], received_at: i64, subject: &str) -> EmailSummary {
     EmailSummary {
+        importance: Default::default(),
         cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: mailboxes
