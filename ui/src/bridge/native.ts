@@ -10,6 +10,7 @@ import type {
   LocalMailStatus,
   SettingsTestReport,
   CategoryDef,
+  SaveAllResult,
   ReceiptAnswer,
   ReportSummary,
   Account,
@@ -251,6 +252,8 @@ export const nativeBridge: CoreBridge = {
   onSyncError: (handler) => listen<SyncErrorEvent>("sync-error", (event) => handler(event.payload)),
   saveAttachment: (emailId, index, open) =>
     invoke<string | null>("save_attachment", { emailId, index, open }),
+  saveAllAttachments: (emailId, indexes) =>
+    invoke<SaveAllResult | null>("save_all_attachments", { emailId, indexes }),
   // The shell answers with the raw bytes (an ArrayBuffer), not JSON (card p4-22).
   attachmentData: async (emailId, index) =>
     new Uint8Array(await invoke<ArrayBuffer>("attachment_data", { emailId, index })),

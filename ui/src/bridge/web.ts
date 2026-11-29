@@ -386,6 +386,21 @@ export const bridge: CoreBridge = {
     }
     return download(file.name, file.data);
   },
+  saveAllAttachments: async (emailId, indexes) => {
+    await ready;
+    const failed: { name: string; reason: string }[] = [];
+    let saved = 0;
+    for (const index of indexes) {
+      try {
+        const file = await core.fetchAttachment(emailId, index);
+        download(file.name, file.data);
+        saved += 1;
+      } catch (e) {
+        failed.push({ name: `attachment ${index + 1}`, reason: typeof e === "string" ? e : String(e) });
+      }
+    }
+    return { folder: null, saved, failed };
+  },
   attachmentData: async (emailId, index) => {
     await ready;
     try {

@@ -60,3 +60,22 @@ test("a body takes pictures up to its limits", () => {
   assert.notEqual(bodyPictureProblem(html, "image/jpeg", 1000), null);
   assert.equal(bodyPictureProblem(html, "image/jpeg", 10), null);
 });
+
+// Card ux-26: the "Save all…" notices.
+import { canSaveAll, saveAllNotice, savingAllText } from "../src/lib/attachmentList.ts";
+
+test("Save all is offered from two listed attachments", () => {
+  assert.equal(canSaveAll([file(0, false)]), false);
+  assert.equal(canSaveAll([file(0, false), file(1, false)]), true);
+});
+
+test("the Save all notices name the folder, the count and each failure", () => {
+  assert.equal(savingAllText(5), "Saving 5 attachments…");
+  assert.equal(saveAllNotice({ folder: "Reports", saved: 5, failed: [] }, 5), "Saved 5 attachments to Reports.");
+  assert.equal(saveAllNotice({ folder: null, saved: 2, failed: [] }, 2), "Downloaded 2 attachments.");
+  assert.equal(
+    saveAllNotice({ folder: "Reports", saved: 1, failed: [{ name: "b.pdf", reason: "Cannot save the file: disk full." }] }, 2),
+    "Saved 1 of 2 attachments to Reports. Not saved: b.pdf (Cannot save the file: disk full).",
+  );
+  assert.match(saveAllNotice({ folder: "Reports", saved: 0, failed: [{ name: "a", reason: "x" }, { name: "b", reason: "y" }] }, 2), /^Could not save 2 attachments to Reports\. Not saved: a \(x\); b \(y\)\.$/);
+});

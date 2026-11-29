@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CategoryDef, CoreBridge, EmailRow, Message, ReplyMode, ReportSummary } from "../bridge";
+  import type { CategoryDef, CoreBridge, EmailRow, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
   import { shownAll } from "./categories";
   import { loadPrefs } from "./prefs";
   import { receiptNotice, type ReceiptNotice } from "./receiptBar";
@@ -11,7 +11,7 @@
   import Icon from "./Icon.svelte";
   import MessageHeader from "./MessageHeader.svelte";
   import Thread from "./Thread.svelte";
-  import { bodyPictureCount, bodyPictureToggle, listedAttachments } from "./attachmentList";
+  import { bodyPictureCount, bodyPictureToggle, canSaveAll, listedAttachments, saveAllNotice, savingAllText } from "./attachmentList";
   import { autoHeight } from "./autoHeight";
   import BodyLoading from "./BodyLoading.svelte";
   import RemoteNotice from "./RemoteNotice.svelte";
@@ -43,6 +43,7 @@
     onfollowup,
     readOnly = false,
     ondragattachment,
+    onsaveall,
     onprint,
     zoom = 100,
     imagesEpoch = 0,
@@ -90,6 +91,8 @@
     onprivacy?: () => void;
     /** A message file or a message in a read-only view: no reply buttons, no invitation card (card p4-20). */
     readOnly?: boolean;
+    /** Saves the attachments with these indexes into one folder (card ux-26); no "Save all…" without it. */
+    onsaveall?: (indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
     ondragattachment?: (index: number) => void;
     /** Prints the message; a button shows beside the reply buttons when given. */
@@ -130,12 +133,30 @@
         : []),
       { label: "Open", onselect: () => { fileMenu = null; void handle(index, true); } },
       { label: "Save…", onselect: () => { fileMenu = null; void handle(index, false); } },
+      ...(onsaveall && canSaveAll(files)
+        ? [{ label: "Save all…", onselect: () => { fileMenu = null; void saveAll(); } }]
+        : []),
     ];
   }
 
   async function handle(index: number, open: boolean) {
     attachmentBusy = true;
     attachmentStatus = await onattachment(index, open);
+    attachmentBusy = false;
+  }
+
+  /** Saves every chip shown into one folder (card ux-26). */
+  async function saveAll() {
+    if (!onsaveall) return;
+    const indexes = files.map((f) => f.index);
+    attachmentBusy = true;
+    attachmentStatus = savingAllText(indexes.length);
+    try {
+      const result = await onsaveall(indexes);
+      attachmentStatus = result === null ? null : saveAllNotice(result, indexes.length);
+    } catch (e) {
+      attachmentStatus = e instanceof Error ? e.message : String(e);
+    }
     attachmentBusy = false;
   }
 
@@ -309,6 +330,13 @@
                 >
               </li>
             {/each}
+            {#if onsaveall && canSaveAll(files)}
+              <li class="pictures-toggle">
+                <button class="quiet" disabled={attachmentBusy} onclick={() => void saveAll()}>
+                  <Icon name="import" size={14} />Save all…
+                </button>
+              </li>
+            {/if}
             {#if pictureToggle}
               <li class="pictures-toggle">
                 <button class="quiet" aria-pressed={showBodyPictures} onclick={() => (showBodyPictures = !showBodyPictures)}>

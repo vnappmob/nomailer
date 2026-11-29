@@ -455,6 +455,13 @@ export interface CoreBridge {
    * opened, only saved.
    */
   saveAttachment(emailId: number, index: number, open: boolean): Promise<string | null>;
+  /**
+   * Saves the attachments `indexes` of a stored message into one folder (card
+   * ux-26): the desktop asks for the folder, numbers names that are taken and
+   * never overwrites; the web client downloads each file. Resolves to `null`
+   * when the user cancelled the folder dialog.
+   */
+  saveAllAttachments(emailId: number, indexes: number[]): Promise<SaveAllResult | null>;
   /** The decoded bytes of an attachment of a stored message, for the preview (card p4-22). */
   attachmentData(emailId: number, index: number): Promise<Uint8Array>;
   /** The bytes of an event attachment, for the preview (card p4-22); downloaded when not stored. */
@@ -890,6 +897,14 @@ export interface DraftAttachment {
   name: string;
   contentType: string;
   size: number;
+}
+
+/** What "Save all" did (card ux-26). */
+export interface SaveAllResult {
+  /** The folder's name (never its path); `null` on the web, where files are downloaded. */
+  folder: string | null;
+  saved: number;
+  failed: { name: string; reason: string }[];
 }
 
 export interface Attachment {

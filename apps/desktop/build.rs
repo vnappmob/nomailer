@@ -115,6 +115,7 @@ fn main() {
             "load_older",
             "focus_mailbox",
             "save_attachment",
+            "save_all_attachments",
             "attachment_data",
             "mute_conversation",
             "snooze_email",

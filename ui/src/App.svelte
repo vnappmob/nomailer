@@ -4165,6 +4165,7 @@
                 onconfirm={destroySelected}
                 oncancel={() => (confirmDestroy = false)}
                 onattachment={(index, open) => attachmentAction(row, index, open)}
+                onsaveall={(indexes) => bridge!.saveAllAttachments(row.id, indexes)}
                 onshowimages={(choice) => void showImages(row, choice)}
                 onprivacy={() => void bridge?.openSettings("privacy")}
                 categories={categoryList}

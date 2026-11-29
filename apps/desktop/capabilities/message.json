@@ -16,6 +16,7 @@
     "allow-create-reply",
     "allow-open-composer",
     "allow-save-attachment",
+    "allow-save-all-attachments",
     "allow-attachment-data",
     "allow-contact-photos",
     "allow-save-eml",
