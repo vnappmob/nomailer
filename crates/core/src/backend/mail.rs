@@ -125,6 +125,8 @@ pub struct EmailSummary {
     pub subject: Option<String>,
     pub from: Vec<EmailAddress>,
     pub to: Vec<EmailAddress>,
+    /// The `Cc` addresses, for the "To me" filter (card ux-20).
+    pub cc: Vec<EmailAddress>,
     /// When the server received the message, in seconds since the Unix epoch.
     pub received_at: Option<i64>,
     pub keywords: BTreeSet<Keyword>,
@@ -798,6 +800,7 @@ mod tests {
 
     fn summary(id: &str, mailboxes: &[&str]) -> EmailSummary {
         EmailSummary {
+            cc: Vec::new(),
             id: RemoteEmailId(id.into()),
             mailboxes: mailboxes
                 .iter()

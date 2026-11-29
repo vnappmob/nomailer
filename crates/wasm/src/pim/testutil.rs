@@ -102,6 +102,7 @@ pub fn message(app: &App, account: AccountId, raw: &[u8]) -> EmailId {
         .upsert_emails(
             account,
             &[EmailSummary {
+                cc: Vec::new(),
                 id: RemoteEmailId("e1".into()),
                 mailboxes: vec![RemoteMailboxId("m1".into())],
                 message_id: Some("e1@example.test".into()),

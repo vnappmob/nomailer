@@ -23,6 +23,7 @@ fn id(uid: u32) -> RemoteEmailId {
 
 fn summary(uid: u32) -> EmailSummary {
     EmailSummary {
+        cc: Vec::new(),
         id: id(uid),
         mailboxes: vec![RemoteMailboxId("INBOX".into())],
         message_id: Some(format!("<m{uid}@example.org>")),

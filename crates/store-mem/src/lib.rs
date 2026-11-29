@@ -49,6 +49,7 @@ struct EmailRow {
     subject: Option<String>,
     from: Vec<EmailAddress>,
     to: Vec<EmailAddress>,
+    cc: Vec<EmailAddress>,
     has_attachment: bool,
     received_at: Option<i64>,
     keywords: BTreeSet<Keyword>,
@@ -501,6 +502,39 @@ impl State {
         )
     }
 
+    /// Whether the email passes a list filter (card ux-20, D57); the
+    /// conditions are those of the SQLite store's `read_condition`.
+    fn matches(&self, e: &EmailRow, read: ReadFilter) -> bool {
+        match read {
+            ReadFilter::All => true,
+            ReadFilter::Unread => e.is_unread(),
+            ReadFilter::Read => !e.is_unread(),
+            ReadFilter::Flagged => e.is_flagged(),
+            ReadFilter::HasAttachment => e.has_attachment,
+            ReadFilter::ToMe => {
+                let mut own: Vec<String> = self
+                    .identities
+                    .values()
+                    .filter(|i| i.account == e.account)
+                    .map(|i| i.email.to_lowercase())
+                    .collect();
+                if let Some(a) = self.accounts.get(&e.account) {
+                    if a.username.contains('@') {
+                        own.push(a.username.to_lowercase());
+                    }
+                    own.extend(a.owner_email.iter().map(|o| o.to_lowercase()));
+                }
+                e.to.iter().chain(&e.cc).any(|a| {
+                    let addr = a.email.to_lowercase();
+                    own.iter().any(|o| match o.strip_prefix('*') {
+                        Some(domain) => addr.ends_with(domain),
+                        None => *o == addr,
+                    })
+                })
+            }
+        }
+    }
+
     /// The emails `keep` selects in the order of `sort`.
     fn sorted(
         &self,
@@ -510,14 +544,7 @@ impl State {
         let mut list: Vec<_> = self
             .emails
             .iter()
-            .filter(|(_, e)| {
-                keep(e)
-                    && match sort.read {
-                        ReadFilter::All => true,
-                        ReadFilter::Unread => e.is_unread(),
-                        ReadFilter::Read => !e.is_unread(),
-                    }
-            })
+            .filter(|(_, e)| keep(e) && self.matches(e, sort.read))
             .map(|(id, e)| (*id, e))
             .collect();
         list.sort_by(|(a_id, a), (b_id, b)| {
@@ -1164,6 +1191,7 @@ impl Store for MemStore {
                     subject: e.subject.clone(),
                     from: e.from.clone(),
                     to: e.to.clone(),
+                    cc: e.cc.clone(),
                     has_attachment: e.has_attachment,
                     received_at: e.received_at,
                     keywords: e.keywords.clone(),
@@ -1310,11 +1338,23 @@ impl Store for MemStore {
     ) -> Result<Vec<Conversation>, StoreError> {
         self.with(|s| {
             // Newest first, so the first email seen of a group is its row.
+            // How many emails of each group pass the filter; Read is the
+            // complement of Unread.
+            let wanted = if read == ReadFilter::Read {
+                ReadFilter::Unread
+            } else {
+                read
+            };
+            let mut matching: Vec<u32> = Vec::new();
             let mut groups: Vec<Conversation> = Vec::new();
             let mut index: HashMap<&str, usize> = HashMap::new();
             for (id, e) in s.in_mailbox(mailbox) {
                 let unread = u32::from(e.is_unread());
+                let hit = u32::from(s.matches(e, wanted));
                 let existing = e.thread_id.as_deref().and_then(|t| index.get(t).copied());
+                if let Some(n) = existing.and_then(|i| matching.get_mut(i)) {
+                    *n += hit;
+                }
                 if let Some(group) = existing.and_then(|i| groups.get_mut(i)) {
                     group.count += 1;
                     group.unread += unread;
@@ -1324,6 +1364,7 @@ impl Store for MemStore {
                 if let Some(thread) = e.thread_id.as_deref() {
                     index.insert(thread, groups.len());
                 }
+                matching.push(hit);
                 groups.push(Conversation {
                     latest: e.item(id, &s.mailboxes),
                     count: 1,
@@ -1331,6 +1372,16 @@ impl Store for MemStore {
                     has_attachment: e.has_attachment,
                 });
             }
+            let mut groups: Vec<Conversation> = groups
+                .into_iter()
+                .zip(matching)
+                .filter(|(_, n)| match read {
+                    ReadFilter::All => true,
+                    ReadFilter::Read => *n == 0,
+                    _ => *n > 0,
+                })
+                .map(|(g, _)| g)
+                .collect();
             // Pinned conversations first (card ux-56, D61): any of their
             // emails in the folder is pinned. The sort is stable.
             let pinned_threads: std::collections::HashSet<String> = s
@@ -1346,15 +1397,7 @@ impl Store for MemStore {
                 let key = s.emails.get(&g.latest.id).and_then(|e| e.thread_id.clone());
                 !pinned_threads.contains(&key.unwrap_or_else(|| format!("#{}", g.latest.id.0)))
             });
-            page(
-                groups.into_iter().filter(|g| match read {
-                    ReadFilter::All => true,
-                    ReadFilter::Unread => g.unread > 0,
-                    ReadFilter::Read => g.unread == 0,
-                }),
-                offset,
-                limit,
-            )
+            page(groups.into_iter(), offset, limit)
         })
     }
 

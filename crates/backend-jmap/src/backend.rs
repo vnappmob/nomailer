@@ -27,6 +27,7 @@ const EMAIL_PROPERTIES: &[&str] = &[
     "subject",
     "from",
     "to",
+    "cc",
     "receivedAt",
     "keywords",
     "size",
@@ -170,6 +171,7 @@ struct JmapEmail {
     subject: Option<String>,
     from: Option<Vec<JmapAddress>>,
     to: Option<Vec<JmapAddress>>,
+    cc: Option<Vec<JmapAddress>>,
     received_at: Option<String>,
     #[serde(default)]
     keywords: HashMap<String, bool>,
@@ -231,6 +233,7 @@ impl From<JmapEmail> for EmailSummary {
             subject: e.subject,
             from: addresses(e.from),
             to: addresses(e.to),
+            cc: addresses(e.cc),
             received_at: e.received_at.as_deref().and_then(parse_utc_date),
             keywords: e
                 .keywords

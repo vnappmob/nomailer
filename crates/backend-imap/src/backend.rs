@@ -741,6 +741,7 @@ fn summary(fetch: &Fetch, mailbox: &str, uid_validity: u32) -> Option<EmailSumma
             .map(headers::decode_text),
         from: addresses(envelope.and_then(|e| e.from.as_ref())),
         to: addresses(envelope.and_then(|e| e.to.as_ref())),
+        cc: addresses(envelope.and_then(|e| e.cc.as_ref())),
         received_at: fetch.internal_date().map(|d| d.timestamp()),
         keywords: flags.keywords,
         size: u64::from(fetch.size.unwrap_or(0)),

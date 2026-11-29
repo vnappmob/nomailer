@@ -158,7 +158,7 @@
   import RoleIcon from "./lib/RoleIcon.svelte";
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
-  import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, incompleteNote, READ_FILTERS } from "./lib/readFilter";
+  import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
@@ -1761,7 +1761,7 @@
     if (selected?.id !== row.id || multi || composing) return;
     const ids = new Set(unreadOnOpen(all, recall(conversationKey(all))));
     if (ids.size === 0) return;
-    if (readFilter !== "all") heldRows.add(row.id);
+    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
     await change(async (b) => {
       for (const id of ids) await b.setRead(id, true);
     });
@@ -1836,14 +1836,14 @@
   }
 
   function changeRead(row: EmailRow, read: boolean) {
-    if (readFilter !== "all") heldRows.add(row.id);
+    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
     return change((b) => b.setRead(row.id, read));
   }
 
   /** Mark read on a conversation marks all its unread messages; mark unread acts on the newest. */
   async function changeConversationRead(row: EmailRow, read: boolean): Promise<number[]> {
     const changed: number[] = [];
-    if (readFilter !== "all") heldRows.add(row.id);
+    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
     await change(async (b) => {
       // The open conversation is already loaded; another row's (context menu) is read from the store.
       const all = !read || row.count === undefined || row.count < 2
@@ -3342,7 +3342,7 @@
       const gone = [...heldRows].filter((id) => id !== keep);
       if (gone.length === 0) return;
       for (const id of gone) heldRows.delete(id);
-      if (readFilter !== "all") void refresh().catch(() => undefined);
+      if (holdsReadChanges(readFilter)) void refresh().catch(() => undefined);
     });
   });
 
@@ -3941,7 +3941,7 @@
                     aria-haspopup="menu"
                     aria-expanded={filterMenu !== null}
                     aria-label={filterAccessibleName(readFilter)}
-                    title="Filter messages: {readFilter === 'all' ? 'all messages' : readFilter}"
+                    title="Filter messages: {readFilter === 'all' ? 'all messages' : filterButtonLabel(readFilter).toLowerCase()}"
                     onclick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
                       filterMenu = { x: r.left, y: r.bottom + 4 };

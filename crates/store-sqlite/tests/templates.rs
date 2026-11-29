@@ -178,6 +178,7 @@ fn mailbox(id: &str, name: &str, role: Option<MailboxRole>) -> RemoteMailbox {
 
 fn summary(id: &str) -> EmailSummary {
     EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: vec![RemoteMailboxId("t".into())],
         message_id: None,

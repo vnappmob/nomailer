@@ -838,6 +838,7 @@ fn forward_as_attachment_attaches_the_original_unquoted() {
         Subject: Q3 / plans\r\nMessage-ID: <m3@example.org>\r\nContent-Type: text/plain\r\n\r\n\
         Bcc: in the body stays\r\n";
     let summary = EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId("orig".into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
         message_id: Some("m3@example.org".into()),
@@ -894,6 +895,7 @@ fn a_reply_threads_and_is_matched_to_its_draft_folder_copy() {
     let raw = b"From: Carol <carol@example.org>\r\nTo: alice@example.test\r\n\
         Subject: Plans\r\nMessage-ID: <m2@example.org>\r\nContent-Type: text/plain\r\n\r\nHi\r\n";
     let summary = EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId("orig".into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
         message_id: Some("m2@example.org".into()),
@@ -933,6 +935,7 @@ fn a_reply_threads_and_is_matched_to_its_draft_folder_copy() {
 
     // The server's copy of the draft, once synced, leads back to it.
     let copy = EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId("copy".into()),
         mailboxes: vec![RemoteMailboxId("mb-drafts".into())],
         message_id: Some(stored.message_id.clone()),
@@ -1753,6 +1756,7 @@ fn receipt_request(env: &Env) -> nomailer_core::model::EmailId {
 
 fn stored(env: &Env, id: &str, raw: &[u8]) -> nomailer_core::model::EmailId {
     let summary = EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
         message_id: Some("m3@example.org".into()),
@@ -1917,6 +1921,7 @@ fn a_follow_up_reminder_comes_due_and_is_dismissed_or_snoozed_through_the_queue(
 
 fn threaded(id: &str, mailbox: &str, thread: &str, keywords: &[&str], at: i64) -> EmailSummary {
     EmailSummary {
+        cc: Vec::new(),
         id: RemoteEmailId(id.into()),
         mailboxes: vec![RemoteMailboxId(mailbox.into())],
         message_id: Some(format!("{id}@example.org")),

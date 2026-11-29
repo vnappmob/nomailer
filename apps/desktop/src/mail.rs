@@ -1685,6 +1685,7 @@ mod tests {
             .unwrap();
         let inbox = store.mailboxes(account).unwrap()[0].id;
         let unread = |id: &str, at: i64| EmailSummary {
+            cc: Vec::new(),
             id: RemoteEmailId(id.into()),
             mailboxes: vec![RemoteMailboxId("in".into())],
             message_id: None,
@@ -1758,6 +1759,7 @@ mod tests {
             )
             .unwrap();
         let summary = |id: &str, mailbox: &str| nomailer_core::backend::mail::EmailSummary {
+            cc: Vec::new(),
             id: nomailer_core::backend::mail::RemoteEmailId(id.into()),
             mailboxes: vec![RemoteMailboxId(mailbox.into())],
             message_id: None,
@@ -1828,6 +1830,7 @@ mod tests {
         let store = SqliteStore::open_in_memory().unwrap();
         let (account, _) = two_accounts(&store);
         let summary = |id: &str| nomailer_core::backend::mail::EmailSummary {
+            cc: Vec::new(),
             id: nomailer_core::backend::mail::RemoteEmailId(id.into()),
             mailboxes: Vec::new(),
             message_id: None,

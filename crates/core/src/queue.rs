@@ -2487,6 +2487,7 @@ fn store_sent_copy<S: Store>(
     };
     let id = RemoteEmailId(format!("l:{}", message.message_id));
     let summary = EmailSummary {
+        cc: Vec::new(),
         id: id.clone(),
         mailboxes: vec![sent],
         message_id: Some(message.message_id.to_owned()),
