@@ -114,6 +114,8 @@
   import { backfills, folderComplete, showsProgress, withCoverage } from "./lib/backfill";
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
+  import CopyDialog from "./lib/CopyDialog.svelte";
+  import { acceptsCopy, canCopyFolder } from "./lib/copyFolder";
   import CreateRule from "./lib/CreateRule.svelte";
   import { folderPath as rulePath } from "./lib/createRule";
   import SearchFilterRow from "./lib/SearchFilterRow.svelte";
@@ -414,6 +416,17 @@
   let folderMoveDialog = $state<Mailbox | null>(null);
   /** The folder being dragged onto another (card p4-19). */
   let draggingFolder = $state<Mailbox | null>(null);
+  /** The other account whose header a dragged folder would be copied to (card ux-61). */
+  let dropCopyAccount = $state<number | null>(null);
+  /** The Copy to account dialog (card ux-61, D66): the folder, its account, and the target a drop chose. */
+  let copyDialog = $state<{
+    folder: Mailbox;
+    source: number;
+    account: number | null;
+    parent: number | null;
+    error: string | null;
+    busy: boolean;
+  } | null>(null);
   /** Saved searches of the open account, Flagged first, and the one shown. */
   let savedSearches = $state<SavedSearch[]>([]);
   let searchesOpen = $state(true);
@@ -745,33 +758,77 @@
   /** Where the dragged header would land: before this account, or null for after the last own account. */
   let dropAccountBefore = $state<number | null | undefined>(undefined);
 
-  /** The target of a folder drag: a folder row, or the open account's header (the top level), as -1. */
-  function folderTargetAt(doc: Document, x: number, y: number): number | null {
-    const id = folderAt(doc, x, y);
-    if (id !== null) return id;
-    const head = doc.elementFromPoint(x, y)?.closest<HTMLElement>("#pane-folders [data-account]");
-    return head && Number(head.dataset.account) === account?.id ? -1 : null;
+  /** The account whose folder pane section holds the folder `id`, or null. */
+  function ownerOf(id: number): number | null {
+    for (const a of accounts) if (foldersOf(a.id).some((m) => m.id === id)) return a.id;
+    return null;
   }
 
-  /** A press on an editable folder: a drag onto another folder or the account header moves it (`lib/rowDrag.ts`, card ux-30). */
+  /**
+   * The target of a folder drag as `f:<folder id>` or `a:<account id>` (a header), so the
+   * open account's folders take a move and another own account's take a copy (card ux-61).
+   */
+  function folderDragAt(doc: Document, x: number, y: number): string | null {
+    const id = folderAt(doc, x, y);
+    if (id !== null) return `f:${id}`;
+    const head = doc.elementFromPoint(x, y)?.closest<HTMLElement>("#pane-folders [data-account]");
+    return head ? `a:${head.dataset.account}` : null;
+  }
+
+  /** Whether a drop on `target` (from `folderDragAt`) copies the dragged folder to another account. */
+  function copyDrop(target: string): { account: number; parent: number | null } | null {
+    if (!account) return null;
+    const id = Number(target.slice(2));
+    if (target.startsWith("a:")) return acceptsCopy(accounts, account.id, id, null) ? { account: id, parent: null } : null;
+    const owner = ownerOf(id);
+    if (owner === null || owner === account.id) return null;
+    const box = foldersOf(owner).find((m) => m.id === id) ?? null;
+    return box && acceptsCopy(accounts, account.id, owner, box) ? { account: owner, parent: id } : null;
+  }
+
+  /**
+   * A press on a folder of the open account: a drag onto another of its folders or its header
+   * moves an editable folder (`lib/rowDrag.ts`, card ux-30); onto another own account's folder or
+   * header it opens Copy to account with that target (card ux-61, D66), never a move.
+   */
   function folderPress(m: Mailbox, e: PointerEvent) {
     if (!startsRowDrag(e)) return;
-    trackRowDrag(e, {
+    const movable = canEditFolder(m);
+    trackRowDrag<string>(e, {
       label: () => m.name,
-      at: folderTargetAt,
+      at: folderDragAt,
       begin: () => (draggingFolder = m),
-      over: (id) => {
-        dropTarget = id === null ? null : id === -1 ? (canDropFolder(mailboxes, m, null) ? -1 : null) : accepts(id) ? id : null;
+      over: (t) => {
+        dropTarget = null;
+        dropCopyAccount = null;
+        if (t === null) return;
+        const copy = copyDrop(t);
+        if (copy) {
+          if (copy.parent === null) dropCopyAccount = copy.account;
+          else dropTarget = copy.parent;
+          return;
+        }
+        if (!movable) return;
+        if (t === `a:${account?.id}`) dropTarget = canDropFolder(mailboxes, m, null) ? -1 : null;
+        else if (t.startsWith("f:") && accepts(Number(t.slice(2)))) dropTarget = Number(t.slice(2));
       },
-      drop: (id) => {
-        if (id === -1) {
+      drop: (t) => {
+        if (t === null) return;
+        const copy = copyDrop(t);
+        if (copy && account) {
+          openCopy(m, account.id, copy.account, copy.parent);
+          return;
+        }
+        if (!movable) return;
+        if (t === `a:${account?.id}`) {
           const moved = draggingFolder;
           if (moved && canDropFolder(mailboxes, moved, null)) void moveFolder(moved, null);
-        } else if (id !== null) dropOn(id);
+        } else if (t.startsWith("f:")) dropOn(Number(t.slice(2)));
       },
       end: () => {
         draggingFolder = null;
         dropTarget = null;
+        dropCopyAccount = null;
       },
     });
   }
@@ -3223,6 +3280,9 @@
       },
       { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
       { label: "Export as .mbox…", onselect: choose(() => void exportFolder(m)) },
+      ...(account && canCopyFolder(accounts, account) && !(m.local && m.parentId === null)
+        ? [{ label: "Copy to account…", onselect: choose(() => openCopy(m, account!.id, null, null)) }]
+        : []),
       ...(canEmpty(m) ? [{ label: "Empty folder…", onselect: choose(() => askEmpty(m)) }] : []),
       ...(m.local && m.parentId !== null && (m.total ?? 0) > 0
         ? [{ label: "Upload to server…", onselect: choose(() => (uploadDialog = m)) }]
@@ -3566,6 +3626,27 @@
     });
   }
 
+  // ---- copying a folder to another account (card ux-61, D66) -------------------
+
+  function openCopy(m: Mailbox, source: number, target: number | null, parent: number | null) {
+    copyDialog = { folder: m, source, account: target, parent, error: null, busy: false };
+  }
+
+  /** Starts the copy job; a refusal stays in the dialog. Progress is in Settings, Import data files. */
+  async function startCopy(target: number, parent: number | null, subfolders: boolean) {
+    const current = copyDialog;
+    if (!bridge || !current) return;
+    copyDialog = { ...current, busy: true, error: null };
+    try {
+      await bridge.copyFolderToAccount(current.folder.id, subfolders, target, parent);
+      copyDialog = null;
+      const to = accounts.find((a) => a.id === target)?.name ?? "the account";
+      toast = { text: `Copying ${current.folder.name} to ${to}. Progress is in Settings, Import data files.` };
+    } catch (e) {
+      if (copyDialog?.folder === current.folder) copyDialog = { ...current, busy: false, error: errorText(e) };
+    }
+  }
+
   function askRemoveDuplicates(count: number) {
     if (!bridge || !account) return;
     const b = bridge;
@@ -3626,7 +3707,7 @@
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
     style:padding-left="{0.8 + depth * 0.9}rem"
-    onpointerdown={(e) => mine && canEditFolder(m) && folderPress(m, e)}
+    onpointerdown={(e) => mine && (canEditFolder(m) || canCopyFolder(accounts, owner)) && folderPress(m, e)}
     onclick={() => (owner && !mine ? selectFolder(owner, m.id) : selectMailbox(m.id))}
     oncontextmenu={async (e) => {
       e.preventDefault();
@@ -3837,7 +3918,7 @@
                   class:linked={isLinked(a)}
                   class:current
                   class:coloured={colour !== ""}
-                  class:drop={current && dropTarget === -1}
+                  class:drop={(current && dropTarget === -1) || dropCopyAccount === a.id}
                   class:dragging={draggingAccount === a.id}
                   class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
                   style={colour}
@@ -4347,6 +4428,22 @@
     {mailboxes}
     onupload={(target, keep) => void startUpload(uploading, target, keep)}
     oncancel={() => (uploadDialog = null)}
+  />
+{/if}
+{#if copyDialog}
+  {@const copying = copyDialog}
+  <CopyDialog
+    folder={copying.folder}
+    folders={foldersOf(copying.source)}
+    sourceAccountId={copying.source}
+    {accounts}
+    {foldersOf}
+    initialAccount={copying.account}
+    initialParent={copying.parent}
+    error={copying.error}
+    busy={copying.busy}
+    oncopy={(target, parent, sub) => void startCopy(target, parent, sub)}
+    oncancel={() => (copyDialog = null)}
   />
 {/if}
 {#if folderMoveDialog && bridge && account}

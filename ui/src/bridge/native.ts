@@ -293,6 +293,8 @@ export const nativeBridge: CoreBridge = {
     invoke<number>("upload_local_folder", { accountId, folderId, targetId, keepCopy }),
   uploadLocalEmails: (accountId, emailIds, targetId, keepCopy) =>
     invoke<number>("upload_local_emails", { accountId, emailIds, targetId, keepCopy }),
+  copyFolderToAccount: (folderId, includeSubfolders, targetAccountId, targetParentId) =>
+    invoke<number>("copy_folder_to_account", { folderId, includeSubfolders, targetAccountId, targetParentId }),
   removeLocalDuplicates: (accountId) => invoke<number>("remove_local_duplicates", { accountId }),
   exportContacts: (accountId, addressBookId, contactIds) =>
     invokeChecked<ExportedFile | null>("export_contacts", { accountId, addressBookId, contactIds }),

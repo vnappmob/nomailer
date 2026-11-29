@@ -496,6 +496,7 @@ const answers: Record<string, Answer> = {
   dismissDroppedChanges: undefined,
   uploadLocalFolder: 7,
   uploadLocalEmails: 8,
+  copyFolderToAccount: 9,
   removeLocalDuplicates: 0,
   listAccounts: accounts,
   listMailboxes: mailboxes,

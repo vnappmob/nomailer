@@ -518,6 +518,7 @@ export const bridge: CoreBridge = {
   // Local mail exists only on desktop (card ux-41, D51).
   uploadLocalFolder: notYet("Uploading mail from this computer"),
   uploadLocalEmails: notYet("Uploading mail from this computer"),
+  copyFolderToAccount: notYet("Copying a folder to another account"),
   removeLocalDuplicates: notYet("Uploading mail from this computer"),
   exportContacts: async (accountId, addressBookId, contactIds) => {
     await ready;
