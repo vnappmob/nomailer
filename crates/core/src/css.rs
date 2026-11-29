@@ -8,6 +8,8 @@
 //! message is quoted in a reply. See the architecture document, "P4: mail
 //! rendering fidelity".
 
+use crate::trackers::TrackerReport;
+
 /// Class of the element that wraps a sanitized message body. Every selector
 /// of a kept style block is scoped to it.
 pub const SCOPE_CLASS: &str = "nm-mail";
@@ -56,6 +58,18 @@ const IMAGE_PROPERTIES: &[&str] = &[
 /// kept) and the number of remote references removed.
 #[must_use]
 pub fn sanitize_style_sheet(input: &str, allow_images: bool) -> (String, usize) {
+    let (out, blocked, _) = sanitize_style_sheet_reporting(input, allow_images);
+    (out, blocked)
+}
+
+/// Like [`sanitize_style_sheet`], also returning the `url()` references to
+/// known tracking addresses it removed (card ux-60, D64), which are not
+/// counted as blocked.
+#[must_use]
+pub fn sanitize_style_sheet_reporting(
+    input: &str,
+    allow_images: bool,
+) -> (String, usize, TrackerReport) {
     let mut cut = input.len().min(MAX_INPUT);
     while !input.is_char_boundary(cut) {
         cut -= 1;
@@ -66,10 +80,11 @@ pub fn sanitize_style_sheet(input: &str, allow_images: bool) -> (String, usize) 
         blocked: 0,
         rules: 0,
         no_remote: false,
+        trackers: TrackerReport::default(),
     };
     let mut out = String::new();
     rule_list(&chars, 0, &mut out, &mut state);
-    (out, state.blocked)
+    (out, state.blocked, state.trackers)
 }
 
 /// Sanitizes a list of declarations (a `style` attribute). Returns what is
@@ -77,15 +92,30 @@ pub fn sanitize_style_sheet(input: &str, allow_images: bool) -> (String, usize) 
 /// removed.
 #[must_use]
 pub fn sanitize_declarations(input: &str, allow_images: bool) -> (Option<String>, usize) {
+    let (kept, blocked, _) = sanitize_declarations_reporting(input, allow_images);
+    (kept, blocked)
+}
+
+/// Like [`sanitize_declarations`], also returning the trackers removed.
+#[must_use]
+pub fn sanitize_declarations_reporting(
+    input: &str,
+    allow_images: bool,
+) -> (Option<String>, usize, TrackerReport) {
     let chars: Vec<char> = strip_comments(input);
     let mut state = State {
         allow_images,
         blocked: 0,
         rules: 0,
         no_remote: false,
+        trackers: TrackerReport::default(),
     };
     let kept = declarations(&chars, &mut state);
-    ((!kept.is_empty()).then_some(kept), state.blocked)
+    (
+        (!kept.is_empty()).then_some(kept),
+        state.blocked,
+        state.trackers,
+    )
 }
 
 struct State {
@@ -95,6 +125,9 @@ struct State {
     /// Inside a rule that must not fetch even when images are allowed: an
     /// interactive selector or `@media print`.
     no_remote: bool,
+    /// `url()` references to known tracking addresses, removed in every
+    /// mode (card ux-60, D64).
+    trackers: TrackerReport,
 }
 
 /// Removes comments and the HTML comment markers `<!--` and `-->` outside
@@ -434,6 +467,13 @@ fn declaration(raw: &str, state: &mut State) -> Option<String> {
         return None;
     }
     if FETCHING.iter().any(|f| lower.contains(f)) {
+        if let Some(address) = url_addresses(&value)
+            .into_iter()
+            .find(|a| crate::trackers::is_remote(a) && crate::trackers::is_known_tracker(a))
+        {
+            state.trackers.add(&address);
+            return None;
+        }
         if state.allow_images {
             let value = upgraded(&value);
             let lower = value.to_ascii_lowercase();
@@ -546,6 +586,26 @@ fn upgraded(value: &str) -> String {
     } else {
         value.to_owned()
     }
+}
+
+/// The addresses of every `url(` in a declaration value, unquoted.
+fn url_addresses(value: &str) -> Vec<String> {
+    let lower = value.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("url(") {
+        let start = from + at + 4;
+        let end = lower[start..].find(')').map_or(lower.len(), |e| start + e);
+        let address = value[start..end].trim();
+        let address = address
+            .strip_prefix(['"', '\''])
+            .unwrap_or(address)
+            .trim_end_matches(['"', '\''])
+            .trim();
+        out.push(address.to_owned());
+        from = end;
+    }
+    out
 }
 
 fn allowed_image(name: &str, lower: &str) -> bool {

@@ -1607,8 +1607,14 @@ export interface Message {
    * Policy, to be shown only in a sandboxed frame.
    */
   html: string | null;
-  /** Remote images and style references removed by the sanitizer. */
+  /** Remote images and style references removed by the sanitizer, trackers not included. */
   blockedRemote: number;
+  /** Trackers removed in every mode (card ux-60, D64); absent from older answers, read as none. */
+  trackersBlocked?: number;
+  /** The trackers' hosts, deduplicated, at most ten. Untrusted text from the message. */
+  trackerHosts?: string[];
+  /** The number of different tracker hosts, also beyond the ten listed. */
+  trackerHostTotal?: number;
   /** The reader's remote-image policy, so the pane knows whether to offer "Show images". */
   remotePolicy: RemoteImagesPolicy;
   /** What was decided for this message; absent from older answers, read as blocked when references were removed. */

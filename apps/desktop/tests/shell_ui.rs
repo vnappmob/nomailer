@@ -371,6 +371,9 @@ mod mac {
             "text": m.text,
             "html": m.html,
             "blockedRemote": m.blocked_remote,
+            "trackersBlocked": m.trackers.count,
+            "trackerHosts": m.trackers.hosts,
+            "trackerHostTotal": m.trackers.host_total,
             "remotePolicy": policy,
             "attachments": m.attachments.iter().map(|a| json!({
                 "index": a.index,

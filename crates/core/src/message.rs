@@ -61,8 +61,11 @@ pub struct RenderedMessage {
     /// A complete, sanitized HTML document for a sandboxed frame, or `None`
     /// when the message has no HTML part.
     pub html: Option<String>,
-    /// Number of remote images and style references that were removed.
+    /// Number of remote images and style references that were removed,
+    /// trackers not included.
     pub blocked_remote: usize,
+    /// Trackers removed in every mode (card ux-60, D64).
+    pub trackers: crate::trackers::TrackerReport,
     /// The attachments, for the list under the header.
     pub attachments: Vec<AttachmentInfo>,
 }
@@ -109,6 +112,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
             text: None,
             html: None,
             blocked_remote: 0,
+            trackers: crate::trackers::TrackerReport::default(),
             attachments: Vec::new(),
         };
     };
@@ -117,6 +121,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         .next()
         .is_some_and(|part| matches!(part.kind(), PartKind::Html));
     let mut shown = Vec::new();
+    let mut trackers = crate::trackers::TrackerReport::default();
     let (html, blocked_remote) = if has_html {
         match message.body_html(0) {
             Some(html) => {
@@ -127,6 +132,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
                 };
                 let clean = sanitize_message(&html, allow_images, parts);
                 shown = clean.shown_parts;
+                trackers = clean.trackers;
                 (
                     Some(html_document_with(&clean.html, allow_images)),
                     clean.blocked,
@@ -150,6 +156,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         text: message.body_text(0).map(|t| t.into_owned()),
         html,
         blocked_remote,
+        trackers,
         attachments,
     }
 }
@@ -389,6 +396,17 @@ pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
     (clean.html, clean.blocked)
 }
 
+/// Like [`sanitize_html_with`], also returning the trackers removed (card
+/// ux-60, D64).
+#[must_use]
+pub fn sanitize_html_reporting(
+    html: &str,
+    allow_images: bool,
+) -> (String, usize, crate::trackers::TrackerReport) {
+    let clean = sanitize_message(html, allow_images, Vec::new());
+    (clean.html, clean.blocked, clean.trackers)
+}
+
 /// Public mail providers: anyone can have an address there, so trusting
 /// the whole domain for remote images would trust strangers (card ux-45,
 /// D52). Exact domains here; families whose country variants share a name
@@ -453,6 +471,7 @@ pub fn is_public_mail_domain(domain: &str) -> bool {
 struct Sanitized {
     html: String,
     blocked: usize,
+    trackers: crate::trackers::TrackerReport,
     /// Attachment positions of the parts shown through `cid:` pictures.
     shown_parts: Vec<usize>,
 }
@@ -468,6 +487,16 @@ struct Resolved {
 fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> Sanitized {
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&blocked);
+    // Trackers are removed in every mode and counted apart (card ux-60,
+    // D64): pixels found by a first pass, and known tracking addresses.
+    // `<image>` is parsed as `img`, so the gate looks for `<im` (qa review).
+    let pixels = if contains_ignore_case(html, "<im") {
+        crate::trackers::pixel_sources(html)
+    } else {
+        HashSet::new()
+    };
+    let trackers: crate::trackers::SharedReport = Arc::default();
+    let in_filter_trackers = Arc::clone(&trackers);
     let parts = Arc::new(parts);
     let resolved = Arc::new(Mutex::new(Resolved::default()));
     let in_filter = (Arc::clone(&parts), Arc::clone(&resolved));
@@ -501,6 +530,13 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
                         let (parts, resolved) = &in_filter;
                         return resolve_cid(value, parts, resolved).map(Into::into);
                     }
+                    if crate::trackers::is_remote(value)
+                        && (pixels.contains(value.trim())
+                            || crate::trackers::is_known_tracker(value))
+                    {
+                        crate::trackers::add_shared(&in_filter_trackers, value);
+                        return None;
+                    }
                     if lower.starts_with("data:image/")
                         || (allow_images && lower.starts_with("https://"))
                     {
@@ -525,18 +561,23 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
                     .then(|| value.into())
                 }
                 (_, "style") => {
-                    let (kept, removed) = crate::css::sanitize_declarations(value, allow_images);
+                    let (kept, removed, found) =
+                        crate::css::sanitize_declarations_reporting(value, allow_images);
                     counter.fetch_add(removed, Ordering::Relaxed);
+                    in_filter_trackers
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .merge(found);
                     kept.map(Into::into)
                 }
                 _ => Some(value.into()),
             },
         );
     let body = builder.clean(html).to_string();
-    let (styles, removed) = if contains_ignore_case(html, "<style") {
+    let (styles, removed, sheet_trackers) = if contains_ignore_case(html, "<style") {
         style_blocks(html, allow_images)
     } else {
-        (String::new(), 0)
+        (String::new(), 0, crate::trackers::TrackerReport::default())
     };
     let html = if styles.is_empty() {
         body
@@ -554,9 +595,15 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
             .unwrap_or_else(PoisonError::into_inner)
             .parts,
     );
+    // The style sheet comes first in the document.
+    let mut found = sheet_trackers;
+    found.merge(std::mem::take(
+        &mut *trackers.lock().unwrap_or_else(PoisonError::into_inner),
+    ));
     Sanitized {
         html,
         blocked: blocked.load(Ordering::Relaxed) + removed,
+        trackers: found,
         shown_parts,
     }
 }
@@ -590,7 +637,7 @@ fn resolve_cid(value: &str, parts: &[InlinePart], resolved: &Mutex<Resolved>) ->
 /// attributes, and escapes all other text, so every `<style>` and
 /// `</style>` in its output is an element boundary, and the text between
 /// them is the raw content of a block.
-fn style_blocks(html: &str, allow_images: bool) -> (String, usize) {
+fn style_blocks(html: &str, allow_images: bool) -> (String, usize, crate::trackers::TrackerReport) {
     let only_styles = ammonia::Builder::empty()
         .tags(HashSet::from(["style"]))
         .clean_content_tags(HashSet::new())
@@ -608,7 +655,7 @@ fn style_blocks(html: &str, allow_images: bool) -> (String, usize) {
         sheet.push('\n');
         rest = &after[end + "</style>".len()..];
     }
-    crate::css::sanitize_style_sheet(&sheet, allow_images)
+    crate::css::sanitize_style_sheet_reporting(&sheet, allow_images)
 }
 
 #[cfg(test)]
@@ -637,6 +684,79 @@ mod tests {
         <img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" alt=\"inline\">\
         <img src=\"cid:part1@example.test\">\
         </body></html>";
+
+    const TRACKED: &str = "<style>p{background:url(https://mailtrack.io/s.png)}</style>\
+        <p style=\"background-image:url('https://u1.ct.sendgrid.net/wf/open?upn=a')\">Hello</p>\
+        <img src=\"https://img.example.test/banner.png\" width=\"600\" height=\"200\">\
+        <img src=\"https://img.example.test/rule.png\" width=\"600\" height=\"1\">\
+        <img src=\"http://open.example.test/o.gif\" width=\"1\" height=\"1\">\
+        <img src=\"https://hidden.example.test/h.gif\" style=\"display:none\">\
+        <img src=\"https://t.yesware.com/t/abc.png\" width=\"300\" height=\"100\">\
+        <img src=\"https://open.example.test/o2.gif\" width=1>\
+        <image src=\"https://open.example.test/o3.gif\" width=1 height=1>";
+
+    #[test]
+    fn trackers_are_removed_in_every_mode_and_counted_apart() {
+        for allow in [false, true] {
+            let (clean, blocked, trackers) = sanitize_html_reporting(TRACKED, allow);
+            for gone in [
+                "mailtrack.io",
+                "sendgrid.net",
+                "open.example.test",
+                "hidden.example.test",
+                "yesware.com",
+            ] {
+                assert!(!clean.contains(gone), "{gone} survived ({allow}): {clean}");
+            }
+            assert_eq!(trackers.count, 7, "{allow}");
+            assert_eq!(
+                trackers.hosts,
+                vec![
+                    "mailtrack.io",
+                    "u1.ct.sendgrid.net",
+                    "open.example.test",
+                    "hidden.example.test",
+                    "t.yesware.com",
+                ],
+                "{allow}"
+            );
+            assert_eq!(trackers.host_total, 5);
+            if allow {
+                // The ordinary pictures, the 600 x 1 rule among them, load.
+                assert!(
+                    clean.contains("https://img.example.test/banner.png"),
+                    "{clean}"
+                );
+                assert!(
+                    clean.contains("https://img.example.test/rule.png"),
+                    "{clean}"
+                );
+                assert_eq!(blocked, 0);
+            } else {
+                assert!(!clean.contains("img.example.test"), "{clean}");
+                // Only the two ordinary pictures count as blocked.
+                assert_eq!(blocked, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_with_only_trackers_reports_them() {
+        let raw = raw("Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <p>Hi</p><img src=\"https://open.example.test/o.gif\" width=\"1\" height=\"1\">\r\n");
+        let message = render(&raw);
+        assert_eq!(message.blocked_remote, 0);
+        assert_eq!(message.trackers.count, 1);
+        assert_eq!(message.trackers.hosts, vec!["open.example.test"]);
+        let allowed = render_with(&raw, true);
+        assert!(
+            !allowed
+                .html
+                .unwrap_or_default()
+                .contains("open.example.test")
+        );
+        assert_eq!(allowed.trackers.count, 1);
+    }
 
     #[test]
     fn sanitizer_removes_active_and_remote_content() {

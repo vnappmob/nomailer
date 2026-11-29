@@ -329,6 +329,11 @@ pub struct MessageDto {
     /// A sanitized document for a sandboxed frame.
     html: Option<String>,
     blocked_remote: usize,
+    /// Trackers removed in every mode (card ux-60, D64), their hosts (at
+    /// most ten) and the number of different hosts.
+    trackers_blocked: usize,
+    tracker_hosts: Vec<String>,
+    tracker_host_total: usize,
     /// Always `ask`: the web client asks per message (D52).
     remote_policy: &'static str,
     /// `allowed`, `blocked` or `junk`.
@@ -371,6 +376,9 @@ impl From<RenderedMessage> for MessageDto {
             text: m.text,
             html: m.html,
             blocked_remote: m.blocked_remote,
+            trackers_blocked: m.trackers.count,
+            tracker_hosts: m.trackers.hosts,
+            tracker_host_total: m.trackers.host_total,
             attachments: m.attachments.into_iter().map(Into::into).collect(),
         }
     }
