@@ -8,7 +8,7 @@
  * synthetic.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
+import { openDetails, pinClock } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);
@@ -190,9 +190,13 @@ test("Settings, Accounts: a subscription's row, Refresh now, Change address… a
   const row = page.locator("[data-account-row='50']");
   await expect(row).toContainText("Calendar subscription · cal.example.test");
   await expect(row.locator("[data-server-settings]")).toHaveCount(0);
-  await row.getByRole("button", { name: "Refresh now" }).click();
+  const sheet = await openDetails(page, "Team Holidays", "Subscription");
+  await expect(sheet.locator("[data-server-settings]")).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Refresh now" }).click();
   await expect.poll(() => argsOf(page, "refreshSubscription")).toEqual([[50]]);
   await expect(page.locator("[data-subscription-note]")).toContainText("Team Holidays was refreshed.");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
   await row.getByRole("button", { name: "More actions for Team Holidays" }).click();
   const menu = page.getByRole("menu");
   await expect(menu.getByRole("menuitem", { name: "Change address…" })).toBeVisible();

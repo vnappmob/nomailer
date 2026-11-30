@@ -574,3 +574,17 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
 }
+/* A copy of the dragged account row (Settings > Accounts, card ux-64): the row itself floats with the pointer. */
+.drag-ghost.row-ghost {
+  max-width: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  box-sizing: border-box;
+  padding: 0 var(--space-3) 0 var(--space-4);
+  overflow: visible;
+  font-size: var(--text-md);
+  opacity: 0.96;
+  background: var(--surface);
+  border-color: var(--line);
+}

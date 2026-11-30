@@ -20,6 +20,9 @@
     onsubmit,
     children,
     footer,
+    lead,
+    status,
+    width,
   }: {
     icon?: IconName;
     /** The small line over the title, such as "Add account · step 2 of 2". */
@@ -33,6 +36,12 @@
     onsubmit?: (e: SubmitEvent) => void;
     children: Snippet;
     footer?: Snippet;
+    /** Replaces the icon tile (the initials ring of Account details). */
+    lead?: Snippet;
+    /** Shown at the right of the header, before the close button. */
+    status?: Snippet;
+    /** The dialog's width, as CSS; default 500px. */
+    width?: string;
   } = $props();
 
   let dialogEl = $state<HTMLElement | null>(null);
@@ -85,6 +94,7 @@
     const body = dialogEl?.querySelector<HTMLElement>(".bd");
     // A text field first, as the user types there; else the first control.
     const first =
+      body?.querySelector<HTMLElement>("[data-autofocus]") ??
       body?.querySelector<HTMLElement>(
         "input:not([disabled]):not([readonly]):not([type=radio]):not([type=checkbox])",
       ) ?? body?.querySelector<HTMLElement>("select:not([disabled]), button:not([disabled])");
@@ -102,12 +112,17 @@
 
 {#snippet frame()}
   <div class="hd">
-    <span class="tile" aria-hidden="true"><Icon name={icon} /></span>
+    {#if lead}
+      {@render lead()}
+    {:else}
+      <span class="tile" aria-hidden="true"><Icon name={icon} /></span>
+    {/if}
     <div class="titles">
       <div class="step">{step}</div>
       <h2 id="{uid}-title">{title}</h2>
       {#if hint}<p class="help" id="{uid}-hint">{hint}</p>{/if}
     </div>
+ {#if status}<div class="status">{@render status()}</div>{/if}
     <button type="button" class="icon-button close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
   </div>
   <div class="bd">{@render children()}</div>
@@ -118,6 +133,7 @@
 <div class="backdrop sheet-backdrop" onkeydown={keys} use:toBody>
   <div
     class="dialog sheet"
+    style:width={width}
     role="dialog"
     aria-modal="true"
     aria-label={label}
@@ -168,6 +184,14 @@
   }
   .titles {
     min-width: 0;
+    flex: 1;
+  }
+  .status {
+    flex: none;
+    margin-left: auto;
+  }
+  .status + .close {
+    margin-left: 0;
   }
   .step {
     font-size: var(--text-xs);

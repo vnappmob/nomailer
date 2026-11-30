@@ -3,6 +3,7 @@
  * Scheduled list in the folder pane, and the mailbox quota. Against the stub
  * bridge; the core's behaviour is tested in Rust.
  */
+import { openDetails } from "./helpers";
 import { expect, test, type Page } from "@playwright/test";
 
 type Recorded = { method: string; args: unknown[] };
@@ -177,7 +178,9 @@ test("Settings shows the quota of an account and the undo send choice", async ({
     };
   });
   await page.goto("/?window=settings#accounts");
+  await openDetails(page);
   await expect(page.locator("[data-quota-account]").first()).toContainText("of 9.3 GB used (95%)");
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "General" }).click();
   await page.getByLabel("Undo send").selectOption("10");
   expect(await page.evaluate(() => localStorage.getItem("undoSendSeconds"))).toBe("10");

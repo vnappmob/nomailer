@@ -27,8 +27,9 @@ async function drag(from, to, dy, marker) {
   if (!qa.q(".drag-ghost")) problems.push(`${marker}: no ghost`);
   fire(document, "pointermove", b);
   await tick();
-  const line = qa.q("[class*='drop-before']") !== null;
-  if (!line) problems.push(`${marker}: no drop line`);
+  // Settings shows the place as a gap of a row's size (card ux-64); the rail and the pane as a line.
+  const line = qa.q("[data-drop-gap]") !== null || qa.q("[class*='drop-before']") !== null;
+  if (!line) problems.push(`${marker}: no drop place`);
   if (qa.q(".drop-target")) problems.push(`${marker}: file-drop overlay shown`);
   fire(document, "pointerup", b);
   await tick();

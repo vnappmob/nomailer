@@ -252,7 +252,7 @@ test("K4: Escape returns the focus to what opened a menu or dialog", async ({ pa
 
 test("K5: Escape cancels removing, renaming and adding an account in Settings", async ({ page }) => {
   await page.goto("/?window=settings");
-  // Rename and Remove are in the account's More actions menu; Escape gives the focus back to its button.
+  // Remove… is in the account's More actions menu and opens its details sheet with the question.
   const more = "More actions for Test account";
   await page.getByRole("button", { name: more }).focus();
   await page.keyboard.press("Enter");
@@ -260,15 +260,24 @@ test("K5: Escape cancels removing, renaming and adding an account in Settings", 
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alertdialog")).toBeVisible();
+  // The first Escape cancels the question, the next closes the sheet; the focus returns to the row.
   await page.keyboard.press("Escape");
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  await expect.poll(() => focused(page)).toBe(more);
-
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Enter");
-  await expect(page.getByLabel("Account name")).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "Account details" })).toBeVisible();
+  await expect.poll(() => focused(page)).toMatch(/Remove…/);
   await page.keyboard.press("Escape");
-  await expect.poll(() => focused(page)).toBe(more);
+  await expect(page.getByRole("dialog", { name: "Account details" })).toHaveCount(0);
+  await expect.poll(() => focused(page)).toMatch(/Account details, Test account/);
+
+  // A name typed in the sheet goes back with Escape; the next Escape closes the sheet.
+  await page.keyboard.press("Enter");
+  const name = page.getByLabel("Account name");
+  await expect(name).toBeFocused();
+  await name.fill("Another name");
+  await page.keyboard.press("Escape");
+  await expect(name).toHaveValue("Test account");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Account details" })).toHaveCount(0);
 
   await page.getByRole("button", { name: /Add account/ }).focus();
   await page.keyboard.press("Enter");

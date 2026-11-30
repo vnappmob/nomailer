@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
  * The instant the e2e tests run at: Wednesday 2026-11-18, 12:00 local time.
@@ -83,4 +83,17 @@ declare global {
   interface Window {
     __nomailerStub?: { calls: { method: string; args: unknown[] }[]; emit(m: string, p?: unknown): void };
   }
+}
+
+/**
+ * Opens the details sheet of an account in Settings > Accounts (card ux-64) by a click on its row:
+ * the named account's, or the first one's.
+ */
+export async function openDetails(page: Page, name?: string, tab?: string) {
+  const row = name ? page.locator("[data-account-row]").filter({ hasText: name }).first() : page.locator("[data-account-row]").first();
+  await row.locator("[data-open-details]").click();
+  const sheet = page.getByRole("dialog", { name: "Account details" });
+  await expect(sheet).toBeVisible();
+  if (tab) await sheet.getByRole("tab", { name: tab }).click();
+  return sheet;
 }

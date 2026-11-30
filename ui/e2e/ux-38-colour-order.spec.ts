@@ -9,8 +9,7 @@
  * change reads back as the shell would answer.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
-import { dragWithMouse } from "./helpers";
+import { dragWithMouse, openDetails, pinClock } from "./helpers";
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);
@@ -130,7 +129,7 @@ test("dragging a header reorders the accounts; a linked header cannot be dragged
   expect(await headerIds(page)).toEqual([4, 1, 3, 2]);
 });
 
-test("Settings, Accounts: the colour dot opens the eight colours, one per account", async ({ page }) => {
+test("Settings, Accounts: the details sheet offers the eight colours, one per account", async ({ page }) => {
   await accountsWithState(page);
   await page.goto("/?window=settings&page=accounts");
   const rows = page.locator("[data-account-row]");
@@ -141,27 +140,18 @@ test("Settings, Accounts: the colour dot opens the eight colours, one per accoun
   await expect(page.getByRole("radiogroup")).toHaveCount(0);
   // The avatar has the rail's initials (ux-40).
   await expect(rows.nth(2).locator(".initial")).toHaveText("HS");
-  const dot = page.getByRole("button", { name: "Colour of Personal: Indigo" });
-  await dot.click();
-  const popover = page.getByRole("dialog", { name: "Colour of Personal" });
-  await expect(popover.getByRole("radio", { name: "Indigo" })).toHaveAttribute("aria-checked", "true");
-  await expect(popover.getByRole("radio", { name: "Indigo" })).toBeFocused();
-  // Arrow keys move between the colours; Enter picks one and closes the popover.
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
-  await expect(popover.getByRole("radio", { name: "Blue" })).toBeFocused();
-  await page.keyboard.press("Enter");
+  // The colours are in the account's details sheet, one button each (card ux-64).
+  const sheet = await openDetails(page, "Personal");
+  const colours = sheet.getByRole("group", { name: "Colour of Personal" });
+  await expect(colours.getByRole("button")).toHaveCount(8);
+  await expect(colours.getByRole("button", { name: "Indigo" })).toHaveAttribute("aria-pressed", "true");
+  await colours.getByRole("button", { name: "Blue" }).click();
   await expect.poll(async () => argsOf(page, "setAccountColour")).toEqual([[2, 6]]);
-  await expect(popover).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Colour of Personal: Blue" })).toBeFocused();
-  // Escape closes without a change.
-  await page.getByRole("button", { name: "Colour of Work: Teal" }).click();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Colour of Work: Teal" })).toBeFocused();
-  expect(await argsOf(page, "setAccountColour")).toEqual([[2, 6]]);
+  await expect(colours.getByRole("button", { name: "Blue" })).toHaveAttribute("aria-pressed", "true");
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(rows.nth(1).locator(".initial")).toHaveAttribute("style", /--cal-6/);
 });
 
 test("Settings, Accounts: the handle reorders by drag and with Alt+Up and Alt+Down", async ({ page }) => {
@@ -192,13 +182,22 @@ test("Settings, Accounts: the handle reorders by drag and with Alt+Up and Alt+Do
   await expect.poll(order).toEqual([4, 1, 2]);
 });
 
-test("Settings, Accounts: More actions has Rename, Update password, Repair, Set as default, Move up and down, and Remove", async ({ page }) => {
+test("Settings, Accounts: More actions has Account details, Change settings, Update password, Repair, Set as default, Move up and down, and Remove", async ({ page }) => {
   await accountsWithState(page);
   await page.goto("/?window=settings&page=accounts");
   const more = page.getByRole("button", { name: "More actions for Work" });
   await more.click();
   const menu = page.getByRole("menu", { name: "Actions for Work" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["Rename…", "Update password…", "Repair…", "Set as default", "Move up", "Move down", "Remove…"]);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "Account details…",
+    "Change settings…",
+    "Update password…",
+    "Repair…",
+    "Set as default",
+    "Move up",
+    "Move down",
+    "Remove…",
+  ]);
   // Work is the default and the first account.
   await expect(menu.getByRole("menuitem", { name: "Set as default" })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Move up" })).toBeDisabled();
@@ -210,12 +209,14 @@ test("Settings, Accounts: More actions has Rename, Update password, Repair, Set 
   await page.getByRole("button", { name: "More actions for Harbor Shop" }).click();
   await page.getByRole("menuitem", { name: "Set as default" }).click();
   await expect.poll(async () => argsOf(page, "setDefaultAccount")).toEqual([[4]]);
-  // Remove… asks first and Cancel gives the focus back to the menu button.
+  // Remove… opens the details sheet and asks first; Cancel gives the focus to Remove account….
   await page.getByRole("button", { name: "More actions for Harbor Shop" }).click();
   await page.getByRole("menuitem", { name: "Remove…" }).click();
   await expect(page.getByRole("alertdialog", { name: "Remove account" })).toBeVisible();
+  await expect(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" })).toBeFocused();
   await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByRole("button", { name: "More actions for Harbor Shop" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Remove…", exact: true })).toBeFocused();
+  expect(await argsOf(page, "removeAccount")).toEqual([]);
 });
 
 test("Settings, Accounts: no sideways scrolling at the window's minimum size; long text ends in an ellipsis", async ({ page }) => {
@@ -240,7 +241,7 @@ test("Settings, Accounts: no sideways scrolling at the window's minimum size; lo
   expect(widths.page[0]).toBeLessThanOrEqual(widths.page[1]!);
   for (const [scroll, client] of widths.rows) expect(scroll).toBeLessThanOrEqual(client!);
   // Every control of a row is inside the window.
-  for (const name of ["More actions for Harbor Shop", "Change settings…"]) {
+  for (const name of ["More actions for Harbor Shop"]) {
     const box = await page.getByRole("button", { name }).last().boundingBox();
     expect(box && box.x + box.width).toBeLessThanOrEqual(760);
   }

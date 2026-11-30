@@ -8,7 +8,7 @@
  * docs/02-architecture.md.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { calls } from "./helpers";
+import { calls, openDetails } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -20,6 +20,7 @@ const argsOf = (page: Page, method: string) =>
 
 async function openSheet(page: Page) {
   await page.goto("/?window=settings#accounts");
+  await openDetails(page, undefined, "Server");
   await page.getByRole("button", { name: "Change settings…" }).click();
   const sheet = page.getByRole("dialog", { name: "Server settings" });
   await expect(sheet).toBeVisible();
@@ -259,6 +260,7 @@ test("Settings opened at server-1 shows the sheet; the web client has none", asy
   });
   await page.goto("/?window=settings#accounts");
   await expect(page.getByRole("button", { name: "More actions for Test account" })).toBeVisible();
+  await openDetails(page, undefined, "Server");
   await expect(page.getByRole("button", { name: "Change settings…" })).toHaveCount(0);
 });
 

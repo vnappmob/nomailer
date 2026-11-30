@@ -169,9 +169,9 @@ test("an account that signed in through the server signs in again instead of tak
   const dialog = await openSettings(page);
   await dialog.getByRole("button", { name: "More actions for Test account" }).click();
   await page.getByRole("menuitem", { name: "Sign in again…" }).click();
-  const group = dialog.getByRole("group", { name: "Sign in again as pilot@example.test" });
+  const group = page.getByRole("group", { name: "Sign in again as pilot@example.test" });
   await expect(group.getByText(/changes that have not reached the server yet are lost/)).toBeVisible();
-  await expect(dialog.getByLabel(/New password for/)).toHaveCount(0);
+  await expect(page.getByLabel(/New password for/)).toHaveCount(0);
   await group.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as Record<string, unknown>).__signInStarted)).toBe(true);
   expect(await calls(page)).not.toContain("updatePassword");
