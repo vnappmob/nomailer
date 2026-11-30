@@ -794,7 +794,13 @@ fn offline_state(
 }
 
 /// What Settings and the status bar say about an account's offline mail.
-pub fn offline_mail(app: &App, account: AccountId) -> Result<OfflineMailDto, String> {
+///
+/// The two byte counts are sums over every stored body and every indexed
+/// text of the account, which read the whole tables, so they are taken only
+/// when `detail` is set (Settings, opened on demand); otherwise they are 0.
+/// The status bar and the search hint call this every second during
+/// background work and use the cheap fields only.
+pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<OfflineMailDto, String> {
     use nomailer_backend_pop3::Pop3Address;
     let store = &app.store;
     let e = |e: nomailer_core::shell::persistence::StoreError| mail::store_error(&e);
@@ -803,8 +809,14 @@ pub fn offline_mail(app: &App, account: AccountId) -> Result<OfflineMailDto, Str
         .map_err(e)?
         .ok_or_else(|| "The account no longer exists.".to_string())?;
     let policy = store.body_policy(account).map_err(e)?;
-    let body_bytes = store.body_usage(account).map_err(e)?;
-    let search_bytes = store.search_text_usage(account).map_err(e)?;
+    let (body_bytes, search_bytes) = if detail {
+        (
+            store.body_usage(account).map_err(e)?,
+            store.search_text_usage(account).map_err(e)?,
+        )
+    } else {
+        (0, 0)
+    };
     let downloads = Pop3Address::is_pop3(&row.session_url);
     let counts: HashMap<MailboxId, u32> = store
         .mailbox_stored_counts(account)

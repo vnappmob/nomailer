@@ -1246,8 +1246,9 @@ pub fn focus_mailbox(mailbox_id: Option<i64>, at_end: Option<bool>) {
 pub fn offline_mail(
     app: AppState<'_>,
     account_id: i64,
+    detail: Option<bool>,
 ) -> Result<crate::backfill::OfflineMailDto, String> {
-    crate::backfill::offline_mail(&app, AccountId(account_id))
+    crate::backfill::offline_mail(&app, AccountId(account_id), detail.unwrap_or(false))
 }
 
 /// Sets an account's body window (months, 0 for all mail) and storage limit

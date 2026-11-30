@@ -362,9 +362,11 @@ export interface CoreBridge {
   /**
    * The account's offline mail: the body window and storage limit, what is
    * downloaded and how the background work stands (card ux-36, D49). Null
-   * where the client has none (the web client).
+   * where the client has none (the web client). `bodyBytes` and `searchBytes`
+   * are 0 unless `detail` is set: they are sums over whole tables, so only
+   * Settings asks for them.
    */
-  offlineMail(accountId: number): Promise<OfflineMail | null>;
+  offlineMail(accountId: number, detail?: boolean): Promise<OfflineMail | null>;
   /**
    * Sets the months of mail whose contents are downloaded ahead (0 for all)
    * and the storage limit in MiB (null for no limit). A shorter window

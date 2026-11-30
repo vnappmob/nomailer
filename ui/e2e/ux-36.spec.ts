@@ -150,3 +150,15 @@ test("a message that is not downloaded says so while the server is out of reach"
   // The header still shows from the summary.
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("only Settings asks for the sums over whole tables", async ({ page }) => {
+  await answerWith(page, offlineMail);
+  await page.goto("/");
+  await expect(page.locator("[data-updating]")).toBeVisible();
+  const asked = (p: Page) =>
+    p.evaluate(() => (window.__nomailerStub?.calls as Recorded[]).filter((c) => c.method === "offlineMail").map((c) => c.args[1] ?? false));
+  expect((await asked(page)).every((d) => d === false)).toBe(true);
+  await page.goto("/?window=settings#accounts");
+  await expect(page.locator("[data-offline-usage]")).toBeVisible();
+  expect((await asked(page)).every((d) => d === true)).toBe(true);
+});

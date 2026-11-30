@@ -787,7 +787,7 @@
     if (!bridge) return;
     const read: Record<number, OfflineMail> = {};
     for (const a of withMail(accounts)) {
-      const o = await bridge.offlineMail(a.id).catch(() => null);
+      const o = await bridge.offlineMail(a.id, true).catch(() => null);
       if (o) read[a.id] = o;
     }
     offlineMail = read;

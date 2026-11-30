@@ -225,7 +225,8 @@ export const nativeBridge: CoreBridge = {
   loadOlder: (mailboxId) => invoke<OlderReport>("load_older", { mailboxId }),
   focusMailbox: (mailboxId, atEnd) =>
     invoke<void>("focus_mailbox", { mailboxId, atEnd: atEnd ?? false }),
-  offlineMail: (accountId) => invoke<OfflineMail | null>("offline_mail", { accountId }),
+  offlineMail: (accountId, detail) =>
+    invoke<OfflineMail | null>("offline_mail", { accountId, detail: detail ?? false }),
   setBodyPolicy: (accountId, windowMonths, cacheMb) =>
     invoke<void>("set_body_policy", { accountId, windowMonths, cacheMb }),
   onMailCoverage: (handler) => listen<MailCoverage>("mail-coverage", (event) => handler(event.payload)),
