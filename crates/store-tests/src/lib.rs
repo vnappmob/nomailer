@@ -104,6 +104,9 @@ macro_rules! conformance {
             rule_saves_replace_each_other_and_keep_the_server_support,
             rules_scripts_keep_their_state,
             local_rules_are_kept_apart_from_the_server_state,
+            folders_made_here_survive_a_replaced_folder_list,
+            mail_only_in_folders_is_listed_for_deletion,
+            a_folder_change_and_local_rules_are_stored_together,
             drafts_are_created_saved_and_listed,
             sending_drops_waiting_saves_and_freezes_the_draft,
             a_failed_send_can_be_reopened,
@@ -3141,6 +3144,116 @@ pub fn local_rules_are_kept_apart_from_the_server_state<S: Store>(store: &S) {
     assert_eq!(store.local_rules(account).unwrap(), None);
 }
 
+/// Folders the user made on an account that keeps its folders in the
+/// store (card p6-03, D74) survive a sync that lists only the server's.
+pub fn folders_made_here_survive_a_replaced_folder_list<S: Store>(store: &S) {
+    let account = with_mailboxes(store);
+    let mut child = mailbox("here:0a", "Orders", None);
+    child.parent = Some(RemoteMailboxId("a".into()));
+    store
+        .replace_mailboxes(
+            account,
+            &[
+                mailbox("a", "Inbox", Some(MailboxRole::Inbox)),
+                mailbox("h", "Projects", None),
+                child,
+            ],
+        )
+        .unwrap();
+    let orders = local(store, account, "here:0a");
+    store
+        .upsert_emails(account, &[email("e1", &["here:0a"], Some(1), true)])
+        .unwrap();
+    // The next sync lists the fixed folders only.
+    store
+        .replace_mailboxes(account, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    let kept = store.mailbox(orders).unwrap().unwrap();
+    assert_eq!(kept.name, "Orders");
+    assert_eq!(kept.parent, Some(RemoteMailboxId("a".into())));
+    assert_eq!(
+        store
+            .emails_in_mailbox(orders, ListSort::default(), 0, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    // An ordinary folder the server no longer lists is removed.
+    assert!(
+        store
+            .mailboxes(account)
+            .unwrap()
+            .iter()
+            .all(|m| m.remote_id.0 != "h")
+    );
+}
+
+/// The mail a deletion of folders for good removes: stored only in them,
+/// and in the bounded folder only before the bound (card p6-03, D74).
+pub fn mail_only_in_folders_is_listed_for_deletion<S: Store>(store: &S) {
+    let account = with_mailboxes(store);
+    let inbox = local(store, account, "a");
+    let projects = local(store, account, "h");
+    store
+        .upsert_emails(
+            account,
+            &[
+                email("e1", &["h"], Some(10), true),
+                email("e2", &["h"], Some(30), true),
+                email("e3", &["h", "a"], Some(10), true),
+                email("e4", &["a"], Some(10), true),
+            ],
+        )
+        .unwrap();
+    let ids = |list: Vec<RemoteEmailId>| {
+        let mut out: Vec<String> = list.into_iter().map(|e| e.0).collect();
+        out.sort();
+        out
+    };
+    let h = [RemoteMailboxId("h".into())];
+    assert_eq!(
+        ids(store.emails_only_in(projects, &h, None).unwrap()),
+        ["e1", "e2"]
+    );
+    assert_eq!(
+        ids(store.emails_only_in(projects, &h, Some(20)).unwrap()),
+        ["e1"]
+    );
+    let both = [RemoteMailboxId("h".into()), RemoteMailboxId("a".into())];
+    assert_eq!(
+        ids(store.emails_only_in(projects, &both, None).unwrap()),
+        ["e1", "e2", "e3"]
+    );
+    assert_eq!(
+        ids(store.emails_only_in(inbox, &h, None).unwrap()),
+        Vec::<String>::new()
+    );
+}
+
+/// A rename that local rules follow stores both in one step (card p6-03,
+/// D74).
+pub fn a_folder_change_and_local_rules_are_stored_together<S: Store>(store: &S) {
+    let account = with_mailboxes(store);
+    store.set_local_rules(account, "old").unwrap();
+    let change = MailboxChange::Update {
+        mailbox: RemoteMailboxId("h".into()),
+        name: "Renamed".into(),
+        parent: None,
+    };
+    store
+        .queue_mailbox_change_with_rules(account, &change, "new", 5)
+        .unwrap();
+    assert_eq!(store.local_rules(account).unwrap().as_deref(), Some("new"));
+    let h = local(store, account, "h");
+    assert_eq!(store.mailbox(h).unwrap().unwrap().name, "Renamed");
+    let ops = store.operations(account).unwrap();
+    assert_eq!(ops.len(), 1);
+    assert!(matches!(
+        &ops[0].kind,
+        OperationKind::ChangeMailbox { change: c } if *c == change
+    ));
+}
+
 pub fn drafts_are_created_saved_and_listed<S: Store>(store: &S) {
     let account = account(store);
     let other = self::account(store);
@@ -5990,6 +6103,7 @@ pub fn folder_changes_apply_and_replace_waiting_ones<S: Store>(store: &S) {
         mailbox: m("t"),
         before: 500,
         children: vec![m("c"), m("h")],
+        emails: Vec::new(),
     };
     store.apply_mailbox_change(account, &empty).unwrap();
     store.apply_mailbox_change(account, &empty).unwrap();
@@ -6015,6 +6129,7 @@ pub fn folder_changes_apply_and_replace_waiting_ones<S: Store>(store: &S) {
             account,
             &MailboxChange::Destroy {
                 mailboxes: vec![m("nope"), m("t")],
+                emails: Vec::new(),
             },
         )
         .unwrap();

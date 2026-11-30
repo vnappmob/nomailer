@@ -286,7 +286,10 @@ pub trait Store {
 
     /// Replaces the account's mailboxes with `mailboxes`, matched by server
     /// id. Local ids of mailboxes that remain are kept; mailboxes that are
-    /// gone are removed with their memberships.
+    /// gone are removed with their memberships, except folders only on this
+    /// computer ([`crate::model::ON_COMPUTER`]), folders waiting to be
+    /// created and folders the user made on an account that keeps its
+    /// folders in the store ([`crate::model::HERE`]).
     fn replace_mailboxes(
         &self,
         account: AccountId,
@@ -295,6 +298,17 @@ pub trait Store {
 
     /// The account's mailboxes.
     fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>, StoreError>;
+
+    /// The server ids of the emails stored in `mailbox` that are in no
+    /// mailbox outside `within` (server ids), and, with `before`, received
+    /// before that time (seconds since the Unix epoch, exclusive): the mail
+    /// a deletion of those folders for good removes (card p6-03, D74).
+    fn emails_only_in(
+        &self,
+        mailbox: MailboxId,
+        within: &[RemoteMailboxId],
+        before: Option<i64>,
+    ) -> Result<Vec<RemoteEmailId>, StoreError>;
 
     /// Inserts or updates emails, matched by server id, and replaces their
     /// mailbox memberships. Memberships in mailboxes the store does not know
@@ -822,6 +836,17 @@ pub trait Store {
         &self,
         account: AccountId,
         change: &MailboxChange,
+        now: i64,
+    ) -> Result<(), StoreError>;
+
+    /// As [`Store::queue_mailbox_change`], and stores `local_rules` as the
+    /// account's local rules in the same transaction: rules that follow a
+    /// renamed or moved folder (card p6-03, D74).
+    fn queue_mailbox_change_with_rules(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+        local_rules: &str,
         now: i64,
     ) -> Result<(), StoreError>;
 

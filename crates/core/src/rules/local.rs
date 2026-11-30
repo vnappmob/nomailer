@@ -7,7 +7,7 @@
 use crate::backend::mail::{EmailSummary, Keyword, RemoteMailboxId};
 use crate::model::{Mailbox, on_computer};
 
-use super::script::{Kind, Loaded, Script, load};
+use super::script::{Kind, Loaded, Row, RulesEdit, Script, load};
 use super::{Condition, Disposition, Field, Rule, address_header, folder_paths};
 
 /// The Sieve extensions a local rule may use: the core implements them.
@@ -139,6 +139,72 @@ impl DownloadRules {
             message.mailboxes = vec![id];
         }
     }
+}
+
+/// The script with every editable rule that moves mail into the folder
+/// `old`, or a folder under it, moving it into the same place under `new`
+/// instead (card p6-03, D74): rules follow a folder that is renamed or
+/// moved. `None` when no rule names it or the script cannot be read; rules
+/// the editor cannot represent are kept as they are.
+#[must_use]
+pub fn follow_folder(text: &str, old: &str, new: &str, separator: &str) -> Option<String> {
+    if old == new || old.is_empty() {
+        return None;
+    }
+    let Loaded { script, legacy, .. } = load(text).ok()?;
+    if legacy {
+        return None;
+    }
+    let moved = |path: &str| -> Option<String> {
+        if path == old {
+            return Some(new.to_owned());
+        }
+        let rest = path.strip_prefix(old)?.strip_prefix(separator)?;
+        Some(format!("{new}{separator}{rest}"))
+    };
+    let mut changed = false;
+    let rows = script
+        .rules()
+        .map(|(block, r)| match &r.rule {
+            Some(rule) => match &rule.disposition {
+                Disposition::MoveTo(path) => match moved(path) {
+                    Some(path) => {
+                        changed = true;
+                        let mut rule = rule.clone();
+                        rule.disposition = Disposition::MoveTo(path);
+                        Row::Rule {
+                            block: Some(block),
+                            rule,
+                        }
+                    }
+                    None => Row::Keep {
+                        block,
+                        enabled: r.enabled,
+                    },
+                },
+                _ => Row::Keep {
+                    block,
+                    enabled: r.enabled,
+                },
+            },
+            None => Row::Keep {
+                block,
+                enabled: r.enabled,
+            },
+        })
+        .collect::<Vec<_>>();
+    if !changed {
+        return None;
+    }
+    script
+        .apply(
+            &RulesEdit {
+                rows,
+                blocked: None,
+            },
+            None,
+        )
+        .ok()
 }
 
 #[cfg(test)]

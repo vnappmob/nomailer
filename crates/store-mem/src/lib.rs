@@ -576,7 +576,7 @@ impl State {
                     m.parent.clone_from(parent);
                 }
             }
-            MailboxChange::Destroy { mailboxes } => {
+            MailboxChange::Destroy { mailboxes, .. } => {
                 for remote in mailboxes {
                     if let Some(id) = self.local_mailbox(account, remote) {
                         self.destroy_mailbox(id);
@@ -617,6 +617,7 @@ impl State {
                 mailbox,
                 before,
                 children,
+                ..
             } => {
                 if let Some(id) = self.local_mailbox(account, mailbox) {
                     let old: Vec<EmailId> = self
@@ -1118,6 +1119,30 @@ impl Store for MemStore {
         })
     }
 
+    fn emails_only_in(
+        &self,
+        mailbox: MailboxId,
+        within: &[RemoteMailboxId],
+        before: Option<i64>,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        self.with(|s| {
+            let inside = |m: &MailboxId| {
+                s.mailboxes
+                    .get(m)
+                    .is_some_and(|m| within.contains(&m.remote_id))
+            };
+            s.emails
+                .values()
+                .filter(|e| {
+                    e.mailboxes.contains(&mailbox)
+                        && e.mailboxes.iter().all(inside)
+                        && before.is_none_or(|b| e.received_at.is_none_or(|t| t < b))
+                })
+                .map(|e| e.remote_id.clone())
+                .collect()
+        })
+    }
+
     fn replace_mailboxes(
         &self,
         account: AccountId,
@@ -1164,6 +1189,9 @@ impl Store for MemStore {
                 .filter(|m| {
                     m.account == account
                         && !m.local
+                        // Folders the user made on an account that keeps
+                        // its folders here (card p6-03, D74).
+                        && !nomailer_core::model::made_here(&m.remote_id.0)
                         && !mailboxes.iter().any(|r| r.id == m.remote_id)
                 })
                 .map(|m| m.id)
@@ -2634,6 +2662,22 @@ impl Store for MemStore {
         })
     }
 
+    fn queue_mailbox_change_with_rules(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+        local_rules: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        // The web shell runs on one thread: nothing reads between the two.
+        self.queue_mailbox_change(account, change, now)?;
+        self.with(|s| {
+            if s.accounts.contains_key(&account) {
+                s.local_rules.insert(account, local_rules.to_owned());
+            }
+        })
+    }
+
     fn queue_create_mailbox(
         &self,
         account: AccountId,
@@ -2735,7 +2779,7 @@ impl Store for MemStore {
                             *mailbox = swap(mailbox);
                             *parent = parent.as_ref().map(swap);
                         }
-                        MailboxChange::Destroy { mailboxes } => {
+                        MailboxChange::Destroy { mailboxes, .. } => {
                             for m in mailboxes.iter_mut() {
                                 *m = swap(m);
                             }

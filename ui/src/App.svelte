@@ -119,6 +119,8 @@
   import { NOT_DOWNLOADED, searchHint, updatingText } from "./lib/offlineMail";
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
+  import NewFolderDialog from "./lib/NewFolderDialog.svelte";
+  import { folderPath, popDeleteQuestion, popEmptyQuestion, popForeverQuestion, rulesInto, rulesNotice } from "./lib/popFolders";
   import CopyDialog from "./lib/CopyDialog.svelte";
   import { acceptsCopy, canCopyFolder } from "./lib/copyFolder";
   import CreateRule from "./lib/CreateRule.svelte";
@@ -466,6 +468,12 @@
   let ask = $state<{
     title: string;
     text?: string;
+    /** A notice in a box under the text (card p6-03: the rules that file into a folder). */
+    notice?: string | null;
+    /** A last line in bold, such as "This can't be undone." */
+    warning?: string | null;
+    /** Cancel has the focus although the button is not red. */
+    focusCancel?: boolean;
     field?: { label: string; value: string } | null;
     action: string;
     danger?: boolean;
@@ -475,6 +483,8 @@
   } | null>(null);
   /** The folder the Move folder dialog is open for. */
   let folderMoveDialog = $state<Mailbox | null>(null);
+  /** New folder on an account whose folders are on this computer (card p6-03): where it opens. */
+  let newFolder = $state<{ accountId: number; parentId: number | null } | null>(null);
   /** The folder being dragged onto another (card p4-19). */
   let draggingFolder = $state<Mailbox | null>(null);
   /** The other account whose header a dragged folder would be copied to (card ux-61). */
@@ -707,6 +717,22 @@
     return id === account?.id ? mailboxes : (folderSets[id] ?? []);
   }
 
+  /** New folder (card p6-03): opens the dialog for the account, under `parentId` or at the top. */
+  async function openNewFolder(a: Account, parentId: number | null) {
+    if (!a.downloadsMail) return;
+    if (a.id !== account?.id) await openAccount(a, parentId);
+    newFolder = { accountId: a.id, parentId };
+  }
+
+  /** Creates the folder through the queue, then shows it; a refusal stays in the dialog. */
+  async function createFolder(a: Account, name: string, parentId: number | null) {
+    if (!bridge) return;
+    const made = await bridge.createMailbox(a.id, name, parentId);
+    newFolder = null;
+    await refresh();
+    await selectFolder(a, made.id);
+  }
+
   /** Collapses or expands an account's section and remembers it. */
   function toggleSection(a: Account, collapsed = !isCollapsed(sections, a)) {
     sections = setCollapsed(sections, a.id, collapsed);
@@ -800,6 +826,10 @@
         disabled: (unreadByAccount[a.id] ?? 0) === 0,
         onselect: done(() => askMarkAccountRead(a)),
       },
+      // Folders of an account whose folders are on this computer (card p6-03).
+      ...(a.downloadsMail
+        ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
+        : []),
       { label: "Account settings…", separator: true, onselect: done(() => openSettings("accounts")) },
     ];
   });
@@ -2743,7 +2773,7 @@
     if (!isMenuAction(action) || !bridge) return;
     // The shell enables only what applies, but the state may have changed since.
     if (!menuEnabled.includes(action)) return;
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || newFolder || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     if (action === "openFile") {
       void openEmlFile();
       return;
@@ -2788,6 +2818,29 @@
    * only the open folder is in the Tab order (ux-01). Enter or Space opens it.
    */
   function folderKey(e: KeyboardEvent) {
+    // A focused folder of an account whose folders are on this computer
+    // (card p6-03): Shift+F10 or the Menu key opens its menu, Delete or
+    // Backspace asks to delete it.
+    if (account?.downloadsMail && e.target instanceof HTMLElement && e.target.matches("[data-folder]") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const m = mailboxes.find((x) => String(x.id) === (e.target as HTMLElement).dataset.folder);
+      if (m && !m.local) {
+        if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const box = e.target.getBoundingClientRect();
+          folderMenu = { x: box.left + 24, y: box.bottom, mailbox: m };
+          return;
+        }
+        // On a folder, Delete acts on the folder, never on the selected
+        // message; a standard folder cannot be deleted, so it does nothing.
+        if (e.key === "Delete" || e.key === "Backspace") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.shiftKey && canEditFolder(m)) void askDelete(m);
+          return;
+        }
+      }
+    }
     if (e.key === "F2" && e.target instanceof HTMLElement && e.target.matches("[data-folder]")) {
       const m = mailboxes.find((x) => String(x.id) === (e.target as HTMLElement).dataset.folder);
       if (m && canEditFolder(m)) {
@@ -2805,6 +2858,27 @@
     e.preventDefault();
     e.stopPropagation();
     next?.focus();
+  }
+
+  /**
+   * New folder from the keyboard (card p6-03): under the focused folder, at
+   * the top on a focused account header, else under the open folder; only
+   * for an account whose folders are on this computer. True when it opened.
+   */
+  function newFolderKey(): boolean {
+    const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const header = el?.closest<HTMLElement>("[data-account]");
+    if (header) {
+      const a = accounts.find((x) => String(x.id) === header.dataset.account);
+      if (!a?.downloadsMail) return false;
+      void openNewFolder(a, null);
+      return true;
+    }
+    if (!account?.downloadsMail) return false;
+    const focused = el?.closest<HTMLElement>("[data-folder]")?.dataset.folder;
+    const at = mailboxes.find((x) => String(x.id) === (focused ?? String(mailboxId)));
+    void openNewFolder(account, at && !at.local ? at.id : null);
+    return true;
   }
 
   /** F6 and Shift+F6: the next or previous region of the Mail module (ux-06). */
@@ -2845,7 +2919,7 @@
       return;
     }
     // The context menu handles its own keys.
-    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
+    if (menu || moreMenu || folderMenu || viewMenu || moveDialog || ruleDialog || sortMenu || filterMenu || savedMenu || ask || folderMoveDialog || newFolder || uploadDialog || categoriesDialog || followUpDialog || snoozeDialog || goToDialog) return;
     // The Settings dialog handles its own keys, Escape included.
     if (settingsDialog !== null || (e.target instanceof Element && e.target.closest(".settings-dialog"))) return;
     if (regionsKey(e)) return;
@@ -2913,6 +2987,10 @@
     }
     if (e.key === "Escape" && document.activeElement === searchBox && searched !== null) {
       backFromSearch();
+      return;
+    }
+    if (action === "newFolder" && !composing && !typing(e.target)) {
+      if (newFolderKey()) e.preventDefault();
       return;
     }
     if (action === null || composing || typing(e.target) || !bridge) return;
@@ -3499,9 +3577,15 @@
       folderMenu = null;
       work();
     };
+    // Folders the user makes on an account whose folders are on this computer (card p6-03).
+    const here = !!account?.downloadsMail && !m.local;
     return [
+      ...(here && account
+        ? [{ label: "New subfolder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: choose(() => void openNewFolder(account!, m.id)) }]
+        : []),
       {
         label: pinned ? "Remove from Favourites" : "Add to Favourites",
+        separator: here,
         onselect: choose(() => toggleFolderFavourite(m.id)),
       },
       { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
@@ -3516,9 +3600,9 @@
       ...(m.canShare ? [{ label: shareMenuLabel("folder"), onselect: choose(() => openShare("folder", m.id, m.name)) }] : []),
       ...(canEditFolder(m)
         ? [
-            { label: "Rename folder…", hint: "F2", onselect: choose(() => askRename(m)) },
+            { label: "Rename folder…", hint: "F2", separator: here, onselect: choose(() => askRename(m)) },
             { label: "Move folder…", onselect: choose(() => (folderMoveDialog = m)) },
-            { label: "Delete folder…", onselect: choose(() => void askDelete(m)) },
+            { label: "Delete folder…", hint: here ? (IS_MAC ? "⌫" : "Delete") : undefined, onselect: choose(() => void askDelete(m)) },
           ]
         : []),
     ];
@@ -3568,19 +3652,53 @@
       actionError = errorText(e);
       return;
     }
+    const run = async () => {
+      await b.deleteMailbox(m.id);
+      await refresh();
+    };
+    // An account whose folders are on this computer (card p6-03, D74): the
+    // approved wording, and the rules that file into the folder.
+    if (account?.downloadsMail && !m.local) {
+      const tree = subtree(mailboxes, m.id);
+      const messages = mailboxes.filter((x) => tree.has(x.id)).reduce((sum, x) => sum + (x.total ?? 0), 0);
+      if (how === "deletedItems") {
+        let rules: RulesState | null = null;
+        try {
+          rules = await b.getRules(account.id);
+        } catch {
+          // Without the rules the dialog only lacks the notice.
+        }
+        const path = folderPath(mailboxes, m.id, rules?.folderSeparator ?? "/");
+        ask = {
+          ...popDeleteQuestion(m.name, m.total ?? 0),
+          notice: path === null ? null : rulesNotice(rulesInto(rules, path, rules?.folderSeparator ?? "/")),
+          focusCancel: true,
+          run,
+        };
+      } else {
+        const inside = mailboxes.filter((x) => tree.has(x.id) && x.id !== m.id).map((x) => x.name);
+        ask = { ...popForeverQuestion(m.name, messages, inside, !!account.leavesOnServer), danger: true, run };
+      }
+      return;
+    }
     const q = deletionQuestion(m.name, how);
     ask = {
       ...q,
       danger: how === "permanently",
-      run: async () => {
-        await b.deleteMailbox(m.id);
-        await refresh();
-      },
+      run,
     };
   }
 
   function askEmpty(m: Mailbox) {
-    const q = emptyQuestion(m, subtree(mailboxes, m.id).size - 1);
+    const tree = subtree(mailboxes, m.id);
+    const q = account?.downloadsMail
+      ? popEmptyQuestion(
+          m.name,
+          mailboxes.filter((x) => tree.has(x.id)).reduce((sum, x) => sum + (x.total ?? 0), 0),
+          tree.size - 1,
+          !!account.leavesOnServer,
+        )
+      : emptyQuestion(m, tree.size - 1);
     ask = {
       ...q,
       danger: true,
@@ -4683,6 +4801,9 @@
     <AskDialog
       title={ask.title}
       text={ask.text ?? ""}
+      notice={ask.notice ?? null}
+      warning={ask.warning ?? null}
+      focusCancel={ask.focusCancel ?? false}
       field={ask.field ?? null}
       action={ask.action}
       danger={ask.danger ?? false}
@@ -4692,6 +4813,20 @@
       oncancel={() => (ask = null)}
     />
   {/key}
+{/if}
+{#if newFolder}
+  {@const opened = newFolder}
+  {@const owner = accounts.find((a) => a.id === opened.accountId)}
+  {#if owner}
+    <NewFolderDialog
+      accountName={owner.name}
+      mailboxes={foldersOf(owner.id)}
+      parentId={opened.parentId}
+      local={!!owner.downloadsMail}
+      oncreate={(name, parent) => createFolder(owner, name, parent)}
+      oncancel={() => (newFolder = null)}
+    />
+  {/if}
 {/if}
 {#if uploadDialog}
   {@const uploading = uploadDialog}

@@ -11,6 +11,7 @@
    */
   import type { ConditionKind, Rule, RuleEdit, RuleRow, Rules, RulesConflict } from "../bridge";
   import { LOCAL_HELP, LOCAL_LINE, ruleSummary } from "../settings/summary";
+  import { CHOOSE_FOLDER, folderNotFound, rulePicker } from "./popFolders";
   import HelpTip from "./HelpTip.svelte";
   import Icon from "./Icon.svelte";
 
@@ -20,6 +21,7 @@
     oncancel,
     ondismiss,
     onreload,
+    onnewfolder,
   }: {
     current: Rules;
     /** Saves; resolves with the conflict when webmail changed the rules, else null. */
@@ -29,7 +31,16 @@
     ondismiss: () => Promise<void> | void;
     /** Reads the rules again; resolves with what the store holds now. */
     onreload: () => Promise<Rules | null>;
+    /**
+     * "New folder…" in the folder list of local rules (card p6-03): opens
+     * the New folder dialog and resolves with the new folder's path once
+     * `current` lists it, or null when cancelled.
+     */
+    onnewfolder?: () => Promise<string | null>;
   } = $props();
+
+  /** The option value of "New folder…" in the folder list. */
+  const NEW_FOLDER = "\u0000new";
 
   const KINDS: { kind: ConditionKind; label: string }[] = [
     { kind: "from", label: "Sender contains" },
@@ -121,7 +132,35 @@
   }
 
   function summaryOf(item: Item): string {
-    return item.rule ? ruleSummary(item.rule, current.local) : item.summary;
+    return item.rule ? ruleSummary(item.rule, current.local, current.folders) : item.summary;
+  }
+
+  /** The folder list: grouped with "New folder…" for local rules (card p6-03), else as the server names them. */
+  let picker = $derived(
+    current.local && onnewfolder
+      ? rulePicker(current.folders, current.folderRoles, current.folderSeparator ?? "/")
+      : current.folders.map((f) => ({ kind: "folder" as const, value: f, label: f, depth: 0 })),
+  );
+  /** The rule being edited names a folder the account no longer has. */
+  let draftMissing = $derived(current.local && draft.action === "move" && draft.folder === "");
+  let pickingFolder = $state(false);
+
+  async function folderChosen(e: Event & { currentTarget: HTMLSelectElement }) {
+    const value = e.currentTarget.value;
+    if (value !== NEW_FOLDER) {
+      draft.folder = value;
+      return;
+    }
+    // The list shows the old choice while the dialog is open.
+    e.currentTarget.value = draft.folder;
+    if (!onnewfolder || pickingFolder) return;
+    pickingFolder = true;
+    try {
+      const made = await onnewfolder();
+      if (made !== null) draft.folder = made;
+    } finally {
+      pickingFolder = false;
+    }
   }
 
   function add() {
@@ -135,6 +174,8 @@
     const item = list[index];
     if (!item?.rule) return;
     draft = structuredClone($state.snapshot(item.rule));
+    // A local rule whose folder is gone: the list asks for another (card p6-03).
+    if (folderNotFound(draft, current)) draft.folder = "";
     draftWebmail = item.webmail;
     editing = index;
     error = null;
@@ -170,7 +211,7 @@
     for (const c of draft.conditions) {
       if (c.kind !== "attachment" && !c.text.trim()) return "Fill in every condition or remove it.";
     }
-    if (draft.action === "move" && !draft.folder) return "Choose the folder to move messages to.";
+    if (draft.action === "move" && !draft.folder) return current.local ? CHOOSE_FOLDER : "Choose the folder to move messages to.";
     if (!draft.markRead && !draft.flag && draft.action === "keep" && !draft.stop) {
       return "Choose at least one action.";
     }
@@ -340,12 +381,27 @@
         </label>
         <label class="choice">
           <input type="radio" name="action" value="move" bind:group={draft.action} /> Move to folder
-          <select bind:value={draft.folder} disabled={draft.action !== "move"} aria-label="Folder">
-            {#if draft.action === "move" && draft.folder && !current.folders.includes(draft.folder)}
+          <select
+            value={draft.folder}
+            disabled={draft.action !== "move"}
+            aria-label="Folder"
+            aria-invalid={draftMissing}
+            class:invalid={draftMissing}
+            onchange={folderChosen}
+          >
+            {#if draftMissing}
+              <option value="" disabled>Choose a folder</option>
+            {:else if draft.action === "move" && draft.folder && !current.folders.includes(draft.folder)}
               <option value={draft.folder}>{draft.folder}</option>
             {/if}
-            {#each current.folders as folder (folder)}
-              <option value={folder}>{folder}</option>
+            {#each picker as entry, i (entry.kind + entry.value + i)}
+              {#if entry.kind === "separator"}
+                <option disabled value={"\u0000sep" + i}>──────────</option>
+              {:else if entry.kind === "new"}
+                <option value={NEW_FOLDER}>{entry.label}</option>
+              {:else}
+                <option value={entry.value}>{"\u00a0\u00a0\u00a0".repeat(entry.depth)}{entry.label}</option>
+              {/if}
             {/each}
           </select>
         </label>
@@ -448,6 +504,7 @@
                       {#if item.reason}<HelpTip label="Why this rule is read-only" text={`${item.reason} ${KEEP_HELP}`} />{/if}
                     {/if}
                     {#if item.changed}<span class="tag chg">Changed in webmail</span>{/if}
+                    {#if folderNotFound(item.rule, current)}<span class="tag missing" data-folder-missing>Folder not found</span>{/if}
                   </span>
                   <small>{summaryOf(item)}</small>
                 </span>
@@ -644,17 +701,45 @@
     color: var(--text);
     box-shadow: inset 0 0 0 1px var(--sun-line);
   }
+  .tag.missing {
+    background: var(--sun-soft);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--sun-line);
+  }
+  select.invalid {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 1px var(--danger);
+  }
   .a {
     display: flex;
     gap: 4px;
     align-items: center;
   }
+  /* Row actions as the approved screen settings-rules-webmail draws them:
+     borderless 26px arrows, then Edit… and Delete of the same height, all
+     centred on one line. */
   .ib {
     width: 26px;
     height: 26px;
+    min-height: 26px;
     padding: 0;
     display: grid;
     place-items: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+  .ib:hover:not(:disabled) {
+    background: var(--surface-hover, var(--surface-sunken));
+    color: var(--text);
+  }
+  .ib:disabled {
+    opacity: 0.4;
+  }
+  .a > span {
+    display: inline-flex;
   }
   .up {
     display: grid;
@@ -701,8 +786,10 @@
     z-index: 60;
   }
   button.sm {
+    height: 26px;
     min-height: 26px;
     padding: 0 8px;
     font-size: var(--text-sm);
+    line-height: 1;
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import Icon from "./Icon.svelte";
 
   /**
    * A small question in the shared dialog frame (card p4-19): a confirmation
@@ -11,6 +12,9 @@
   let {
     title,
     text = "",
+    notice = null,
+    warning = null,
+    focusCancel = false,
     detail = null,
     field = null,
     action,
@@ -22,6 +26,12 @@
   }: {
     title: string;
     text?: string;
+    /** A notice in a box under the text (card p6-03: rules that file into a folder). */
+    notice?: string | null;
+    /** A last line in bold ("This can't be undone."). */
+    warning?: string | null;
+    /** Cancel has the focus although the action is not dangerous. */
+    focusCancel?: boolean;
     /** Preformatted text shown under `text`, such as a message about to be sent. */
     detail?: string | null;
     /** A name to type, with its label and starting value. */
@@ -43,7 +53,7 @@
     if (input) {
       input.focus();
       input.select();
-    } else if (danger) cancel?.focus();
+    } else if (danger || focusCancel) cancel?.focus();
     else confirm?.focus();
   });
 
@@ -73,6 +83,8 @@
   >
     <h2 id="ask-title">{title}</h2>
     {#if text}<p id="ask-text">{text}</p>{/if}
+    {#if notice}<p class="notice" data-ask-notice><Icon name="rules" size={14} /><span>{notice}</span></p>{/if}
+    {#if warning}<p class="warning"><strong>{warning}</strong></p>{/if}
     {#if detail}<pre class="detail selectable">{detail}</pre>{/if}
     {#if field}
       <label for="ask-field">{field.label}</label>
@@ -106,6 +118,22 @@
   label {
     font-size: var(--text-sm);
     color: var(--text-secondary);
+  }
+  .notice {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--sun-soft, var(--surface));
+    border: 1px solid var(--sun-line, var(--line));
+    color: var(--text);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+  .notice :global(svg) {
+    flex: none;
+    margin-top: 1px;
   }
   .detail {
     margin: 0;

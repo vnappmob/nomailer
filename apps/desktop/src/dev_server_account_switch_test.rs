@@ -518,6 +518,7 @@ fn dev_server_account_switch_pop3() {
                     id,
                     &MailboxChange::Destroy {
                         mailboxes: vec![target.remote_id.clone()],
+                        emails: Vec::new(),
                     },
                     SystemClock.now_unix_millis(),
                 )

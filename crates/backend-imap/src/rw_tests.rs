@@ -160,6 +160,7 @@ async fn folders_are_renamed_marked_emptied_and_deleted() {
         mailbox: mailbox("Trash"),
         before: 0,
         children: vec![mailbox("Trash/Kh&AOE-ch/Old"), mailbox("Trash/Kh&AOE-ch")],
+        emails: Vec::new(),
     })
     .await
     .unwrap();

@@ -397,7 +397,10 @@ async fn cleanup(
     folders.extend(created.parent.clone());
     let folders_gone = folders.is_empty()
         || backend
-            .change_folder(&MailboxChange::Destroy { mailboxes: folders })
+            .change_folder(&MailboxChange::Destroy {
+                mailboxes: folders,
+                emails: Vec::new(),
+            })
             .await
             .is_ok();
     // The copy in Sent and anything that was not filed.

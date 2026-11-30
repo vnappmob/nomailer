@@ -2,7 +2,9 @@
 //!
 //! See the architecture document, "P4: folder and list housekeeping".
 
-use nomailer_core::backend::mail::{EmailChange, Keyword, MailboxChange, RemoteMailboxId};
+use nomailer_core::backend::mail::{
+    EmailChange, Keyword, MailboxChange, RemoteEmailId, RemoteMailboxId,
+};
 use nomailer_core::model::{AccountId, OperationKind};
 use nomailer_core::share;
 use nomailer_core::shell::persistence::StoreError;
@@ -28,8 +30,8 @@ pub fn args(change: &MailboxChange) -> Value {
             "type": "update", "mailbox": mailbox.0, "name": name,
             "parent": parent.as_ref().map(|p| p.0.as_str()),
         }),
-        MailboxChange::Destroy { mailboxes } => {
-            json!({ "type": "destroy", "mailboxes": ids(mailboxes) })
+        MailboxChange::Destroy { mailboxes, emails } => {
+            json!({ "type": "destroy", "mailboxes": ids(mailboxes), "emails": email_ids(emails) })
         }
         MailboxChange::MarkRead { mailbox, before } => {
             json!({ "type": "markRead", "mailbox": mailbox.0, "before": before })
@@ -38,8 +40,10 @@ pub fn args(change: &MailboxChange) -> Value {
             mailbox,
             before,
             children,
+            emails,
         } => json!({
             "type": "empty", "mailbox": mailbox.0, "before": before, "children": ids(children),
+            "emails": email_ids(emails),
         }),
         MailboxChange::Share {
             mailbox,
@@ -49,6 +53,23 @@ pub fn args(change: &MailboxChange) -> Value {
             "type": "share", "mailbox": mailbox.0, "principal": principal,
             "rights": rights.as_ref().map(share::rights_to_json),
         }),
+    }
+}
+
+fn email_ids(list: &[RemoteEmailId]) -> Vec<&str> {
+    list.iter().map(|e| e.0.as_str()).collect()
+}
+
+/// The server copies a change removes (D74); absent in operations written
+/// before card p6-03, which read as none.
+fn email_list(v: Option<&Value>) -> Option<Vec<RemoteEmailId>> {
+    match v {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(v) => v
+            .as_array()?
+            .iter()
+            .map(|e| e.as_str().map(|e| RemoteEmailId(e.to_owned())))
+            .collect(),
     }
 }
 
@@ -77,6 +98,7 @@ pub fn parse(args: &Value) -> Option<OperationKind> {
         },
         "destroy" => MailboxChange::Destroy {
             mailboxes: id_list(args.get("mailboxes")?)?,
+            emails: email_list(args.get("emails"))?,
         },
         "markRead" => MailboxChange::MarkRead {
             mailbox: mailbox()?,
@@ -86,6 +108,7 @@ pub fn parse(args: &Value) -> Option<OperationKind> {
             mailbox: mailbox()?,
             before: args.get("before")?.as_i64()?,
             children: id_list(args.get("children")?)?,
+            emails: email_list(args.get("emails"))?,
         },
         "share" => MailboxChange::Share {
             mailbox: mailbox()?,
@@ -161,7 +184,7 @@ pub fn apply(
             )
             .map_err(err)?;
         }
-        MailboxChange::Destroy { mailboxes } => {
+        MailboxChange::Destroy { mailboxes, .. } => {
             for remote in mailboxes {
                 if let Some(id) = local(conn, account, remote)? {
                     destroy(conn, id)?;
@@ -211,6 +234,7 @@ pub fn apply(
             mailbox,
             before,
             children,
+            ..
         } => {
             if let Some(id) = local(conn, account, mailbox)? {
                 // Emails in other folders too only leave this one; their
@@ -273,10 +297,15 @@ pub fn queue(
     conn: &mut Connection,
     account: AccountId,
     change: &MailboxChange,
+    local_rules: Option<&str>,
     now: i64,
 ) -> Result<(), StoreError> {
     let tx = conn.transaction().map_err(err)?;
     apply(&tx, account, change)?;
+    // Local rules that follow a renamed or moved folder (card p6-03, D74).
+    if let Some(text) = local_rules {
+        crate::rules::set_local(&tx, account, text)?;
+    }
     let replaces = |waiting: &MailboxChange| match (waiting, change) {
         (MailboxChange::Update { mailbox: a, .. }, MailboxChange::Update { mailbox: b, .. })
         | (

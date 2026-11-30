@@ -1716,6 +1716,7 @@ fn folders_are_destroyed_one_per_call_with_their_mail() {
     );
     let destroy = MailboxChange::Destroy {
         mailboxes: vec![RemoteMailboxId("mb6".into()), RemoteMailboxId("mb5".into())],
+        emails: Vec::new(),
     };
     now(backend.change_folder(&destroy)).unwrap();
     for (i, id) in [(1, "mb6"), (2, "mb5")] {
@@ -1800,6 +1801,7 @@ fn emptying_destroys_mail_only_in_the_folder_and_its_subfolders() {
         mailbox: RemoteMailboxId("mbt".into()),
         before: 1_795_165_200,
         children: vec![RemoteMailboxId("mbc".into())],
+        emails: Vec::new(),
     };
     now(backend.change_folder(&empty)).unwrap();
     let set = http.body(2)["methodCalls"][0][1].clone();

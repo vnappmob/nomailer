@@ -128,6 +128,21 @@ pub fn on_computer(remote_id: &str) -> bool {
     remote_id.starts_with(ON_COMPUTER)
 }
 
+/// Prefix of the server ids of folders the user created on an account
+/// whose backend keeps its folders in the store only (POP3, card p6-03,
+/// D74). The backend never lists them, so the store keeps them when a sync
+/// replaces the folder list. Unlike [`ON_COMPUTER`] folders they are
+/// ordinary folders of the account: rules file into them and mail moves
+/// between them and the account's other folders.
+pub const HERE: &str = "here:";
+
+/// Whether a server id names a folder the user created on an account that
+/// keeps its folders in the store only (see [`HERE`]).
+#[must_use]
+pub fn made_here(remote_id: &str) -> bool {
+    remote_id.starts_with(HERE)
+}
+
 /// A stored mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailbox {

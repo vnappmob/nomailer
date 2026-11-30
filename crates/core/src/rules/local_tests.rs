@@ -245,3 +245,99 @@ fn nothing_to_apply_without_rules_or_with_unreadable_text() {
     assert!(DownloadRules::new("", &pop_folders(), "/").is_none());
     assert!(DownloadRules::new("if header {", &pop_folders(), "/").is_none());
 }
+
+fn targets(text: &str) -> Vec<String> {
+    load(text)
+        .unwrap()
+        .script
+        .rules()
+        .map(|(_, r)| match r.rule.as_ref().map(|r| &r.disposition) {
+            Some(Disposition::MoveTo(p) | Disposition::Delete(p)) => p.clone(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn rules_follow_a_renamed_folder_and_the_folders_under_it() {
+    let before = text(
+        vec![
+            rule(
+                "orders",
+                vec![subject("order")],
+                Disposition::MoveTo("Orders".into()),
+            ),
+            rule(
+                "returns",
+                vec![subject("return")],
+                Disposition::MoveTo("Orders/Returns".into()),
+            ),
+            rule(
+                "similar",
+                vec![subject("x")],
+                Disposition::MoveTo("Orders2".into()),
+            ),
+            rule(
+                "trash",
+                vec![subject("y")],
+                Disposition::Delete("Trash".into()),
+            ),
+        ],
+        None,
+    );
+    let after = follow_folder(&before, "Orders", "Shop/Sales", "/").unwrap();
+    assert_eq!(
+        targets(&after),
+        ["Shop/Sales", "Shop/Sales/Returns", "Orders2", "Trash"]
+    );
+    // Names, conditions and order are kept.
+    let names: Vec<_> = load(&after)
+        .unwrap()
+        .script
+        .rules()
+        .map(|(_, r)| r.name.clone().unwrap())
+        .collect();
+    assert_eq!(names, ["orders", "returns", "similar", "trash"]);
+}
+
+#[test]
+fn rules_that_do_not_name_the_folder_are_left_alone() {
+    let before = text(
+        vec![rule(
+            "a",
+            vec![subject("a")],
+            Disposition::MoveTo("Archive".into()),
+        )],
+        None,
+    );
+    assert_eq!(follow_folder(&before, "Orders", "Sales", "/"), None);
+    assert_eq!(follow_folder(&before, "Archive", "Archive", "/"), None);
+    assert_eq!(follow_folder("not sieve {", "Orders", "Sales", "/"), None);
+}
+
+#[test]
+fn a_rule_the_editor_cannot_represent_is_kept_byte_for_byte() {
+    let foreign =
+        "# rule:[odd]\r\nif header :matches \"subject\" \"*x*\" { fileinto \"Orders\"; }\r\n";
+    let ours = text(
+        vec![rule(
+            "ours",
+            vec![subject("o")],
+            Disposition::MoveTo("Orders".into()),
+        )],
+        None,
+    );
+    let combined = format!("{ours}{foreign}");
+    let odd = load(&combined)
+        .unwrap()
+        .script
+        .rules()
+        .filter(|(_, r)| r.rule.is_none())
+        .count();
+    assert_eq!(odd, 1, "the second rule is read-only");
+    let after = follow_folder(&combined, "Orders", "Sales", "/").unwrap();
+    assert!(after.ends_with(foreign));
+    assert_eq!(targets(&after)[0], "Sales");
+    // Only the read-only rule names the folder: nothing to follow.
+    assert_eq!(follow_folder(foreign, "Orders", "Sales", "/"), None);
+}

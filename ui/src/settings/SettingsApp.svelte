@@ -16,6 +16,7 @@
     type Privacy,
     type LinkedSummary,
     type LocalMailStatus,
+    type Mailbox,
     type OfflineMail,
     type Quota,
     type RemoteImagesPolicy,
@@ -79,6 +80,8 @@
   import { rovingToolbar } from "../lib/roving";
   import { accountPageTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
   import AccountServer from "./AccountServer.svelte";
+  import NewFolderDialog from "../lib/NewFolderDialog.svelte";
+  import { folderNotFound, folderPath } from "../lib/popFolders";
 
   /** How often the mail pages read the state of a save from the store; a local query. */
   /** The trademark notice; the site footer, the docs and the README carry the same text. */
@@ -1076,6 +1079,32 @@
     if (!bridge || accountId === null) return null;
     const fresh = await bridge.getRules(accountId);
     return fresh;
+  }
+
+  /** "New folder…" in a local rule's folder list (card p6-03): the dialog, and what it resolves with. */
+  let ruleFolder = $state<{ mailboxes: Mailbox[]; resolve: (path: string | null) => void } | null>(null);
+
+  async function newRuleFolder(): Promise<string | null> {
+    if (!bridge || accountId === null) return null;
+    const mailboxes = await bridge.listMailboxes(accountId);
+    return new Promise((resolve) => (ruleFolder = { mailboxes, resolve }));
+  }
+
+  function cancelRuleFolder() {
+    const open = ruleFolder;
+    ruleFolder = null;
+    open?.resolve(null);
+  }
+
+  /** Creates the folder through the queue; the rule's list then has it, and it is chosen. */
+  async function createRuleFolder(name: string, parentId: number | null) {
+    if (!bridge || accountId === null || !ruleFolder) return;
+    const open = ruleFolder;
+    const made = await bridge.createMailbox(accountId, name, parentId);
+    const fresh = await bridge.getRules(accountId);
+    if (rulesState) rulesState = { ...rulesState, folders: fresh.folders, folderRoles: fresh.folderRoles, folderSeparator: fresh.folderSeparator };
+    ruleFolder = null;
+    open.resolve(folderPath([...open.mailboxes, made], made.id, fresh.folderSeparator ?? "/"));
   }
 
   function replyWindow(r: AutoRepliesState): string {
@@ -2107,8 +2136,13 @@
             {#each rulesState.rows as row (row.block)}
               <div class="row">
                 <div class="text">
-                  <span class="label">{row.name}{row.enabled ? "" : " (off)"}{row.rule ? "" : " · Created in webmail"}</span>
-                  <span class="desc">{row.rule ? ruleSummary(row.rule, rulesState.local) : row.summary}</span>
+                  <span class="label"
+                    >{row.name}{row.enabled ? "" : " (off)"}{row.rule ? "" : " · Created in webmail"}{#if folderNotFound(row.rule, rulesState)}<span
+                        class="rule-tag"
+                        data-folder-missing>Folder not found</span
+                      >{/if}</span
+                  >
+                  <span class="desc">{row.rule ? ruleSummary(row.rule, rulesState.local, rulesState.folders) : row.summary}</span>
                 </div>
               </div>
             {:else}
@@ -2363,6 +2397,16 @@
     onreload={reloadRules}
     oncancel={() => { editingRules = false; void loadMail(); }}
     ondismiss={() => act(async () => { await bridge!.dismissRulesFailure(accountId!); })}
+    onnewfolder={account?.downloadsMail ? newRuleFolder : undefined}
+  />
+{/if}
+{#if ruleFolder && account}
+  {@const open = ruleFolder}
+  <NewFolderDialog
+    accountName={account.name}
+    mailboxes={open.mailboxes}
+    oncreate={createRuleFolder}
+    oncancel={cancelRuleFolder}
   />
 {/if}
 {#if reporting}
@@ -2608,6 +2652,16 @@
   }
   .label {
     color: var(--text);
+  }
+  .rule-tag {
+    display: inline-block;
+    margin-left: 6px;
+    font-size: 10.5px;
+    font-weight: 650;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sun-soft);
+    box-shadow: inset 0 0 0 1px var(--sun-line);
   }
   .trademarks {
     margin-top: 16px;

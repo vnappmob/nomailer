@@ -24,6 +24,7 @@ use nomailer_core::backend::submit::{
 };
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
 use nomailer_core::mime::{self, Copy};
+use nomailer_core::model::HERE;
 use nomailer_core::shell::{Clock, Random};
 use serde_json::{Map, Value};
 
@@ -320,6 +321,46 @@ where
     }
 }
 
+impl<C, R, K> Pop3Account<C, R, K>
+where
+    C: StreamConnector,
+    R: Random,
+    K: Clock,
+{
+    /// Deletes the server copies of these downloaded messages that are
+    /// still on the server, in one session (D34, D74). Copies made here (a
+    /// sent message) have no server copy, and a message already gone is
+    /// skipped, so a repeat finds nothing to do.
+    async fn delete_copies(&mut self, emails: &[RemoteEmailId]) -> Result<(), MailError> {
+        if !emails.iter().any(|e| e.0.starts_with(DOWNLOADED)) {
+            return Ok(());
+        }
+        // The session is fresh for this change: numbers are valid for it
+        // only.
+        self.maildrop = Maildrop::default();
+        self.refresh_numbers().await?;
+        let mut doomed: Vec<u32> = emails
+            .iter()
+            .filter_map(|e| e.0.strip_prefix(DOWNLOADED))
+            .filter_map(|uidl| self.maildrop.numbers.get(uidl).copied())
+            .collect();
+        doomed.sort_unstable();
+        doomed.dedup();
+        for number in doomed {
+            match self.with_session(async |s| s.dele(number).await).await {
+                Ok(()) | Err(MailError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Deletions take effect when the server confirms QUIT.
+        if let Some(mut session) = self.session.take() {
+            self.maildrop = Maildrop::default();
+            session.quit().await?;
+        }
+        Ok(())
+    }
+}
+
 impl<C: StreamConnector, R, K> MailBackend for Pop3Account<C, R, K>
 where
     C: StreamConnector,
@@ -485,32 +526,45 @@ where
                 if !email.0.starts_with(DOWNLOADED) {
                     return Ok(());
                 }
-                // The session is fresh for this change: numbers are valid
-                // for it only.
-                self.maildrop = Maildrop::default();
-                async {
-                    let Some(number) = self.number_of(email).await? else {
-                        return Ok(());
-                    };
-                    match self.with_session(async |s| s.dele(number).await).await {
-                        Ok(()) | Err(MailError::NotFound) => {}
-                        Err(e) => return Err(e),
-                    }
-                    if let Some(mut session) = self.session.take() {
-                        self.maildrop = Maildrop::default();
-                        session.quit().await?;
-                    }
-                    Ok(())
-                }
-                .await
+                self.delete_copies(std::slice::from_ref(email)).await
             }
         }
     }
 
-    async fn change_folder(&mut self, _change: &MailboxChange) -> Result<(), MailError> {
+    async fn create_folder(
+        &mut self,
+        name: &str,
+        parent: Option<&RemoteMailboxId>,
+    ) -> Result<RemoteMailbox, MailError> {
+        // The folder exists only in the local store (card p6-03, D74): it
+        // gets an id the store keeps across syncs, and no server is asked.
+        let mut bytes = [0u8; 8];
+        self.random.fill_bytes(&mut bytes);
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(RemoteMailbox {
+            access: None,
+            id: RemoteMailboxId(format!("{HERE}{hex}")),
+            name: name.to_owned(),
+            parent: parent.cloned(),
+            role: None,
+            can_hold_emails: true,
+            total_emails: None,
+            unread_emails: None,
+        })
+    }
+
+    async fn change_folder(&mut self, change: &MailboxChange) -> Result<(), MailError> {
         // Folders, flags and the placement of mail exist only in the local
-        // store, which the change already updated (card p4-19).
-        Ok(())
+        // store, which the change already updated (card p4-19). Mail deleted
+        // for good loses its server copy too (D74), as one message does.
+        match change {
+            MailboxChange::Destroy { emails, .. } | MailboxChange::Empty { emails, .. } => {
+                self.delete_copies(emails).await
+            }
+            MailboxChange::Update { .. }
+            | MailboxChange::MarkRead { .. }
+            | MailboxChange::Share { .. } => Ok(()),
+        }
     }
 }
 

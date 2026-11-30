@@ -59,6 +59,24 @@ pub struct AccountDto {
     /// Settings row. The rest of the address is a secret and never leaves
     /// the secret store.
     host: Option<String>,
+    /// The account's backend downloads mail (`downloads_mail()`), so its
+    /// folders and mail are on this computer only (card p6-03, D74).
+    downloads_mail: bool,
+    /// For such an account: copies of downloaded mail may be left on the
+    /// server ("Leave messages on the server").
+    leaves_on_server: bool,
+}
+
+/// Whether the account's backend downloads mail: the shell picks the
+/// backend from the stored address (`AccountBackend`), and POP3 is the one
+/// that does.
+pub(crate) fn downloads_mail(session_url: &str) -> bool {
+    nomailer_backend_pop3::Pop3Address::is_pop3(session_url)
+}
+
+fn leaves_on_server(session_url: &str) -> bool {
+    nomailer_backend_pop3::Pop3Address::parse(session_url)
+        .is_ok_and(|a| a.leave != nomailer_backend_pop3::Leave::No)
 }
 
 impl From<Account> for AccountDto {
@@ -75,6 +93,8 @@ impl From<Account> for AccountDto {
             send_on_behalf: false,
             colour: a.colour,
             mail: crate::subscription::provides_mail(&a.session_url),
+            downloads_mail: downloads_mail(&a.session_url),
+            leaves_on_server: downloads_mail(&a.session_url) && leaves_on_server(&a.session_url),
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
                 a.session_url
                     .split_once("://")
@@ -2355,8 +2375,10 @@ pub fn folder_deletion(app: AppState<'_>, mailbox_id: i64) -> Result<&'static st
 /// returns which. The UI asks first.
 #[tauri::command]
 pub fn delete_mailbox(app: AppState<'_>, mailbox_id: i64) -> Result<&'static str, String> {
-    let done = housekeeping::delete_mailbox(&app.store, &SystemClock, MailboxId(mailbox_id))
-        .map_err(|e| queue_error(&e))?;
+    let copies = server_copies(&app, MailboxId(mailbox_id))?;
+    let done =
+        housekeeping::delete_mailbox_with(&app.store, &SystemClock, MailboxId(mailbox_id), copies)
+            .map_err(|e| queue_error(&e))?;
     app.wake_queue();
     Ok(deletion_name(done))
 }
@@ -2370,8 +2392,23 @@ pub fn mark_mailbox_read(app: AppState<'_>, mailbox_id: i64) -> Result<(), Strin
 /// Empties Deleted Items or Junk for good. The UI asks first.
 #[tauri::command]
 pub fn empty_mailbox(app: AppState<'_>, mailbox_id: i64) -> Result<(), String> {
-    let result = housekeeping::empty_mailbox(&app.store, &SystemClock, MailboxId(mailbox_id));
+    let copies = server_copies(&app, MailboxId(mailbox_id))?;
+    let result =
+        housekeeping::empty_mailbox_with(&app.store, &SystemClock, MailboxId(mailbox_id), copies);
     queued(&app, result)
+}
+
+/// Whether deleting the folder's mail for good must also delete copies
+/// left on the server: its account's backend downloads mail (D74).
+fn server_copies(app: &App, mailbox: MailboxId) -> Result<bool, String> {
+    let Some(m) = app.store.mailbox(mailbox).map_err(|e| store_error(&e))? else {
+        return Ok(false);
+    };
+    Ok(app
+        .store
+        .account(m.account)
+        .map_err(|e| store_error(&e))?
+        .is_some_and(|a| downloads_mail(&a.session_url)))
 }
 
 /// Junk (`junk` true) or Not junk for a message shown in `from_mailbox_id`.
@@ -2703,8 +2740,18 @@ pub fn get_rules(app: AppState<'_>, account_id: i64) -> Result<serde_json::Value
     let account = AccountId(account_id);
     let view = queue::rules(&app.store, account).map_err(|e| queue_error(&e))?;
     let folders = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
+    let roles: Vec<Option<&str>> = folders.iter().map(|f| f.role.map(role_name)).collect();
     let paths: Vec<String> = folders.into_iter().map(|f| f.path).collect();
-    Ok(nomailer_core::rules::json::view_json(&view, &paths))
+    let mut json = nomailer_core::rules::json::view_json(&view, &paths);
+    // The rule editor's folder list groups the standard folders and the
+    // ones the user made, as a tree (card p6-03).
+    let separator =
+        queue::rule_folder_separator(&app.store, account).map_err(|e| store_error(&e))?;
+    if let Some(o) = json.as_object_mut() {
+        o.insert("folderRoles".into(), serde_json::json!(roles));
+        o.insert("folderSeparator".into(), serde_json::json!(separator));
+    }
+    Ok(json)
 }
 
 /// Saves the rules the dialog edited on `base` while the server was
