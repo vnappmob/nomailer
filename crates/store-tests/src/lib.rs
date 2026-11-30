@@ -73,6 +73,7 @@ macro_rules! conformance {
             importance_is_kept_listed_and_learned_from_the_stored_message,
             drafts_keep_their_importance,
             pinned_emails_and_conversations_come_first,
+            conversations_sort_by_their_newest_email,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
             folder_lists_follow_dates_through_moves_and_updates,
             conversation_of_spans_mailboxes,
@@ -908,18 +909,27 @@ pub fn all_inboxes_conversations_stay_within_their_account<S: Store>(store: &S) 
         .upsert_emails(c, &[email("c1", &["a"], Some(500), false)])
         .unwrap();
     let rows = |offset, limit| -> Vec<(AccountId, String, u32, u32)> {
-        conversations_in_all_inboxes(store, &[a, b], ReadFilter::All, offset, limit)
-            .unwrap()
-            .into_iter()
-            .map(|r| {
-                (
-                    r.account,
-                    r.conversation.latest.subject.clone().unwrap(),
-                    r.conversation.count,
-                    r.conversation.unread,
-                )
-            })
-            .collect()
+        conversations_in_all_inboxes(
+            store,
+            &[a, b],
+            ListSort {
+                read: ReadFilter::All,
+                ..ListSort::default()
+            },
+            offset,
+            limit,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            (
+                r.account,
+                r.conversation.latest.subject.clone().unwrap(),
+                r.conversation.count,
+                r.conversation.unread,
+            )
+        })
+        .collect()
     };
     let s = |id: &str| format!("Subject {id}");
     assert_eq!(
@@ -933,9 +943,18 @@ pub fn all_inboxes_conversations_stay_within_their_account<S: Store>(store: &S) 
     );
     assert_eq!(rows(1, 2), vec![(b, s("b1"), 1, 1), (a, s("a1"), 2, 1)]);
     assert!(
-        conversations_in_all_inboxes(store, &[], ReadFilter::All, 0, 10)
-            .unwrap()
-            .is_empty()
+        conversations_in_all_inboxes(
+            store,
+            &[],
+            ListSort {
+                read: ReadFilter::All,
+                ..ListSort::default()
+            },
+            0,
+            10
+        )
+        .unwrap()
+        .is_empty()
     );
 }
 
@@ -1150,6 +1169,183 @@ pub fn pinned_emails_and_conversations_come_first<S: Store>(store: &S) {
     assert_eq!(conversations(2, 3), ["e1", "t1", "u1"]);
 }
 
+/// An email of the conversation sort test (card ux-19, D69).
+fn conversation_mail(
+    id: &str,
+    at: i64,
+    sender: &str,
+    subject: &str,
+    size: u64,
+    flag: bool,
+) -> EmailSummary {
+    let mut e = email(id, &["a"], Some(at), true);
+    e.from = vec![EmailAddress {
+        name: Some(sender.into()),
+        email: format!("{}@example.test", sender.to_ascii_lowercase()),
+    }];
+    e.subject = Some(subject.into());
+    // The test names rows by their preview.
+    e.preview = Some(id.into());
+    e.size = size;
+    if flag {
+        e.keywords.insert(Keyword::new(Keyword::FLAGGED));
+    }
+    e
+}
+
+/// Conversations sort by every key of the message list, in both
+/// directions, each key read from the row's own email: the newest of the
+/// conversation in the folder (card ux-19, D69). Pages neither overlap nor
+/// leave gaps; the read filter, pinned conversations and All Inboxes follow
+/// the same order.
+pub fn conversations_sort_by_their_newest_email<S: Store>(store: &S) {
+    use nomailer_core::unified::conversations_in_all_inboxes;
+    let (a, b, _) = unified_accounts(store);
+    let inbox = local(store, a, "a");
+    // The older email of each conversation would sort it elsewhere: another
+    // sender, subject and size, and in T the only flag.
+    let mut t_old = threaded(
+        conversation_mail("t_old", 100, "Zed", "Apple", 9000, true),
+        "T",
+    );
+    t_old.keywords.remove(&Keyword::new(Keyword::SEEN));
+    store
+        .upsert_emails(
+            a,
+            &[
+                t_old,
+                threaded(
+                    conversation_mail("t_new", 500, "Amy", "Re: Mango", 10, false),
+                    "T",
+                ),
+                threaded(
+                    conversation_mail("u_old", 200, "Beth", "Zulu", 50, false),
+                    "U",
+                ),
+                threaded(
+                    conversation_mail("u_new", 300, "Yan", "Kiwi", 500, true),
+                    "U",
+                ),
+                conversation_mail("l1", 400, "Mia", "Banana", 200, false),
+                conversation_mail("l2", 250, "mia", "Fwd: Cherry", 200, true),
+            ],
+        )
+        .unwrap();
+    let list = |sort: ListSort, offset, limit| -> Vec<(String, u64)> {
+        store
+            .conversations_sorted(inbox, sort, offset, limit)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.latest.preview.unwrap_or_default(), c.size))
+            .collect()
+    };
+    let ids = |sort: ListSort| -> Vec<String> {
+        list(sort, 0, 20).into_iter().map(|(id, _)| id).collect()
+    };
+    let by = |key, descending| ListSort {
+        key,
+        descending,
+        ..ListSort::default()
+    };
+    let expected: [(SortKey, [&str; 4]); 5] = [
+        (SortKey::Date, ["t_new", "l1", "u_new", "l2"]),
+        // Mia and mia tie; the newer comes first when descending.
+        (SortKey::From, ["u_new", "l1", "l2", "t_new"]),
+        // Base subjects: Banana, Cherry, Kiwi, Mango.
+        (SortKey::Subject, ["t_new", "u_new", "l2", "l1"]),
+        (SortKey::Size, ["u_new", "l1", "l2", "t_new"]),
+        // The newest email's flag: T is not flagged although t_old is.
+        (SortKey::Flagged, ["u_new", "l2", "t_new", "l1"]),
+    ];
+    for (key, descending_order) in expected {
+        assert_eq!(ids(by(key, true)), descending_order, "{key:?} descending");
+        let mut ascending_order = descending_order.to_vec();
+        ascending_order.reverse();
+        assert_eq!(ids(by(key, false)), ascending_order, "{key:?} ascending");
+        for descending in [true, false] {
+            let all = ids(by(key, descending));
+            for size in 1..=3u32 {
+                let mut paged = Vec::new();
+                let mut offset = 0;
+                loop {
+                    let rows = list(by(key, descending), offset, size);
+                    if rows.is_empty() {
+                        break;
+                    }
+                    offset += u32::try_from(rows.len()).unwrap();
+                    paged.extend(rows.into_iter().map(|(id, _)| id));
+                }
+                assert_eq!(paged, all, "{key:?} {descending} in pages of {size}");
+            }
+        }
+    }
+    // A row carries its own email's size, not the conversation's.
+    assert!(list(by(SortKey::Size, true), 0, 20).contains(&("t_new".into(), 10)));
+    // The read filter keeps the order: only T has an unread email.
+    let unread = ListSort {
+        read: ReadFilter::Unread,
+        ..by(SortKey::From, false)
+    };
+    assert_eq!(ids(unread), ["t_new"]);
+    // All Inboxes merges the accounts' Inboxes by the same key.
+    store
+        .upsert_emails(
+            b,
+            &[conversation_mail(
+                "b1",
+                600,
+                "Bob",
+                "Re: Apricot",
+                300,
+                false,
+            )],
+        )
+        .unwrap();
+    let all_inboxes = |sort: ListSort, offset, limit| -> Vec<(AccountId, String)> {
+        conversations_in_all_inboxes(store, &[a, b], sort, offset, limit)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.account,
+                    r.conversation.latest.preview.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    let s = |id: &str| id.to_string();
+    assert_eq!(
+        all_inboxes(by(SortKey::From, false), 0, 10),
+        [
+            (a, s("t_new")),
+            (b, s("b1")),
+            (a, s("l2")),
+            (a, s("l1")),
+            (a, s("u_new"))
+        ]
+    );
+    assert_eq!(
+        all_inboxes(by(SortKey::Size, true), 1, 2),
+        [(b, s("b1")), (a, s("l1"))]
+    );
+    assert_eq!(
+        all_inboxes(by(SortKey::Subject, false), 0, 2),
+        [(b, s("b1")), (a, s("l1"))]
+    );
+    // A pinned conversation comes first in any order.
+    let mut l1 = conversation_mail("l1", 400, "Mia", "Banana", 200, false);
+    l1.keywords.insert(Keyword::new(nomailer_core::pin::PINNED));
+    store.upsert_emails(a, &[l1]).unwrap();
+    assert_eq!(
+        ids(by(SortKey::From, false)),
+        ["l1", "t_new", "l2", "u_new"]
+    );
+    assert_eq!(
+        ids(by(SortKey::Size, false)),
+        ["l1", "t_new", "l2", "u_new"]
+    );
+}
+
 pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
     use nomailer_core::unified::conversations_in_all_inboxes;
     let (a, b, _c) = unified_accounts(store);
@@ -1220,11 +1416,20 @@ pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
         )
         .unwrap();
     let merged = |read| -> Vec<String> {
-        conversations_in_all_inboxes(store, &[a, b], read, 0, 100)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.conversation.latest.subject.unwrap())
-            .collect()
+        conversations_in_all_inboxes(
+            store,
+            &[a, b],
+            ListSort {
+                read,
+                ..ListSort::default()
+            },
+            0,
+            100,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.conversation.latest.subject.unwrap())
+        .collect()
     };
     assert_eq!(
         merged(ReadFilter::Unread),
@@ -1509,9 +1714,18 @@ pub fn list_filters_select_flagged_to_me_and_attachments<S: Store>(store: &S) {
         1
     );
     assert_eq!(
-        conversations_in_all_inboxes(store, &[a, b], ReadFilter::HasAttachment, 0, 100)
-            .unwrap()
-            .len(),
+        conversations_in_all_inboxes(
+            store,
+            &[a, b],
+            ListSort {
+                read: ReadFilter::HasAttachment,
+                ..ListSort::default()
+            },
+            0,
+            100
+        )
+        .unwrap()
+        .len(),
         3
     );
 }

@@ -1265,12 +1265,13 @@ pub fn list_conversations(
     offset: u32,
     limit: u32,
     read: Option<String>,
+    sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
     Ok(app
         .store
-        .conversations_by_read(
+        .conversations_sorted(
             MailboxId(mailbox_id),
-            read_filter(read.as_deref()),
+            conversation_sort(read, sort),
             offset,
             limit.min(500),
         )
@@ -1278,6 +1279,17 @@ pub fn list_conversations(
         .into_iter()
         .map(EmailRowDto::from)
         .collect())
+}
+
+/// The order of a conversation list (card ux-19, D69): the list's sort
+/// object, newest first without one, with the `read` argument taking the
+/// place of its read filter when given.
+fn conversation_sort(read: Option<String>, sort: Option<ListSortDto>) -> ListSort {
+    let mut sort = sort.map(ListSort::from).unwrap_or_default();
+    if read.is_some() {
+        sort.read = read_filter(read.as_deref());
+    }
+    sort
 }
 
 /// The unified view a UI name stands for (card ux-38, D50).
@@ -1328,12 +1340,13 @@ pub fn list_view_conversations(
     offset: u32,
     limit: u32,
     read: Option<String>,
+    sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
     let accounts: Vec<AccountId> = account_ids.into_iter().map(AccountId).collect();
     Ok(nomailer_core::unified::conversations_in_all_inboxes(
         &app.store,
         &accounts,
-        read_filter(read.as_deref()),
+        conversation_sort(read, sort),
         offset,
         limit.min(500),
     )

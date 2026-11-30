@@ -173,6 +173,27 @@ function folderRows(mailboxId: unknown): EmailRow[] {
   return [...rows].sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true));
 }
 
+/**
+ * Rows in the order of a list sort (card ux-19), pinned first, as the stores
+ * order them; the stub keeps no sizes, so Size keeps the date order. The
+ * default order (newest first) leaves the rows as they are.
+ */
+function sortedRows(rows: EmailRow[], sort: unknown): EmailRow[] {
+  const s = sort as { key?: string; descending?: boolean } | null | undefined;
+  if (!s || (s.key === "date" && s.descending !== false)) return rows;
+  const text = (r: EmailRow) => {
+    if (s.key === "from") return (r.from[0]?.name || r.from[0]?.email || "").toLowerCase();
+    if (s.key === "subject") return (r.subject ?? "").replace(/^((re|fwd?):\s*)+/i, "").toLowerCase();
+    return "";
+  };
+  const order = (a: EmailRow, b: EmailRow) => {
+    const key = s.key === "flagged" ? Number(a.flagged) - Number(b.flagged) : text(a) < text(b) ? -1 : text(a) > text(b) ? 1 : 0;
+    const by = key !== 0 ? key : (a.receivedAt ?? 0) - (b.receivedAt ?? 0) || a.id - b.id;
+    return s.descending ? -by : by;
+  };
+  return [...rows].sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || order(a, b));
+}
+
 function snoozeRow(emailId: unknown, until: unknown) {
   const at = inbox.findIndex((r) => r.id === emailId);
   const row = at >= 0 ? inbox.splice(at, 1)[0] : snoozedRows.find((r) => r.id === emailId);
@@ -519,13 +540,13 @@ const answers: Record<string, Answer> = {
     const row = [...inbox, ...sent, ...snoozedRows].find((r) => r.id === emailId);
     if (row) row.pinned = pinned as boolean;
   },
-  listConversations: (mailboxId: unknown, offset: unknown) => {
+  listConversations: (mailboxId: unknown, offset: unknown, _limit: unknown, _read: unknown, sort: unknown) => {
     if (offset !== 0) return [];
     const rows = folderRows(mailboxId).map((r) => ({ ...r, count: 1, unreadCount: r.unread ? 1 : 0 }));
-    if (mailboxId !== 1) return rows;
+    if (mailboxId !== 1) return sortedRows(rows, sort);
     const convo = conversationRows();
     const newest = convo[convo.length - 1];
-    return newest ? [{ ...newest, count: convo.length, unreadCount: convo.filter((r) => r.unread).length }, ...rows] : rows;
+    return sortedRows(newest ? [{ ...newest, count: convo.length, unreadCount: convo.filter((r) => r.unread).length }, ...rows] : rows, sort);
   },
   listConversation: (emailId: unknown) => {
     const convo = conversationRows();

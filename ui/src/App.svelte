@@ -1054,7 +1054,7 @@
 
   /** A page of the folder: conversations or messages, as chosen. */
   function folderPage(b: CoreBridge, id: number, offset: number, limit: number) {
-    return grouped ? b.listConversations(id, offset, limit, readFilter) : b.listEmails(id, offset, limit, { ...listSort, read: readFilter });
+    return grouped ? b.listConversations(id, offset, limit, readFilter, listSort) : b.listEmails(id, offset, limit, { ...listSort, read: readFilter });
   }
 
   /** A page of a unified view over the included accounts (D50). */
@@ -1062,7 +1062,7 @@
     // The Unread view is the filter's own, so it is never filtered further.
     const read = name === "unread" ? "all" : readFilter;
     return name === "inboxes" && grouped
-      ? b.listViewConversations(included, offset, limit, read)
+      ? b.listViewConversations(included, offset, limit, read, listSort)
       : b.listViewEmails(name, included, offset, limit, { ...listSort, read });
   }
 
@@ -4031,7 +4031,7 @@
                     }}><Icon name="filter" size={14} /> {filterButtonLabel(readFilter)}</button
                   >
                 {/if}
-                {#if searched === null && !conversational}
+                {#if searched === null}
                   <button
                     class="quiet sort"
                     aria-haspopup="menu"
@@ -4118,7 +4118,7 @@
                 senderImages={prefs.senderImages}
                 photos={rowPhotos}
                 highlight={highlightWords}
-                dateGroups={searched !== null || conversational || groupsByDay(listSort)}
+                dateGroups={searched !== null || groupsByDay(listSort)}
                 rows={emails}
                 accountOf={view !== null && searched === null ? rowMark : null}
                 context={{ role: currentMailbox?.role ?? null, search: searched !== null }}

@@ -1073,7 +1073,7 @@ Card p4-19, from the business gap review of 2026-11-22 (D40; `docs/03-roadmap.md
 - **Core.** `ListSort { key, descending }` with `SortKey::{Date, From, Subject, Size, Flagged}`; `Store::emails_in_mailbox` takes it. From sorts by the first sender's name, or address when there is no name; Subject by the base subject (without `Re:`, `Fwd:` and the like, as threading strips them); Flagged puts flagged messages first (last when ascending). Text keys are compared after ASCII lower-casing; letters outside ASCII sort by code point (not by any language's rules). Ties are broken by date, newest first when the key is descending and oldest first when ascending, then by local id, so pages never overlap.
 - **SQLite.** Schema version 13 copies the sort keys onto each folder link (`email_mailboxes.sort_from`, `sort_subject`, `size`, `flagged`), as version 10 did with the date, kept in step by triggers (on a new link, and on an email whose sender, base subject, size or flag changed), with one index per key: `(mailbox_id, <key>, received_at, email_id)`. A page in any order then reads only the rows it shows, in either direction; the 50,000-message check reads the first page and the page at offset 10,000 in every order and direction against the scrolling budget.
 - **Memory store.** Sorts the folder's stored mail in memory.
-- **Conversations.** The conversation view keeps date order; the sort menu is shown only for the message list (not covered: sorting conversations).
+- **Conversations.** The conversation view kept date order and the sort menu was shown only for the message list until card ux-19; see [Sorting conversations](#sorting-conversations-card-ux-19-d69).
 
 **Saved searches.** The folder pane has a "Search folders" section under Favourites: Flagged (built in, the filter "Flagged" over the whole account) and the searches the user saved with "Save search" in the results header, which asks for a name (unique without regard to case, at most 100 characters). A saved search keeps the text and the filters except a date range relative to today, which is kept as the choice ("past 7 days"), not as dates. It is a local setting kept per account in `localStorage` under `savedSearches:<account id>` (`ui/src/lib/housekeeping.ts`), like favourites; nothing is sent to the server. Choosing one runs the search as typed; typing or changing a filter then narrows it, as a new search. Its context menu has Open, Rename… and Remove; Flagged has Open only. The list order is the per-installation preference `listSort` in the same module.
 
@@ -3099,6 +3099,43 @@ People who move to a JMAP server want to bring the mail of their old IMAP or POP
 - **Invariants.** The UI reads accounts and folders from the store through commands (invariant 1); server writes go through the import job (invariant 2, D30); the UI and the shell decide on capabilities and on account kinds (own, linked, with mail), never on protocol names (invariant 5); passwords stay in the secret store (invariant 8). Logs carry job ids and counts only.
 - **Tests.** Core: the plan (tree mapping, subfolders or not, names), the keyword filter, the locator, and the job with a mock backend and source: the top folder under the chosen parent, an existing folder reused, duplicates skipped without reading their content, a repeated `Message-ID`, `prepare` called with each batch, a transient source failure waited for, a resumed job that copies nothing twice. Shell: the source and target checks. UI: the dialog and the drag with the stub bridge (`ui/e2e/ux-61.spec.ts`). Live, opt-in: `dev_server_copy_folder` copies a tagged synthetic folder of the IMAP test mailbox into the JMAP test account, runs it twice, and deletes what it created.
 - **Not covered.** Copying from a linked account; copying within one account; a folder whose list is still being downloaded; keeping categories or other keywords; moving (deleting the source after the copy); copying calendars and contacts between accounts.
+
+## Sorting conversations (card ux-19, D69)
+
+Until ux-19 the sort menu of the message list (card p4-19) was shown only when the list was not grouped, and the conversation view, the default, was always in date order. Outlook sorts by From, Subject, Size and Flag also while it shows conversations (the pilot users' audit, finding F5; how Outlook picks a conversation's key was not checked). The sort menu now applies to conversations too.
+
+**What a key means for a conversation.** A conversation row stands for the newest of its messages in the folder (see [P1: conversation view](#p1-conversation-view)); every key is read from that message, so a row's place always agrees with what the row shows:
+
+| Key | A conversation's value |
+|---|---|
+| Date | The newest message's date (the order before ux-19) |
+| From | The newest message's first sender, name or address, as for a message; in Sent and Drafts too |
+| Subject | The newest message's base subject |
+| Size | The newest message's size, not the conversation's total |
+| Flag | Whether the newest message is flagged: the flag the row shows |
+
+Ties are broken as in the message list: by the newest message's date, newest first when the key is descending and oldest first when ascending, then by local id, so pages never overlap. A sum of sizes or "any message flagged" were not chosen: either needs every conversation of the folder grouped before the first row can be placed, which no folder index gives, and would put a row without a flag among flagged ones. A conversation with an older flagged message is still found with the Flagged filter (D63), which lists a conversation when any of its messages is flagged.
+
+**Where it applies.**
+
+- Every folder's conversation list, with the read filter (D57, D63) and pinned conversations first (D61), each part in the chosen order, paged as before.
+- All Inboxes as conversations (D50): `unified::conversations_in_all_inboxes` takes the list's `ListSort` and merges each Inbox's page by the same key. The From and Subject keys are worked out in the core from the row with the store's rules (the first sender's name or address, the base subject, ASCII lower case), and `Conversation` gains `size`, the row's size, for the Size key. Unread and Flagged stay message lists.
+- Search results: unchanged (one row per message, by relevance and date).
+- The preference is the existing per-installation `listSort`, shared by the message list and the conversation view: switching the view keeps the order. Day group headers are shown only in date order, as for messages.
+
+**Store.** `Store::conversations_sorted(mailbox, sort, offset, limit)` takes the list's `ListSort` (key, direction and read filter); `conversations_by_read` and `conversations_in_mailbox` stay as provided methods in date order.
+
+- **SQLite.** The conversation page walks the folder's index for the key (schema version 13: `(mailbox_id, <key>, received_at, email_id)`, or the date index of version 10) in the chosen direction, keeping a row only when it is the newest of its conversation in the folder, the same per-row test as the date order already uses. No schema change. The rows read for a page are the page's rows plus the older messages of the same conversations met before the page's end, as in the date order, so the cost follows the page in every order; each row costs one lookup by the thread index `(account_id, thread_id)`. Pinned conversations come from the existing `EXISTS` over pinned links.
+- **Memory store.** Groups the folder's messages as before and sorts the groups by their row with the comparison the message list uses.
+- **Speed.** `perf_50k` gains the first page and the page at offset 2,000 of the 30,000-message Inbox as conversations in every order and direction, against the 60 ms scrolling budget. Not run for this card (it needs a release build); the reasoning above is why it is expected to stay within the budget.
+
+**Commands.** `list_conversations` and `list_view_conversations` take an optional `sort` (the object `list_emails` takes: `key`, `descending`, and `read`, which the existing `read` argument overrides when given); without it they list newest first. The web shell's `listConversations` takes the same object as JSON.
+
+**UI.** The sort button ("By Date ↓") is shown in the conversation view as in the message list, with the same menu; changing the order reloads the list from its start.
+
+**Tests.** Store conformance in both stores: each key in both directions over conversations of several messages whose newest and oldest messages differ in sender, subject, size and flag, paged across page boundaries with no overlap or gap; with the Unread filter; with a pinned conversation; All Inboxes over two accounts in every order. UI unit tests of the day groups rule; WebKit flows against the stub bridge: the sort button in the conversation view, choosing From, the order kept after switching the view.
+
+**Not built.** Outlook's group headers for a sort key (for example a heading per sender when sorted by From); sorting by the conversation's total size or by any flagged message.
 
 ## Open technical questions
 

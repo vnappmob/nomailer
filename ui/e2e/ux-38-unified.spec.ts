@@ -324,3 +324,15 @@ test("choosing a folder leaves the view", async ({ page }) => {
   await expect(unified(page).getByRole("button", { name: /Flagged/ })).not.toHaveClass(/active/);
   expect(await calls(page)).toContain("listEmails");
 });
+
+test("All Inboxes as conversations is asked of the store in the chosen order (card ux-19)", async ({ page }) => {
+  await severalAccounts(page, { conversations: true });
+  await page.goto("/");
+  await unified(page).getByRole("button", { name: /All Inboxes/ }).click();
+  await expect.poll(async () => (await argsOf(page, "listViewConversations")).length).toBeGreaterThan(0);
+  await list(page).getByRole("button", { name: /^By Date/ }).click();
+  await page.getByRole("menuitem", { name: "Size" }).click();
+  await expect
+    .poll(async () => (await argsOf(page, "listViewConversations")).at(-1)?.[4])
+    .toEqual({ key: "size", descending: true });
+});

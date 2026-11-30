@@ -230,8 +230,8 @@ export const bridge: CoreBridge = {
   listMailboxes: (accountId) => call(() => core.listMailboxes(accountId)),
   listEmails: (mailboxId, offset, limit, sort) =>
     call(() => core.listEmails(mailboxId, offset, limit, sort ? JSON.stringify(sort) : undefined)),
-  listConversations: (mailboxId, offset, limit, read) =>
-    call(() => core.listConversations(mailboxId, offset, limit, read)),
+  listConversations: (mailboxId, offset, limit, read, sort) =>
+    call(() => core.listConversations(mailboxId, offset, limit, read, sort ? JSON.stringify(sort) : undefined)),
   // The web client stores only the open folder (D49), so it offers no unified views.
   unifiedViews: false,
   copyFolders: false,

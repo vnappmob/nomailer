@@ -682,11 +682,12 @@ fn mailbox_page(
 fn conversation_page(
     conn: &Connection,
     mailbox: MailboxId,
-    read: ReadFilter,
+    sort: ListSort,
     pinned: bool,
     offset: u32,
     limit: u32,
 ) -> Result<Vec<Conversation>, StoreError> {
+    let read = sort.read;
     // A conversation is unread when any of its emails in the folder is
     // (card ux-20, D57); the test runs on the newest email's row only.
     let read = match read {
@@ -715,15 +716,25 @@ fn conversation_page(
             }
         }
     };
-    // The folder's emails in date order (from `email_mailboxes_by_date`),
-    // keeping the newest of each conversation in this folder; an email
-    // without a conversation id forms its own group. The order, the
-    // grouping and the counts are those of a window over the whole
-    // folder, but only the rows up to the page's end are read, so the
-    // cost follows the page, not the folder's size (card p1-exit-01).
-    // `t` ranges over the other emails of the same conversation in the
-    // folder; an undated email is older than any dated one, as in the
-    // `ORDER BY`.
+    // The folder's emails in the order of `sort`, from the folder index
+    // for its key (`email_mailboxes_by_date` of version 10, or one of
+    // version 13), keeping the newest of each conversation in this folder;
+    // an email without a conversation id forms its own group. Every key is
+    // the row's own (card ux-19, D69), so the order, the grouping and the
+    // counts are those of a window over the whole folder, but only the
+    // rows up to the page's end are read, so the cost follows the page,
+    // not the folder's size (card p1-exit-01). `t` ranges over the other
+    // emails of the same conversation in the folder; an undated email is
+    // older than any dated one, as in the `ORDER BY` of the date.
+    let key = match sort.key {
+        SortKey::Date => "",
+        SortKey::From => "m.sort_from {d}, ",
+        SortKey::Subject => "m.sort_subject {d}, ",
+        SortKey::Size => "m.size {d}, ",
+        SortKey::Flagged => "m.flagged {d}, ",
+    };
+    let order = format!("{key}m.received_at {{d}}, m.email_id {{d}}")
+        .replace("{d}", if sort.descending { "DESC" } else { "ASC" });
     let pin = format!(
         "{not}EXISTS (SELECT 1 FROM email_mailboxes pm JOIN emails pt ON pt.id = pm.email_id
           WHERE pm.mailbox_id = ?1 AND pm.pinned = 1
@@ -751,7 +762,8 @@ fn conversation_page(
                        JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
                       WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
                         AND t.has_attachment <> 0)
-                END AS attached
+                END AS attached,
+                coalesce(e.size, 0) AS size
              FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
              WHERE m.mailbox_id = ?1 AND {read} AND {pin}
                AND (e.thread_id IS NULL OR NOT EXISTS (
@@ -762,7 +774,7 @@ fn conversation_page(
                        AND (t.received_at > e.received_at
                             OR (t.received_at IS NOT NULL AND e.received_at IS NULL)
                             OR (t.received_at IS e.received_at AND t.id > e.id))))
-             ORDER BY m.received_at DESC, m.email_id DESC LIMIT ?2 OFFSET ?3"
+             ORDER BY {order} LIMIT ?2 OFFSET ?3"
         ))
         .map_err(err)?;
     stmt.query_map(params![mailbox.0, limit, offset], |r| {
@@ -771,6 +783,7 @@ fn conversation_page(
             count: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT)?).unwrap_or(u32::MAX),
             unread: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 1)?).unwrap_or(u32::MAX),
             has_attachment: r.get::<_, i64>(LIST_COLUMN_COUNT + 2)? != 0,
+            size: u64::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 3)?).unwrap_or(0),
         })
     })
     .map_err(err)?
@@ -1761,17 +1774,17 @@ impl Store for SqliteStore {
         .map_err(err)
     }
 
-    fn conversations_by_read(
+    fn conversations_sorted(
         &self,
         mailbox: MailboxId,
-        read: ReadFilter,
+        sort: ListSort,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
         let conn = self.conn()?;
         // Pinned conversations first (card ux-56, D61), as for emails.
         pinned_first(offset, limit, |pinned, offset, limit| {
-            conversation_page(&conn, mailbox, read, pinned, offset, limit)
+            conversation_page(&conn, mailbox, sort, pinned, offset, limit)
         })
     }
 

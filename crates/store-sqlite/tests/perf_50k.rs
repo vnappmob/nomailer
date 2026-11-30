@@ -331,7 +331,7 @@ fn unified_views(store: &SqliteStore, first: AccountId, names: &[&str], r: &mut 
                 conversations_in_all_inboxes(
                     store,
                     &accounts,
-                    nomailer_core::model::ReadFilter::All,
+                    nomailer_core::model::ListSort::default(),
                     offset,
                     PAGE,
                 )
@@ -499,6 +499,18 @@ fn sorted_pages(store: &SqliteStore, inbox: MailboxId, r: &mut Report) {
                 );
                 let rows = r.timed(&label, Some(SCROLL_BUDGET), || {
                     store.emails_in_mailbox(inbox, sort, offset, PAGE).unwrap()
+                });
+                assert_eq!(rows.len(), PAGE as usize);
+            }
+            // Conversations in the same order (card ux-19, D69).
+            for offset in [0, 2_000] {
+                let label = format!(
+                    "page of 200 conversations by {key:?}, descending {descending}, at offset {offset}"
+                );
+                let rows = r.timed(&label, Some(SCROLL_BUDGET), || {
+                    store
+                        .conversations_sorted(inbox, sort, offset, PAGE)
+                        .unwrap()
                 });
                 assert_eq!(rows.len(), PAGE as usize);
             }

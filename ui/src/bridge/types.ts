@@ -182,10 +182,12 @@ export interface CoreBridge {
   /** A page of a mailbox's messages in the order of `sort` (newest first without it). */
   listEmails(mailboxId: number, offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
   /**
-   * A page of a folder's conversations, newest first: one row per
-   * conversation that has a message in the folder (see `EmailRow.count`).
+   * A page of a folder's conversations: one row per conversation that has a
+   * message in the folder (see `EmailRow.count`), in the order of `sort`
+   * (newest first without it), each key read from the row's own message
+   * (card ux-19, D69). `read`, when given, replaces `sort.read`.
    */
-  listConversations(mailboxId: number, offset: number, limit: number, read?: ReadFilter): Promise<EmailRow[]>;
+  listConversations(mailboxId: number, offset: number, limit: number, read?: ReadFilter, sort?: ListSort): Promise<EmailRow[]>;
   /** Every stored message of the conversation of `emailId`, oldest first. */
   listConversation(emailId: number): Promise<EmailRow[]>;
   /**
@@ -202,8 +204,8 @@ export interface CoreBridge {
    * where `unifiedViews` is false.
    */
   listViewEmails(view: UnifiedViewName, accountIds: number[], offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
-  /** A page of All Inboxes over `accountIds` as conversations, newest first; a conversation never spans accounts. */
-  listViewConversations(accountIds: number[], offset: number, limit: number, read?: ReadFilter): Promise<EmailRow[]>;
+  /** A page of All Inboxes over `accountIds` as conversations, in the order of `sort` as `listConversations` (newest first without it); a conversation never spans accounts. */
+  listViewConversations(accountIds: number[], offset: number, limit: number, read?: ReadFilter, sort?: ListSort): Promise<EmailRow[]>;
   /** Brings the local store up to date with the server. Rejects with a
    * `BridgeError`, whose `kind` says what failed. */
   syncAccount(accountId: number): Promise<SyncReport>;
