@@ -109,7 +109,11 @@ async fn steps(app: &crate::mail::App, created: &mut Created) -> Result<(), Stri
     let id = account.id;
     created.account = Some(id);
     crate::mail::sync(app, id).await?;
-    let stored = app.store.account(id).map_err(|e| e.0)?.ok_or("no account")?;
+    let stored = app
+        .store
+        .account(id)
+        .map_err(|e| e.0)?
+        .ok_or("no account")?;
     let copies = crate::commands::downloads_mail(&stored.session_url);
     println!("account: downloads mail={copies}");
 
@@ -224,7 +228,8 @@ async fn steps(app: &crate::mail::App, created: &mut Created) -> Result<(), Stri
         .local_rules(id)
         .map_err(|e| e.0)?
         .unwrap_or_default();
-    let followed = rules.contains(&format!("\"{renamed}\"")) && !rules.contains(&format!("\"{name}\""));
+    let followed =
+        rules.contains(&format!("\"{renamed}\"")) && !rules.contains(&format!("\"{name}\""));
     println!("rename: rule followed={followed}");
     if !followed {
         return Err("the rule did not follow the rename".into());
