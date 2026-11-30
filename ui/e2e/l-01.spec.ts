@@ -3,8 +3,8 @@
  * account has no rail icon and no place in the Mail module; its calendar is
  * listed under Subscriptions, read-only, with Refresh; Add calendar,
  * Subscribe from web… and Settings, Accounts, Add account, Calendar
- * subscription fetch an address before saving; its Settings row has Refresh
- * now, Change address… and Remove…, and no mail actions. All data is
+ * subscription fetch an address before saving; its Account details sheet
+ * has Refresh now, Change address… and a Remove tab, and no mail actions. All data is
  * synthetic.
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -195,14 +195,9 @@ test("Settings, Accounts: a subscription's row, Refresh now, Change address… a
   await sheet.getByRole("button", { name: "Refresh now" }).click();
   await expect.poll(() => argsOf(page, "refreshSubscription")).toEqual([[50]]);
   await expect(page.locator("[data-subscription-note]")).toContainText("Team Holidays was refreshed.");
-  await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
-  await row.getByRole("button", { name: "More actions for Team Holidays" }).click();
-  const menu = page.getByRole("menu");
-  await expect(menu.getByRole("menuitem", { name: "Change address…" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Remove…" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Update password|Repair|Set as default|Sign in again/ })).toHaveCount(0);
-  await menu.getByRole("menuitem", { name: "Change address…" }).click();
+  await expect(sheet.getByRole("tab")).toHaveText(["General", "Subscription", "Remove"]);
+  await expect(sheet.getByRole("button", { name: /Update password|Repair|Set as default|Sign in again|Check against/ })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Change address…" }).click();
   const form = page.locator("[data-subscribe-form]");
   await form.getByLabel("Calendar address").fill("https://cal.example.test/new.ics");
   await form.getByRole("button", { name: "Check" }).click();
@@ -220,12 +215,10 @@ test("Settings: mail pages list only accounts with mail; removing a subscription
   await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Signatures" }).click();
   await expect(page.getByLabel("Account").locator("option")).toHaveText(["Work (minh@example.test)", "Personal (minh@home.example.test)"]);
   await page.goto("/?window=settings&page=accounts");
-  const row = page.locator("[data-account-row='50']");
-  await row.getByRole("button", { name: "More actions for Team Holidays" }).click();
-  await page.getByRole("menuitem", { name: "Remove…" }).click();
-  const confirm = page.getByRole("alertdialog", { name: "Remove account" });
-  await expect(confirm).toContainText("Its events stored on this computer and its saved address are deleted. Nothing is sent anywhere.");
-  await confirm.getByRole("button", { name: "Remove" }).click();
+  const sheet = await openDetails(page, "Team Holidays", "Remove");
+  await expect(sheet.locator("[data-remove-tab]")).toContainText("Its events stored on this computer");
+  await expect(sheet.locator("[data-remove-tab]")).toContainText("The published calendar; nothing is sent anywhere");
+  await sheet.getByRole("button", { name: "Remove Team Holidays" }).click();
   await expect.poll(() => argsOf(page, "removeAccount")).toEqual([[50]]);
   expect(await argsOf(page, "listOutbox")).not.toContainEqual([50]);
 });

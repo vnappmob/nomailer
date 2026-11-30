@@ -98,7 +98,7 @@ test("the web client has no Offline mail group", async ({ page }) => {
   await answerWith(page, null);
   await page.goto("/?window=settings#accounts");
   await openDetails(page, undefined, "Server");
-  await expect(page.getByRole("button", { name: "Change settings…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Check against published settings" })).toBeVisible();
   await expect(page.locator("[data-offline-mail]")).toHaveCount(0);
 });
 
