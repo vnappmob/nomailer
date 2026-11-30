@@ -4,6 +4,18 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
+### Added
+
+- **Rules for IMAP accounts.** Rules and Block sender now work for IMAP accounts whose server offers ManageSieve on port 4190. The rules run on the server, so they apply while nomailer is closed. A script another program already activated, for example webmail filters, is shown read-only and only replaced after you confirm; it is deactivated, never deleted.
+- **Sync command.** A Sync button next to New message, in every module, syncs all your accounts and sends the Outbox. F9 does the same.
+- **Version and updates in the title bar.** The title bar shows the app version, and an Update button when a newer version is available.
+
+### Changed
+
+- **Message list heading.** The folder name is always shown in full, with the account name on a second line, and the Filter and Sort buttons are the same height.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added
@@ -84,7 +96,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/vnappmob/nomailer/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/vnappmob/nomailer/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/vnappmob/nomailer/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/vnappmob/nomailer/compare/v0.1.1...v0.1.2
