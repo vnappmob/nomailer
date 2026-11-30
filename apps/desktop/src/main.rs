@@ -72,6 +72,8 @@ mod dev_server_password_test;
 #[cfg(test)]
 mod dev_server_pim_blobs_test;
 #[cfg(test)]
+mod dev_server_pop3_folders_test;
+#[cfg(test)]
 mod dev_server_pop3_rules_test;
 #[cfg(test)]
 mod dev_server_pop3_test;

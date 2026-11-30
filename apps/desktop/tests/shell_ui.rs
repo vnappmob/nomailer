@@ -489,6 +489,13 @@ mod mac {
         );
         check(
             handle,
+            "POP folders: New subfolder creates and selects a folder; Delete folder names the rule (p6-03)",
+            "index.html",
+            include_str!("shell_ui/pop-folders.init.js"),
+            include_str!("shell_ui/pop-folders.js"),
+        );
+        check(
+            handle,
             "read receipt: the bar sends or declines and goes away",
             "index.html",
             "window.__nomailerStubOverrides = { receiptState: { state: 'ask', to: ['sam@example.test'], elsewhere: false } };",
