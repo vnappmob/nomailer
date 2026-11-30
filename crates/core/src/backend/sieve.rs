@@ -31,6 +31,14 @@ pub trait SieveScripts {
         Vec::new()
     }
 
+    /// What the server puts between the names of nested folders in a
+    /// `fileinto` mailbox name: an IMAP server's hierarchy delimiter (for
+    /// example `.`). `None` when the backend does not know it, in which
+    /// case the one stored at the last sync, else `/`, is used.
+    fn sieve_folder_separator(&self) -> Option<String> {
+        None
+    }
+
     /// Every script of the account.
     fn sieve_scripts(&mut self) -> impl Future<Output = Result<Vec<SieveScriptInfo>, MailError>> {
         async { Err(MailError::Unsupported("sieve scripts")) }

@@ -2852,6 +2852,7 @@ impl Store for MemStore {
         account: AccountId,
         supported: bool,
         extensions: &[String],
+        folder_separator: &str,
         script: &RulesScript,
     ) -> Result<(), StoreError> {
         self.with(|s| {
@@ -2860,6 +2861,7 @@ impl Store for MemStore {
                 RulesState {
                     supported,
                     extensions: extensions.to_vec(),
+                    folder_separator: folder_separator.to_owned(),
                     script: script.clone(),
                 },
             );
@@ -2877,15 +2879,28 @@ impl Store for MemStore {
             if !s.accounts.contains_key(&account) {
                 return false;
             }
-            let (supported, extensions) = s
-                .rules
-                .get(&account)
-                .map_or((true, Vec::new()), |r| (r.supported, r.extensions.clone()));
+            let (supported, extensions, folder_separator) = s.rules.get(&account).map_or_else(
+                || {
+                    (
+                        true,
+                        Vec::new(),
+                        nomailer_core::rules::DEFAULT_FOLDER_SEPARATOR.to_owned(),
+                    )
+                },
+                |r| {
+                    (
+                        r.supported,
+                        r.extensions.clone(),
+                        r.folder_separator.clone(),
+                    )
+                },
+            );
             s.rules.insert(
                 account,
                 RulesState {
                     supported,
                     extensions,
+                    folder_separator,
                     script: RulesScript::Own(rules.clone()),
                 },
             );

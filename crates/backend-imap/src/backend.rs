@@ -455,6 +455,30 @@ where
         self.features.idle
     }
 
+    /// The hierarchy delimiter from the last `LIST`: the one of `INBOX`,
+    /// else the smallest one seen (servers use one per namespace, and the
+    /// personal namespace holds the user's folders). `None` before any
+    /// `LIST` or on a server without hierarchy.
+    #[must_use]
+    pub fn hierarchy_delimiter(&self) -> Option<String> {
+        self.delimiters
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("INBOX"))
+            .map(|(_, d)| d)
+            .or_else(|| self.delimiters.values().min())
+            .filter(|d| !d.is_empty())
+            .cloned()
+    }
+
+    /// Lists the mailboxes when no `LIST` has run in this session, so that
+    /// [`Self::hierarchy_delimiter`] knows the answer.
+    pub(crate) async fn learn_delimiters(&mut self) -> Result<(), MailError> {
+        if self.delimiters.is_empty() {
+            nomailer_core::backend::MailBackend::list_mailboxes(self).await?;
+        }
+        Ok(())
+    }
+
     /// Ends the session politely. Errors are ignored: the connection is
     /// dropped either way.
     pub async fn logout(mut self) {

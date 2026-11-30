@@ -515,8 +515,7 @@ pub fn block_sender<S: Store, C: Clock>(
     if set.blocked.contains(&address) {
         return Ok(());
     }
-    let all = store.mailboxes(account)?;
-    let paths = rules::folder_paths(&all);
+    let paths = crate::queue::rule_folders(store, account)?;
     let junk = paths
         .into_iter()
         .find(|p| p.role == Some(MailboxRole::Junk))

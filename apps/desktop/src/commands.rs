@@ -18,7 +18,7 @@ use nomailer_core::model::{
     EmailId, EmailListItem, IdentityId, ListSort, MailboxId, OperationId, ReplySignature,
     SearchFilters, SortKey, UnifiedView,
 };
-use nomailer_core::rules::{self, Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
 use nomailer_core::shell::Store;
 use nomailer_core::{housekeeping, queue};
 use serde::{Deserialize, Serialize};
@@ -2752,17 +2752,14 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
 pub fn get_rules(app: AppState<'_>, account_id: i64) -> Result<RulesDto, String> {
     let account = AccountId(account_id);
     let view = queue::rules(&app.store, account).map_err(|e| queue_error(&e))?;
-    let mailboxes = app.store.mailboxes(account).map_err(|e| store_error(&e))?;
+    let folders = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
     Ok(RulesDto {
         supported: view.supported,
         rules: view.rules.rules.iter().map(rule_dto).collect(),
         foreign: view
             .foreign
             .map(|(name, text)| ForeignScriptDto { name, text }),
-        folders: rules::folder_paths(&mailboxes)
-            .into_iter()
-            .map(|f| f.path)
-            .collect(),
+        folders: folders.into_iter().map(|f| f.path).collect(),
         blocked: view.rules.blocked.clone(),
         pending: view.pending,
         error: view.error,
@@ -2777,8 +2774,7 @@ pub fn set_rules(
     replace_foreign: bool,
 ) -> Result<(), String> {
     let account = AccountId(account_id);
-    let mailboxes = app.store.mailboxes(account).map_err(|e| store_error(&e))?;
-    let paths = rules::folder_paths(&mailboxes);
+    let paths = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
     let trash = paths
         .iter()
         .find(|f| f.role == Some(MailboxRole::Trash))
@@ -2831,8 +2827,7 @@ fn rule_for_run(app: &App, mailbox: MailboxId, dto: RuleDto) -> Result<Rule, Str
         .map_err(|e| store_error(&e))?
         .ok_or("That folder no longer exists.")?
         .account;
-    let mailboxes = app.store.mailboxes(account).map_err(|e| store_error(&e))?;
-    let paths = rules::folder_paths(&mailboxes);
+    let paths = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
     let trash = paths
         .iter()
         .find(|f| f.role == Some(MailboxRole::Trash))

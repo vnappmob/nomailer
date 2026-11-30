@@ -1,6 +1,7 @@
 //! A [`StreamConnector`] for tests: hosts starting with `smtp` get the
-//! scripted SMTP server, every other host the scripted IMAP server. `STARTTLS`
-//! hands the same scripted stream back, standing in for the shell's TLS.
+//! scripted SMTP server, port 4190 the scripted ManageSieve server, every
+//! other host the scripted IMAP server. `STARTTLS` hands the same scripted
+//! stream back, standing in for the shell's TLS.
 
 use std::io;
 use std::pin::Pin;
@@ -8,6 +9,7 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::managesieve::mock::SieveMock;
 use crate::mock::MockStream;
 use crate::smtp::mock::SmtpMock;
 use crate::{Endpoint, StreamConnector};
@@ -16,6 +18,7 @@ use crate::{Endpoint, StreamConnector};
 pub enum TestStream {
     Imap(MockStream),
     Smtp(SmtpMock),
+    Sieve(SieveMock),
 }
 
 impl AsyncRead for TestStream {
@@ -27,6 +30,7 @@ impl AsyncRead for TestStream {
         match self.get_mut() {
             Self::Imap(s) => Pin::new(s).poll_read(cx, buf),
             Self::Smtp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Sieve(s) => Pin::new(s).poll_read(cx, buf),
         }
     }
 }
@@ -40,6 +44,7 @@ impl AsyncWrite for TestStream {
         match self.get_mut() {
             Self::Imap(s) => Pin::new(s).poll_write(cx, data),
             Self::Smtp(s) => Pin::new(s).poll_write(cx, data),
+            Self::Sieve(s) => Pin::new(s).poll_write(cx, data),
         }
     }
 
@@ -47,6 +52,7 @@ impl AsyncWrite for TestStream {
         match self.get_mut() {
             Self::Imap(s) => Pin::new(s).poll_flush(cx),
             Self::Smtp(s) => Pin::new(s).poll_flush(cx),
+            Self::Sieve(s) => Pin::new(s).poll_flush(cx),
         }
     }
 
@@ -54,6 +60,7 @@ impl AsyncWrite for TestStream {
         match self.get_mut() {
             Self::Imap(s) => Pin::new(s).poll_shutdown(cx),
             Self::Smtp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Sieve(s) => Pin::new(s).poll_shutdown(cx),
         }
     }
 }
@@ -62,6 +69,7 @@ impl AsyncWrite for TestStream {
 pub struct TestConnector {
     pub imap: Option<MockStream>,
     pub smtp: Option<SmtpMock>,
+    pub sieve: Option<SieveMock>,
 }
 
 impl TestConnector {
@@ -69,6 +77,7 @@ impl TestConnector {
         Self {
             imap: None,
             smtp: Some(mock),
+            sieve: None,
         }
     }
 
@@ -76,12 +85,18 @@ impl TestConnector {
         Self {
             imap: Some(imap),
             smtp: Some(smtp),
+            sieve: None,
         }
     }
 
     fn open(&self, endpoint: &Endpoint) -> io::Result<TestStream> {
         let refused = || io::Error::from(io::ErrorKind::ConnectionRefused);
-        if endpoint.host.starts_with("smtp") {
+        if endpoint.port == crate::managesieve::PORT {
+            self.sieve
+                .clone()
+                .map(TestStream::Sieve)
+                .ok_or_else(refused)
+        } else if endpoint.host.starts_with("smtp") {
             self.smtp.clone().map(TestStream::Smtp).ok_or_else(refused)
         } else {
             self.imap.clone().map(TestStream::Imap).ok_or_else(refused)
@@ -102,6 +117,9 @@ impl StreamConnector for TestConnector {
     }
 
     async fn start_tls(&self, plain: TestStream, _host: &str) -> io::Result<TestStream> {
+        if let TestStream::Sieve(mock) = &plain {
+            mock.start_tls();
+        }
         Ok(plain)
     }
 }

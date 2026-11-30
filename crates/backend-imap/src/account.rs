@@ -1,8 +1,9 @@
 //! An IMAP account as the core sees it: one IMAP connection, the
 //! submission server and the account's identity, behind the same backend
 //! traits as a JMAP account. Groups IMAP does not offer (automatic replies,
-//! Sieve rules, calendars and contacts, importing into the server) answer
-//! "not supported", so the core and the UI hide them by capability.
+//! calendars and contacts) answer "not supported", so the core and the UI
+//! hide them by capability. Sieve rules go through the ManageSieve server
+//! on the IMAP host when it has one (card p5-08).
 //!
 //! The connection can come from a [`SessionPool`] and go back to it when
 //! the account value is dropped (card p5-06).
@@ -20,7 +21,7 @@ use nomailer_core::backend::pim::{
     ObjectChangesOutcome, ObjectPage, PimBackend, PimCapabilities, PimKind, RemoteCollection,
     RemoteCollectionId, RemoteObject, RemoteObjectId,
 };
-use nomailer_core::backend::sieve::SieveScripts;
+use nomailer_core::backend::sieve::{SieveScriptInfo, SieveScripts};
 use nomailer_core::backend::submit::{
     Earlier, Folders, MailSubmission, OutgoingMessage, OutgoingReport, RemoteIdentity,
     RemoteIdentityId, WriteCheckpoint, WriteOutcome,
@@ -30,6 +31,7 @@ use nomailer_core::mime::{self, Copy};
 use nomailer_core::shell::{Clock, Random};
 use serde_json::{Map, Value};
 
+use crate::managesieve;
 use crate::pool::{SessionPool, Taken};
 use crate::refs::EmailRef;
 use crate::smtp::{self, Envelope};
@@ -133,6 +135,40 @@ where
     /// The submission server offers DSN, as last seen in its `EHLO` answer
     /// (or told by the shell with [`Self::set_delivery_receipts`]).
     delivery_receipts: bool,
+    /// What the IMAP host's ManageSieve server offers, as probed by
+    /// [`Self::probe_sieve`] or told by the shell with [`Self::set_sieve`];
+    /// `None` while unknown (card p5-08).
+    sieve: Option<SieveProbe>,
+    /// The ManageSieve session, opened on first use and kept for the life
+    /// of this value.
+    sieve_session: Option<managesieve::Client<C::Stream>>,
+}
+
+/// What the IMAP host's ManageSieve server offers (card p5-08, D71).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SieveProbe {
+    /// A session over TLS was opened and signed in.
+    pub offered: bool,
+    /// The Sieve extensions of its `SIEVE` capability, read over TLS.
+    pub extensions: Vec<String>,
+}
+
+impl SieveProbe {
+    /// The extensions every rule set needs: `fileinto` for moving, deleting
+    /// and blocked senders, `imap4flags` for marking read and flagging. A
+    /// rule with the attachment condition also needs `mime`, which the rule
+    /// generator checks for that rule alone.
+    pub const REQUIRED: [&'static str; 2] = ["fileinto", "imap4flags"];
+
+    /// Whether rules are offered: the server answered and accepts the
+    /// extensions in [`Self::REQUIRED`].
+    #[must_use]
+    pub fn supports_rules(&self) -> bool {
+        self.offered
+            && Self::REQUIRED
+                .iter()
+                .all(|r| self.extensions.iter().any(|e| e == r))
+    }
 }
 
 impl<C: StreamConnector, R, K> fmt::Debug for ImapAccount<C, R, K> {
@@ -274,6 +310,8 @@ where
             random,
             clock,
             delivery_receipts: false,
+            sieve: None,
+            sieve_session: None,
         }
     }
 
@@ -322,6 +360,59 @@ where
     /// [`MailSubmission::delivery_receipts`] answers without connecting.
     pub fn set_delivery_receipts(&mut self, offered: bool) {
         self.delivery_receipts = offered;
+    }
+
+    /// Connects to the ManageSieve server on the IMAP host (port 4190, TLS
+    /// through `STARTTLS`, the account's own credentials) and records what
+    /// it offers; the session stays open for the rules that follow. Also
+    /// learns the IMAP hierarchy delimiter, which names folders in rules.
+    /// The shell keeps the answer and hands it back with [`Self::set_sieve`]
+    /// so that not every connection dials the port (card p5-08).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server cannot be reached, offers no `STARTTLS` or no
+    /// `PLAIN` sign-in, or refuses the credentials; the account is then
+    /// recorded as not offering rules.
+    pub async fn probe_sieve(&mut self) -> Result<SieveProbe, MailError> {
+        self.sieve_session = None;
+        let probe = match self.sieve_client().await {
+            Ok(client) => SieveProbe {
+                offered: true,
+                extensions: client.capabilities().sieve.clone(),
+            },
+            Err(e) => {
+                self.sieve = Some(SieveProbe::default());
+                return Err(e);
+            }
+        };
+        self.sieve = Some(probe.clone());
+        if probe.supports_rules() {
+            // A failed LIST leaves the stored separator in use.
+            let _ = on_session!(self, |b| b.learn_delimiters().await);
+        }
+        Ok(probe)
+    }
+
+    /// What the shell knows of the ManageSieve server, so that
+    /// [`SieveScripts::sieve_supported`] answers without connecting.
+    pub fn set_sieve(&mut self, probe: SieveProbe) {
+        self.sieve = Some(probe);
+    }
+
+    /// The ManageSieve session, opened when there is none.
+    async fn sieve_client(&mut self) -> Result<&mut managesieve::Client<C::Stream>, MailError> {
+        if self.sieve_session.is_none() {
+            let client = managesieve::connect(
+                &self.connector,
+                &self.settings.address.imap.host,
+                &self.settings.user,
+                &self.settings.password,
+            )
+            .await?;
+            self.sieve_session = Some(client);
+        }
+        self.sieve_session.as_mut().ok_or_else(closed)
     }
 
     /// The server's capabilities and the code paths taken, for the
@@ -655,7 +746,125 @@ impl<C: StreamConnector, R, K> AutoReplies for ImapAccount<C, R, K> {
     }
 }
 
-impl<C: StreamConnector, R, K> SieveScripts for ImapAccount<C, R, K> {}
+/// A ManageSieve error as the core sees it. The IMAP server accepted the
+/// same password, so a refusal by the Sieve server is not a wrong password:
+/// it must not make the shell ask for a new one.
+fn sieve_error(e: MailError) -> MailError {
+    match e {
+        MailError::Authentication => MailError::Rejected("sieveSignIn".into()),
+        other => other,
+    }
+}
+
+impl<C: StreamConnector, R, K> ImapAccount<C, R, K> {
+    /// Ends the use of a ManageSieve result: a session whose state is
+    /// unknown after a network or protocol error is not used again.
+    fn sieve_done<T>(&mut self, result: Result<T, MailError>) -> Result<T, MailError> {
+        if !keeps_session(&result) {
+            self.sieve_session = None;
+        }
+        result.map_err(sieve_error)
+    }
+}
+
+/// Sieve scripts through ManageSieve (RFC 5804) on the IMAP host (card
+/// p5-08, D71). A script's id is its name, which is unique per account.
+impl<C, R, K> SieveScripts for ImapAccount<C, R, K>
+where
+    C: StreamConnector,
+    R: Random,
+    K: Clock,
+{
+    fn sieve_supported(&self) -> bool {
+        self.sieve.as_ref().is_some_and(SieveProbe::supports_rules)
+    }
+
+    fn sieve_extensions(&self) -> Vec<String> {
+        self.sieve
+            .as_ref()
+            .map(|p| p.extensions.clone())
+            .unwrap_or_default()
+    }
+
+    fn sieve_folder_separator(&self) -> Option<String> {
+        self.imap
+            .as_ref()
+            .and_then(ImapMailBackend::hierarchy_delimiter)
+    }
+
+    async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
+        let result = match self.sieve_client().await {
+            Ok(client) => client.list_scripts().await,
+            Err(e) => Err(e),
+        };
+        Ok(self
+            .sieve_done(result)?
+            .into_iter()
+            .map(|s| SieveScriptInfo {
+                id: s.name.clone(),
+                name: s.name,
+                active: s.active,
+            })
+            .collect())
+    }
+
+    async fn sieve_content(&mut self, id: &str) -> Result<String, MailError> {
+        let result = match self.sieve_client().await {
+            Ok(client) => client.get_script(id).await,
+            Err(e) => Err(e),
+        };
+        self.sieve_done(result)
+    }
+
+    async fn store_sieve_script(
+        &mut self,
+        _existing: Option<&str>,
+        name: &str,
+        content: &str,
+    ) -> Result<(), MailError> {
+        // PUTSCRIPT replaces a script of the same name (the id is the
+        // name), then SETACTIVE deactivates whichever script was active,
+        // without deleting it (RFC 5804 sections 2.6 and 2.8). Both are
+        // safe to repeat.
+        let result = match self.sieve_client().await {
+            Ok(client) => match client.put_script(name, content).await {
+                Ok(()) => client.set_active(name).await,
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        self.sieve_done(result)
+    }
+
+    async fn delete_sieve_script(&mut self, id: &str) -> Result<(), MailError> {
+        let result = match self.sieve_client().await {
+            Ok(client) => delete_script(client, id).await,
+            Err(e) => Err(e),
+        };
+        self.sieve_done(result)
+    }
+}
+
+/// Deactivates `name` if it is active, then deletes it; a script that is
+/// already gone is not an error.
+async fn delete_script<S>(client: &mut managesieve::Client<S>, name: &str) -> Result<(), MailError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let active = client
+        .list_scripts()
+        .await?
+        .into_iter()
+        .any(|s| s.name == name && s.active);
+    if active {
+        // An active script cannot be deleted (RFC 5804 section 2.10).
+        client.set_active("").await?;
+    }
+    match client.delete_script(name).await {
+        Ok(()) | Err(MailError::NotFound) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
 
 /// Uploading local mail (card ux-41, D51, slice 5) with `APPEND`.
 impl<C, R, K> MailImport for ImapAccount<C, R, K>

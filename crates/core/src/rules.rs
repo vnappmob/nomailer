@@ -387,19 +387,26 @@ pub fn generate(set: &RuleSet, extensions: &[String]) -> Result<String, RuleErro
     Ok(render(set))
 }
 
+/// What separates folder names in a rule's path when the server does not
+/// say: the name the JMAP reference server uses in Sieve.
+pub const DEFAULT_FOLDER_SEPARATOR: &str = "/";
+
 /// A folder as a rule names it: the folder names from the top of the tree
-/// down, joined by `/`, with the folder's role.
+/// down, joined by the server's separator, with the folder's role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderPath {
     pub path: String,
     pub role: Option<MailboxRole>,
 }
 
-/// The path of every folder, in the order given. Whether a server writes a
-/// nested folder in Sieve this way is unverified; top-level folders are the
-/// same everywhere.
+/// The path of every folder, in the order given, with `separator` between
+/// the names of nested folders: an IMAP server's hierarchy delimiter, which
+/// makes the path the folder's full mailbox name (card p5-08), or
+/// [`DEFAULT_FOLDER_SEPARATOR`]. Whether a JMAP server writes a nested
+/// folder in Sieve with `/` is unverified; top-level folders are the same
+/// everywhere.
 #[must_use]
-pub fn folder_paths(mailboxes: &[Mailbox]) -> Vec<FolderPath> {
+pub fn folder_paths(mailboxes: &[Mailbox], separator: &str) -> Vec<FolderPath> {
     mailboxes
         .iter()
         .map(|m| {
@@ -415,7 +422,7 @@ pub fn folder_paths(mailboxes: &[Mailbox]) -> Vec<FolderPath> {
             }
             names.reverse();
             FolderPath {
-                path: names.join("/"),
+                path: names.join(separator),
                 role: m.role,
             }
         })
@@ -903,11 +910,15 @@ mod tests {
             mailbox("x", "X", Some("y"), None),
             mailbox("y", "Y", Some("x"), None),
         ];
-        let paths = folder_paths(&boxes);
+        let paths = folder_paths(&boxes, DEFAULT_FOLDER_SEPARATOR);
         assert_eq!(paths[2].path, "Projects/2027");
         assert_eq!(paths[3].role, Some(MailboxRole::Trash));
         assert_eq!(paths[1].path, "Projects");
         assert!(paths[4].path.ends_with("/X"));
+        // An IMAP server's delimiter makes the path the full mailbox name.
+        let dotted = folder_paths(&boxes, ".");
+        assert_eq!(dotted[2].path, "Projects.2027");
+        assert_eq!(dotted[1].path, "Projects");
     }
 
     #[test]

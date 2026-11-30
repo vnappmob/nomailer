@@ -1142,7 +1142,7 @@ pub fn run_rule<S: Store, C: Clock>(
     let destination = match &rule.disposition {
         rules::Disposition::MoveTo(path) => {
             let all = store.mailboxes(account)?;
-            let paths = rules::folder_paths(&all);
+            let paths = rules::folder_paths(&all, &rule_folder_separator(store, account)?);
             let at = paths.iter().position(|f| &f.path == path).ok_or_else(|| {
                 QueueError::Invalid("the folder of the rule does not exist on this account".into())
             })?;
@@ -2710,6 +2710,10 @@ pub fn describe_change(e: &MailError) -> String {
             }
             "invalidScript" | "invalidSieve" => "The server did not accept the rules.".into(),
             "tooLarge" => "The rules are too large for the server.".into(),
+            "sieveSignIn" => "The server's rules service did not accept the account's \
+                 password. Ask the server's administrator whether rules are enabled for this \
+                 account."
+                .into(),
             "overQuota" => "The destination folder is full.".into(),
             "tooManyKeywords" | "tooManyMailboxes" => {
                 "The server does not allow more flags or folders on this message.".into()
@@ -3015,6 +3019,47 @@ struct InEffect {
     deactivated: bool,
 }
 
+/// What separates nested folder names in the account's rules, as stored at
+/// the last sync (card p5-08).
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn rule_folder_separator<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<String, StoreError> {
+    Ok(store.rules(account)?.map_or_else(
+        || rules::DEFAULT_FOLDER_SEPARATOR.to_owned(),
+        |s| s.folder_separator,
+    ))
+}
+
+/// The account's folders as its rules name them.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn rule_folders<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<rules::FolderPath>, StoreError> {
+    let separator = rule_folder_separator(store, account)?;
+    Ok(rules::folder_paths(&store.mailboxes(account)?, &separator))
+}
+
+/// The separator the backend reports, else the stored one.
+fn backend_folder_separator<B: SieveScripts, S: Store>(
+    backend: &B,
+    store: &S,
+    account: AccountId,
+) -> Result<String, StoreError> {
+    match backend.sieve_folder_separator() {
+        Some(separator) if !separator.is_empty() => Ok(separator),
+        _ => rule_folder_separator(store, account),
+    }
+}
+
 /// The script in effect: the active one, else ours.
 async fn script_in_effect<B: SieveScripts>(backend: &mut B) -> Result<InEffect, MailError> {
     let scripts = backend.sieve_scripts().await?;
@@ -3051,7 +3096,14 @@ async fn read_rules<B: SieveScripts, S: Store, C: Clock>(
     let found = script_in_effect(backend)
         .await
         .map_err(|e| QueueError::Invalid(describe(&e)))?;
-    store.replace_rules(account, true, &backend.sieve_extensions(), &found.script)?;
+    let separator = backend_folder_separator(backend, store, account)?;
+    store.replace_rules(
+        account,
+        true,
+        &backend.sieve_extensions(),
+        &separator,
+        &found.script,
+    )?;
     if let (true, RulesScript::Own(rules)) = (found.deactivated, &found.script) {
         // Activating our own intact script replaces nothing, so it needs no
         // question; it goes through the queue like any save.
@@ -3076,14 +3128,22 @@ pub async fn sync_rules<B: SieveScripts, S: Store, C: Clock>(
     account: AccountId,
 ) -> Result<(), QueueError> {
     if !backend.sieve_supported() {
-        store.replace_rules(account, false, &[], &RulesScript::None)?;
+        let separator = backend_folder_separator(backend, store, account)?;
+        store.replace_rules(account, false, &[], &separator, &RulesScript::None)?;
         return Ok(());
     }
     let waiting =
         rules_operation(store, account)?.is_some_and(|o| o.state != OperationState::Failed);
     if waiting {
         let script = store.rules(account)?.map(|s| s.script).unwrap_or_default();
-        store.replace_rules(account, true, &backend.sieve_extensions(), &script)?;
+        let separator = backend_folder_separator(backend, store, account)?;
+        store.replace_rules(
+            account,
+            true,
+            &backend.sieve_extensions(),
+            &separator,
+            &script,
+        )?;
         return Ok(());
     }
     read_rules(backend, store, clock, account).await
