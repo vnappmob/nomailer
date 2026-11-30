@@ -189,6 +189,15 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
         full: first,
         ..SyncReport::default()
     };
+    // The account's rules that run on this computer, read once per sync.
+    let rules = match store.local_rules(account)? {
+        Some(text) => crate::rules::local::DownloadRules::new(
+            &text,
+            &store.mailboxes(account)?,
+            &crate::rules_sync::rule_folder_separator(store, account)?,
+        ),
+        None => None,
+    };
     // A message whose body is already stored (an earlier sync was cut short)
     // is not stored again, which would reset flags set since.
     let mut wanted = Vec::new();
@@ -216,33 +225,47 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
                 fresh.push(summary);
             }
         }
-        let summaries = fresh;
-        store_summaries(backend, store, account, known, &summaries).await?;
-        for summary in &summaries {
+        // Each message is fetched whole before it is stored, so the local
+        // rules (card p6-02, D73) can place it and it never shows in the
+        // Inbox first; memory holds one message at a time.
+        for mut summary in fresh {
+            let raw = match backend.fetch_raw(&summary.id).await {
+                Ok(raw) => raw,
+                // Gone from the server since it was listed: there is
+                // nothing to keep (and a summary an earlier, interrupted
+                // sync stored goes too).
+                Err(MailError::NotFound) => {
+                    store.remove_emails(account, std::slice::from_ref(&summary.id))?;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            // The summary comes from the header alone; the paperclip of
+            // the list needs the whole message (card ux-18).
+            let attached = crate::attachment::has_attachment(&raw);
+            summary.has_attachment = attached;
+            if let Some(rules) = &rules {
+                rules.apply(&mut summary, attached);
+            }
+            store_summaries(
+                backend,
+                store,
+                account,
+                known,
+                std::slice::from_ref(&summary),
+            )
+            .await?;
             let Some(email) = store.email_by_remote(account, &summary.id)? else {
                 continue;
             };
-            match backend.fetch_raw(&summary.id).await {
-                Ok(raw) => {
-                    // The sync has no clock; a downloading account's bodies
-                    // are never evicted (D49), so the time only records
-                    // when the message arrived.
-                    store_body(store, email, &raw, summary.received_at.unwrap_or(0))?;
-                    // The summary comes from the header alone; the paperclip
-                    // of the list needs the whole message (card ux-18).
-                    let attached = crate::attachment::has_attachment(&raw);
-                    if attached != summary.has_attachment {
-                        store.set_has_attachment(email, attached)?;
-                    }
-                    report.stored += 1;
-                }
-                // Gone from the server since it was listed: there is
-                // nothing to keep.
-                Err(MailError::NotFound) => {
-                    store.remove_emails(account, std::slice::from_ref(&summary.id))?;
-                }
-                Err(e) => return Err(e.into()),
-            }
+            // The sync has no clock; a downloading account's bodies are
+            // never evicted (D49), so the time only records when the
+            // message arrived.
+            store_body(store, email, &raw, summary.received_at.unwrap_or(0))?;
+            // An earlier, interrupted sync may have stored the summary
+            // with the header's guess.
+            store.set_has_attachment(email, summary.has_attachment)?;
+            report.stored += 1;
         }
     }
     backend.release_downloaded(&changes.created).await?;

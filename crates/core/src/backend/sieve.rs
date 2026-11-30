@@ -26,6 +26,17 @@ pub trait SieveScripts {
         false
     }
 
+    /// Whether the account's rules run on this computer as mail is
+    /// downloaded (card p6-02, D73): its mail is downloaded and the server
+    /// keeps no rules that apply to it (POP3). Such a backend may still
+    /// read the server's scripts ([`Self::sieve_scripts`],
+    /// [`Self::sieve_content`]) for the warning about filters that move
+    /// mail out of the Inbox; [`MailError::Unsupported`] then means "not
+    /// read this time", and the last answer stands.
+    fn rules_run_locally(&self) -> bool {
+        false
+    }
+
     /// The Sieve extensions the server accepts in a script.
     fn sieve_extensions(&self) -> Vec<String> {
         Vec::new()

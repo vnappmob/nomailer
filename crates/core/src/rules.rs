@@ -10,9 +10,11 @@
 use std::collections::BTreeSet;
 
 pub mod json;
+pub mod local;
 pub mod rebase;
 pub mod script;
 pub mod sieve;
+pub mod webmail;
 
 use serde_json::{Map, Value, json};
 
@@ -576,7 +578,7 @@ pub fn runnable_on_stored(rule: &Rule) -> Result<(), String> {
     Ok(())
 }
 
-fn address_header(list: &[EmailAddress]) -> String {
+pub(crate) fn address_header(list: &[EmailAddress]) -> String {
     list.iter()
         .map(|a| match a.name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => format!("{name} <{}>", a.email),

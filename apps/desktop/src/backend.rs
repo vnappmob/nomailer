@@ -125,6 +125,19 @@ impl AccountBackend {
     /// Probes the ManageSieve server on an IMAP account's host (card
     /// p5-08); `None` for other accounts, whose rules (if any) need no
     /// probe.
+    /// Lets a POP3 account read the server's filters in this sync, for the
+    /// warning about mail they keep from the Inbox (card p6-02, D73).
+    /// Returns whether the account reads them at all.
+    pub(crate) fn allow_sieve_read(&mut self) -> bool {
+        match self {
+            Self::Pop3(backend) => {
+                backend.allow_sieve_read();
+                true
+            }
+            Self::Jmap(_) | Self::Imap(_) | Self::Ics(_) => false,
+        }
+    }
+
     pub(crate) async fn probe_sieve(
         &mut self,
     ) -> Option<Result<nomailer_backend_imap::SieveProbe, MailError>> {
@@ -401,6 +414,10 @@ impl AutoReplies for AccountBackend {
 impl SieveScripts for AccountBackend {
     fn sieve_supported(&self) -> bool {
         forward!(self, b => b.sieve_supported())
+    }
+
+    fn rules_run_locally(&self) -> bool {
+        forward!(self, b => b.rules_run_locally())
     }
 
     fn sieve_extensions(&self) -> Vec<String> {

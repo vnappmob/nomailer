@@ -8,10 +8,14 @@
 
 use crate::backend::mail::{MailError, MailboxRole};
 use crate::backend::sieve::{SieveScriptInfo, SieveScripts};
-use crate::model::{AccountId, Operation, OperationKind, OperationState, RulesSave, RulesScript};
+use crate::model::{
+    AccountId, Operation, OperationKind, OperationState, RulesSave, RulesScript, RulesState,
+};
 use crate::queue::{QueueError, describe};
+use crate::rules::local::LOCAL_EXTENSIONS;
 use crate::rules::rebase::{self, ChangeSummary};
 use crate::rules::script::{self, Loaded, RulesEdit, Script};
+use crate::rules::webmail::{self, WebmailFilter};
 use crate::rules::{self, Disposition, Rule};
 use crate::shell::persistence::StoreError;
 use crate::shell::{Clock, Store};
@@ -74,6 +78,13 @@ pub struct RulesView {
     pub error: Option<String>,
     /// The last save was refused because the script changed.
     pub conflict: Option<RulesConflict>,
+    /// The rules run on this computer and are not synced (card p6-02,
+    /// D73).
+    pub local: bool,
+    /// For local rules: the server's filters that take mail out of the
+    /// Inbox, which a POP3 account never downloads; empty when they could
+    /// not be read.
+    pub webmail_filters: Vec<WebmailFilter>,
 }
 
 /// The result of [`save_rules`].
@@ -113,7 +124,8 @@ struct Target {
 
 fn target(script: &RulesScript) -> Target {
     match script {
-        RulesScript::None => Target {
+        // Local rules are not a server script; see `local_view`.
+        RulesScript::None | RulesScript::Local { .. } => Target {
             name: RULES_SCRIPT.into(),
             text: None,
             active: false,
@@ -233,6 +245,13 @@ fn conflict(
 /// Fails if the store fails.
 pub fn rules<S: Store>(store: &S, account: AccountId) -> Result<RulesView, QueueError> {
     let state = store.rules(account)?;
+    if let Some(RulesState {
+        script: RulesScript::Local { server },
+        ..
+    }) = &state
+    {
+        return local_view(store, account, server.as_ref());
+    }
     let op = rules_operation(store, account)?;
     let supported = state.as_ref().is_some_and(|s| s.supported);
     let target = target(&state.map(|s| s.script).unwrap_or_default());
@@ -257,6 +276,8 @@ pub fn rules<S: Store>(store: &S, account: AccountId) -> Result<RulesView, Queue
                 .unwrap_or_else(|| "The server refused the change.".into())
         }),
         conflict: None,
+        local: false,
+        webmail_filters: Vec::new(),
     };
     let text = target.text.clone().unwrap_or_default();
     let Ok(loaded) = script::load(&text) else {
@@ -288,6 +309,93 @@ pub fn rules<S: Store>(store: &S, account: AccountId) -> Result<RulesView, Queue
     Ok(view)
 }
 
+/// The view of rules that run on this computer (card p6-02, D73): the
+/// stored text, with the server's filters that move mail out of the Inbox.
+fn local_view<S: Store>(
+    store: &S,
+    account: AccountId,
+    server: Option<&(String, String)>,
+) -> Result<RulesView, QueueError> {
+    let text = store.local_rules(account)?;
+    let trash = trash_path(store, account)?;
+    let mut view = RulesView {
+        supported: true,
+        script: None,
+        base: String::new(),
+        expected: text.clone(),
+        rows: Vec::new(),
+        blocked: Vec::new(),
+        reserved: None,
+        unreadable: None,
+        pending: false,
+        error: None,
+        conflict: None,
+        local: true,
+        webmail_filters: server
+            .map(|(_, t)| webmail::leaving_inbox(t))
+            .unwrap_or_default(),
+    };
+    let text = text.unwrap_or_default();
+    let Ok(loaded) = script::load(&text) else {
+        // Only nomailer writes this text; keep it visible rather than lose it.
+        view.unreadable = Some(("On this computer".into(), text));
+        return Ok(view);
+    };
+    view.rows = rows(&loaded.script, trash.as_deref(), &[]);
+    view.blocked = blocked_of(&loaded.script);
+    view.base = loaded.base;
+    Ok(view)
+}
+
+/// Refuses a rule from the editor whose folder is not one of the account's
+/// (rules the user did not change keep theirs).
+fn check_folders<S: Store>(
+    store: &S,
+    account: AccountId,
+    on: &Script,
+    edit: &RulesEdit,
+) -> Result<(), QueueError> {
+    let folders = rule_folders(store, account)?;
+    for row in &edit.rows {
+        if let script::Row::Rule { block, rule } = row
+            && let Disposition::MoveTo(f) = &rule.disposition
+            && !folders.iter().any(|p| p.path == *f)
+        {
+            let unchanged = block
+                .and_then(|b| on.rule(b))
+                .and_then(|r| r.rule.as_ref())
+                .is_some_and(|o| script::same_rule(o, rule));
+            if !unchanged {
+                return Err(QueueError::Invalid(format!(
+                    "The folder of the rule \"{}\" does not exist on this account.",
+                    rule.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Saves local rules: the text is built on `base` as for a server script
+/// and stored at once. Nothing is queued: no server holds these rules. The
+/// last save wins.
+fn save_local<S: Store>(
+    store: &S,
+    account: AccountId,
+    base: &str,
+    edit: &RulesEdit,
+) -> Result<SaveOutcome, QueueError> {
+    let on = Script::parse(base).map_err(|_| unreadable_text())?;
+    check_folders(store, account, &on, edit)?;
+    let extensions: Vec<String> = LOCAL_EXTENSIONS.iter().map(|e| (*e).to_owned()).collect();
+    let text = on.apply(edit, Some(&extensions)).map_err(invalid)?;
+    if store.set_local_rules(account, &text)? {
+        Ok(SaveOutcome::Queued)
+    } else {
+        Err(QueueError::NotFound)
+    }
+}
+
 /// Saves the rules the dialog edited: `edit` was made on `base` while the
 /// server was expected to hold `expected` (both from [`rules`] or a
 /// conflict). The new text is stored and queued; the UI can close the
@@ -317,6 +425,9 @@ pub fn save_rules<S: Store, C: Clock>(
             "this account does not offer rules".into(),
         ));
     };
+    if matches!(state.script, RulesScript::Local { .. }) {
+        return save_local(store, account, base, edit);
+    }
     let target = target(&state.script);
     if target.reserved.is_some() && !replace_reserved {
         return Err(QueueError::Invalid(
@@ -352,24 +463,7 @@ pub fn save_rules<S: Store, C: Clock>(
         parsed = Script::parse(base).map_err(|_| unreadable_text())?;
         &parsed
     };
-    let folders = rule_folders(store, account)?;
-    for row in &edit.rows {
-        if let script::Row::Rule { block, rule } = row
-            && let Disposition::MoveTo(f) = &rule.disposition
-            && !folders.iter().any(|p| p.path == *f)
-        {
-            let unchanged = block
-                .and_then(|b| on.rule(b))
-                .and_then(|r| r.rule.as_ref())
-                .is_some_and(|o| script::same_rule(o, rule));
-            if !unchanged {
-                return Err(QueueError::Invalid(format!(
-                    "The folder of the rule \"{}\" does not exist on this account.",
-                    rule.name
-                )));
-            }
-        }
-    }
+    check_folders(store, account, on, edit)?;
     let text = on.apply(edit, Some(&state.extensions)).map_err(invalid)?;
     // The store shows a save that is waiting as the active script; what the
     // server must hold is what that save expected.
@@ -501,7 +595,9 @@ pub fn rule_folder_separator<S: Store>(
     ))
 }
 
-/// The account's folders as its rules name them.
+/// The account's folders as its rules name them. Folders only on this
+/// computer (card ux-41) are left out: no server rule can file into them,
+/// and mail cannot move between them and a POP3 account's own folders.
 ///
 /// # Errors
 ///
@@ -511,7 +607,13 @@ pub fn rule_folders<S: Store>(
     account: AccountId,
 ) -> Result<Vec<rules::FolderPath>, StoreError> {
     let separator = rule_folder_separator(store, account)?;
-    Ok(rules::folder_paths(&store.mailboxes(account)?, &separator))
+    let mailboxes = store.mailboxes(account)?;
+    Ok(rules::folder_paths(&mailboxes, &separator)
+        .into_iter()
+        .zip(&mailboxes)
+        .filter(|(_, m)| !crate::model::on_computer(&m.remote_id.0))
+        .map(|(p, _)| p)
+        .collect())
 }
 
 /// The separator the backend reports, else the stored one.
@@ -662,6 +764,9 @@ pub async fn sync_rules<B: SieveScripts, S: Store, C: Clock>(
     clock: &C,
     account: AccountId,
 ) -> Result<(), QueueError> {
+    if backend.rules_run_locally() {
+        return sync_local(backend, store, account).await;
+    }
     if !backend.sieve_supported() {
         let separator = backend_folder_separator(backend, store, account)?;
         store.replace_rules(account, false, &[], &separator, &RulesScript::None)?;
@@ -682,6 +787,52 @@ pub async fn sync_rules<B: SieveScripts, S: Store, C: Clock>(
         return Ok(());
     }
     read_rules(backend, store, clock.now_unix_millis(), account).await
+}
+
+/// Records that the account's rules run on this computer, with the
+/// server's active script when the backend read it (card p6-02, D73). The
+/// local rules themselves are never touched here.
+async fn sync_local<B: SieveScripts, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+) -> Result<(), QueueError> {
+    let stored = match store.rules(account)? {
+        Some(RulesState {
+            script: RulesScript::Local { server },
+            ..
+        }) => server,
+        _ => None,
+    };
+    let server = match active_script(backend).await {
+        Ok(found) => found,
+        // Not read this time: the last answer stands.
+        Err(MailError::Unsupported(_)) => stored,
+        // Unreadable: no warning, and no error either.
+        Err(_) => None,
+    };
+    let separator = backend_folder_separator(backend, store, account)?;
+    let extensions: Vec<String> = LOCAL_EXTENSIONS.iter().map(|e| (*e).to_owned()).collect();
+    store.replace_rules(
+        account,
+        true,
+        &extensions,
+        &separator,
+        &RulesScript::Local { server },
+    )?;
+    Ok(())
+}
+
+/// The name and text of the server's active script, if one is active.
+async fn active_script<B: SieveScripts>(
+    backend: &mut B,
+) -> Result<Option<(String, String)>, MailError> {
+    let scripts = backend.sieve_scripts().await?;
+    let Some(active) = scripts.into_iter().find(|s| s.active) else {
+        return Ok(None);
+    };
+    let text = backend.sieve_content(&active.id).await?;
+    Ok(Some((active.name, text)))
 }
 
 /// Writes a queued save. Nothing is written unless the server still holds

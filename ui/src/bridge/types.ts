@@ -1895,6 +1895,16 @@ export interface Rules {
   error: string | null;
   /** The last save was not made because the script changed in webmail. */
   conflict: RulesConflict | null;
+  /** The rules run on this computer as mail is downloaded and are not synced (POP accounts; card p6-02, D73). */
+  local: boolean;
+  /** For local rules: the server's webmail filters that move mail out of the Inbox, read-only; empty when they cannot be read. */
+  webmailFilters: WebmailFilter[];
+}
+
+/** A server filter that keeps mail from a POP account (card p6-02, D73). */
+export interface WebmailFilter {
+  name: string;
+  summary: string;
 }
 
 export interface PstFolder {

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use nomailer_backend_imap::{StreamConnector, smtp};
+use nomailer_backend_imap::{StreamConnector, managesieve, smtp};
 use nomailer_core::backend::import::MailImport;
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailChange, EmailPage, EmailSummary, MailBackend,
@@ -17,7 +17,7 @@ use nomailer_core::backend::pim::{
     ObjectChangesOutcome, ObjectPage, PimBackend, PimCapabilities, PimKind, RemoteCollection,
     RemoteCollectionId, RemoteObject, RemoteObjectId,
 };
-use nomailer_core::backend::sieve::SieveScripts;
+use nomailer_core::backend::sieve::{SieveScriptInfo, SieveScripts};
 use nomailer_core::backend::submit::{
     Earlier, Folders, MailSubmission, OutgoingMessage, OutgoingReport, RemoteIdentity,
     RemoteIdentityId, WriteCheckpoint, WriteOutcome,
@@ -102,6 +102,11 @@ where
     /// The submission server offers DSN, as last seen in its `EHLO` answer
     /// (or told by the shell with [`Self::set_delivery_receipts`]).
     delivery_receipts: bool,
+    /// The shell allows reading the server's Sieve scripts in this run
+    /// (card p6-02, D73); see [`Self::allow_sieve_read`].
+    sieve_read: bool,
+    /// The ManageSieve session for that read.
+    sieve_session: Option<managesieve::Client<C::Stream>>,
 }
 
 impl<C: StreamConnector, R, K> fmt::Debug for Pop3Account<C, R, K> {
@@ -163,7 +168,46 @@ where
             expired: Vec::new(),
             sent_copy: None,
             delivery_receipts: false,
+            sieve_read: false,
+            sieve_session: None,
         })
+    }
+
+    /// Lets [`SieveScripts::sieve_scripts`] and
+    /// [`SieveScripts::sieve_content`] read the server's filters through
+    /// ManageSieve on the POP3 host, port 4190, with the account's own
+    /// credentials (card p6-02, D73). Without it they answer
+    /// [`MailError::Unsupported`], so a sync does not dial the port each
+    /// time; the shell allows it at most every few hours.
+    pub fn allow_sieve_read(&mut self) {
+        self.sieve_read = true;
+    }
+
+    /// The ManageSieve session, opened when there is none.
+    async fn sieve_client(&mut self) -> Result<&mut managesieve::Client<C::Stream>, MailError> {
+        if !self.sieve_read {
+            return Err(MailError::Unsupported("reading the server's filters now"));
+        }
+        if self.sieve_session.is_none() {
+            let client = managesieve::connect(
+                &self.connector,
+                &self.settings.address.pop.host,
+                &self.settings.user,
+                &self.settings.password,
+            )
+            .await;
+            match client {
+                Ok(client) => self.sieve_session = Some(client),
+                Err(e) => {
+                    // One attempt per run.
+                    self.sieve_read = false;
+                    return Err(e);
+                }
+            }
+        }
+        self.sieve_session
+            .as_mut()
+            .ok_or_else(|| MailError::Network("not connected".into()))
     }
 
     /// Signs in to the submission server and leaves, returning what it
@@ -617,7 +661,40 @@ impl<C: StreamConnector, R, K> AutoReplies for Pop3Account<C, R, K> {
     }
 }
 
-impl<C: StreamConnector, R, K> SieveScripts for Pop3Account<C, R, K> {}
+/// POP3 downloads the server's Inbox only, so the account's rules run on
+/// this computer (card p6-02, D73). The server's filters are only read, for
+/// the warning about mail they keep from the Inbox.
+impl<C: StreamConnector, R: Random, K: Clock> SieveScripts for Pop3Account<C, R, K> {
+    fn rules_run_locally(&self) -> bool {
+        true
+    }
+
+    async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
+        let client = self.sieve_client().await?;
+        let listed = client.list_scripts().await;
+        if listed.is_err() {
+            self.sieve_session = None;
+        }
+        Ok(listed?
+            .into_iter()
+            .map(|s| SieveScriptInfo {
+                id: s.name.clone(),
+                name: s.name,
+                active: s.active,
+            })
+            .collect())
+    }
+
+    async fn sieve_content(&mut self, id: &str) -> Result<String, MailError> {
+        let client = self.sieve_client().await?;
+        let text = client.get_script(id).await;
+        // One script is read per run; the session is not kept.
+        if let Some(mut client) = self.sieve_session.take() {
+            client.logout().await;
+        }
+        text
+    }
+}
 
 impl<C: StreamConnector, R, K> MailImport for Pop3Account<C, R, K> {}
 

@@ -10,7 +10,7 @@
    * nothing is saved and the dialog offers to apply the changes again.
    */
   import type { ConditionKind, Rule, RuleEdit, RuleRow, Rules, RulesConflict } from "../bridge";
-  import { ruleSummary } from "../settings/summary";
+  import { LOCAL_HELP, LOCAL_LINE, ruleSummary } from "../settings/summary";
   import HelpTip from "./HelpTip.svelte";
   import Icon from "./Icon.svelte";
 
@@ -121,7 +121,7 @@
   }
 
   function summaryOf(item: Item): string {
-    return item.rule ? ruleSummary(item.rule) : item.summary;
+    return item.rule ? ruleSummary(item.rule, current.local) : item.summary;
   }
 
   function add() {
@@ -365,9 +365,15 @@
   {:else}
     <div class="dialog">
       <h2>Rules</h2>
-      <div class="sync">
-        <Icon name="sync" size={14} /><span>Runs on the server · synced with webmail</span><HelpTip label="About rules and webmail" text={SYNC_HELP} />
-      </div>
+      {#if current.local}
+        <div class="sync" data-local-rules>
+          <Icon name="computer" size={14} /><span>{LOCAL_LINE}</span><HelpTip label="About rules for this account" text={LOCAL_HELP} />
+        </div>
+      {:else}
+        <div class="sync">
+          <Icon name="sync" size={14} /><span>Runs on the server · synced with webmail</span><HelpTip label="About rules and webmail" text={SYNC_HELP} />
+        </div>
+      {/if}
       {#if conflict}
         <div class="notice changed" role="status">
           <Icon name="info" />

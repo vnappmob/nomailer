@@ -39,6 +39,10 @@ pub struct RuleBlock {
     /// Editable, and its text is not what nomailer writes for it: another
     /// program wrote it.
     pub foreign_text: bool,
+    /// What the rule does that takes mail out of the Inbox, in a phrase
+    /// ("move to Quotes", "delete for good", "forward to …"), whether it
+    /// is on or off (card p6-02, D73).
+    pub leaves_inbox: Option<String>,
 }
 
 /// What a block is.
@@ -1147,6 +1151,7 @@ fn classify(
         reason,
         toggled,
         foreign_text,
+        leaves_inbox: leaves_inbox(std::slice::from_ref(c)),
     })
 }
 
@@ -1345,6 +1350,40 @@ fn describe_action(c: &Command) -> String {
         "if" => "more conditions".into(),
         other => format!("\u{201c}{other}\u{201d}"),
     }
+}
+
+/// The first action of `cmds` that takes the message out of the Inbox
+/// (card p6-02, D73): `fileinto` without `:copy` to another folder,
+/// `discard`, or `redirect` without `:copy` in a block without `keep`;
+/// nested `if`, `elsif` and `else` blocks included.
+fn leaves_inbox(cmds: &[Command]) -> Option<String> {
+    let copy = |c: &Command| c.args.contains(&Arg::Tag(":copy".into()));
+    let keep = cmds.iter().any(|c| c.name == "keep");
+    for c in cmds {
+        let found = match c.name.as_str() {
+            "fileinto" if !copy(c) => {
+                let inbox = c
+                    .args
+                    .iter()
+                    .rfind(|a| !matches!(a, Arg::Tag(_)))
+                    .and_then(Arg::strings)
+                    .is_some_and(|f| f.iter().all(|f| f.eq_ignore_ascii_case("inbox")));
+                (!inbox).then(|| describe_action(c))
+            }
+            "discard" => Some(describe_action(c)),
+            "redirect" if !copy(c) && !keep => Some(describe_action(c)),
+            "if" => leaves_inbox(c.block.as_deref().unwrap_or_default()).or_else(|| {
+                c.branches
+                    .iter()
+                    .find_map(|b| leaves_inbox(b.block.as_deref().unwrap_or_default()))
+            }),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 fn capitalised(s: &str) -> String {

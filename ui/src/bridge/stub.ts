@@ -676,6 +676,8 @@ const answers: Record<string, Answer> = {
     pending: false,
     error: null,
     conflict: null,
+    local: false,
+    webmailFilters: [],
   },
   setRules: { conflict: null },
   folderDeletion: "deletedItems",

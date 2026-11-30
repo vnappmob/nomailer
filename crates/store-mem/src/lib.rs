@@ -168,6 +168,8 @@ struct State {
     attachments: BTreeMap<AttachmentId, StoredAttachment>,
     auto_replies: HashMap<AccountId, AutoRepliesState>,
     rules: HashMap<AccountId, RulesState>,
+    /// Rules that run on this computer (card p6-02, D73).
+    local_rules: HashMap<AccountId, String>,
     operations: BTreeMap<OperationId, Operation>,
     quotas: HashMap<AccountId, QuotaUsage>,
     /// Principals the server reported, per account (cards p4-16, p4-17).
@@ -230,6 +232,7 @@ impl State {
         }
         self.auto_replies.remove(&account);
         self.rules.remove(&account);
+        self.local_rules.remove(&account);
         self.operations.retain(|_, o| o.account != account);
         self.account_positions.remove(&account);
         self.fingerprints.remove(&account);
@@ -2915,6 +2918,20 @@ impl Store for MemStore {
                 },
                 now,
             );
+            true
+        })
+    }
+
+    fn local_rules(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+        self.with(|s| s.local_rules.get(&account).cloned())
+    }
+
+    fn set_local_rules(&self, account: AccountId, text: &str) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return false;
+            }
+            s.local_rules.insert(account, text.to_owned());
             true
         })
     }

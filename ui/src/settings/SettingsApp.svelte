@@ -73,7 +73,7 @@
     type CalendarPrefs,
   } from "../calendar/prefs";
   import { loadContactSort, saveContactSort, type ContactSort } from "../lib/contactPrefs";
-  import { ruleSummary } from "./summary";
+  import { LOCAL_HELP, LOCAL_LINE, MISSING_FOOT, MISSING_HELP, MISSING_TITLE, ruleSummary } from "./summary";
   import { CHANNELS, channelNote, progressText } from "./updates";
   import { searchSettings } from "./search";
   import { rovingToolbar } from "../lib/roving";
@@ -2062,7 +2062,11 @@
         <div class="head">
           <div>
             <h1>Rules</h1>
-            <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when nomailer is closed, and stay in step with webmail." /></p>
+            {#if rulesState?.local}
+              <p class="lead" data-local-rules>{LOCAL_LINE}<HelpTip label="About rules for this account" text={LOCAL_HELP} /></p>
+            {:else}
+              <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when nomailer is closed, and stay in step with webmail." /></p>
+            {/if}
           </div>
           <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
             {rulesState && rulesState.rows.length > 0 ? "Edit rules…" : "New rule…"}
@@ -2088,12 +2092,23 @@
           {#if rulesState.unreadable}
             <p class="notice note">nomailer cannot read the rules script ("{rulesState.unreadable.name}") on the server. Change the rules in webmail.</p>
           {/if}
+          {#if rulesState.local && rulesState.webmailFilters.length > 0}
+            <div class="missing-mail" role="note" data-webmail-filters>
+              <b><Icon name="info" size={14} />{MISSING_TITLE}<HelpTip label="Why mail is missing" text={MISSING_HELP} /></b>
+              <ul>
+                {#each rulesState.webmailFilters as filter, i (i)}
+                  <li>{filter.name} · {filter.summary}</li>
+                {/each}
+              </ul>
+              <div class="foot">{MISSING_FOOT}</div>
+            </div>
+          {/if}
           <section class="section">
             {#each rulesState.rows as row (row.block)}
               <div class="row">
                 <div class="text">
                   <span class="label">{row.name}{row.enabled ? "" : " (off)"}{row.rule ? "" : " · Created in webmail"}</span>
-                  <span class="desc">{row.rule ? ruleSummary(row.rule) : row.summary}</span>
+                  <span class="desc">{row.rule ? ruleSummary(row.rule, rulesState.local) : row.summary}</span>
                 </div>
               </div>
             {:else}
@@ -2529,6 +2544,34 @@
     margin: 0 0 var(--space-5);
     color: var(--text-tertiary);
     font-size: var(--text-md);
+  }
+  /* Webmail filters that keep mail from a POP account (card p6-02; screen settings-rules-pop). */
+  .missing-mail {
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--sun-line);
+    border-radius: var(--radius-md);
+    background: var(--sun-soft);
+    color: var(--text);
+    font-size: var(--text-md);
+  }
+  .missing-mail > b {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .missing-mail ul {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding-left: 18px;
+    font-size: var(--text-sm);
+  }
+  .missing-mail .foot {
+    margin-top: 6px;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
   }
   .section {
     margin-bottom: var(--space-5);
