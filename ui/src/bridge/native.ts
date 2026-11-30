@@ -25,6 +25,7 @@ import type {
   PimSearchResults,
   AutoReplies,
   Rules,
+  RulesConflict,
   RuleRun,
   DiscoveredServer,
   CoreBridge,
@@ -248,8 +249,8 @@ export const nativeBridge: CoreBridge = {
   exportTemplate: (templateId) => invoke<string | null>("export_template", { templateId }),
   importTemplates: (accountId) => invoke<ImportedTemplates | null>("import_templates", { accountId }),
   getRules: (accountId) => invoke<Rules>("get_rules", { accountId }),
-  setRules: (accountId, rules, replaceForeign) =>
-    invoke<void>("set_rules", { accountId, rules, replaceForeign }),
+  setRules: (accountId, base, expected, rows, replaceReserved) =>
+    invoke<{ conflict: RulesConflict | null }>("set_rules", { accountId, base, expected, edit: { rows }, replaceReserved }),
   dismissRulesFailure: (accountId) => invoke<void>("dismiss_rules_failure", { accountId }),
   countRuleMatches: (mailboxId, rule) => invoke<RuleRun>("count_rule_matches", { mailboxId, rule }),
   runRuleNow: (mailboxId, rule) => invoke<RuleRun>("run_rule_now", { mailboxId, rule }),

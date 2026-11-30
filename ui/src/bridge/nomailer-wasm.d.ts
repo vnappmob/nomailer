@@ -91,7 +91,13 @@ declare module "nomailer-wasm" {
   export function setAutoReplies(accountId: number, fields: string): Json;
   export function dismissAutoRepliesFailure(accountId: number): Json;
   export function getRules(accountId: number): Json;
-  export function setRules(accountId: number, rules: string, replaceForeign: boolean): Json;
+  export function setRules(
+    accountId: number,
+    base: string,
+    expected: string | undefined,
+    edit: string,
+    replaceReserved: boolean,
+  ): Json;
   export function dismissRulesFailure(accountId: number): Json;
   export function countRuleMatches(mailboxId: number, rule: string): Json;
   export function runRuleNow(mailboxId: number, rule: string): Json;

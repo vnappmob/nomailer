@@ -420,16 +420,27 @@ export interface CoreBridge {
   /** Makes templates from message files the user picks; null if the user cancelled. */
   importTemplates(accountId: number): Promise<ImportedTemplates | null>;
   /**
-   * The account's rules as the store holds them. `supported` is false for
-   * accounts whose server stores no Sieve scripts; the UI then shows nothing.
+   * The account's rules as the store holds them: the rows of the server's
+   * active Sieve script, whichever program wrote it (D72). `supported` is
+   * false for accounts whose server stores no Sieve scripts; the UI then
+   * shows nothing.
    */
   getRules(accountId: number): Promise<Rules>;
   /**
-   * Stores the rules and queues them for the server; returns at once.
-   * `replaceForeign` is the user's agreement to replace another program's
-   * active script.
+   * Saves the rows the dialog edited on `base` while the server was
+   * expected to hold `expected` (both from `Rules`, or from a conflict after
+   * "Apply my changes again"), and queues the script for the server. Answers
+   * at once; `conflict` is null when the save was queued, else the script
+   * changed meanwhile and nothing was saved. `replaceReserved` is the
+   * user's agreement to replace the server's active automatic-reply script.
    */
-  setRules(accountId: number, rules: Rule[], replaceForeign: boolean): Promise<void>;
+  setRules(
+    accountId: number,
+    base: string,
+    expected: string | null,
+    rows: RuleEdit[],
+    replaceReserved: boolean,
+  ): Promise<{ conflict: RulesConflict | null }>;
   /** Removes the note about a refused save. */
   dismissRulesFailure(accountId: number): Promise<void>;
   /**
@@ -1811,19 +1822,79 @@ export interface RuleRun {
   failed: number;
 }
 
+/** One rule of the server's script, in order (D72). */
+export interface RuleRow {
+  /** The block of the script this rule is; sent back with a save. */
+  block: number;
+  /** From Roundcube's `# rule:[name]` comment; "Unnamed rule" without one. */
+  name: string;
+  enabled: boolean;
+  /** The rule, when the editor can change it; null for one only webmail can. */
+  rule: Rule | null;
+  /** What it does, in a line (from the core, for any rule). */
+  summary: string;
+  /** Why it is read-only. */
+  reason: string | null;
+  /** It can be switched on or off here. */
+  canToggle: boolean;
+  /** Another program wrote it ("Created in webmail"). */
+  webmail: boolean;
+  /** The server changed or added it while the user was editing. */
+  changed: boolean;
+}
+
+/** What the user changed in a save the server's changes stopped. */
+export interface RulesChangeSummary {
+  edited: string[];
+  added: string[];
+  deleted: string[];
+  turnedOn: string[];
+  turnedOff: string[];
+  moved: boolean;
+  blocked: boolean;
+  /** Rules the user changed that webmail changed too. */
+  overlap: string[];
+}
+
+/** "Apply my changes again": the server's new script with the user's changes on top, not saved. */
+export interface RulesConflict {
+  base: string;
+  expected: string | null;
+  rows: RuleRow[];
+  blocked: string[];
+  mine: RulesChangeSummary;
+}
+
+/** A row of a save: an existing rule kept (switched by `enabled`) when `rule` is null, else the editor's rule. */
+export interface RuleEdit {
+  block: number | null;
+  enabled: boolean;
+  rule: Rule | null;
+}
+
 export interface Rules {
   supported: boolean;
-  rules: Rule[];
-  /** Another program's active script, shown read-only. */
-  foreign: { name: string; text: string } | null;
+  /** The name of the server's script the rules are in; null before there is one. */
+  script: string | null;
+  /** The script text the rows belong to; sent back with a save. */
+  base: string;
+  /** What the server is expected to hold; sent back with a save. */
+  expected: string | null;
+  rows: RuleRow[];
   /** Folder paths a rule can move messages to. */
   folders: string[];
   /** Blocked senders, in lower case (card p4-19). */
   blocked: string[];
+  /** The server's automatic-reply script is active; it is shown read-only and replacing it needs agreement. */
+  reserved: { name: string; text: string } | null;
+  /** A script nomailer cannot read; shown read-only. */
+  unreadable: { name: string; text: string } | null;
   /** A save is waiting for the server. */
   pending: boolean;
   /** Why the last save was refused. */
   error: string | null;
+  /** The last save was not made because the script changed in webmail. */
+  conflict: RulesConflict | null;
 }
 
 export interface PstFolder {

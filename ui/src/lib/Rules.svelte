@@ -1,16 +1,34 @@
 <script lang="ts">
-  import type { ConditionKind, Rule, Rules } from "../bridge";
+  /**
+   * The Rules dialog (cards p2-03 and p5-09, D72; approved screens
+   * settings-rules-webmail, settings-rule-edit-webmail and
+   * settings-rules-changed). It edits the server's active Sieve script rule
+   * by rule: rules the editor can represent are edited here, others are
+   * kept as they are ("Created in webmail") and can only be moved, switched
+   * when the core says so, or deleted after a confirmation. Saving sends the
+   * text the list was made on; when webmail changed the rules meanwhile,
+   * nothing is saved and the dialog offers to apply the changes again.
+   */
+  import type { ConditionKind, Rule, RuleEdit, RuleRow, Rules, RulesConflict } from "../bridge";
+  import { ruleSummary } from "../settings/summary";
+  import HelpTip from "./HelpTip.svelte";
+  import Icon from "./Icon.svelte";
 
   let {
     current,
     onsave,
     oncancel,
     ondismiss,
+    onreload,
   }: {
     current: Rules;
-    onsave: (rules: Rule[], replaceForeign: boolean) => Promise<void>;
+    /** Saves; resolves with the conflict when webmail changed the rules, else null. */
+    onsave: (base: string, expected: string | null, rows: RuleEdit[], replaceReserved: boolean) => Promise<RulesConflict | null>;
     oncancel: () => void;
-    ondismiss: () => void;
+    /** Drops a refused save ("Keep the webmail version"). */
+    ondismiss: () => Promise<void> | void;
+    /** Reads the rules again; resolves with what the store holds now. */
+    onreload: () => Promise<Rules | null>;
   } = $props();
 
   const KINDS: { kind: ConditionKind; label: string }[] = [
@@ -21,16 +39,73 @@
     { kind: "attachment", label: "Has an attachment" },
   ];
 
+  const SYNC_HELP =
+    "The server runs these rules on new mail from top to bottom, even when nomailer is closed. Changes made here or in webmail show up in both. Rules nomailer cannot edit are marked “Created in webmail” and kept as they are.";
+  const KEEP_HELP = "nomailer keeps this rule as it is: you can move, turn off or delete it here, and edit it in webmail.";
+  const EDIT_HELP =
+    "Saving here changes it in webmail too. It only uses conditions and actions nomailer can edit, so it works the same in both.";
+
+  /** A row of the dialog's own copy of the list. */
+  interface Item {
+    key: number;
+    /** The block of `base` it is; null for a new rule. */
+    block: number | null;
+    name: string;
+    enabled: boolean;
+    rule: Rule | null;
+    /** The editor changed the rule. */
+    edited: boolean;
+    summary: string;
+    reason: string | null;
+    canToggle: boolean;
+    webmail: boolean;
+    changed: boolean;
+  }
+
+  let nextKey = 0;
+  function items(rows: RuleRow[]): Item[] {
+    return rows.map((r) => ({
+      key: nextKey++,
+      block: r.block,
+      name: r.name,
+      enabled: r.enabled,
+      rule: r.rule ? ($state.snapshot(r.rule) as Rule) : null,
+      edited: false,
+      summary: r.summary,
+      reason: r.reason,
+      canToggle: r.canToggle,
+      webmail: r.webmail,
+      changed: r.changed,
+    }));
+  }
+
   // The dialog edits a copy; it is created when the dialog opens.
   // svelte-ignore state_referenced_locally
-  let rules = $state<Rule[]>(structuredClone($state.snapshot(current.rules)));
+  let shown = $state<Rules>(current);
   // svelte-ignore state_referenced_locally
-  let foreign = $state(current.foreign !== null);
+  let list = $state<Item[]>(changedMarked(current.rows, current.conflict));
+  // svelte-ignore state_referenced_locally
+  let base = $state(current.base);
+  // svelte-ignore state_referenced_locally
+  let expected = $state<string | null>(current.expected);
+  // svelte-ignore state_referenced_locally
+  let conflict = $state<RulesConflict | null>(current.conflict);
+  /** The conflict came from a save the queue refused, which "Keep the webmail version" drops. */
+  // svelte-ignore state_referenced_locally
+  let refused = $state(current.conflict !== null);
   let replacing = $state(false);
   let editing = $state<number | null>(null);
   let draft = $state<Rule>(blank());
+  let draftWebmail = $state(false);
+  let confirming = $state<number | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
+
+  /** The server's rows, with the ones webmail changed marked from the conflict. */
+  function changedMarked(rows: RuleRow[], c: RulesConflict | null): Item[] {
+    const names = new Set((c?.rows ?? []).filter((r) => r.changed).map((r) => r.name));
+    return items(rows.map((r) => ({ ...r, changed: names.has(r.name) })));
+  }
 
   function blank(): Rule {
     return {
@@ -45,53 +120,49 @@
     };
   }
 
-  function describe(rule: Rule): string {
-    const conditions = rule.conditions.length
-      ? rule.conditions
-          .map((c) =>
-            c.kind === "attachment"
-              ? "has an attachment"
-              : `${KINDS.find((k) => k.kind === c.kind)?.label.toLowerCase()} “${c.text}”`,
-          )
-          .join(" and ")
-      : "every message";
-    const actions: string[] = [];
-    if (rule.markRead) actions.push("mark as read");
-    if (rule.flag) actions.push("flag");
-    if (rule.action === "move") actions.push(`move to ${rule.folder}`);
-    if (rule.action === "delete") actions.push("delete");
-    if (rule.stop) actions.push("stop processing more rules");
-    return `If ${conditions}: ${actions.join(", ")}`;
+  function summaryOf(item: Item): string {
+    return item.rule ? ruleSummary(item.rule) : item.summary;
   }
 
   function add() {
     draft = blank();
-    editing = rules.length;
+    draftWebmail = false;
+    editing = -1;
+    error = null;
   }
 
   function edit(index: number) {
-    const rule = rules[index];
-    if (!rule) return;
-    draft = structuredClone($state.snapshot(rule));
+    const item = list[index];
+    if (!item?.rule) return;
+    draft = structuredClone($state.snapshot(item.rule));
+    draftWebmail = item.webmail;
     editing = index;
+    error = null;
   }
 
   function move(index: number, by: number) {
     const target = index + by;
-    if (target < 0 || target >= rules.length) return;
-    const a = rules[index];
-    const b = rules[target];
+    const a = list[index];
+    const b = list[target];
     if (!a || !b) return;
-    rules[index] = b;
-    rules[target] = a;
+    list[index] = b;
+    list[target] = a;
   }
 
   function remove(index: number) {
-    rules.splice(index, 1);
+    const item = list[index];
+    if (!item) return;
+    if (item.rule === null) {
+      // Webmail loses it too: ask first.
+      confirming = index;
+      return;
+    }
+    list.splice(index, 1);
   }
 
-  function addCondition() {
-    draft.conditions.push({ kind: "subject", text: "" });
+  function confirmRemove() {
+    if (confirming !== null) list.splice(confirming, 1);
+    confirming = null;
   }
 
   function validateDraft(): string | null {
@@ -115,69 +186,127 @@
     error = null;
     const rule = $state.snapshot(draft);
     rule.conditions = rule.conditions.map((c) => (c.kind === "attachment" ? { ...c, text: "" } : c));
-    if (rule.action !== "move") rule.folder = "";
-    if (editing !== null && editing < rules.length) rules[editing] = rule;
-    else rules.push(rule);
+    if (rule.action === "keep") rule.folder = "";
+    const at = editing;
+    if (at !== null && at >= 0 && list[at]) {
+      const item = list[at];
+      item.rule = rule;
+      item.name = rule.name;
+      item.enabled = rule.enabled;
+      item.edited = true;
+    } else {
+      list.push({
+        key: nextKey++,
+        block: null,
+        name: rule.name,
+        enabled: true,
+        rule,
+        edited: true,
+        summary: "",
+        reason: null,
+        canToggle: true,
+        webmail: false,
+        changed: false,
+      });
+    }
     editing = null;
+  }
+
+  function toggle(item: Item, on: boolean) {
+    item.enabled = on;
+    if (item.rule) item.rule.enabled = on;
+  }
+
+  function rowsToSave(): RuleEdit[] {
+    return list.map((item) =>
+      item.rule && (item.edited || item.block === null)
+        ? { block: item.block, enabled: item.enabled, rule: { ...$state.snapshot(item.rule), enabled: item.enabled } }
+        : { block: item.block, enabled: item.enabled, rule: null },
+    );
   }
 
   async function submit() {
     error = null;
     busy = true;
     try {
-      await onsave($state.snapshot(rules), replacing);
+      const answer = await onsave(base, expected, rowsToSave(), replacing);
+      if (answer) {
+        // Webmail changed the rules since this list was read: show its version.
+        const fresh = await onreload();
+        if (fresh) {
+          shown = fresh;
+          base = fresh.base;
+          expected = fresh.expected;
+          list = changedMarked(fresh.rows, answer);
+        }
+        conflict = answer;
+        refused = false;
+        busy = false;
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       busy = false;
     }
   }
 
-  function keydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      if (editing !== null) editing = null;
-      else oncancel();
+  /** "Apply my changes again": the user's changes on top of webmail's version, to check and confirm with OK. */
+  function applyAgain() {
+    if (!conflict) return;
+    list = items(conflict.rows);
+    base = conflict.base;
+    expected = conflict.expected;
+    conflict = null;
+  }
+
+  async function keepWebmail() {
+    if (refused) await ondismiss();
+    list = items(shown.rows);
+    base = shown.base;
+    expected = shown.expected;
+    conflict = null;
+    refused = false;
+  }
+
+  const quoted = (names: string[]) => names.map((n) => `“${n}”`).join(", ");
+
+  function mineText(c: RulesConflict): string {
+    const m = c.mine;
+    const parts: string[] = [];
+    if (m.edited.length) parts.push(`edited ${quoted(m.edited)}`);
+    if (m.added.length) parts.push(`added ${quoted(m.added)}`);
+    if (m.turnedOff.length) parts.push(`turned off ${quoted(m.turnedOff)}`);
+    if (m.turnedOn.length) parts.push(`turned on ${quoted(m.turnedOn)}`);
+    if (m.deleted.length) parts.push(`deleted ${quoted(m.deleted)}`);
+    if (m.moved) parts.push("changed the order");
+    if (m.blocked) parts.push("changed the blocked senders");
+    let text = parts.length
+      ? `You ${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0]}.`
+      : "Your changes were made on the earlier list.";
+    if (m.overlap.length) {
+      text += ` ${quoted(m.overlap)} ${m.overlap.length > 1 ? "were" : "was"} also changed in webmail.`;
     }
+    return `${text} Apply my changes again puts yours on top of the new list; check it, then OK.`;
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (confirming !== null) confirming = null;
+    else if (editing !== null) editing = null;
+    else oncancel();
   }
 </script>
 
 <svelte:window onkeydown={keydown} />
 
-<div class="backdrop" role="dialog" aria-modal="true" aria-label="Rules">
-  <div class="dialog">
-    <h2>Rules</h2>
-    <p class="hint">
-      The server applies these rules to new mail, even when nomailer is closed. They run from top to
-      bottom. A message that matches several rules gets the actions of each, unless a rule says to
-      stop processing more rules.
-    </p>
-    {#if current.error}
-      <p role="alert" class="error">
-        The last change was not made: {current.error} The rules shown are the server's.
-        <button type="button" class="link" onclick={ondismiss}>Dismiss</button>
-      </p>
-    {/if}
-    {#if current.pending}
-      <p class="hint">A change is waiting to be sent to the server.</p>
-    {/if}
-
-    {#if foreign && current.foreign && !replacing}
-      <p class="warn">
-        Another Sieve script, “{current.foreign.name}”, is active on this account. nomailer did not
-        write it and cannot edit it. It is shown below, read-only.
-      </p>
-      <pre class="script">{current.foreign.text}</pre>
-      <p class="hint">
-        Replacing it deactivates that script (it is kept on the server) and makes your rules the
-        active ones. Mail will no longer be handled by the script above. If you switched on
-        Automatic replies, the server may have activated its own script for them; replacing it
-        would stop the automatic reply, and your rules resume by themselves once it is switched
-        off.
-      </p>
-      <div class="buttons">
-        <button type="button" onclick={() => (replacing = true)}>Replace it with my rules…</button>
-        <button type="button" onclick={oncancel}>Close</button>
-      </div>
-    {:else if editing !== null}
+<div class="backdrop" role="dialog" aria-modal="true" aria-label={editing === null ? "Rules" : editing === -1 ? "New rule" : "Edit rule"}>
+  {#if editing !== null}
+    <div class="dialog narrow">
+      <h2>{editing === -1 ? "New rule" : "Edit rule"}</h2>
+      {#if draftWebmail}
+        <div class="sync">
+          <Icon name="info" size={14} /><span>Created in webmail</span><HelpTip label="About this rule" text={EDIT_HELP} />
+        </div>
+      {/if}
       <label>
         Rule name
         <input bind:value={draft.name} />
@@ -199,7 +328,7 @@
             <button type="button" onclick={() => draft.conditions.splice(i, 1)} aria-label="Remove condition">✕</button>
           </div>
         {/each}
-        <button type="button" onclick={addCondition}>Add a condition</button>
+        <button type="button" onclick={() => draft.conditions.push({ kind: "subject", text: "" })}>Add a condition</button>
         <p class="hint">All conditions must hold. With none, the rule applies to every message.</p>
       </fieldset>
       <fieldset>
@@ -212,6 +341,9 @@
         <label class="choice">
           <input type="radio" name="action" value="move" bind:group={draft.action} /> Move to folder
           <select bind:value={draft.folder} disabled={draft.action !== "move"} aria-label="Folder">
+            {#if draft.action === "move" && draft.folder && !current.folders.includes(draft.folder)}
+              <option value={draft.folder}>{draft.folder}</option>
+            {/if}
             {#each current.folders as folder (folder)}
               <option value={folder}>{folder}</option>
             {/each}
@@ -229,59 +361,174 @@
         <button type="button" onclick={() => { editing = null; error = null; }}>Cancel</button>
         <button class="primary" type="button" onclick={keepDraft}>OK</button>
       </div>
-    {:else}
-      {#if replacing}
-        <p class="warn">
-          Saving will replace the active script “{current.foreign?.name}”. It stays on the server,
-          inactive.
+    </div>
+  {:else}
+    <div class="dialog">
+      <h2>Rules</h2>
+      <div class="sync">
+        <Icon name="sync" size={14} /><span>Runs on the server · synced with webmail</span><HelpTip label="About rules and webmail" text={SYNC_HELP} />
+      </div>
+      {#if conflict}
+        <div class="notice changed" role="status">
+          <Icon name="info" />
+          <div>
+            <b>Rules changed in webmail. The list has been reloaded.</b>
+            Your changes were not saved.<HelpTip label="Your unsaved changes" text={mineText(conflict)} />
+            <div class="acts">
+              <button type="button" class="sm" onclick={applyAgain}>Apply my changes again</button>
+              <button type="button" class="sm quiet" onclick={() => void keepWebmail()}>Keep the webmail version</button>
+            </div>
+          </div>
+        </div>
+      {:else if shown.error}
+        <p role="alert" class="error">
+          The last change was not made: {shown.error} The rules shown are the server's.
+          <button type="button" class="link" onclick={() => void ondismiss()}>Dismiss</button>
         </p>
       {/if}
-      {#if rules.length === 0}
-        <p class="hint">There are no rules yet.</p>
+      {#if shown.pending && !conflict}
+        <p class="hint">A change is waiting to be sent to the server.</p>
       {/if}
-      <ol class="list">
-        {#each rules as rule, i (i)}
-          <li>
-            <input
-              type="checkbox"
-              checked={rule.enabled}
-              onchange={(e) => (rule.enabled = e.currentTarget.checked)}
-              aria-label="Turn on {rule.name}"
-            />
-            <div class="grow">
-              <strong>{rule.name}</strong>
-              <div class="hint">{describe(rule)}</div>
-            </div>
-            <button type="button" onclick={() => move(i, -1)} disabled={i === 0} aria-label="Move up">↑</button>
-            <button type="button" onclick={() => move(i, 1)} disabled={i === rules.length - 1} aria-label="Move down">↓</button>
-            <button type="button" onclick={() => edit(i)}>Edit…</button>
-            <button type="button" onclick={() => remove(i)}>Delete</button>
-          </li>
-        {/each}
-      </ol>
-      <div>
-        <button type="button" onclick={add}>New rule…</button>
-      </div>
-      {#if error}
-        <p role="alert" class="error">{error}</p>
+
+      {#if shown.unreadable}
+        <p class="warn">
+          nomailer cannot read the rules script “{shown.unreadable.name}” on the server, so it cannot change it. It is shown
+          below, read-only. Change the rules in webmail.
+        </p>
+        <pre class="script">{shown.unreadable.text}</pre>
+        <div class="buttons">
+          <button type="button" onclick={oncancel}>Close</button>
+        </div>
+      {:else if shown.reserved && !replacing}
+        <p class="warn">
+          The server's own script for automatic replies, “{shown.reserved.name}”, is active on this account, so the rules
+          below do not run. It is shown below, read-only.
+        </p>
+        <pre class="script">{shown.reserved.text}</pre>
+        <p class="hint">
+          The rules run again by themselves once Automatic replies are switched off. Replacing the script now makes your
+          rules the active ones and stops the automatic reply; the script stays on the server, inactive.
+        </p>
+        <div class="buttons">
+          <button type="button" onclick={() => (replacing = true)}>Replace it with my rules…</button>
+          <button type="button" onclick={oncancel}>Close</button>
+        </div>
+      {:else}
+        {#if replacing && shown.reserved}
+          <p class="warn">
+            Saving will replace the active script “{shown.reserved.name}” and stop the automatic reply. It stays on the
+            server, inactive.
+          </p>
+        {/if}
+        {#if list.length === 0}
+          <p class="hint">There are no rules yet.</p>
+        {:else}
+          <ol class="list" aria-label="Rules">
+            {#each list as item, i (item.key)}
+              <li class:off={!item.enabled} class:chg={item.changed} data-rule={item.name}>
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  disabled={!item.canToggle}
+                  title={item.canToggle ? (item.enabled ? "On" : "Off") : "This rule can only be switched in webmail."}
+                  onchange={(e) => toggle(item, e.currentTarget.checked)}
+                  aria-label="Turn on {item.name}"
+                />
+                <span class="t">
+                  <span class="tl">
+                    <b>{item.name}</b>
+                    {#if item.rule === null}
+                      <span class="tag">Created in webmail</span>
+                      {#if item.reason}<HelpTip label="Why this rule is read-only" text={`${item.reason} ${KEEP_HELP}`} />{/if}
+                    {/if}
+                    {#if item.changed}<span class="tag chg">Changed in webmail</span>{/if}
+                  </span>
+                  <small>{summaryOf(item)}</small>
+                </span>
+                <span class="a">
+                  <button type="button" class="ib" onclick={() => move(i, -1)} disabled={i === 0} aria-label="Move up" title="Move up">
+                    <span class="up"><Icon name="chevronDown" size={14} /></span>
+                  </button>
+                  <button type="button" class="ib" onclick={() => move(i, 1)} disabled={i === list.length - 1} aria-label="Move down" title="Move down">
+                    <Icon name="chevronDown" size={14} />
+                  </button>
+                  {#if item.rule}
+                    <button type="button" class="sm" onclick={() => edit(i)} aria-label="Edit {item.name}">Edit…</button>
+                  {:else}
+                    <span title="Edit this rule in webmail"><button type="button" class="sm" disabled aria-label="Edit {item.name}">Edit…</button></span>
+                  {/if}
+                  <button type="button" class="sm quiet" onclick={() => remove(i)} aria-label="Delete {item.name}">Delete</button>
+                </span>
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        {#if error}
+          <p role="alert" class="error">{error}</p>
+        {/if}
+        <div class="foot">
+          <button type="button" onclick={add}><Icon name="plus" size={14} /> New rule…</button>
+          <span class="grow"></span>
+          <button type="button" onclick={oncancel}>Cancel</button>
+          <button class="primary" type="button" onclick={submit} disabled={busy}>{busy ? "Saving…" : "OK"}</button>
+        </div>
       {/if}
-      <div class="buttons">
-        <button type="button" onclick={oncancel}>Cancel</button>
-        <button class="primary" type="button" onclick={submit} disabled={busy}>{busy ? "Saving…" : "OK"}</button>
+    </div>
+  {/if}
+  {#if confirming !== null && list[confirming]}
+    {@const doomed = list[confirming]}
+    <div class="backdrop confirm" role="alertdialog" aria-modal="true" aria-label="Delete rule">
+      <div class="dialog narrow">
+        <h2>Delete this rule?</h2>
+        <p>“{doomed?.name}” was created in webmail; it is removed there too.</p>
+        <div class="buttons">
+          <button type="button" onclick={() => (confirming = null)}>Cancel</button>
+          <button type="button" class="primary danger" onclick={confirmRemove}>Delete</button>
+        </div>
       </div>
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
 <style>
-  .dialog {    width: min(38rem, 94vw);
+  .dialog {
+    width: min(40rem, 94vw);
     overflow: auto;
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-3);
+  }
+  .dialog.narrow {
+    width: min(34rem, 94vw);
   }
   h2 {
     margin: 0;
+  }
+  .sync {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+    margin: -4px 0 2px;
+  }
+  .notice.changed {
+    display: flex;
+    gap: var(--space-3);
+    align-items: flex-start;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--sun-line);
+    background: var(--sun-soft);
+    border-radius: var(--radius-md);
+    font-size: var(--text-md);
+  }
+  .notice.changed b {
+    display: block;
+  }
+  .acts {
+    display: flex;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
   }
   fieldset {
     border: 1px solid var(--line);
@@ -308,6 +555,10 @@
     gap: var(--space-3);
     align-items: center;
   }
+  .row input[aria-label="Text"] {
+    flex: 1;
+    min-width: 0;
+  }
   .grow {
     flex: 1;
     min-width: 0;
@@ -316,17 +567,92 @@
     list-style: none;
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
   }
   .list li {
-    display: flex;
-    gap: var(--space-3);
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    gap: 10px;
     align-items: center;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
-    padding: var(--space-3) var(--space-3);
+    padding: 8px 10px 8px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .list li:first-child {
+    border-top: 0;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+  .list li:last-child {
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+  .list li:only-child {
+    border-radius: var(--radius-md);
+  }
+  .list li.chg {
+    box-shadow: inset 3px 0 0 var(--sun-line);
+  }
+  .t {
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  .tl {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .tl b {
+    font-weight: 600;
+    font-size: var(--text-md);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .t small {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  li.off .tl b,
+  li.off .t small {
+    color: var(--text-tertiary);
+  }
+  .tag {
+    flex: none;
+    display: inline-block;
+    margin-left: 6px;
+    font-size: 10.5px;
+    font-weight: 650;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  .tag.chg {
+    background: var(--sun-soft);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--sun-line);
+  }
+  .a {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .ib {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+  }
+  .up {
+    display: grid;
+    transform: rotate(180deg);
   }
   .script {
     margin: 0;
@@ -338,11 +664,6 @@
     font-size: var(--text-sm);
     white-space: pre-wrap;
     word-break: break-word;
-  }
-  .row input:not([type]),
-  .row input[aria-label="Text"] {
-    flex: 1;
-    min-width: 0;
   }
   .hint {
     margin: 0;
@@ -362,10 +683,20 @@
     margin: 0;
     font-size: var(--text-md);
   }
-  .buttons {
+  .buttons,
+  .foot {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: var(--space-3);
     margin-top: var(--space-2);
+  }
+  .confirm {
+    z-index: 60;
+  }
+  button.sm {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: var(--text-sm);
   }
 </style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Address, CoreBridge, Rules } from "../bridge";
+  import type { Address, CoreBridge, RuleEdit, Rules } from "../bridge";
   import { formProblem, matchWording, ruleFromForm, suggestRule, type RuleForm } from "./createRule";
 
   /**
@@ -81,14 +81,24 @@
     return () => clearTimeout(wait);
   });
 
+  /** Why a rule cannot be added here, if it cannot. */
+  function blockedReason(r: Rules): string | null {
+    if (r.reserved) {
+      return `The server's script for automatic replies, “${r.reserved.name}”, is active on this account. Open All rules to replace it first.`;
+    }
+    if (r.unreadable) return "nomailer cannot read the rules script on the server. Change the rules in webmail.";
+    return null;
+  }
+
   async function submit() {
     if (busy) return;
     if (problem) {
       error = problem;
       return;
     }
-    if (rules.foreign) {
-      error = `Another Sieve script, “${rules.foreign.name}”, is active on this account. Open All rules to replace it first.`;
+    const blocked = blockedReason(rules);
+    if (blocked) {
+      error = blocked;
       return;
     }
     busy = true;
@@ -96,13 +106,30 @@
     const rule = ruleFromForm($state.snapshot(form));
     try {
       // Read the rules again: they may have changed since the page loaded.
-      const current = await bridge.getRules(accountId);
-      if (current.foreign) {
-        error = `Another Sieve script, “${current.foreign.name}”, is active on this account. Open All rules to replace it first.`;
+      // The rule goes after the others; the server's script keeps the rest
+      // as it is (D72). If webmail changed the rules in between, try once
+      // more on what the server holds now.
+      let saved = false;
+      for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+        const current = await bridge.getRules(accountId);
+        const why = blockedReason(current);
+        if (why) {
+          error = why;
+          busy = false;
+          return;
+        }
+        const rows: RuleEdit[] = [
+          ...current.rows.map((r) => ({ block: r.block, enabled: r.enabled, rule: null })),
+          { block: null, enabled: true, rule },
+        ];
+        const answer = await bridge.setRules(accountId, current.base, current.expected, rows, false);
+        saved = answer.conflict === null;
+      }
+      if (!saved) {
+        error = "The rules changed in webmail while saving. Try again.";
         busy = false;
         return;
       }
-      await bridge.setRules(accountId, [...current.rules, rule], false);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       busy = false;

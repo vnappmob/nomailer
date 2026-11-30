@@ -126,6 +126,10 @@ async fn run(created: &mut Created) -> Result<(), String> {
         .await
         .map_err(|e| format!("{e:?}"))?;
 
+    // Stores the hierarchy delimiter, which rule paths use.
+    queue::sync_rules(&mut backend, &store, &SystemClock, account)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
     let tag = new_message_id(&OsRandom, "x@example.test")[..8].to_owned();
     // A nested tagged folder: its rule path must be its full mailbox name.
     let parent = backend
