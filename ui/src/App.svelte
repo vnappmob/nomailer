@@ -120,7 +120,7 @@
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
   import NewFolderDialog from "./lib/NewFolderDialog.svelte";
-  import { folderPath, popDeleteQuestion, popEmptyQuestion, popForeverQuestion, rulesInto, rulesNotice } from "./lib/popFolders";
+  import { POP_FOLDER_SLASH, folderPath, popDeleteQuestion, popEmptyQuestion, popForeverQuestion, rulesInto, rulesNotice } from "./lib/popFolders";
   import CopyDialog from "./lib/CopyDialog.svelte";
   import { acceptsCopy, canCopyFolder } from "./lib/copyFolder";
   import CreateRule from "./lib/CreateRule.svelte";
@@ -3636,6 +3636,9 @@
       field: { label: "Folder name", value: m.name },
       action: "Rename",
       run: async (name) => {
+        if (account?.downloadsMail && mailboxes.some((x) => x.id === m.id) && name.includes("/")) {
+          throw new Error(POP_FOLDER_SLASH);
+        }
         await bridge!.renameMailbox(m.id, name);
         await refresh();
       },
