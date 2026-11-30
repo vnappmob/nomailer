@@ -52,7 +52,8 @@ export type ShortcutAction =
   | "goInbox"
   | "saveDraft"
   | "addressBook"
-  | "closeComposer";
+  | "closeComposer"
+  | "newFolder";
 
 export interface Binding {
   /** `KeyboardEvent.key`, compared case-insensitively. */
@@ -380,6 +381,14 @@ export const SHORTCUTS: Shortcut[] = [
     other: [{ key: "Escape" }],
     verifiedAgainstOutlook: true,
     note: "New Outlook's Esc (Close a new message). A floating composer panel minimises instead.",
+  },
+  {
+    action: "newFolder",
+    label: "New folder (accounts whose folders are on this computer)",
+    mac: [{ key: "n", mod: true, shift: true }],
+    other: [{ key: "e", mod: true, shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "Outlook's New Folder keys as the approved screen gives them (card p6-03, D74): Shift+Cmd+N in Outlook for Mac, Ctrl+Shift+E on Windows; not confirmed against Microsoft's shortcut pages.",
   },
 ];
 

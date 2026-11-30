@@ -1424,6 +1424,14 @@ export interface Account {
   mail?: boolean;
   /** For an account without mail: the host of its address, for Settings. */
   host?: string | null;
+  /**
+   * The account's mail is downloaded (POP3): its folders and mail are on
+   * this computer only, and the user creates folders of their own here
+   * (card p6-03, D74). Missing means no.
+   */
+  downloadsMail?: boolean;
+  /** For such an account: copies may be left on the mail server ("Leave messages on the server"). */
+  leavesOnServer?: boolean;
 }
 
 /** What a published calendar holds, from a test fetch (card l-01). */
@@ -1883,6 +1891,10 @@ export interface Rules {
   rows: RuleRow[];
   /** Folder paths a rule can move messages to. */
   folders: string[];
+  /** The role of each of `folders`, in the same order; absent from shells that do not send it (card p6-03). */
+  folderRoles?: (MailboxRole | null)[];
+  /** What separates folder names in a path; "/" when absent. */
+  folderSeparator?: string;
   /** Blocked senders, in lower case (card p4-19). */
   blocked: string[];
   /** The server's automatic-reply script is active; it is shown read-only and replacing it needs agreement. */
