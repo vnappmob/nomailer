@@ -2831,10 +2831,12 @@
           folderMenu = { x: box.left + 24, y: box.bottom, mailbox: m };
           return;
         }
-        if ((e.key === "Delete" || e.key === "Backspace") && !e.shiftKey && canEditFolder(m)) {
+        // On a folder, Delete acts on the folder, never on the selected
+        // message; a standard folder cannot be deleted, so it does nothing.
+        if (e.key === "Delete" || e.key === "Backspace") {
           e.preventDefault();
           e.stopPropagation();
-          void askDelete(m);
+          if (!e.shiftKey && canEditFolder(m)) void askDelete(m);
           return;
         }
       }

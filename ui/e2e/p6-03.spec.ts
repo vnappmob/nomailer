@@ -214,6 +214,21 @@ test("Delete folder says where it goes and names the rule that files into it", a
   await expect(plain).toBeVisible();
   await expect(plain.locator("[data-ask-notice]")).toHaveCount(0);
   await page.keyboard.press("Escape");
+
+  // On a standard folder Delete does nothing, and never reaches the selected message.
+  await folder(page, "Inbox").click();
+  await page.locator("button.row").first().click();
+  const before = (await page.evaluate(() => window.__nomailerStub!.calls.length)) as number;
+  await folder(page, "Inbox").focus();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Shift+Delete");
+  const after = (await page.evaluate(
+    (n) => (window.__nomailerStub!.calls as { method: string }[]).slice(n).map((c) => c.method),
+    before,
+  )) as string[];
+  expect(after.filter((m) => /delete|destroy|move|trash/i.test(m))).toEqual([]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
 });
 
 test("deleting a folder in Deleted Items for good says the server copies go too", async ({ page }) => {
