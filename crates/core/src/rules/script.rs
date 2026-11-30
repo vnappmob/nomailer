@@ -1354,13 +1354,15 @@ fn describe_action(c: &Command) -> String {
 
 /// The first action of `cmds` that takes the message out of the Inbox
 /// (card p6-02, D73): `fileinto` without `:copy` to another folder,
-/// `discard`, or `redirect` without `:copy` in a block without `keep`;
-/// nested `if`, `elsif` and `else` blocks included.
+/// `discard`, or `redirect` without `:copy`, in a block without `keep`
+/// (which keeps a copy in the Inbox); nested `if`, `elsif` and `else`
+/// blocks included.
 fn leaves_inbox(cmds: &[Command]) -> Option<String> {
     let copy = |c: &Command| c.args.contains(&Arg::Tag(":copy".into()));
     let keep = cmds.iter().any(|c| c.name == "keep");
     for c in cmds {
         let found = match c.name.as_str() {
+            "fileinto" | "discard" | "redirect" if keep => None,
             "fileinto" if !copy(c) => {
                 let inbox = c
                     .args
@@ -1371,7 +1373,7 @@ fn leaves_inbox(cmds: &[Command]) -> Option<String> {
                 (!inbox).then(|| describe_action(c))
             }
             "discard" => Some(describe_action(c)),
-            "redirect" if !copy(c) && !keep => Some(describe_action(c)),
+            "redirect" if !copy(c) => Some(describe_action(c)),
             "if" => leaves_inbox(c.block.as_deref().unwrap_or_default()).or_else(|| {
                 c.branches
                     .iter()

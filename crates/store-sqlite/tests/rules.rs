@@ -1046,6 +1046,10 @@ fn the_warning_stands_until_read_again_and_goes_when_unreadable() {
     server.refuse_read = Some(MailError::Unsupported("not now"));
     env.sync(&mut server);
     assert_eq!(env.view().webmail_filters.len(), 1);
+    // A passing failure keeps it too.
+    server.refuse_read = Some(MailError::Network("timed out".into()));
+    env.sync(&mut server);
+    assert_eq!(env.view().webmail_filters.len(), 1);
     // Unreadable (nothing listening, sign-in refused): no warning, no error.
     server.refuse_read = Some(MailError::Network("refused".into()));
     env.sync(&mut server);

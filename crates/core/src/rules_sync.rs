@@ -806,8 +806,16 @@ async fn sync_local<B: SieveScripts, S: Store>(
     };
     let server = match active_script(backend).await {
         Ok(found) => found,
-        // Not read this time: the last answer stands.
+        // Not read this time, or a passing failure (the network, a
+        // timeout): the last answer stands.
         Err(MailError::Unsupported(_)) => stored,
+        // A refused connection is a definite answer: nothing listens.
+        Err(e)
+            if e.is_transient()
+                && !matches!(&e, MailError::Network(k) if k.contains("refused")) =>
+        {
+            stored
+        }
         // Unreadable: no warning, and no error either.
         Err(_) => None,
     };

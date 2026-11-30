@@ -70,6 +70,12 @@ fn the_roundcube_fixture_lists_its_moves_only() {
 }
 
 #[test]
+fn keep_beside_a_move_leaves_a_copy_in_the_inbox() {
+    let text = "require [\"fileinto\"];\r\n# rule:[Copy away]\r\nif header :contains \"subject\" \"x\"\r\n{\r\n\tfileinto \"A\";\r\n\tkeep;\r\n}\r\n";
+    assert!(leaving_inbox(text).is_empty());
+}
+
+#[test]
 fn blocked_senders_are_listed() {
     let found = names(include_str!("fixtures/nomailer-blocked.sieve"));
     assert!(
