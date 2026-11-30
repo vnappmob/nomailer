@@ -386,6 +386,8 @@ fn main() {
             commands::search_server,
             commands::load_older,
             commands::focus_mailbox,
+            commands::offline_mail,
+            commands::set_body_policy,
             commands::save_attachment,
             commands::save_all_attachments,
             commands::attachment_data,

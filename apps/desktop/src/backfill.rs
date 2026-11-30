@@ -101,6 +101,38 @@ enum Wake {
 
 static BACKFILL: OnceLock<Backfill> = OnceLock::new();
 
+/// Why an account's background work waits after a failure, for Settings
+/// (card ux-36): the network, or anything else the server answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Network,
+    Server,
+}
+
+/// The accounts paused after a failure, with when the pause ends. Written by
+/// the thread, read by [`offline_mail`].
+static PAUSES: Mutex<Option<HashMap<AccountId, (Waiting, Instant)>>> = Mutex::new(None);
+
+fn publish_pause(id: AccountId, why: Option<(Waiting, Instant)>) {
+    if let Ok(mut pauses) = PAUSES.lock() {
+        let map = pauses.get_or_insert_with(HashMap::new);
+        match why {
+            Some(w) => map.insert(id, w),
+            None => map.remove(&id),
+        };
+    }
+}
+
+fn pause_of(id: AccountId, now: Instant) -> Option<Waiting> {
+    PAUSES
+        .lock()
+        .ok()?
+        .as_ref()?
+        .get(&id)
+        .filter(|(_, until)| *until > now)
+        .map(|(w, _)| *w)
+}
+
 /// Starts the thread. Called once at start-up.
 pub fn start(app: Arc<App>) {
     let (wake, woken) = mpsc::channel();
@@ -152,6 +184,13 @@ pub fn focus(mailbox: Option<MailboxId>, at_end: bool) {
     }
 }
 
+/// The body window or the storage limit changed (card ux-36): a longer
+/// window or a larger limit starts the prefetch again, so every account is
+/// looked at again. A pause stays, as for a folder opened.
+pub fn policy_changed() {
+    send(Wake::Focus);
+}
+
 fn focused() -> Focus {
     BACKFILL
         .get()
@@ -194,6 +233,7 @@ impl Idle {
             Wake::Synced(id) => {
                 self.settled.remove(&id);
                 self.paused.remove(&id);
+                publish_pause(id, None);
                 self.check_due.insert(id);
                 if let Some(work) = self.work.get_mut(&id) {
                     work.synced();
@@ -371,6 +411,12 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                         ),
                     );
                     idle.paused.insert(id, now + pause);
+                    let why = if kind == ErrorKind::Network {
+                        Waiting::Network
+                    } else {
+                        Waiting::Server
+                    };
+                    publish_pause(id, Some((why, now + pause)));
                 }
             }
         }
@@ -682,6 +728,136 @@ pub fn coverage(app: &App, account: AccountId, mailbox: MailboxId) -> Option<Cov
     })
 }
 
+/// An account's "Offline mail" as Settings and the status bar show it (card
+/// ux-36, D49). Sizes in bytes.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineMailDto {
+    /// `offline`: the account fills its lists and downloads contents in the
+    /// background; `downloads`: it keeps its mail on this computer in full
+    /// (POP3), so there is nothing to set.
+    pub kind: &'static str,
+    /// Months of mail whose contents are downloaded ahead; 0 for all.
+    pub window_months: u32,
+    /// The storage limit in MiB; `None` for no limit.
+    pub cache_mb: Option<u64>,
+    pub body_bytes: u64,
+    /// The body text kept for search, apart from the limit.
+    pub search_bytes: u64,
+    /// Messages stored, never more than the server's total for a folder.
+    pub stored: u64,
+    /// The server's total over the folders that report one.
+    pub total: u64,
+    pub complete: bool,
+    /// `complete`, `downloading`, `waiting` (not synced yet),
+    /// `waiting-network`, `slow-down`, `low-power` or `metered`.
+    pub state: &'static str,
+    /// The server can search message contents (capability, not protocol).
+    pub server_search: bool,
+    /// Also on battery: the work goes at a quarter of the speed.
+    pub slow: bool,
+    /// Mail received before this time (Unix seconds) is not downloaded ahead
+    /// because the storage limit was reached.
+    pub cut_at: Option<i64>,
+}
+
+/// The storage limit that stands for "No limit" (about 95 TB).
+pub const NO_LIMIT_MB: u64 = 100_000_000;
+
+/// How `state` is chosen, apart from the store: the list is complete, or
+/// the account has synced, then the failure that paused it, then the
+/// conditions. The conditions and a failure matter only while the list is
+/// incomplete; whether body work alone is paused is not reported.
+fn offline_state(
+    complete: bool,
+    synced: bool,
+    waiting: Option<Waiting>,
+    pace: Pace,
+) -> (&'static str, bool) {
+    let slow = pace == Pace::Slow;
+    let state = if complete {
+        "complete"
+    } else if !synced {
+        "waiting"
+    } else if waiting == Some(Waiting::Network) {
+        "waiting-network"
+    } else if waiting == Some(Waiting::Server) {
+        "slow-down"
+    } else {
+        match pace {
+            Pace::Paused(prefetch::PauseReason::LowPower) => "low-power",
+            Pace::Paused(_) => "metered",
+            _ => "downloading",
+        }
+    };
+    (state, slow)
+}
+
+/// What Settings and the status bar say about an account's offline mail.
+///
+/// The two byte counts are sums over every stored body and every indexed
+/// text of the account, which read the whole tables, so they are taken only
+/// when `detail` is set (Settings, opened on demand); otherwise they are 0.
+/// The status bar and the search hint call this every second during
+/// background work and use the cheap fields only.
+pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<OfflineMailDto, String> {
+    use nomailer_backend_pop3::Pop3Address;
+    let store = &app.store;
+    let e = |e: nomailer_core::shell::persistence::StoreError| mail::store_error(&e);
+    let row = store
+        .account(account)
+        .map_err(e)?
+        .ok_or_else(|| "The account no longer exists.".to_string())?;
+    let policy = store.body_policy(account).map_err(e)?;
+    let (body_bytes, search_bytes) = if detail {
+        (
+            store.body_usage(account).map_err(e)?,
+            store.search_text_usage(account).map_err(e)?,
+        )
+    } else {
+        (0, 0)
+    };
+    let downloads = Pop3Address::is_pop3(&row.session_url);
+    let counts: HashMap<MailboxId, u32> = store
+        .mailbox_stored_counts(account)
+        .map_err(e)?
+        .into_iter()
+        .collect();
+    let (mut stored, mut total) = (0u64, 0u64);
+    let mut complete = true;
+    for m in store.mailboxes(account).map_err(e)? {
+        let Some(t) = m.total else { continue };
+        stored += u64::from(counts.get(&m.id).copied().unwrap_or(0).min(t));
+        total += u64::from(t);
+        complete &= m.backfill_done || t == 0;
+    }
+    let synced = row.mail_state.is_some() && mail::backfills(app, account);
+    let (state, slow) = offline_state(
+        complete && synced,
+        synced,
+        pause_of(account, Instant::now()),
+        prefetch::pace(&SystemConditions),
+    );
+    Ok(OfflineMailDto {
+        kind: if downloads { "downloads" } else { "offline" },
+        window_months: policy.window_months,
+        cache_mb: (policy.cache_mb < NO_LIMIT_MB).then_some(policy.cache_mb),
+        body_bytes,
+        search_bytes,
+        stored,
+        total,
+        complete: state == "complete",
+        state,
+        slow,
+        cut_at: policy.cut,
+        server_search: app
+            .settings
+            .get()
+            .server_search_accounts
+            .contains(&account.0),
+    })
+}
+
 /// Tells the UI how far a folder has come. A round takes at least
 /// [`PAGE_INTERVAL`], so this runs at most once a second per account.
 fn announce(app: &App, account: AccountId, mailbox: MailboxId) {
@@ -701,6 +877,41 @@ mod tests {
             kind: ErrorKind::Server,
             message: "requestTooLarge".into(),
         }
+    }
+
+    /// What Settings says (card ux-36): a complete list wins, then a
+    /// missing first sync, a failure, and the conditions.
+    #[test]
+    fn the_offline_state_follows_the_list_then_the_failure_then_the_conditions() {
+        use prefetch::PauseReason::{ExpensiveNetwork, LowPower};
+        let state = |c, s, w, p| offline_state(c, s, w, p).0;
+        assert_eq!(state(true, true, None, Pace::Normal), "complete");
+        assert_eq!(
+            state(true, true, Some(Waiting::Network), Pace::Paused(LowPower)),
+            "complete"
+        );
+        assert_eq!(state(false, false, None, Pace::Normal), "waiting");
+        assert_eq!(state(false, true, None, Pace::Normal), "downloading");
+        assert_eq!(
+            state(false, true, Some(Waiting::Network), Pace::Normal),
+            "waiting-network"
+        );
+        assert_eq!(
+            state(false, true, Some(Waiting::Server), Pace::Paused(LowPower)),
+            "slow-down"
+        );
+        assert_eq!(
+            state(false, true, None, Pace::Paused(LowPower)),
+            "low-power"
+        );
+        assert_eq!(
+            state(false, true, None, Pace::Paused(ExpensiveNetwork)),
+            "metered"
+        );
+        assert_eq!(
+            offline_state(false, true, None, Pace::Slow),
+            ("downloading", true)
+        );
     }
 
     /// A repair page the server refuses holds back that folder's repair

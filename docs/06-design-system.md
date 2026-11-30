@@ -520,7 +520,7 @@ No mockup was made except for the first day of the week (Settings, Calendar, in 
 
 ### Mail sync coverage (card ux-32, D49)
 
-Designed 2026-11-23, without a mockup. The message list's progress row is built (card ux-33, for accounts whose folders are filled in the background, JMAP and IMAP on desktop since card ux-34) except the failure line with Retry, since the shell does not report a paused backfill to the UI yet; the rest is not built. It reuses existing parts (select, progress bar, notice text); no new tokens. The behaviour is in "Mail sync coverage" in the architecture document.
+Designed 2026-11-23, without a mockup. The message list's progress row is built (card ux-33, for accounts whose folders are filled in the background, JMAP and IMAP on desktop since card ux-34) except the failure line with Retry, since the shell does not report a paused backfill to the UI yet. Built 2026-11-30 (card ux-36): the Offline mail group, the status bar, the search coverage hint and the reading pane notice, with the wording below; how the build differs is in "Slice 4 as built" in the architecture document. It reuses existing parts (select, progress bar, notice text); no new tokens. The behaviour is in "Mail sync coverage" in the architecture document.
 
 - **Settings, Accounts, per account: "Offline mail".** A group under each JMAP or IMAP account, after the server settings:
   - *Download message contents*: a select with "Last month", "Last 3 months" (default), "Last 6 months", "Last 12 months" and "All". Description in `--text-secondary`: "Older messages are downloaded when you open them. The message list always shows all mail."

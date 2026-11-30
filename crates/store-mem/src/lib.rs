@@ -1664,6 +1664,11 @@ impl Store for MemStore {
         self.with(|s| s.body_usage(s.body_root(account)))
     }
 
+    fn search_text_usage(&self, _account: AccountId) -> Result<u64, StoreError> {
+        // This store indexes no body text (see `set_body_text`).
+        Ok(0)
+    }
+
     fn evict_bodies(&self, account: AccountId, eviction: &Eviction) -> Result<Evicted, StoreError> {
         self.with(|s| {
             let root = s.body_root(account);

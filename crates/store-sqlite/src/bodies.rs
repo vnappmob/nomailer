@@ -176,6 +176,22 @@ pub(crate) fn body_usage(conn: &Connection, account: AccountId) -> Result<u64, S
     usage_of(conn, root(conn, account)?)
 }
 
+/// The octets of body text in the search index of the account's group.
+pub(crate) fn search_text_usage(conn: &Connection, account: AccountId) -> Result<u64, StoreError> {
+    let sum: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT coalesce(sum(length(s.body)), 0)
+                 FROM email_search s JOIN emails e ON e.id = s.rowid
+                 WHERE e.account_id IN ({GROUP})"
+            ),
+            [root(conn, account)?],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    Ok(u64::try_from(sum).unwrap_or(0))
+}
+
 /// A body the eviction may remove: the email, the body's size, when the
 /// email was received, and whether that is inside the window.
 type Evictable = (i64, u64, Option<i64>, bool);
