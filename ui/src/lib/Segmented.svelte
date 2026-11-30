@@ -5,16 +5,19 @@
     options,
     label,
     onchange,
+    small = false,
   }: {
     value: T;
     options: { value: T; label: string }[];
     /** Accessible name of the group. */
     label: string;
     onchange: (value: T) => void;
+    /** The height of a small control (`--control-h-sm`), beside the search filter chips. */
+    small?: boolean;
   } = $props();
 </script>
 
-<div class="segmented" role="radiogroup" aria-label={label}>
+<div class="segmented" class:small role="radiogroup" aria-label={label}>
   {#each options as option (option.value)}
     <button
       type="button"
@@ -56,6 +59,15 @@
     background: transparent;
     box-shadow: none;
     color: var(--text-secondary);
+  }
+  .small {
+    box-sizing: border-box;
+    height: var(--control-h-sm);
+  }
+  .small button {
+    min-height: 0;
+    font-size: var(--text-sm);
+    padding: 0 var(--space-3);
   }
   button[aria-checked="true"],
   button[aria-checked="true"]:hover:not(:disabled) {

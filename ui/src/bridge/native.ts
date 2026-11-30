@@ -207,6 +207,8 @@ export const nativeBridge: CoreBridge = {
   retryChange: (accountId, operationId) => invoke<void>("retry_change", { accountId, operationId }),
   searchLocal: (accountId, text, filters) =>
     invoke<EmailRow[]>("search_local", { accountId, text, filters: filters ?? null }),
+  searchLocalIn: (targets, text, filters) =>
+    invoke<EmailRow[]>("search_local_in", { targets, text, filters: filters ?? null }),
   searchServer: (accountId, text, filters) =>
     invoke<EmailRow[]>("search_server", { accountId, text, filters: filters ?? null }),
   createMailbox: (accountId, name, parentId) =>

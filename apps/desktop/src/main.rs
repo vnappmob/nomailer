@@ -383,6 +383,7 @@ fn main() {
             commands::dismiss_dropped_changes,
             commands::change_account_settings,
             commands::search_local,
+            commands::search_local_in,
             commands::search_server,
             commands::load_older,
             commands::focus_mailbox,

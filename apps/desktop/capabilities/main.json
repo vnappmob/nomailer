@@ -81,6 +81,7 @@
     "allow-dismiss-change",
     "allow-retry-change",
     "allow-search-local",
+    "allow-search-local-in",
     "allow-search-server",
     "allow-load-older",
     "allow-focus-mailbox",
