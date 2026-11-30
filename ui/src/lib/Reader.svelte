@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CategoryDef, CoreBridge, EmailRow, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
+  import { NOT_DOWNLOADED } from "./offlineMail";
   import { shownAll } from "./categories";
   import { loadPrefs } from "./prefs";
   import { receiptNotice, type ReceiptNotice } from "./receiptBar";
@@ -25,6 +26,7 @@
     message,
     loading,
     error,
+    notDownloaded = false,
     confirmDestroy,
     senderImages = true,
     accountId = null,
@@ -68,6 +70,8 @@
     message: Message | null;
     loading: boolean;
     error: string | null;
+    /** The error is that the contents are not on this computer and the server is out of reach (card ux-36). */
+    notDownloaded?: boolean;
     /** Asking whether to delete the message permanently. */
     confirmDestroy: boolean;
     /** The sender's initials beside the name, as in the message list. */
@@ -354,7 +358,9 @@
           <InvitationCard calendar={bridge.calendar} emailId={row.id} />
         {/if}
       </div>
-      {#if error}
+      {#if error && notDownloaded}
+        <div class="notice not-downloaded" role="status" data-not-downloaded><Icon name="info" /><span>{NOT_DOWNLOADED}</span></div>
+      {:else if error}
         <p role="alert" class="error">{error}</p>
       {:else if loading || !message}
         {#key row.id}<BodyLoading />{/key}
@@ -738,6 +744,9 @@
   }
   .delayed .report-icon {
     color: var(--sun-text);
+  }
+  .not-downloaded {
+    margin: var(--space-4) var(--space-5);
   }
   .error {
     margin: 0;

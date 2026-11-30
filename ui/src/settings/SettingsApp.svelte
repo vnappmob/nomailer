@@ -16,6 +16,7 @@
     type Privacy,
     type LinkedSummary,
     type LocalMailStatus,
+    type OfflineMail,
     type Quota,
     type RemoteImagesPolicy,
     type Rule,
@@ -58,6 +59,7 @@
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
   import { quotaAdvice } from "../lib/quota";
+  import { LIMITS, WINDOWS, limitNotice, searchIndexText, statusLine, usagePercent, usageText } from "../lib/offlineMail";
   import { longDate } from "../lib/format";
   import {
     DEFAULT_WORK_HOURS,
@@ -154,6 +156,10 @@
   let startError = $state<string | null>(null);
   let page = $state<Page>(untrack(() => (embedded ? (initial ?? "accounts") : pageFromHash())));
   let accounts = $state<Account[]>([]);
+  /** What each mail account downloads for offline use and how far it has come (card ux-36, D49). */
+  let offlineMail = $state<Record<number, OfflineMail>>({});
+  /** Why the last change of an account's body window or limit failed. */
+  let offlineError = $state<Record<number, string>>({});
   /** The mailbox quota of each account the server reports one for (card p4-15). */
   let quotas = $state<Record<number, Quota>>({});
   /** Mail on this computer and held changes of each account (card ux-41, D51). */
@@ -387,7 +393,11 @@
       stops.push(await b.onUpdateProgress((p) => (updateProgress = p)));
       stops.push(await b.onSettingsPage((p) => void show(p)));
       stops.push(await b.onSettingsChanged((topic) => void changed(topic)));
-      poll = setInterval(() => void loadMail(), POLL_MS);
+      stops.push(await b.onMailCoverage(() => offlineSoon()));
+      poll = setInterval(() => {
+        void loadMail();
+        void loadOffline();
+      }, POLL_MS);
       await show(page);
       if (embedded) {
         await tick();
@@ -410,6 +420,7 @@
   onDestroy(() => {
     if (embedded && opener?.isConnected) opener.focus();
     clearInterval(poll);
+    clearTimeout(offlineTimer);
     for (const stop of stops) stop();
   });
 
@@ -771,6 +782,43 @@
     await loadAccounts();
   }
 
+  /** Reads each account's offline mail again (the numbers move while the background downloads). */
+  async function loadOffline() {
+    if (!bridge) return;
+    const read: Record<number, OfflineMail> = {};
+    for (const a of withMail(accounts)) {
+      const o = await bridge.offlineMail(a.id).catch(() => null);
+      if (o) read[a.id] = o;
+    }
+    offlineMail = read;
+  }
+
+  let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+  /** After a page of the background download: at most once a second. */
+  function offlineSoon() {
+    if (offlineTimer !== undefined) return;
+    offlineTimer = setTimeout(() => {
+      offlineTimer = undefined;
+      void loadOffline();
+    }, 1000);
+  }
+
+  async function changePolicy(a: Account, windowMonths: number, cacheMb: number | null) {
+    if (!bridge) return;
+    try {
+      await bridge.setBodyPolicy(a.id, windowMonths, cacheMb);
+      delete offlineError[a.id];
+    } catch (e) {
+      offlineError[a.id] = errorText(e);
+    }
+    await loadOffline();
+  }
+
+  /** "Raise limit" in the storage notice: the Storage limit select takes the focus. */
+  function raiseLimit(id: number) {
+    document.querySelector<HTMLElement>(`[data-offline-limit="${id}"]`)?.focus();
+  }
+
   async function loadAccounts() {
     if (!bridge) return;
     // Settings are about the user's own accounts; what others share is
@@ -788,6 +836,7 @@
       if (list.length > 0) sharedRead[a.id] = list;
     }
     quotas = read;
+    await loadOffline();
     locals = localRead;
     shared = sharedRead;
     const mail = withMail(accounts);
@@ -1387,6 +1436,65 @@
                 <button type="submit" class="primary" disabled={passwordBusy || passwordDraft === ""}>{passwordBusy ? "Checking…" : "Save password"}</button>
               </form>
             {/if}
+            {#if offlineMail[a.id]}
+              {@const o = offlineMail[a.id]!}
+              {@const pct = usagePercent(o)}
+              {@const notice = limitNotice(o)}
+              <div class="row sub offline-mail" data-offline-mail={a.id} role="group" aria-label="Offline mail, {a.name}">
+                <div class="text">
+                  <span class="label">Offline mail</span>
+                  {#if o.kind === "downloads"}
+                    <span class="desc">Mail from this account is kept on this computer in full.</span>
+                  {:else}
+                    <label class="field">
+                      <span>Download message contents</span>
+                      <select
+                        data-offline-window={a.id}
+                        value={String(o.windowMonths)}
+                        onchange={(e) => void changePolicy(a, Number(e.currentTarget.value), o.cacheMb)}
+                      >
+                        {#each WINDOWS as w (w.months)}
+                          <option value={String(w.months)}>{w.label}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    <span class="desc">Older messages are downloaded when you open them. The message list always shows all mail.</span>
+                    <label class="field">
+                      <span>Storage limit</span>
+                      <select
+                        data-offline-limit={a.id}
+                        value={o.cacheMb === null ? "none" : String(o.cacheMb)}
+                        onchange={(e) => {
+                          const v = e.currentTarget.value;
+                          void changePolicy(a, o.windowMonths, v === "none" ? null : Number(v));
+                        }}
+                      >
+                        {#each LIMITS as l (l.mb)}
+                          <option value={l.mb === null ? "none" : String(l.mb)}>{l.label}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    {#if pct !== null}
+                      <span class="meter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}
+                        ><span class="meter-fill" style:width="{pct}%"></span></span
+                      >
+                    {/if}
+                    <span class="desc tertiary" data-offline-usage={a.id}>{usageText(o)}</span>
+                    <span class="desc tertiary" data-offline-index={a.id}>{searchIndexText(o)}</span>
+                    <span class="desc" data-offline-status={a.id} role="status">{statusLine(o)}</span>
+                    {#if notice}
+                      <span class="notice note limit-notice" data-offline-notice={a.id}
+                        >{notice}
+                        <button type="button" class="link" onclick={() => raiseLimit(a.id)}>Raise limit</button></span
+                      >
+                    {/if}
+                    {#if offlineError[a.id]}
+                      <span class="desc error" role="alert">{offlineError[a.id]}</span>
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+            {/if}
             {#if shared[a.id]}
               <div class="row shared sub" data-shared-with-me={a.id}>
                 <div class="text">
@@ -1400,6 +1508,7 @@
                     {/each}
                   {/each}
                   <span class="desc">The owner manages access; it appears in the folder pane under this account.</span>
+                  <span class="desc" data-shared-offline={a.id}>Offline mail uses the settings of {a.name}.</span>
                 </div>
               </div>
             {/if}
@@ -2521,6 +2630,35 @@
   }
   .accounts.several .sub {
     padding-left: calc(var(--space-5) + 12px + var(--space-4) + var(--avatar) + var(--space-4));
+  }
+  .offline-mail .field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    margin-top: var(--space-3);
+    color: var(--text);
+    font-size: var(--text-sm);
+  }
+  .offline-mail .tertiary {
+    color: var(--text-tertiary);
+  }
+  .offline-mail .meter {
+    display: block;
+    height: 6px;
+    margin: var(--space-2) 0;
+    border-radius: 3px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .offline-mail .meter-fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .offline-mail .limit-notice {
+    display: block;
+    margin-top: var(--space-2);
   }
   .row.change-address {
     display: block;

@@ -193,6 +193,9 @@ pub struct Stored {
     /// Accounts whose server lists every message id, so the app fills each
     /// folder in the background instead of offering Load older (D49).
     pub backfill_accounts: Vec<i64>,
+    /// Accounts whose server can search message contents, as the last sync
+    /// found; the search coverage hint reads it (card ux-36, D49).
+    pub server_search_accounts: Vec<i64>,
     /// Accounts (local ids) whose server offers no calendars, as the last
     /// sync found; the module rail hides Calendar for them (card p5-06).
     pub no_calendar_accounts: Vec<i64>,
@@ -242,6 +245,7 @@ impl Default for Stored {
             update_channel: crate::updates::Channel::Stable,
             scheduling_accounts: Vec::new(),
             backfill_accounts: Vec::new(),
+            server_search_accounts: Vec::new(),
             no_calendar_accounts: Vec::new(),
             no_contacts_accounts: Vec::new(),
             delayed_send_limits: BTreeMap::new(),

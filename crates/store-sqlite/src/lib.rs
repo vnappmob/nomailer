@@ -1951,6 +1951,10 @@ impl Store for SqliteStore {
         bodies::body_usage(&*self.conn()?, account)
     }
 
+    fn search_text_usage(&self, account: AccountId) -> Result<u64, StoreError> {
+        bodies::search_text_usage(&*self.conn()?, account)
+    }
+
     fn evict_bodies(&self, account: AccountId, eviction: &Eviction) -> Result<Evicted, StoreError> {
         bodies::evict_bodies(&mut *self.conn()?, account, eviction)
     }
@@ -3156,6 +3160,8 @@ mod tests {
                 .len()
         };
         assert_eq!(found(), 1);
+        let text = store.search_text_usage(account).unwrap();
+        assert!(text > 0, "the index holds the body text");
         let r = store
             .evict_bodies(
                 account,
@@ -3170,6 +3176,7 @@ mod tests {
         assert_eq!((r.count, r.usage), (1, 0));
         assert_eq!(store.raw_body(email).unwrap(), None);
         assert_eq!(found(), 1, "the search text is kept");
+        assert_eq!(store.search_text_usage(account).unwrap(), text);
         assert!(store.email(email).unwrap().is_some(), "the summary is kept");
     }
 

@@ -32,6 +32,7 @@
     type EmlFile,
     type FileDropEvent,
     type MailCoverage,
+    type OfflineMail,
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
@@ -60,7 +61,7 @@
   import { exportProgressText } from "./lib/filesInOut";
   import SignInBanner from "./lib/SignInBanner.svelte";
   import UnsavedNotice from "./lib/UnsavedNotice.svelte";
-  import { accountPage, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
+  import { accountPage, errorKindOf, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
   import ModuleRail, { type Module, type RailAccount } from "./lib/ModuleRail.svelte";
   import {
     accountColour,
@@ -112,6 +113,7 @@
   import MessageList from "./lib/MessageList.svelte";
   import BackfillRow from "./lib/BackfillRow.svelte";
   import { backfills, folderComplete, showsProgress, withCoverage } from "./lib/backfill";
+  import { NOT_DOWNLOADED, searchHint, updatingText } from "./lib/offlineMail";
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
   import CopyDialog from "./lib/CopyDialog.svelte";
@@ -262,6 +264,31 @@
   let message = $state<Message | null>(null);
   let messageLoading = $state(false);
   let messageError = $state<string | null>(null);
+  /** The message could not be loaded because its contents are not on this computer and the server is out of reach (card ux-36). */
+  let messageNotDownloaded = $state(false);
+  /** What each mail account downloads for offline use and how far it has come (card ux-36, D49). */
+  let offlineMail = $state<Record<number, OfflineMail>>({});
+  let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function loadOfflineMail() {
+    const b = bridge;
+    if (!b) return;
+    const read: Record<number, OfflineMail> = {};
+    for (const a of accounts) {
+      const o = await b.offlineMail(a.id).catch(() => null);
+      if (o) read[a.id] = o;
+    }
+    offlineMail = read;
+  }
+
+  /** After a page of the background download or a sync: at most once a second. */
+  function offlineSoon() {
+    if (offlineTimer !== undefined) return;
+    offlineTimer = setTimeout(() => {
+      offlineTimer = undefined;
+      void loadOfflineMail();
+    }, 1000);
+  }
   let syncing = $state(false);
   /** The shown folder's list has not been read from the store yet (skeleton rows, F33). */
   let listLoading = $state(true);
@@ -351,6 +378,12 @@
   let filterEpoch = $state(0);
   let searchingServer = $state(false);
   let searchNote = $state<string | null>(null);
+  /** The coverage hint under the search results (card ux-36). */
+  const searchCoverage = $derived(
+    searched === null ? null : searchHint(account ? (offlineMail[account.id] ?? null) : null, offline, bridge?.backfillOnScroll ?? false),
+  );
+  /** The status bar's account of the message lists still downloading. */
+  const updating = $derived(updatingText(accounts.map((a) => offlineMail[a.id] ?? null)));
   let loadingOlder = $state(false);
   /** The list length at which asking for older messages gave nothing or failed; stops the list asking again until something changes. */
   let exhaustedAt = $state<number | null>(null);
@@ -1001,7 +1034,10 @@
       const loaded = await bridge.loadMessage(row.id);
       if (selected?.id === row.id) message = loaded;
     } catch (e) {
-      if (selected?.id === row.id) messageError = errorText(e);
+      if (selected?.id === row.id) {
+        messageError = errorText(e);
+        messageNotDownloaded = false;
+      }
     }
   }
 
@@ -1169,6 +1205,7 @@
       const first = accounts.find((a) => a.isDefault) ?? accounts[0];
       if (first) await openAccount(first);
       void loadFolderSets();
+      void loadOfflineMail();
       poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
       snoozePoll = setInterval(async () => {
         try {
@@ -1666,6 +1703,7 @@
       if (account?.id !== id) return;
       lastSync = new Date();
       contactsVersion += 1;
+      offlineSoon();
       await refresh();
       await loadAutoReplies();
       await loadRules();
@@ -1707,6 +1745,7 @@
    */
   async function coverageChanged(e: MailCoverage) {
     if (!bridge) return;
+    offlineSoon();
     if (account?.id !== e.accountId) {
       const boxes = folderSets[e.accountId];
       if (boxes) folderSets = { ...folderSets, [e.accountId]: withCoverage(boxes, e) };
@@ -1847,6 +1886,7 @@
     thread = [];
     message = null;
     messageError = null;
+    messageNotDownloaded = false;
     messageLoading = true;
     // Only the newest message is open; older unread ones are read when expanded.
     if (row.count !== undefined) void loadThread(row);
@@ -1855,7 +1895,10 @@
       const loaded = await bridge.loadMessage(row.id);
       if (selected?.id === row.id) message = loaded;
     } catch (e) {
-      if (selected?.id === row.id) messageError = errorText(e);
+      if (selected?.id === row.id) {
+        messageError = errorText(e);
+        messageNotDownloaded = errorKindOf(e) === "network" || offline;
+      }
     } finally {
       if (selected?.id === row.id) messageLoading = false;
     }
@@ -2378,6 +2421,7 @@
     const serial = ++searchSerial;
     searched = text;
     searchNote = null;
+    void loadOfflineMail();
     selected = null;
     message = null;
     try {
@@ -2443,6 +2487,7 @@
     thread = [];
     message = null;
     messageError = null;
+    messageNotDownloaded = false;
     messageLoading = true;
     list?.reveal(next.id);
     if (inList) focusRow(next.id);
@@ -4079,6 +4124,9 @@
                     : `Results for “${searched}”${filters.mailboxId == null ? " in all folders" : ""}`}
                 <button class="link" onclick={() => { clearSearch(); if (view !== null) void selectView(view); else if (mailboxId !== null) void selectMailbox(mailboxId); }}>Clear</button>
               </p>
+              {#if searchCoverage}
+                <p class="muted note search-coverage" data-search-coverage><Icon name="info" size={14} />{searchCoverage}</p>
+              {/if}
               {#if searchNote}
                 <p class="muted note">{searchNote}</p>
               {/if}
@@ -4232,6 +4280,7 @@
                 {message}
                 loading={messageLoading}
                 error={messageError}
+                notDownloaded={messageNotDownloaded}
                 {confirmDestroy}
                 senderImages={prefs.senderImages}
                 zoom={prefs.textZoom}
@@ -4302,6 +4351,8 @@
       outbox={outbox.length}
       autoRepliesOn={autoReplies?.enabled ?? false}
       accounts={accounts.length}
+      {updating}
+      onupdating={() => openSettings("accounts")}
       onautoreplies={() => openMailSettings("auto-replies")}
       signIn={signInFailed && account ? account.name : null}
       unsaved={unsaved.length}
@@ -5140,6 +5191,16 @@
     display: flex;
     justify-content: space-between;
     gap: var(--space-3);
+  }
+
+  .search-coverage {
+    justify-content: flex-start;
+    align-items: flex-start;
+    color: var(--text-tertiary);
+  }
+  .search-coverage :global(svg) {
+    flex-shrink: 0;
+    margin-top: 2px;
   }
 
   /* ---- Reading pane ---- */

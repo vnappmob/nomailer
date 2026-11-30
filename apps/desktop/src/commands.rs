@@ -1240,6 +1240,40 @@ pub fn focus_mailbox(mailbox_id: Option<i64>, at_end: Option<bool>) {
     crate::backfill::focus(mailbox_id.map(MailboxId), at_end.unwrap_or(false));
 }
 
+/// An account's offline mail: the body window and storage limit, what is
+/// downloaded, and how the background work stands (card ux-36, D49).
+#[tauri::command]
+pub fn offline_mail(
+    app: AppState<'_>,
+    account_id: i64,
+) -> Result<crate::backfill::OfflineMailDto, String> {
+    crate::backfill::offline_mail(&app, AccountId(account_id))
+}
+
+/// Sets an account's body window (months, 0 for all mail) and storage limit
+/// (MiB, `None` for no limit). A linked account's parent is changed, and the
+/// background work starts again (D49, "Changing the settings").
+#[tauri::command]
+pub fn set_body_policy(
+    app: AppState<'_>,
+    account_id: i64,
+    window_months: u32,
+    cache_mb: Option<u64>,
+) -> Result<(), String> {
+    if ![0, 1, 3, 6, 12].contains(&window_months) {
+        return Err("Choose one of the listed periods.".into());
+    }
+    let cache_mb = cache_mb.unwrap_or(crate::backfill::NO_LIMIT_MB);
+    if cache_mb == 0 || cache_mb > crate::backfill::NO_LIMIT_MB {
+        return Err("Choose one of the listed limits.".into());
+    }
+    app.store
+        .set_body_policy(AccountId(account_id), window_months, cache_mb)
+        .map_err(|e| store_error(&e))?;
+    crate::backfill::policy_changed();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_emails(
     app: AppState<'_>,

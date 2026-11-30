@@ -12,6 +12,8 @@
     outbox,
     autoRepliesOn,
     accounts,
+    updating = null,
+    onupdating,
     onautoreplies,
     signIn = null,
     unsaved = 0,
@@ -27,6 +29,10 @@
     outbox: number;
     autoRepliesOn: boolean;
     accounts: number;
+    /** "Updating message list · 64%" while a message list is still downloading (card ux-36, D49), replacing "Up to date". */
+    updating?: string | null;
+    /** Opens Settings, Accounts. */
+    onupdating?: () => void;
     onautoreplies: () => void;
     /** The name of the open account when its password was refused (ux-06, mockup "mail-error"). */
     signIn?: string | null;
@@ -51,6 +57,8 @@
       <span class="dot busy" aria-hidden="true"></span>Updating…
     {:else if error}
       <span class="dot bad" aria-hidden="true"></span><span title={error}>Could not update · {error}</span>
+    {:else if updating && lastSync}
+      <button class="item link-like" data-updating onclick={onupdating}><span class="dot busy" aria-hidden="true"></span>{updating}</button>
     {:else if lastSync}
       <span class="dot ok" aria-hidden="true"></span>Up to date · {time(lastSync)}
     {:else}

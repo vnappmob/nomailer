@@ -115,6 +115,8 @@ fn main() {
             "search_server",
             "load_older",
             "focus_mailbox",
+            "offline_mail",
+            "set_body_policy",
             "save_attachment",
             "save_all_attachments",
             "attachment_data",

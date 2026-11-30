@@ -84,6 +84,7 @@
     "allow-search-server",
     "allow-load-older",
     "allow-focus-mailbox",
+    "allow-offline-mail",
     "allow-get-auto-replies",
     "allow-set-auto-replies",
     "allow-dismiss-auto-replies-failure",

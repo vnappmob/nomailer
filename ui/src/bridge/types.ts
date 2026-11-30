@@ -360,6 +360,18 @@ export interface CoreBridge {
   /** Calls `handler` after each page of the background download of message lists (D49). */
   onMailCoverage(handler: (event: MailCoverage) => void): Promise<() => void>;
   /**
+   * The account's offline mail: the body window and storage limit, what is
+   * downloaded and how the background work stands (card ux-36, D49). Null
+   * where the client has none (the web client).
+   */
+  offlineMail(accountId: number): Promise<OfflineMail | null>;
+  /**
+   * Sets the months of mail whose contents are downloaded ahead (0 for all)
+   * and the storage limit in MiB (null for no limit). A shorter window
+   * deletes nothing at once; a smaller limit evicts at once (card ux-36).
+   */
+  setBodyPolicy(accountId: number, windowMonths: number, cacheMb: number | null): Promise<void>;
+  /**
    * The account's automatic replies as the store holds them. `supported` is
    * false for accounts whose server offers none; the UI then shows nothing.
    */
@@ -1486,6 +1498,36 @@ export interface Mailbox {
   /** The folder is only on this computer (card ux-41, D51): "On this computer" or one of its folders. */
   local?: boolean;
 }
+
+/**
+ * An account's offline mail (card ux-36, D49); sizes in bytes. `downloads`
+ * is an account that keeps its mail on this computer in full (POP3): nothing
+ * to set.
+ */
+export interface OfflineMail {
+  kind: "offline" | "downloads";
+  /** Months of mail whose contents are downloaded ahead; 0 for all mail. */
+  windowMonths: number;
+  /** The storage limit in MiB; null for no limit. */
+  cacheMb: number | null;
+  bodyBytes: number;
+  /** The text kept for search, apart from the limit. */
+  searchBytes: number;
+  /** Messages stored, never more than the server's total for a folder. */
+  stored: number;
+  total: number;
+  /** Every folder's list is complete. */
+  complete: boolean;
+  state: OfflineState;
+  /** On battery: the background work goes at a quarter of the speed. */
+  slow: boolean;
+  /** Mail received before this time (Unix seconds) is not downloaded ahead because the limit was reached. */
+  cutAt: number | null;
+  /** The server can search message contents. */
+  serverSearch: boolean;
+}
+
+export type OfflineState = "complete" | "downloading" | "waiting" | "waiting-network" | "slow-down" | "low-power" | "metered";
 
 /** A folder's coverage after a page of the background download (D49). */
 export interface MailCoverage {

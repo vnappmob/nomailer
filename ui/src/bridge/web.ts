@@ -372,6 +372,8 @@ export const bridge: CoreBridge = {
   // is scrolled.
   focusMailbox: () => Promise.resolve(),
   onMailCoverage: () => Promise.resolve(() => {}),
+  offlineMail: () => Promise.resolve(null),
+  setBodyPolicy: () => Promise.resolve(),
   onMailChanged: async (handler) => {
     await ready;
     core.setMailChangedHandler(handler);
