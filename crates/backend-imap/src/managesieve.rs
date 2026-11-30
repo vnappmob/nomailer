@@ -37,6 +37,15 @@ const MAX_LITERAL: usize = 4 * 1024 * 1024;
 /// Most lines in one response.
 const MAX_LINES: usize = 10_000;
 
+/// Most bytes, lines and literals together, in one response to a command:
+/// a hostile server cannot fill memory with many literals on one line.
+const RESPONSE_BUDGET: usize = 8 * 1024 * 1024;
+
+/// Most bytes in the greeting and the answers around `STARTTLS` and the
+/// sign-in, which hold capabilities only; the greeting arrives before TLS,
+/// where anyone on the path can write to it.
+const SMALL_BUDGET: usize = 64 * 1024;
+
 /// Longest quoted string sent; longer values go as a literal (RFC 5804
 /// section 4, `quoted`).
 const MAX_QUOTED: usize = 1024;
@@ -203,28 +212,47 @@ async fn read_raw_line<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<Vec<u8>, Ma
 /// of the line after each literal.
 pub(crate) async fn read_tokens<R: AsyncBufRead + Unpin>(
     r: &mut R,
+    budget: &mut usize,
 ) -> Result<Vec<Token>, MailError> {
     let mut tokens = Vec::new();
     loop {
         let raw = read_raw_line(r).await?;
+        *budget = budget
+            .checked_sub(raw.len())
+            .ok_or_else(|| protocol("response too large"))?;
         let (mut found, literal) = tokenize(&raw)?;
         tokens.append(&mut found);
         let Some(n) = literal else {
             return Ok(tokens);
         };
+        // Counted before the memory is taken.
+        *budget = budget
+            .checked_sub(n)
+            .ok_or_else(|| protocol("response too large"))?;
         let mut value = vec![0; n];
         r.read_exact(&mut value).await.map_err(|e| network(&e))?;
         tokens.push(Token::Str(value));
     }
 }
 
-/// Reads data lines up to the completion (`OK`, `NO` or `BYE`).
+/// Reads data lines up to the completion (`OK`, `NO` or `BYE`), within
+/// [`RESPONSE_BUDGET`].
+#[cfg(test)]
 pub(crate) async fn read_response<R: AsyncBufRead + Unpin>(
     r: &mut R,
 ) -> Result<Response, MailError> {
+    read_response_within(r, RESPONSE_BUDGET).await
+}
+
+/// Reads data lines up to the completion, refusing a response of more than
+/// `budget` bytes.
+pub(crate) async fn read_response_within<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    mut budget: usize,
+) -> Result<Response, MailError> {
     let mut lines = Vec::new();
     loop {
-        let tokens = read_tokens(r).await?;
+        let tokens = read_tokens(r, &mut budget).await?;
         let status = match tokens.first() {
             Some(Token::Atom(a)) if a.eq_ignore_ascii_case("OK") => Some(Status::Ok),
             Some(Token::Atom(a)) if a.eq_ignore_ascii_case("NO") => Some(Status::No),
@@ -305,10 +333,12 @@ fn refused(step: Step, response: &Response) -> MailError {
         return MailError::Network("the Sieve server is unavailable for now".into());
     }
     match (step, response.status) {
-        (Step::Auth, _) => MailError::Authentication,
-        (Step::StartTls | Step::Greeting, _) => {
-            MailError::Unsupported("a ManageSieve server without STARTTLS")
+        (Step::Greeting, Status::Bye) => {
+            MailError::Network("the Sieve server closed the connection".into())
         }
+        (Step::Greeting, _) => MailError::Unsupported("a ManageSieve server that refuses sessions"),
+        (Step::Auth, _) => MailError::Authentication,
+        (Step::StartTls, _) => MailError::Unsupported("a ManageSieve server without STARTTLS"),
         (_, Status::Bye) => MailError::Network("the Sieve server closed the connection".into()),
         _ if response.has_code("NONEXISTENT") => MailError::NotFound,
         _ if response.has_code("ACTIVE") => MailError::Rejected("scriptIsActive".into()),
@@ -371,7 +401,14 @@ async fn send<T: AsyncWrite + Unpin>(stream: &mut T, data: &[u8]) -> Result<(), 
 }
 
 async fn receive<R: AsyncBufRead + Unpin>(r: &mut R) -> Result<Response, MailError> {
-    tokio::time::timeout(REPLY_TIMEOUT, read_response(r))
+    receive_within(r, RESPONSE_BUDGET).await
+}
+
+async fn receive_within<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    budget: usize,
+) -> Result<Response, MailError> {
+    tokio::time::timeout(REPLY_TIMEOUT, read_response_within(r, budget))
         .await
         .map_err(|_| MailError::Network("timed out".into()))?
 }
@@ -404,7 +441,7 @@ pub async fn connect<C: StreamConnector>(
         .await
         .map_err(|e| network(&e))?;
     let mut io = BufReader::new(plain);
-    let greeting = receive(&mut io).await?;
+    let greeting = receive_within(&mut io, SMALL_BUDGET).await?;
     if greeting.status != Status::Ok {
         return Err(refused(Step::Greeting, &greeting));
     }
@@ -413,7 +450,7 @@ pub async fn connect<C: StreamConnector>(
         return Err(refused(Step::StartTls, &greeting));
     }
     send(io.get_mut(), b"STARTTLS\r\n").await?;
-    let started = receive(&mut io).await?;
+    let started = receive_within(&mut io, SMALL_BUDGET).await?;
     if started.status != Status::Ok {
         return Err(refused(Step::StartTls, &started));
     }
@@ -427,7 +464,7 @@ pub async fn connect<C: StreamConnector>(
         .await
         .map_err(|e| network(&e))?;
     let mut io = BufReader::new(stream);
-    let renewed = receive(&mut io).await?;
+    let renewed = receive_within(&mut io, SMALL_BUDGET).await?;
     if renewed.status != Status::Ok {
         return Err(refused(Step::StartTls, &renewed));
     }
@@ -928,6 +965,26 @@ mod tests {
             read_response(&mut input).await,
             Err(MailError::Protocol(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_response_larger_than_its_budget_is_refused() {
+        // Many literals on one line: refused once their sum passes the
+        // budget, before the memory for the next one is taken.
+        let mut line = Vec::new();
+        for _ in 0..4 {
+            line.extend_from_slice(b"{40}\r\n");
+            line.extend_from_slice(&[b'x'; 40]);
+        }
+        line.extend_from_slice(b"\r\nOK\r\n");
+        let mut short: &[u8] = &line;
+        assert!(matches!(
+            read_response_within(&mut short, 100).await,
+            Err(MailError::Protocol(_))
+        ));
+        let mut enough: &[u8] = &line;
+        let r = read_response_within(&mut enough, 1000).await.unwrap();
+        assert_eq!(r.lines[0].len(), 4);
     }
 
     #[test]

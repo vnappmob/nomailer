@@ -820,10 +820,15 @@ async fn connect_imap(
     Ok(backend)
 }
 
+/// A connection refused outright: nothing listens on the port.
+fn refused_connection(e: &MailError) -> bool {
+    matches!(e, MailError::Network(kind) if kind.contains("refused"))
+}
+
 /// Probes the ManageSieve server of an IMAP account when the last probe is
 /// old enough (card p5-08, D71). Any failure counts as "no rules", except a
-/// network failure on an account whose rules worked, which keeps them and
-/// is tried again sooner. Logs the outcome without host or user.
+/// network failure on an account whose rules worked, which keeps them; a
+/// network failure other than a refused connection is tried again sooner. Logs the outcome without host or user.
 async fn refresh_sieve(app: &App, id: AccountId, backend: &mut AccountBackend) {
     if !app.imap_pools.sieve_due(id, Instant::now()) {
         return;
@@ -851,7 +856,12 @@ async fn refresh_sieve(app: &App, id: AccountId, backend: &mut AccountBackend) {
                     }
                     (known, true)
                 }
-                _ => (SieveProbe::default(), false),
+                // A network failure before any answer is tried again soon;
+                // a refused connection, sign-in or STARTTLS stands longer.
+                _ => (
+                    SieveProbe::default(),
+                    e.is_transient() && !refused_connection(&e),
+                ),
             }
         }
     };

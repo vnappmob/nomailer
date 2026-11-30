@@ -182,7 +182,10 @@ async fn rules_need_fileinto_and_imap4flags() {
 async fn a_refused_sieve_sign_in_is_not_a_wrong_password() {
     let sieve = include_str!("../fixtures/sieve-auth-refused.sieve");
     let (mut account, _) = imap_account(sieve).await;
-    assert_eq!(account.probe_sieve().await, Err(MailError::Authentication));
+    assert_eq!(
+        account.probe_sieve().await,
+        Err(MailError::Rejected("sieveSignIn".into()))
+    );
     assert!(!account.sieve_supported());
     // Later calls open a new session, which the mock refuses as closed:
     // what matters is that a refused sign-in never reads as Authentication.
@@ -210,6 +213,11 @@ async fn deleting_the_active_script_deactivates_it_first() {
     account.delete_sieve_script("nomailer-rules").await.unwrap();
     // Gone already is not an error.
     account.delete_sieve_script("nomailer-rules").await.unwrap();
+    // Another program's script is never deleted.
+    assert_eq!(
+        account.delete_sieve_script("other").await,
+        Err(MailError::Rejected("foreignScript".into()))
+    );
     assert_eq!(mock.remaining(), 0);
 }
 

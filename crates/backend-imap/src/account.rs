@@ -383,7 +383,7 @@ where
             },
             Err(e) => {
                 self.sieve = Some(SieveProbe::default());
-                return Err(e);
+                return Err(sieve_error(e));
             }
         };
         self.sieve = Some(probe.clone());
@@ -837,6 +837,11 @@ where
     }
 
     async fn delete_sieve_script(&mut self, id: &str) -> Result<(), MailError> {
+        // Only our own script is ever deleted; another program's script is
+        // at most deactivated (card p5-08).
+        if id != nomailer_core::queue::RULES_SCRIPT {
+            return Err(MailError::Rejected("foreignScript".into()));
+        }
         let result = match self.sieve_client().await {
             Ok(client) => delete_script(client, id).await,
             Err(e) => Err(e),
