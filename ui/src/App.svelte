@@ -13,6 +13,7 @@
     type Mailbox,
     type Message,
     type SearchFilters,
+    type SearchTarget,
     type AutoReplies as AutoRepliesState,
     type Rules as RulesState,
     type OutboxItem,
@@ -32,6 +33,7 @@
     type EmlFile,
     type FileDropEvent,
     type MailCoverage,
+    type OfflineMail,
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
@@ -60,7 +62,7 @@
   import { exportProgressText } from "./lib/filesInOut";
   import SignInBanner from "./lib/SignInBanner.svelte";
   import UnsavedNotice from "./lib/UnsavedNotice.svelte";
-  import { accountPage, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
+  import { accountPage, errorKindOf, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
   import ModuleRail, { type Module, type RailAccount } from "./lib/ModuleRail.svelte";
   import {
     accountColour,
@@ -112,6 +114,7 @@
   import MessageList from "./lib/MessageList.svelte";
   import BackfillRow from "./lib/BackfillRow.svelte";
   import { backfills, folderComplete, showsProgress, withCoverage } from "./lib/backfill";
+  import { NOT_DOWNLOADED, searchHint, updatingText } from "./lib/offlineMail";
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
   import CopyDialog from "./lib/CopyDialog.svelte";
@@ -119,6 +122,20 @@
   import CreateRule from "./lib/CreateRule.svelte";
   import { folderPath as rulePath } from "./lib/createRule";
   import SearchFilterRow from "./lib/SearchFilterRow.svelte";
+  import {
+    addResults,
+    effectiveScope,
+    folderFilterShown,
+    scopeChoices,
+    scopePhrase,
+    scopeTargets,
+    serverFailedNote,
+    targetFilters,
+    withAccount,
+    SCOPE_LABELS,
+    type ScopeContext,
+    type SearchScope,
+  } from "./lib/searchScope";
   import SearchPim from "./lib/SearchPim.svelte";
   import { PIM_SEARCH_DELAY_MS, anyHits, noPimResults } from "./lib/pimSearch";
   import {
@@ -262,6 +279,31 @@
   let message = $state<Message | null>(null);
   let messageLoading = $state(false);
   let messageError = $state<string | null>(null);
+  /** The message could not be loaded because its contents are not on this computer and the server is out of reach (card ux-36). */
+  let messageNotDownloaded = $state(false);
+  /** What each mail account downloads for offline use and how far it has come (card ux-36, D49). */
+  let offlineMail = $state<Record<number, OfflineMail>>({});
+  let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function loadOfflineMail() {
+    const b = bridge;
+    if (!b) return;
+    const read: Record<number, OfflineMail> = {};
+    for (const a of accounts) {
+      const o = await b.offlineMail(a.id).catch(() => null);
+      if (o) read[a.id] = o;
+    }
+    offlineMail = read;
+  }
+
+  /** After a page of the background download or a sync: at most once a second. */
+  function offlineSoon() {
+    if (offlineTimer !== undefined) return;
+    offlineTimer = setTimeout(() => {
+      offlineTimer = undefined;
+      void loadOfflineMail();
+    }, 1000);
+  }
   let syncing = $state(false);
   /** The shown folder's list has not been read from the store yet (skeleton rows, F33). */
   let listLoading = $state(true);
@@ -351,6 +393,12 @@
   let filterEpoch = $state(0);
   let searchingServer = $state(false);
   let searchNote = $state<string | null>(null);
+  /** The coverage hint under the search results (card ux-36). */
+  const searchCoverage = $derived(
+    searched === null ? null : searchHint(account ? (offlineMail[account.id] ?? null) : null, offline, bridge?.backfillOnScroll ?? false),
+  );
+  /** The status bar's account of the message lists still downloading. */
+  const updating = $derived(updatingText(accounts.map((a) => offlineMail[a.id] ?? null)));
   let loadingOlder = $state(false);
   /** The list length at which asking for older messages gave nothing or failed; stops the list asking again until something changes. */
   let exhaustedAt = $state<number | null>(null);
@@ -434,6 +482,11 @@
   let savedMenu = $state<{ x: number; y: number; search: SavedSearch } | null>(null);
   /** The date choice of the filter row, so a saved search keeps "past 7 days" rather than dates. */
   let datePreset = $state<DatePreset>("any");
+  /** The search scope the user chose (D68); null for the default of what is shown. */
+  let scopeChoice = $state<SearchScope | null>(null);
+  /** Where the shown search looked, and the account it was started from (D68). */
+  let searchTargets = $state.raw<SearchTarget[]>([]);
+  let searchHome = $state<number | null>(null);
   /** The message the Move to folder dialog is open for (card p2-22). */
   let moveDialog = $state<EmailRow | null>(null);
   /** The Go to folder dialog is open (Ctrl+Y, card ux-23). */
@@ -571,6 +624,17 @@
   const included = $derived(unifiedAccounts(accounts));
   /** The "All accounts" section: two or more own accounts, in a shell that stores every folder (not the web client). */
   const showUnified = $derived(bridge?.unifiedViews === true && showsUnified(accounts));
+  /** What decides the search scope's choices (D68): the account the search started from, not the one a row made current. */
+  const scopeContext = $derived<ScopeContext>({
+    view,
+    mailboxId: view === null ? mailboxId : null,
+    accountId: searched !== null && searchHome !== null ? searchHome : (account?.id ?? null),
+    allOffered: showUnified && filter === null,
+  });
+  const scopeOptions = $derived(scopeChoices(scopeContext).map((value) => ({ value, label: SCOPE_LABELS[value] })));
+  const scope = $derived(effectiveScope(scopeChoice, scopeContext));
+  /** The list holds rows of several accounts: a unified view, or a search across accounts (D68). */
+  const listAcross = $derived(searched !== null ? new Set(searchTargets.map((t) => t.accountId)).size > 1 : view !== null);
   const viewCounts = $derived(
     unifiedCounts(account && mailboxes.length > 0 ? { ...folderSets, [account.id]: mailboxes } : folderSets, included),
   );
@@ -914,7 +978,7 @@
     return emails.filter((e) => ids.has(e.id));
   });
   /** The accounts of the selected rows in a unified view. */
-  const selectedAccounts = $derived(view === null ? [] : accountsOf(multi ? selectedRows : selected ? [selected] : []));
+  const selectedAccounts = $derived(!listAcross ? [] : accountsOf(multi ? selectedRows : selected ? [selected] : []));
   /** Messages of several accounts are selected: Move to, Reply and the rules of one account are off (D50). */
   const acrossAccounts = $derived(selectedAccounts.length > 1);
   let resizing = $state<{ pane: Pane; startX: number; startWidth: number } | null>(null);
@@ -1001,7 +1065,10 @@
       const loaded = await bridge.loadMessage(row.id);
       if (selected?.id === row.id) message = loaded;
     } catch (e) {
-      if (selected?.id === row.id) messageError = errorText(e);
+      if (selected?.id === row.id) {
+        messageError = errorText(e);
+        messageNotDownloaded = false;
+      }
     }
   }
 
@@ -1106,7 +1173,13 @@
    */
   function actOn(row: EmailRow) {
     const id = row.accountId;
-    if (view === null || id === undefined || account?.id === id) return;
+    if (!listAcross || id === undefined) return;
+    actOnAccount(id);
+  }
+
+  /** Makes `id` the account commands act on, keeping the list (D50, D68). */
+  function actOnAccount(id: number) {
+    if (account?.id === id) return;
     const a = accounts.find((x) => x.id === id);
     if (!a) return;
     account = a;
@@ -1169,6 +1242,7 @@
       const first = accounts.find((a) => a.isDefault) ?? accounts[0];
       if (first) await openAccount(first);
       void loadFolderSets();
+      void loadOfflineMail();
       poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
       snoozePoll = setInterval(async () => {
         try {
@@ -1330,7 +1404,9 @@
     void loadFolderSets(id);
     if (account?.id !== id) {
       // A unified view shows every included account's mail (D50).
-      if (view !== null && included.includes(id)) await refresh().catch(() => undefined);
+      if (listAcross && (searched !== null ? searchTargets.some((t) => t.accountId === id) : included.includes(id))) {
+        await refresh().catch(() => undefined);
+      }
       return;
     }
     try {
@@ -1586,11 +1662,14 @@
     const id = account.id;
     mailboxes = await bridge.listMailboxes(id);
     folderSets = { ...folderSets, [id]: mailboxes };
-    if (view === null && (mailboxId === null || !mailboxes.some((m) => m.id === mailboxId))) {
+    // A row of another account in a search across accounts made its account
+    // current; the folder the search started from stays (D68).
+    const away = searched !== null && searchHome !== null && searchHome !== id;
+    if (view === null && !away && (mailboxId === null || !mailboxes.some((m) => m.id === mailboxId))) {
       mailboxId = (mailboxes.find((m) => m.role === "inbox") ?? mailboxes[0])?.id ?? null;
     }
     if (searched !== null) {
-      emails = await bridge.searchLocal(account.id, searched, filters);
+      emails = await localResults(bridge, searchTargets, searched);
     } else if (view !== null) {
       emails = holdRows(emails, await viewPage(bridge, view, 0, Math.max(PAGE, emails.length)), heldRows, readFilter);
     } else {
@@ -1666,6 +1745,7 @@
       if (account?.id !== id) return;
       lastSync = new Date();
       contactsVersion += 1;
+      offlineSoon();
       await refresh();
       await loadAutoReplies();
       await loadRules();
@@ -1707,6 +1787,7 @@
    */
   async function coverageChanged(e: MailCoverage) {
     if (!bridge) return;
+    offlineSoon();
     if (account?.id !== e.accountId) {
       const boxes = folderSets[e.accountId];
       if (boxes) folderSets = { ...folderSets, [e.accountId]: withCoverage(boxes, e) };
@@ -1847,6 +1928,7 @@
     thread = [];
     message = null;
     messageError = null;
+    messageNotDownloaded = false;
     messageLoading = true;
     // Only the newest message is open; older unread ones are read when expanded.
     if (row.count !== undefined) void loadThread(row);
@@ -1855,7 +1937,10 @@
       const loaded = await bridge.loadMessage(row.id);
       if (selected?.id === row.id) message = loaded;
     } catch (e) {
-      if (selected?.id === row.id) messageError = errorText(e);
+      if (selected?.id === row.id) {
+        messageError = errorText(e);
+        messageNotDownloaded = errorKindOf(e) === "network" || offline;
+      }
     } finally {
       if (selected?.id === row.id) messageLoading = false;
     }
@@ -2344,14 +2429,30 @@
     filterEpoch++;
     searchingServer = false;
     searchNote = null;
+    scopeChoice = null;
+    searchTargets = [];
+    searchHome = null;
+  }
+
+  /**
+   * Leaves the search for the folder or view it started from, and that
+   * folder's account when a row of another account was made current (D68).
+   */
+  function backFromSearch() {
+    const home = searchHome;
+    clearSearch();
+    if (view !== null) void selectView(view);
+    else {
+      if (home !== null && account?.id !== home) actOnAccount(home);
+      if (mailboxId !== null) void selectMailbox(mailboxId);
+    }
   }
 
   function searchInput() {
     clearTimeout(searchTimer);
     activeSaved = null;
     if (query.trim() === "" && !filtersActive(filters)) {
-      clearSearch();
-      if (mailboxId !== null) void selectMailbox(mailboxId);
+      backFromSearch();
       return;
     }
     searchTimer = setTimeout(() => void search(query.trim()), SEARCH_DELAY_MS);
@@ -2363,25 +2464,51 @@
     activeSaved = null;
     clearTimeout(searchTimer);
     if (query.trim() === "" && !filtersActive(filters)) {
-      clearSearch();
-      if (mailboxId !== null) void selectMailbox(mailboxId);
+      backFromSearch();
       return;
     }
     void search(query.trim());
   }
 
-  /** Local results at once; the server's are added when they arrive. */
+  /** The scope changed (D68): the search runs again at once, from the account it started from. */
+  function scopeChanged(next: SearchScope) {
+    scopeChoice = next;
+    activeSaved = null;
+    clearTimeout(searchTimer);
+    if (searchHome !== null && account?.id !== searchHome && view === null) actOnAccount(searchHome);
+    void search(query.trim());
+  }
+
+  /** The local results of the targets: one account through `searchLocal`, several merged by the shell. */
+  async function localResults(b: CoreBridge, targets: SearchTarget[], text: string): Promise<EmailRow[]> {
+    if (targets.length === 0) return [];
+    const [only] = targets;
+    if (targets.length === 1 && only) return b.searchLocal(only.accountId, text, targetFilters(filters, only));
+    return b.searchLocalIn(targets, text, { ...filters, mailboxId: null });
+  }
+
+  /** Local results at once; each account's server results are added when they arrive. */
   async function search(text: string) {
     if (!bridge || !account) return;
     const b = bridge;
-    const a = account;
     const serial = ++searchSerial;
+    if (searched === null) searchHome = account.id;
     searched = text;
     searchNote = null;
+    void loadOfflineMail();
     selected = null;
     message = null;
+    const targets = scopeTargets(
+      scope,
+      scopeContext,
+      included,
+      (id) => accountFolders(id).find((m) => m.role === "inbox")?.id ?? null,
+      filters.mailboxId,
+    );
+    searchTargets = targets;
+    const across = new Set(targets.map((t) => t.accountId)).size > 1;
     try {
-      const local = await b.searchLocal(a.id, text, filters);
+      const local = await localResults(b, targets, text);
       if (serial !== searchSerial) return;
       emails = local;
     } catch (e) {
@@ -2391,18 +2518,21 @@
     // The server searches text only; with filters alone there is nothing to ask it.
     if (text === "") return;
     searchingServer = true;
-    try {
-      const remote = await b.searchServer(a.id, text, filters);
-      if (serial !== searchSerial) return;
-      const shown = new Set(emails.map((e) => e.id));
-      const merged = [...emails, ...remote.filter((e) => !shown.has(e.id))];
-      merged.sort((x, y) => (y.receivedAt ?? 0) - (x.receivedAt ?? 0));
-      emails = merged;
-    } catch {
-      if (serial === searchSerial) searchNote = "Showing messages on this computer only; the server could not be searched.";
-    } finally {
-      if (serial === searchSerial) searchingServer = false;
-    }
+    const failed: string[] = [];
+    await Promise.all(
+      targets.map(async (t) => {
+        try {
+          const found = await b.searchServer(t.accountId, text, targetFilters(filters, t));
+          if (serial !== searchSerial) return;
+          emails = addResults(emails, across ? withAccount(found, t.accountId) : found);
+        } catch {
+          failed.push(accounts.find((a) => a.id === t.accountId)?.name ?? "an account");
+        }
+      }),
+    );
+    if (serial !== searchSerial) return;
+    searchingServer = false;
+    searchNote = serverFailedNote(failed, targets.length);
   }
 
   // ---- keyboard ---------------------------------------------------------------
@@ -2443,6 +2573,7 @@
     thread = [];
     message = null;
     messageError = null;
+    messageNotDownloaded = false;
     messageLoading = true;
     list?.reveal(next.id);
     if (inList) focusRow(next.id);
@@ -2696,8 +2827,7 @@
       }
     }
     if (e.key === "Escape" && document.activeElement === searchBox && searched !== null) {
-      clearSearch();
-      if (mailboxId !== null) void selectMailbox(mailboxId);
+      backFromSearch();
       return;
     }
     if (action === null || composing || typing(e.target) || !bridge) return;
@@ -2964,7 +3094,7 @@
   function archiveRow(row: EmailRow) {
     const to = roleFolderOf(row, "archive");
     if (to !== null) moveRow(row, to);
-    else if (view !== null) toast = { text: `${rowMark(row)?.name ?? "This account"} has no Archive folder.` };
+    else if (listAcross) toast = { text: `${rowMark(row)?.name ?? "This account"} has no Archive folder.` };
   }
 
   const selectedUnread = $derived(selected !== null && (selected.unread || (selected.unreadCount ?? 0) > 0));
@@ -2974,7 +3104,7 @@
   /** A folder shared to read only: nothing can be snoozed out of it. */
   const readOnlyHere = $derived(searched === null && currentMailbox?.readOnly === true);
   /** Archive is offered: the account has an Archive folder, or in a unified view any account may (D50). */
-  const canArchive = $derived(view !== null || (archiveId !== null && !inArchive));
+  const canArchive = $derived(listAcross || (archiveId !== null && !inArchive));
 
   /** The command bar; every command calls the same handler as its shortcut and the context menu. */
   const commands = $derived.by(() => {
@@ -3433,6 +3563,7 @@
     filters = { ...s.filters, ...dates };
     filtersOpen = true;
     activeSaved = s.id;
+    scopeChoice = s.scope ?? "account";
     void search(s.text);
   }
 
@@ -3458,7 +3589,9 @@
   function askSaveSearch() {
     if (searched === null) return;
     const text = searched;
-    const kept = filters;
+    // Current folder is kept as This account with the Folder filter (D68).
+    const savedScope = scope === "all" ? "all" : "account";
+    const kept = scope === "folder" && view === null ? { ...filters, mailboxId } : filters;
     const date = datePreset;
     ask = {
       title: "Save search",
@@ -3468,7 +3601,7 @@
       run: async (name) => {
         const problem = nameProblem(name, savedSearches);
         if (problem) throw new Error(problem);
-        const made = savedSearch(`s-${Date.now().toString(36)}`, name, text, kept, date);
+        const made = savedSearch(`s-${Date.now().toString(36)}`, name, text, kept, date, savedScope);
         storeSaved([...savedSearches, made]);
         activeSaved = made.id;
       },
@@ -4045,7 +4178,8 @@
                 {/if}
                 {#if searched !== null}
                   <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}</span>
-                  {#if activeSaved === null}<button class="link save-search" onclick={askSaveSearch}>Save search</button>{/if}
+                  {#if listAcross}<span class="list-account" data-search-accounts>{new Set(searchTargets.map((t) => t.accountId)).size} accounts</span>{/if}
+                  {#if activeSaved === null && !(scope === "folder" && view !== null)}<button class="link save-search" onclick={askSaveSearch}>Save search</button>{/if}
                   <button
                     class="icon-button"
                     aria-label="Search filters"
@@ -4066,7 +4200,18 @@
             {#if searched !== null}
               <div hidden={!filtersOpen}>
                 {#key filterEpoch}
-                  <SearchFilterRow {filters} {mailboxes} {datePreset} categories={categoryList} onchange={filtersChanged} onpreset={(p) => (datePreset = p)} />
+                  <SearchFilterRow
+                    {filters}
+                    {mailboxes}
+                    {datePreset}
+                    categories={categoryList}
+                    onchange={filtersChanged}
+                    onpreset={(p) => (datePreset = p)}
+                    {scope}
+                    scopes={scopeOptions}
+                    onscope={scopeChanged}
+                    folderFilter={folderFilterShown(scope)}
+                  />
                 {/key}
               </div>
             {/if}
@@ -4076,9 +4221,12 @@
                   ? "Searching the server…"
                   : searched === ""
                     ? "Messages on this computer that match the filters"
-                    : `Results for “${searched}”${filters.mailboxId == null ? " in all folders" : ""}`}
-                <button class="link" onclick={() => { clearSearch(); if (view !== null) void selectView(view); else if (mailboxId !== null) void selectMailbox(mailboxId); }}>Clear</button>
+                    : `Results for “${searched}”${scopePhrase(scope, currentMailbox?.name ?? null, filters.mailboxId != null, view)}`}
+                <button class="link" onclick={backFromSearch}>Clear</button>
               </p>
+              {#if searchCoverage}
+                <p class="muted note search-coverage" data-search-coverage><Icon name="info" size={14} />{searchCoverage}</p>
+              {/if}
               {#if searchNote}
                 <p class="muted note">{searchNote}</p>
               {/if}
@@ -4120,7 +4268,7 @@
                 highlight={highlightWords}
                 dateGroups={searched !== null || groupsByDay(listSort)}
                 rows={emails}
-                accountOf={view !== null && searched === null ? rowMark : null}
+                accountOf={listAcross ? rowMark : null}
                 context={{ role: currentMailbox?.role ?? null, search: searched !== null }}
                 categories={categoryList}
                 selectedId={selected?.id ?? null}
@@ -4201,7 +4349,7 @@
                 rows={selectedRows}
                 shown={shownInSelection(selection)}
                 accounts={selectedAccounts.map((id) => ({ name: accounts.find((a) => a.id === id)?.name ?? "", style: accountColourStyle(accounts, id) }))}
-                accountStyle={view !== null ? (id) => accountColourStyle(accounts, id) : undefined}
+                accountStyle={listAcross ? (id) => accountColourStyle(accounts, id) : undefined}
                 senderImages={prefs.senderImages}
                 zoom={prefs.textZoom}
                 {imagesEpoch}
@@ -4232,6 +4380,7 @@
                 {message}
                 loading={messageLoading}
                 error={messageError}
+                notDownloaded={messageNotDownloaded}
                 {confirmDestroy}
                 senderImages={prefs.senderImages}
                 zoom={prefs.textZoom}
@@ -4302,6 +4451,8 @@
       outbox={outbox.length}
       autoRepliesOn={autoReplies?.enabled ?? false}
       accounts={accounts.length}
+      {updating}
+      onupdating={() => openSettings("accounts")}
       onautoreplies={() => openMailSettings("auto-replies")}
       signIn={signInFailed && account ? account.name : null}
       unsaved={unsaved.length}
@@ -5140,6 +5291,16 @@
     display: flex;
     justify-content: space-between;
     gap: var(--space-3);
+  }
+
+  .search-coverage {
+    justify-content: flex-start;
+    align-items: flex-start;
+    color: var(--text-tertiary);
+  }
+  .search-coverage :global(svg) {
+    flex-shrink: 0;
+    margin-top: 2px;
   }
 
   /* ---- Reading pane ---- */

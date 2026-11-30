@@ -54,6 +54,7 @@ import type {
   Message,
   OlderReport,
   MailCoverage,
+  OfflineMail,
   OutboxItem,
   Quota,
   NotifySettings,
@@ -207,6 +208,8 @@ export const nativeBridge: CoreBridge = {
   retryChange: (accountId, operationId) => invoke<void>("retry_change", { accountId, operationId }),
   searchLocal: (accountId, text, filters) =>
     invoke<EmailRow[]>("search_local", { accountId, text, filters: filters ?? null }),
+  searchLocalIn: (targets, text, filters) =>
+    invoke<EmailRow[]>("search_local_in", { targets, text, filters: filters ?? null }),
   searchServer: (accountId, text, filters) =>
     invoke<EmailRow[]>("search_server", { accountId, text, filters: filters ?? null }),
   createMailbox: (accountId, name, parentId) =>
@@ -224,6 +227,10 @@ export const nativeBridge: CoreBridge = {
   loadOlder: (mailboxId) => invoke<OlderReport>("load_older", { mailboxId }),
   focusMailbox: (mailboxId, atEnd) =>
     invoke<void>("focus_mailbox", { mailboxId, atEnd: atEnd ?? false }),
+  offlineMail: (accountId, detail) =>
+    invoke<OfflineMail | null>("offline_mail", { accountId, detail: detail ?? false }),
+  setBodyPolicy: (accountId, windowMonths, cacheMb) =>
+    invoke<void>("set_body_policy", { accountId, windowMonths, cacheMb }),
   onMailCoverage: (handler) => listen<MailCoverage>("mail-coverage", (event) => handler(event.payload)),
   getAutoReplies: (accountId) => invoke<AutoReplies>("get_auto_replies", { accountId }),
   setAutoReplies: (accountId, fields) => invoke<void>("set_auto_replies", { accountId, fields }),

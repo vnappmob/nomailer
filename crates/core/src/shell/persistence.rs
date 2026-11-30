@@ -485,6 +485,12 @@ pub trait Store {
     /// linked to the same parent take (D40, D49).
     fn body_usage(&self, account: AccountId) -> Result<u64, StoreError>;
 
+    /// The octets of searchable body text the store keeps for an account
+    /// and every account linked to the same parent (card ux-36, D49). It is
+    /// not part of [`Store::body_usage`] and eviction never removes it. A
+    /// store that indexes no body text reports 0.
+    fn search_text_usage(&self, account: AccountId) -> Result<u64, StoreError>;
+
     /// Removes stored bodies of an account and of every account linked to
     /// the same parent, in one transaction, until they take at most
     /// `eviction.target` octets (D49): first bodies of mail received before

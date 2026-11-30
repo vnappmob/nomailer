@@ -66,6 +66,7 @@ macro_rules! conformance {
             missing_ids_and_stored_counts_answer_the_backfill,
             conversations_group_by_thread,
             unified_views_select_by_role_and_keyword_across_accounts,
+            search_scope_merges_accounts_newest_first,
             all_inboxes_conversations_stay_within_their_account,
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
@@ -727,6 +728,98 @@ fn view_rows(list: &[nomailer_core::model::ViewEmail]) -> Vec<(AccountId, String
     list.iter()
         .map(|r| (r.account, r.email.subject.clone().unwrap_or_default()))
         .collect()
+}
+
+/// Search scope (card ux-42, slice 6, D68): the core's search of several
+/// accounts asks the store per account and merges the results. Filters
+/// only, since the in-memory store indexes no text.
+pub fn search_scope_merges_accounts_newest_first<S: Store>(store: &S) {
+    use nomailer_core::search::{LOCAL_LIMIT, SearchTarget, local_in};
+    let (a, b, c) = unified_accounts(store);
+    let folder = |account, name: &str| {
+        store
+            .mailboxes(account)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .id
+    };
+    store
+        .upsert_emails(
+            a,
+            &[
+                email("a1", &["a"], Some(100), false),
+                email("a2", &["a"], Some(300), true),
+                email("a3", &["h"], Some(250), false),
+            ],
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            b,
+            &[
+                email("b1", &["a"], Some(200), false),
+                email("b2", &["a"], None, false),
+                email("b3", &["h"], Some(320), false),
+            ],
+        )
+        .unwrap();
+    let unread = SearchFilters {
+        unread: true,
+        ..SearchFilters::default()
+    };
+    let all = |account| SearchTarget {
+        account,
+        mailbox: None,
+    };
+    let rows = |targets: &[SearchTarget], filters: &SearchFilters| {
+        view_rows(&local_in(store, targets, "", filters).unwrap())
+    };
+    let row = |account, id: &str| (account, format!("Subject {id}"));
+    // Every folder of both accounts, newest first, undated last.
+    let every = vec![
+        row(b, "b3"),
+        row(a, "a3"),
+        row(b, "b1"),
+        row(a, "a1"),
+        row(b, "b2"),
+    ];
+    assert_eq!(rows(&[all(a), all(b)], &unread), every);
+    // A folder filter cannot narrow several accounts; it is dropped.
+    let projects = SearchFilters {
+        mailbox: Some(folder(a, "Projects")),
+        ..unread.clone()
+    };
+    assert_eq!(rows(&[all(a), all(b)], &projects), every);
+    // One account keeps the Folder filter.
+    assert_eq!(rows(&[all(a)], &projects), [row(a, "a3")]);
+    // Each target's folder: the Inboxes of both accounts.
+    let inboxes = [
+        SearchTarget {
+            account: a,
+            mailbox: Some(folder(a, "Inbox")),
+        },
+        SearchTarget {
+            account: b,
+            mailbox: Some(folder(b, "Inbox")),
+        },
+    ];
+    assert_eq!(
+        rows(&inboxes, &unread),
+        [row(b, "b1"), row(a, "a1"), row(b, "b2")]
+    );
+    // Neither text nor filters: nothing, as for one account.
+    assert!(rows(&[all(a), all(b)], &SearchFilters::default()).is_empty());
+    // The merged list is cut to the limit, keeping the newest.
+    let many: Vec<_> = (0..210)
+        .map(|i| email(&format!("c{i}"), &["a"], Some(1_000 + i), false))
+        .collect();
+    store.upsert_emails(c, &many).unwrap();
+    let merged = rows(&[all(a), all(c)], &unread);
+    assert_eq!(merged.len(), LOCAL_LIMIT as usize);
+    assert_eq!(merged[0], row(c, "c209"));
+    assert!(merged.iter().all(|(account, _)| *account == c));
 }
 
 pub fn unified_views_select_by_role_and_keyword_across_accounts<S: Store>(store: &S) {

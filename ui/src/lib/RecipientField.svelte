@@ -175,6 +175,7 @@
   {/each}
   <input
     {id}
+    aria-label={label}
     bind:this={input}
     bind:value={text}
     {oninput}

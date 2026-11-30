@@ -1099,14 +1099,23 @@ pub async fn sync_pim(
 /// invariant 5: the UI asks the capability).
 fn remember_backfill(app: &App, id: AccountId, backend: &AccountBackend) {
     use nomailer_core::backend::mail::MailBackend;
-    let can = backend.capabilities().list_ids && !backend.downloads_mail();
-    if app.settings.get().backfill_accounts.contains(&id.0) == can {
+    let caps = backend.capabilities();
+    let can = caps.list_ids && !backend.downloads_mail();
+    let search = caps.server_search;
+    let known = app.settings.get();
+    if known.backfill_accounts.contains(&id.0) == can
+        && known.server_search_accounts.contains(&id.0) == search
+    {
         return;
     }
     let _ = app.settings.update(|s| {
         s.backfill_accounts.retain(|a| *a != id.0);
         if can {
             s.backfill_accounts.push(id.0);
+        }
+        s.server_search_accounts.retain(|a| *a != id.0);
+        if search {
+            s.server_search_accounts.push(id.0);
         }
     });
 }

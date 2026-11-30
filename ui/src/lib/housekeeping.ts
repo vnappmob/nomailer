@@ -91,6 +91,13 @@ export interface SavedSearch {
   text: string;
   filters: SearchFilters;
   date: DatePreset;
+  /**
+   * The search scope it was saved with (D68): `all` searches every account
+   * where All accounts is offered; missing means This account, which is what
+   * a search saved before scopes meant. Current folder is kept as This
+   * account with the Folder filter.
+   */
+  scope?: "account" | "all";
 }
 
 /** The built-in Flagged search, which cannot be renamed or removed. */
@@ -145,14 +152,23 @@ export function saveSavedSearches(storage: () => StorageLike, accountId: number,
  * relative date choice (they are worked out again when it runs) and without
  * an empty field. `id` must be unique; the caller passes one.
  */
-export function savedSearch(id: string, name: string, text: string, filters: SearchFilters, date: DatePreset): SavedSearch {
+export function savedSearch(
+  id: string,
+  name: string,
+  text: string,
+  filters: SearchFilters,
+  date: DatePreset,
+  scope: "account" | "all" = "account",
+): SavedSearch {
   const kept: SearchFilters = {};
   for (const [k, v] of Object.entries(filters) as [keyof SearchFilters, unknown][]) {
     if (v === null || v === undefined || v === false || v === "") continue;
     if ((k === "after" || k === "before") && date !== "custom") continue;
     (kept as Record<string, unknown>)[k] = v;
   }
-  return { id, name: name.trim(), text: text.trim(), filters: kept, date };
+  if (scope === "all") delete kept.mailboxId;
+  const made: SavedSearch = { id, name: name.trim(), text: text.trim(), filters: kept, date };
+  return scope === "all" ? { ...made, scope } : made;
 }
 
 /** Checks a name for a saved search against the others; null when it can be used. */
