@@ -115,6 +115,22 @@ impl Tree {
                 }
             }
         }
+        // Mail kept in the bounded folder because it is newer than the bound
+        // stays stored, even when a folder deleted with it holds it too, so
+        // its server copy stays as well.
+        if let Some((remote, limit)) = bounded
+            && let Some(m) = self.by_remote(remote)
+        {
+            let older: std::collections::BTreeSet<RemoteEmailId> = store
+                .emails_only_in(m.id, folders, Some(limit))?
+                .into_iter()
+                .collect();
+            for e in store.emails_only_in(m.id, folders, None)? {
+                if !older.contains(&e) {
+                    out.remove(&e);
+                }
+            }
+        }
         Ok(out.into_iter().collect())
     }
 

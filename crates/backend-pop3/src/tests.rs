@@ -995,3 +995,179 @@ async fn emptying_deleted_items_deletes_the_server_copies_and_a_repeat_is_harmle
         } if emails.is_empty()
     ));
 }
+
+// ---- QA of card p6-03: attempts to break the deletion of server copies -------
+
+/// Puts a stored message in exactly these folders (server ids), as a copy
+/// into a second folder would.
+fn put_in(store: &MemStore, account: AccountId, uidl: &str, folders: &[&str], received_at: i64) {
+    use nomailer_core::backend::mail::{EmailSummary, RemoteMailboxId};
+    let summary = EmailSummary {
+        id: RemoteEmailId(format!("u:{uidl}")),
+        mailboxes: folders
+            .iter()
+            .map(|f| RemoteMailboxId((*f).into()))
+            .collect(),
+        message_id: Some(format!("{uidl}@example.test")),
+        thread_id: None,
+        references: Vec::new(),
+        subject: Some(format!("Subject {uidl}")),
+        from: Vec::new(),
+        to: Vec::new(),
+        cc: Vec::new(),
+        received_at: Some(received_at),
+        keywords: Default::default(),
+        size: 10,
+        preview: None,
+        has_attachment: false,
+        importance: Default::default(),
+    };
+    store.upsert_emails(account, &[summary]).expect("upsert");
+}
+
+#[tokio::test]
+async fn mail_also_in_a_folder_outside_the_deleted_one_keeps_its_server_copy() {
+    use nomailer_core::housekeeping::{self, FolderDeletion};
+    use nomailer_core::queue;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    run_queue(&server, &store, account, &days).await;
+    let orders = store.mailbox(orders.id).unwrap().unwrap();
+    // a1 is in Orders and in the Inbox; b2 only in Orders.
+    put_in(&store, account, "a1", &["inbox", &orders.remote_id.0], 100);
+    put_in(&store, account, "b2", &[&orders.remote_id.0], 100);
+    housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("to trash");
+    let done = housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("good");
+    assert_eq!(done, FolderDeletion::Permanently);
+    run_queue(&server, &store, account, &days).await;
+    assert_eq!(server.uidls(), ["a1", "c3"]);
+    assert!(
+        inbox_ids(&store, account)
+            .iter()
+            .any(|id| remote(&store, *id) == "u:a1")
+    );
+}
+
+#[tokio::test]
+async fn copies_made_here_and_an_empty_server_are_harmless() {
+    use nomailer_core::backend::mail::{EmailSummary, RemoteMailboxId};
+    use nomailer_core::housekeeping;
+    use nomailer_core::queue;
+    let server = Server::with(&[]);
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    run_queue(&server, &store, account, &days).await;
+    let orders = store.mailbox(orders.id).unwrap().unwrap();
+    let mut sent = EmailSummary {
+        id: RemoteEmailId("l:sent1".into()),
+        mailboxes: vec![RemoteMailboxId(orders.remote_id.0.clone())],
+        message_id: None,
+        thread_id: None,
+        references: Vec::new(),
+        subject: None,
+        from: Vec::new(),
+        to: Vec::new(),
+        cc: Vec::new(),
+        received_at: Some(1),
+        keywords: Default::default(),
+        size: 1,
+        preview: None,
+        has_attachment: false,
+        importance: Default::default(),
+    };
+    store.upsert_emails(account, &[sent.clone()]).expect("copy");
+    // A stored message the server no longer has.
+    put_in(&store, account, "gone", &[&orders.remote_id.0], 1);
+    sent.id = RemoteEmailId("local:x".into());
+    housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("to trash");
+    housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("good");
+    run_queue(&server, &store, account, &days).await;
+    assert_eq!(server.count("DELE"), 0);
+    assert!(server.uidls().is_empty());
+}
+
+#[tokio::test]
+async fn emptying_takes_no_server_copy_of_mail_that_stays_here() {
+    use nomailer_core::housekeeping;
+    use nomailer_core::queue;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let trash = folder(&store, account, "Trash");
+    let child =
+        queue::create_mailbox(&store, &&days, account, "Old", Some(trash.id)).expect("child");
+    run_queue(&server, &store, account, &days).await;
+    let child = store.mailbox(child.id).unwrap().unwrap();
+    // a1 is in Deleted Items and its subfolder, dated after the moment the
+    // user empties: Empty leaves it in Deleted Items, so its copy stays.
+    put_in(
+        &store,
+        account,
+        "a1",
+        &["trash", &child.remote_id.0],
+        99_999_999_999,
+    );
+    housekeeping::empty_mailbox_with(&store, &&days, trash.id, true).expect("empty");
+    run_queue(&server, &store, account, &days).await;
+    let still_here = folder_emails(&store, account, "trash")
+        .iter()
+        .any(|id| remote(&store, *id) == "u:a1");
+    let on_server = server.uidls().contains(&"a1".to_owned());
+    assert!(
+        still_here == on_server,
+        "stored here: {still_here}, on the server: {on_server}"
+    );
+}
+
+#[tokio::test]
+async fn rules_follow_only_the_folder_renamed_and_never_one_with_a_longer_name() {
+    use nomailer_core::housekeeping;
+    use nomailer_core::queue;
+    use nomailer_core::rules::Disposition;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    queue::create_mailbox(&store, &&days, account, "Orders2", None).expect("create");
+    let x = queue::create_mailbox(&store, &&days, account, "OrdersX", None).expect("create");
+    queue::create_mailbox(&store, &&days, account, "Returns", Some(orders.id)).expect("child");
+    queue::create_mailbox(&store, &&days, account, "Returns", Some(x.id)).expect("child");
+    run_queue(&server, &store, account, &days).await;
+    let rules = ["Orders2", "Orders", "Orders/Returns", "OrdersX/Returns"]
+        .iter()
+        .map(|p| {
+            let mut r = orders_rule();
+            r.name = (*p).into();
+            r.disposition = Disposition::MoveTo((*p).into());
+            r
+        })
+        .collect();
+    save_local_rules(&server, &store, account, &days, rules).await;
+    housekeeping::rename_mailbox(&store, &&days, orders.id, "Shop").expect("rename");
+    assert_eq!(
+        rule_targets(&store, account),
+        ["Orders2", "Shop", "Shop/Returns", "OrdersX/Returns"]
+    );
+    // Into Deleted Items: the rules keep the old paths.
+    let trash = folder(&store, account, "Trash");
+    housekeeping::move_mailbox(&store, &&days, orders.id, Some(trash.id)).expect("move");
+    assert_eq!(
+        rule_targets(&store, account),
+        ["Orders2", "Shop", "Shop/Returns", "OrdersX/Returns"]
+    );
+}
