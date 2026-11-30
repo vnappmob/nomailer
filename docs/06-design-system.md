@@ -413,6 +413,8 @@ The rules live under `:root[data-native]` in `app.css`; `nativeFeel.ts` sets the
 
 A shared frame (`.backdrop`, `.dialog` in `app.css`): `--surface-raised`, `--radius-lg`, `--shadow-2`, 24 px padding, title in `--text-lg`. Hints in `--text-tertiary`, errors in `--danger`, buttons right-aligned with the primary last.
 
+**Select recipients (ux-25, D70).** A dialog in the shared frame, 40 rem wide: a "Look in" select and a search box on one line, a 16 rem multi-select list (rows with a 26 px avatar, name and a `--text-sm` second line; selected rows use `--accent` and `--accent-text`), a row of "To →", "Cc →" and "Bcc →" buttons, three `--surface-sunken` boxes with removable chips, a polite status line and Cancel and OK. The composer's To, Cc and Bcc labels are quiet buttons (`--text-tertiary`, a `--surface-sunken` background on hover) with the shortcut in their tooltip.
+
 ### Notices
 
 Inline messages that need attention but are not errors (blocked remote content, removal confirmations, a refused save) use the notice style: `--sun-soft` background, `--sun-line` border, `--sun-text`, `--radius-md`.

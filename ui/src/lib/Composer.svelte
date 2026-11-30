@@ -17,6 +17,9 @@
   import ColourPicker from "./ColourPicker.svelte";
   import Icon from "./Icon.svelte";
   import RecipientField from "./RecipientField.svelte";
+  import AddressPicker from "./AddressPicker.svelte";
+  import { addRecipients, formatRecipients, parseRecipients, type Recipient } from "./recipients";
+  import type { PickerBox } from "./addressPicker";
   import { bodyPictureProblem, FONT_FAMILIES, fontLabel, HIGHLIGHT_COLOURS, type Alignment } from "./composerFormat";
   import { IS_MAC, shortcutFor } from "./shortcuts";
   import { rovingToolbar } from "./roving";
@@ -703,9 +706,40 @@
 
   const inEditor = (t: EventTarget | null) => t instanceof Element && t.closest(".ProseMirror") !== null;
 
+  /** The "Select recipients" dialog (card ux-25, D70); the field of the clicked label is where it adds by default. */
+  let picker = $state<{ box: PickerBox; opener: HTMLElement | null } | null>(null);
+
+  function openPicker(box: PickerBox) {
+    picker = { box, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null };
+  }
+
+  function closePicker() {
+    const opener = picker?.opener;
+    picker = null;
+    void tick().then(() => opener?.focus());
+  }
+
+  function applyPicker(boxes: Record<PickerBox, Recipient[]>) {
+    const merge = (value: string, add: Recipient[]) => formatRecipients(addRecipients(parseRecipients(value), add));
+    if (boxes.to.length > 0) to = merge(to, boxes.to);
+    if (boxes.cc.length > 0) {
+      cc = merge(cc, boxes.cc);
+      showCopies = true;
+    }
+    if (boxes.bcc.length > 0) {
+      bcc = merge(bcc, boxes.bcc);
+      showCopies = true;
+    }
+    changed();
+    closePicker();
+  }
+
   function keydown(event: KeyboardEvent) {
     const action = shortcutFor(event, IS_MAC);
-    if (action === "send") {
+    if (action === "addressBook") {
+      event.preventDefault();
+      openPicker("to");
+    } else if (action === "send") {
       event.preventDefault();
       void send();
     } else if (action === "saveDraft") {
@@ -854,7 +888,7 @@
       <span class="muted">No sending address yet; sync the account.</span>
     {/if}
 
-    <label for="{idPrefix}-to">To</label>
+    <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">To</button>
     <div class="with-toggle">
       <RecipientField {bridge} {accountId} id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} />
       {#if !showCopies}
@@ -862,9 +896,9 @@
       {/if}
     </div>
     {#if showCopies}
-      <label for="{idPrefix}-cc">Cc</label>
+      <button type="button" class="field-label" onclick={() => openPicker("cc")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">Cc</button>
       <RecipientField {bridge} {accountId} id="{idPrefix}-cc" label="Cc" bind:value={cc} onchange={changed} />
-      <label for="{idPrefix}-bcc">Bcc</label>
+      <button type="button" class="field-label" onclick={() => openPicker("bcc")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">Bcc</button>
       <RecipientField {bridge} {accountId} id="{idPrefix}-bcc" label="Bcc" bind:value={bcc} onchange={changed} />
     {/if}
     <label for="{idPrefix}-subject">Subject</label>
@@ -1115,6 +1149,11 @@
   </div>
 </section>
 
+{#if picker}
+  <AddressPicker {bridge} {accountId} initialBox={picker.box} onapply={applyPicker} oncancel={closePicker} />
+{/if}
+
+
 {#if savingAsTemplate}
   <SaveAsTemplate
     initial={subject.trim()}
@@ -1234,6 +1273,21 @@
     align-items: center;
     color: var(--text-tertiary);
     font-size: var(--text-md);
+  }
+  .fields .field-label {
+    justify-self: start;
+    min-height: 0;
+    padding: 2px var(--space-3);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    font-size: var(--text-md);
+  }
+  .fields .field-label:hover {
+    background: var(--surface-sunken);
+    color: var(--text);
   }
   .fields input,
   .fields select {
