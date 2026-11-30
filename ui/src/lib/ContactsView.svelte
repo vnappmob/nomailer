@@ -34,6 +34,7 @@
   import { indexLetter, loadContactSort, sortContacts, sortKey } from "./contactPrefs";
 
   import { exportedText } from "./filesInOut";
+  import { IS_MAC, shortcutLabel } from "./shortcuts";
   let {
     bridge,
     accounts,
@@ -46,6 +47,8 @@
     onopenevent,
     prefsVersion = 0,
     onnotice,
+    onsync,
+    syncing = false,
   }: {
     bridge: CoreBridge;
     accounts: Account[];
@@ -65,6 +68,10 @@
     prefsVersion?: number;
     /** Tells the app to show a short result (an export finished). */
     onnotice?: (text: string) => void;
+    /** Syncs every account now (the Sync command). */
+    onsync?: () => Promise<void>;
+    /** A sync is running. */
+    syncing?: boolean;
   } = $props();
 
   interface Tree {
@@ -568,7 +575,16 @@
         run: () => c && void exportCards([c.id]),
       },
     ];
-    return { primary, groups: [groups1, groups2], trailing };
+    const sync: Command = {
+      id: "sync",
+      label: syncing ? "Syncing…" : "Sync",
+      icon: "sync",
+      title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${shortcutLabel("sync", IS_MAC)}): check every account now`,
+      pressed: syncing,
+      busy: syncing,
+      run: () => void onsync?.(),
+    };
+    return { primary, sync, groups: [groups1, groups2], trailing };
   });
 
   /** Saves the shown address book, or only the cards in `ids`, as a vCard file (card p4-20). */
@@ -626,7 +642,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
 {:else}
-  <CommandBar label="Contact commands" primary={commands.primary} groups={commands.groups} trailing={commands.trailing} />
+  <CommandBar label="Contact commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
   <div class="shell">
     <nav class="books" aria-label="Address books" bind:this={booksNav}>
       {#each grouped.shown as t (t.account.id)}

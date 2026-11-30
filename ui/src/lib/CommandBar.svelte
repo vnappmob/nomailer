@@ -10,6 +10,8 @@
     title: string;
     disabled?: boolean;
     pressed?: boolean;
+    /** The command is running: its icon turns (Sync). */
+    busy?: boolean;
     danger?: boolean;
     run: (anchor: HTMLElement) => void;
   }
@@ -27,11 +29,14 @@
    */
   let {
     primary,
+    sync,
     groups,
     trailing,
     label,
   }: {
     primary: Command;
+    /** Sync, right after the primary command: an ordinary command button (card ux-66). */
+    sync?: Command;
     groups: Command[][];
     trailing: Command[];
     label: string;
@@ -45,12 +50,16 @@
     title={c.title}
     disabled={c.disabled}
     aria-pressed={c.pressed}
+    aria-busy={c.busy}
     onclick={(e) => c.run(e.currentTarget)}
-  ><Icon name={c.icon} /><span class="text">{c.label}</span></button>
+  ><span class="glyph" class:turning={c.busy}><Icon name={c.icon} /></span><span class="text">{c.label}</span></button>
 {/snippet}
 
 <div class="bar" role="toolbar" aria-label={label} aria-orientation="horizontal" use:rovingToolbar>
   {@render button(primary, "primary new")}
+  {#if sync}
+    {@render button(sync, "quiet cmd sync")}
+  {/if}
   <!-- Groups that do not fit are clipped at the right; trailing commands such as More stay visible. -->
   <div class="groups">
     {#each groups as group, i (i)}
@@ -115,6 +124,22 @@
   .cmd :global(.icon) {
     width: 18px;
     height: 18px;
+  }
+  .glyph {
+    display: inline-flex;
+  }
+  .turning {
+    animation: turn 1.1s linear infinite;
+  }
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .turning {
+      animation: none;
+    }
   }
   .cmd[aria-pressed="true"] {
     background: var(--surface-selected);

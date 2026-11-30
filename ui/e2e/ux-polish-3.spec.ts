@@ -180,10 +180,9 @@ test("K1: Tab reaches the title bar, the rail, the command bar and the reading p
     await page.keyboard.press("Tab");
     stops.push(await focused(page));
   }
-  expect(stops[0]).toBe("Sync");
-  expect(stops[1]).toBe("Account settings");
-  expect(stops[2]).toMatch(/Mail$/);
-  expect(stops[3]).toMatch(/^New message/);
+  expect(stops[0]).toMatch(/^v\d/); // the version, which opens Settings > About (card ux-66)
+  expect(stops[1]).toMatch(/Mail$/);
+  expect(stops[2]).toMatch(/^New message/);
   // Then the folder pane and the list, one stop each, past the splitters.
   await page.locator("button.row").first().focus();
   await page.keyboard.press("Tab");
@@ -200,6 +199,8 @@ test("K2: the command bar and the rail are one tab stop each; the arrow keys mov
   await page.locator("button.row").first().click();
   const bar = page.getByRole("toolbar", { name: "Mail commands" });
   await bar.getByRole("button", { name: /New message/ }).focus();
+  await page.keyboard.press("ArrowRight");
+  expect(await focused(page)).toMatch(/^Sync/);
   await page.keyboard.press("ArrowRight");
   expect(await focused(page)).toMatch(/^Delete/);
   await page.keyboard.press("End");

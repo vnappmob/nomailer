@@ -34,6 +34,8 @@
     type FileDropEvent,
     type MailCoverage,
     type OfflineMail,
+    type UpdateOffer,
+    type UpdateProgress,
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
@@ -165,6 +167,7 @@
     groupsByDay,
     loadListSort,
     loadSavedSearches,
+    DEFAULT_SORT,
     nameProblem,
     saveListSort,
     saveSavedSearches,
@@ -305,6 +308,16 @@
     }, 1000);
   }
   let syncing = $state(false);
+  /** Which account the sync is at and how many new messages it found so far; shown in the status bar. */
+  let syncProgress = $state<{ name: string; at: number; total: number; stored: number } | null>(null);
+  /** Esc was pressed during a sync: it stops before the next account. */
+  let syncStop = false;
+  /** The version of this build, and the newer one the updater found (card ux-66; the flow is the one of Settings › About). */
+  let appVersion = $state<string | null>(null);
+  let updateOffer = $state<UpdateOffer | null>(null);
+  let updateLater = $state(false);
+  let updatePop = $state(false);
+  let updateInstalling = $state<UpdateProgress | null | "start">(null);
   /** The shown folder's list has not been read from the store yet (skeleton rows, F33). */
   let listLoading = $state(true);
   let syncError = $state<SyncFailure | null>(null);
@@ -574,6 +587,8 @@
   let stopPimChanged: (() => void) | undefined;
   let stopMenuCommand: (() => void) | undefined;
   let stopSyncError: (() => void) | undefined;
+  let stopUpdateProgress: (() => void) | undefined;
+  let updateTimer: ReturnType<typeof setInterval> | undefined;
   let stopSettingsChanged: (() => void) | undefined;
   let stopComposerClosed: (() => void) | undefined;
   let stopReminderOpen: (() => void) | undefined;
@@ -1224,6 +1239,47 @@
     }
   }
 
+  /** The version of this build and, where the build can update itself, a check at start-up and every six hours. */
+  async function watchUpdates(b: CoreBridge) {
+    try {
+      const state = await b.getUpdateState();
+      appVersion = state.version;
+      if (!state.configured) return;
+      stopUpdateProgress = await b.onUpdateProgress((p) => {
+        if (updateInstalling !== null) updateInstalling = p;
+      });
+      const check = async () => {
+        try {
+          const offer = await b.checkForUpdate();
+          if (offer?.version !== updateOffer?.version) updateLater = false;
+          updateOffer = offer;
+        } catch {
+          // The button stays as it was; Settings › About shows the reason.
+        }
+      };
+      await check();
+      updateTimer = setInterval(() => void check(), 6 * 60 * 60 * 1000);
+    } catch {
+      // No version to show.
+    }
+  }
+
+  function updatePercent(p: UpdateProgress | null | "start"): string {
+    return p && p !== "start" && p.total ? `Updating · ${Math.min(100, Math.floor((p.downloaded / p.total) * 100))}%` : "Updating…";
+  }
+
+  async function installUpdate() {
+    if (!bridge || updateInstalling !== null) return;
+    updatePop = false;
+    updateInstalling = "start";
+    try {
+      await bridge.installUpdate();
+    } catch (e) {
+      toast = { text: errorText(e) };
+      updateInstalling = null;
+    }
+  }
+
   function errorText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
   }
@@ -1243,6 +1299,7 @@
       if (first) await openAccount(first);
       void loadFolderSets();
       void loadOfflineMail();
+      void watchUpdates(b);
       poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
       snoozePoll = setInterval(async () => {
         try {
@@ -1340,6 +1397,8 @@
     stopPimChanged?.();
     stopMenuCommand?.();
     stopSyncError?.();
+    stopUpdateProgress?.();
+    clearInterval(updateTimer);
     stopSettingsChanged?.();
     stopComposerClosed?.();
     stopReminderOpen?.();
@@ -1734,25 +1793,45 @@
     }
   }
 
-  async function sync() {
-    if (!bridge || !account || syncing) return;
-    const id = account.id;
+  /**
+   * Sync (F9): every own account in turn, through the same call as before.
+   * Each sync flushes the account's queue (the Outbox) first. Esc stops
+   * before the next account.
+   */
+  async function sync(): Promise<void> {
+    if (!bridge || syncing || offline) return;
+    const b = bridge;
+    const targets = ownAccounts(accounts);
+    if (targets.length === 0) return;
     syncing = true;
+    syncStop = false;
     syncError = null;
+    let failure: unknown = null;
+    let stored = 0;
     try {
-      await bridge.syncAccount(id);
-      // The user may have switched accounts or removed this one meanwhile.
-      if (account?.id !== id) return;
-      lastSync = new Date();
+      for (const [i, a] of targets.entries()) {
+        if (syncStop) break;
+        syncProgress = { name: a.name, at: i + 1, total: targets.length, stored };
+        try {
+          stored += (await b.syncAccount(a.id)).stored;
+        } catch (e) {
+          failure ??= e;
+        }
+      }
+      if (failure === null && !syncStop) lastSync = new Date();
       contactsVersion += 1;
       offlineSoon();
-      await refresh();
-      await loadAutoReplies();
-      await loadRules();
+      if (account) {
+        await refresh();
+        await loadAutoReplies();
+        await loadRules();
+      }
+      if (failure !== null) syncError = syncFailure(failure);
     } catch (e) {
       syncError = syncFailure(e);
     } finally {
       syncing = false;
+      syncProgress = null;
       listLoading = false;
     }
   }
@@ -2814,6 +2893,12 @@
         return;
       }
     }
+    if (e.key === "Escape" && updatePop) {
+      updatePop = false;
+      return;
+    }
+    // Esc stops a running sync after the account it is at.
+    if (e.key === "Escape" && syncing) syncStop = true;
     // The Calendar module handles its own keys.
     if (module !== "mail") return;
     if (e.key === "Escape" && !typing(e.target)) {
@@ -3115,6 +3200,15 @@
     const locked = (title: string) => (readOnly ? READ_ONLY_FOLDER : title);
     const t = (label: string, action: ShortcutAction) => `${label} (${hint(action)})`;
     const primary: Command = { id: "new", label: "New message", icon: "compose", title: t("New message", "new"), run: newMessage };
+    const syncCommand: Command = {
+      id: "sync",
+      label: syncing ? "Syncing…" : "Sync",
+      icon: "sync",
+      title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${hint("sync")}): check every account now`,
+      pressed: syncing,
+      busy: syncing,
+      run: () => void sync(),
+    };
     const groups: Command[][] = [
       [
         { id: "delete", label: "Delete", icon: "trash", title: locked(t("Delete", "delete")), disabled: none || readOnly, run: () => row && void deleteRow(row) },
@@ -3199,7 +3293,7 @@
     const trailing: Command[] = [
       { id: "more", label: "More", icon: "more", title: "More commands", run: (a) => (moreMenu = below(a)) },
     ];
-    return { primary, groups, trailing };
+    return { primary, sync: syncCommand, groups, trailing };
   });
 
   /** Sign out of the browser sign-in; or sign in again once the tokens are gone. */
@@ -3911,19 +4005,33 @@
         {/if}
       </div>
       <div class="title-actions">
-        <button class="quiet icon-only" onclick={sync} disabled={syncing} title="Sync ({hint("sync")})" aria-label="Sync"
-          ><span class:spinning={syncing}><Icon name="sync" /></span></button
-        >
-        {#if account}
-          <button
-            class="me"
-            title="{account.name} ({account.username}): account settings"
-            aria-label="Account settings"
-            onclick={() => openSettings("accounts")}>{initials({ name: account.name.includes("@") ? null : account.name, email: account.username })}</button
-          >
+        {#if appVersion !== null && /^\d/.test(appVersion)}
+          <button class="ver" title="nomailer {appVersion} · About nomailer" onclick={() => openSettings("about")}>v{appVersion}</button>
+        {/if}
+        {#if updateOffer && !updateLater}
+          {#if updateInstalling !== null}
+            <span class="upd busy" role="status" title="Downloading version {updateOffer.version}"><Icon name="import" size={12} />{updatePercent(updateInstalling)}</span>
+          {:else}
+            <button class="upd" class:on={updatePop} aria-expanded={updatePop} aria-haspopup="dialog" title="Version {updateOffer.version} is available" onclick={() => (updatePop = !updatePop)}
+              ><Icon name="import" size={12} />Update to {updateOffer.version}</button
+            >
+          {/if}
         {/if}
       </div>
     </header>
+
+    {#if updatePop && updateOffer}
+      <button class="scrim-clear" aria-label="Close" tabindex="-1" onclick={() => (updatePop = false)}></button>
+      <div class="uppop" role="dialog" aria-label="Update available">
+        <h4>nomailer {updateOffer.version} is available</h4>
+        <p>You have {appVersion}. nomailer restarts when the update is installed.</p>
+        {#if updateOffer.notes}<pre class="notes">{updateOffer.notes}</pre>{/if}
+        <div class="acts">
+          <button onclick={() => { updateLater = true; updatePop = false; }}>Later</button>
+          <button class="primary" onclick={() => void installUpdate()}>Install and restart</button>
+        </div>
+      </div>
+    {/if}
 
     <ModuleRail
       current={module}
@@ -3940,7 +4048,7 @@
 
     <div class="work">
       {#if module === "mail"}
-        <CommandBar label="Mail commands" primary={commands.primary} groups={commands.groups} trailing={commands.trailing} />
+        <CommandBar label="Mail commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
         <div
           class="shell"
           class:resizing={resizing !== null}
@@ -4147,9 +4255,17 @@
                 {#if mode.flyout}
                   <button class="quiet icon-only" title="Folders" aria-label="Show folders" aria-expanded={foldersOpen} aria-controls="pane-folders" onclick={() => (foldersOpen = !foldersOpen)}><Icon name="sidebar" /></button>
                 {/if}
-                <h1>{searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "")}</h1>
-                {#if view !== null && searched === null}<span class="list-account">{included.length} accounts</span>
-                {:else if account && searched === null}<span class="list-account">{account.name}</span>{/if}
+                <div class="lt">
+                  <h1>{searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "")}</h1>
+                  {#if searched !== null}
+                    <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}{#if listAcross}
+                        · <span data-search-accounts>{new Set(searchTargets.map((t) => t.accountId)).size} accounts</span>{/if}</span>
+                  {:else if view !== null}
+                    <span class="list-account" title="{included.length} accounts">{included.length} accounts</span>
+                  {:else if account}
+                    <span class="list-account" title={account.name}>{account.name}</span>
+                  {/if}
+                </div>
                 {#if canFilter}
                   <button
                     class="quiet sort filter"
@@ -4161,24 +4277,23 @@
                     onclick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
                       filterMenu = { x: r.left, y: r.bottom + 4 };
-                    }}><Icon name="filter" size={14} /> {filterButtonLabel(readFilter)}</button
+                    }}><Icon name="filter" size={13} />{filterButtonLabel(readFilter)}</button
                   >
                 {/if}
                 {#if searched === null}
                   <button
                     class="quiet sort"
+                    class:active={listSort.key !== DEFAULT_SORT.key || listSort.descending !== DEFAULT_SORT.descending}
                     aria-haspopup="menu"
                     aria-expanded={sortMenu !== null}
                     title="Sort by {sortLabel}, {directionLabel(listSort)}"
                     onclick={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
                       sortMenu = { x: r.left, y: r.bottom + 4 };
-                    }}>By {sortLabel} <span aria-hidden="true">{listSort.descending ? "↓" : "↑"}</span></button
+                    }}><Icon name="sortv" size={13} />By {sortLabel} <span aria-hidden="true">{listSort.descending ? "↓" : "↑"}</span></button
                   >
                 {/if}
                 {#if searched !== null}
-                  <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}</span>
-                  {#if listAcross}<span class="list-account" data-search-accounts>{new Set(searchTargets.map((t) => t.accountId)).size} accounts</span>{/if}
                   {#if activeSaved === null && !(scope === "folder" && view !== null)}<button class="link save-search" onclick={askSaveSearch}>Save search</button>{/if}
                   <button
                     class="icon-button"
@@ -4422,7 +4537,7 @@
             accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
-            active={module === "calendar"} onmore={(a) => (moreMenu = below(a))} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} />
+            active={module === "calendar"} onmore={(a) => (moreMenu = below(a))} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={sync} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -4439,12 +4554,15 @@
           onopenevent={pimShowEvent}
           prefsVersion={pimPrefsVersion}
           onnotice={(text) => (toast = { text })}
+          onsync={sync}
+          {syncing}
         />
       {/if}
     </div>
 
     <StatusBar
       {syncing}
+      progress={syncProgress}
       {offline}
       error={syncError?.message ?? null}
       {lastSync}
@@ -4796,39 +4914,101 @@
     align-items: center;
     gap: var(--space-3);
   }
+  .ver {
+    min-height: 24px;
+    padding: 0 var(--space-4);
+    border: 0;
+    border-radius: var(--radius-full);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .ver:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+  }
+  .upd {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 24px;
+    padding: 0 var(--space-4) 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--accent-soft);
+    color: var(--accent-text-soft, var(--text));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+  }
+  .upd :global(.icon) {
+    color: var(--accent);
+  }
+  .upd.on {
+    box-shadow: 0 0 0 2px var(--focus, var(--accent));
+  }
+  .upd.busy {
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    font-weight: normal;
+  }
+  .scrim-clear {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    min-height: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    cursor: default;
+  }
+  .uppop {
+    position: fixed;
+    top: calc(var(--titlebar-h) + 4px);
+    right: 10px;
+    z-index: 20;
+    display: grid;
+    gap: var(--space-4);
+    width: 320px;
+    box-sizing: border-box;
+    padding: var(--space-6);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface-raised, var(--surface));
+    box-shadow: var(--shadow-2, 0 8px 24px rgb(0 0 0 / 0.2));
+    color: var(--text);
+  }
+  .uppop h4 {
+    margin: 0;
+    font-size: var(--text-base);
+    font-weight: var(--weight-strong);
+  }
+  .uppop p {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .uppop .notes {
+    max-height: 160px;
+    margin: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    font: inherit;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+  }
+  .uppop .acts {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-4);
+  }
   .icon-only {
     width: 28px;
     min-height: 28px;
     padding: 0;
-  }
-  .spinning {
-    display: inline-flex;
-    animation: spin 1s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinning {
-      animation: none;
-    }
-  }
-  .me {
-    width: 28px;
-    min-height: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-full);
-    background: var(--accent);
-    color: var(--accent-text);
-    box-shadow: none;
-    font-size: var(--text-xs);
-    font-weight: var(--weight-strong);
-  }
-  .me:hover:not(:disabled) {
-    background: var(--accent-hover);
   }
   .work {
     display: flex;
@@ -5239,22 +5419,45 @@
   }
   .list-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-3);
     padding: var(--space-4) var(--space-5) var(--space-3);
     border-bottom: 1px solid var(--line);
   }
+  /* Line 1 is the folder, always in full; line 2 is the account or mailbox, small and muted, cut with an ellipsis (card ux-66). */
+  .lt {
+    flex: 1 1 auto;
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+  .lt h1 {
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
+  }
   .list-account {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--text-tertiary);
     font-size: var(--text-sm);
+    line-height: 1.3;
     white-space: nowrap;
+  }
+  :global(:root[data-density="comfortable"]) .list-account {
+    font-size: var(--text-md);
   }
   /* The sort menu button and Save search (card p4-19): quiet, small, after the title. */
   .list-head .sort {
-    margin-left: auto;
-    height: var(--control-h-sm);
+    flex: none;
+    box-sizing: border-box;
+    height: 28px;
     min-height: 0;
     padding: 0 var(--space-3);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
     font-size: var(--text-sm);
     color: var(--text-secondary);
     white-space: nowrap;
@@ -5264,8 +5467,13 @@
     align-items: center;
     gap: var(--space-2);
   }
-  .list-head .filter + .sort {
-    margin-left: 0;
+  :global(:root[data-density="comfortable"]) .list-head .sort {
+    height: 30px;
+    padding: 0 var(--space-4);
+  }
+  .list-head .sort.active {
+    background: var(--surface-selected);
+    color: var(--text);
   }
   .list-head .filter.active {
     color: var(--accent);
@@ -5276,10 +5484,7 @@
     white-space: nowrap;
   }
   .list-head h1 {
-    min-width: 0;
     margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--text-lg);
     font-weight: var(--weight-strong);

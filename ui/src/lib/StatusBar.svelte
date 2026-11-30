@@ -6,6 +6,7 @@
    */
   let {
     syncing,
+    progress = null,
     offline,
     error,
     lastSync,
@@ -22,6 +23,8 @@
     onserversettings,
   }: {
     syncing: boolean;
+    /** The account a running sync is at, and the new messages found so far. */
+    progress?: { name: string; at: number; total: number; stored: number } | null;
     offline: boolean;
     error: string | null;
     lastSync: Date | null;
@@ -54,7 +57,7 @@
     {#if offline}
       <span class="dot off" aria-hidden="true"></span>Offline · changes are saved and will be sent when you reconnect
     {:else if syncing}
-      <span class="dot busy" aria-hidden="true"></span>Updating…
+      <span class="dot busy" aria-hidden="true"></span>{#if progress}Syncing · {progress.name} {progress.at} of {progress.total} {progress.total === 1 ? "account" : "accounts"}{progress.stored > 0 ? ` · ${progress.stored} new` : ""}{:else}Updating…{/if}
     {:else if error}
       <span class="dot bad" aria-hidden="true"></span><span title={error}>Could not update · {error}</span>
     {:else if updating && lastSync}
@@ -75,7 +78,7 @@
     <button class="item link-like bad-text" onclick={onunsaved}>{unsaved} {unsaved === 1 ? "change" : "changes"} not saved</button>
   {/if}
   {#if outbox > 0}
-    <span class="item">Outbox: {outbox} waiting</span>
+    <span class="item">Outbox: {syncing ? `sending ${outbox}` : `${outbox} waiting`}</span>
   {/if}
   <span class="spacer"></span>
   {#if autoRepliesOn}
