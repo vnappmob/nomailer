@@ -448,4 +448,25 @@ mod tests {
         );
         std::fs::remove_dir_all(&install).unwrap();
     }
+
+    /// The title bar of the main window shows the version and offers updates
+    /// (card ux-66), so that window must be granted the update commands.
+    #[test]
+    fn the_main_window_may_read_the_version_and_install_updates() {
+        let main: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        let granted: Vec<&str> = main["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        for needed in [
+            "allow-get-update-state",
+            "allow-check-for-update",
+            "allow-install-update",
+        ] {
+            assert!(granted.contains(&needed), "main.json lacks {needed}");
+        }
+    }
 }

@@ -8,6 +8,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Rules stay in step with webmail.** nomailer now edits the rules webmail uses instead of keeping its own set, so rules made in nomailer show up in Roundcube by name and the other way round. Webmail rules nomailer cannot edit, such as forwarding, are kept exactly as they are; you can move them, switch most of them on or off, or delete them after confirming. If the rules changed in webmail while you were editing, nothing is overwritten: you choose to apply your changes again or keep the webmail version.
 
+### Fixed
+
+- **Version and updates in the title bar.** The version and the Update button promised in 0.1.5 did not appear in the main window, which was not allowed to read the update state. They now show, and the Update button appears when a newer version is available.
+
 ## [0.1.5] - 2026-11-30
 
 ### Added
