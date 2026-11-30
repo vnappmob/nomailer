@@ -715,12 +715,31 @@
     gap: 4px;
     align-items: center;
   }
+  /* Row actions as the approved screen settings-rules-webmail draws them:
+     borderless 26px arrows, then Edit… and Delete of the same height, all
+     centred on one line. */
   .ib {
     width: 26px;
     height: 26px;
+    min-height: 26px;
     padding: 0;
     display: grid;
     place-items: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+  }
+  .ib:hover:not(:disabled) {
+    background: var(--surface-hover, var(--surface-sunken));
+    color: var(--text);
+  }
+  .ib:disabled {
+    opacity: 0.4;
+  }
+  .a > span {
+    display: inline-flex;
   }
   .up {
     display: grid;
@@ -767,8 +786,10 @@
     z-index: 60;
   }
   button.sm {
+    height: 26px;
     min-height: 26px;
     padding: 0 8px;
     font-size: var(--text-sm);
+    line-height: 1;
   }
 </style>

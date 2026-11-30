@@ -366,3 +366,30 @@ test("a [?] at the bottom of the Rules dialog shows its whole tooltip above the 
   });
   expect(corners).toEqual([true, true, true, true]);
 });
+
+test("the Rules dialog's row actions sit on one line with the switch, as the approved screen draws them", async ({ page }) => {
+  const webmail = { ...rule("Forward to accounts", "Orders"), block: 99, rule: null, webmail: true, canToggle: false, summary: "Forward", reason: "Edited in webmail." };
+  const settings = await openRules(page, { ...RULES, local: false, rows: [...RULES.rows.slice(0, 2), webmail] });
+  await settings.getByRole("button", { name: "Edit rules…" }).click();
+  const rows = page.getByRole("list", { name: "Rules" }).locator("li");
+  await expect(rows).toHaveCount(3);
+  const measured = await rows.evaluateAll((lis) =>
+    lis.map((li) => {
+      const centre = (e: Element) => {
+        const r = e.getBoundingClientRect();
+        return Math.round(r.top + r.height / 2);
+      };
+      const actions = [...li.querySelectorAll(".a > *")];
+      return {
+        switch: centre(li.querySelector("input[type=checkbox]")!),
+        centres: actions.map(centre),
+        heights: actions.map((e) => Math.round(e.getBoundingClientRect().height)),
+      };
+    }),
+  );
+  for (const row of measured) {
+    expect(row.heights).toEqual([26, 26, 26, 26]);
+    expect(new Set(row.centres).size).toBe(1);
+    expect(Math.abs(row.centres[0]! - row.switch)).toBeLessThanOrEqual(1);
+  }
+});
