@@ -155,15 +155,15 @@ export const nativeBridge: CoreBridge = {
   listMailboxes: (accountId) => invoke<Mailbox[]>("list_mailboxes", { accountId }),
   listEmails: (mailboxId, offset, limit, sort) =>
     invoke<EmailRow[]>("list_emails", { mailboxId, offset, limit, sort: sort ?? null }),
-  listConversations: (mailboxId, offset, limit, read) =>
-    invoke<EmailRow[]>("list_conversations", { mailboxId, offset, limit, read: read ?? null }),
+  listConversations: (mailboxId, offset, limit, read, sort) =>
+    invoke<EmailRow[]>("list_conversations", { mailboxId, offset, limit, read: read ?? null, sort: sort ?? null }),
   listConversation: (emailId) => invoke<EmailRow[]>("list_conversation", { emailId }),
   unifiedViews: true,
   copyFolders: true,
   listViewEmails: (view, accountIds, offset, limit, sort) =>
     invoke<EmailRow[]>("list_view_emails", { view, accountIds, offset, limit, sort: sort ?? null }),
-  listViewConversations: (accountIds, offset, limit, read) =>
-    invoke<EmailRow[]>("list_view_conversations", { accountIds, offset, limit, read: read ?? null }),
+  listViewConversations: (accountIds, offset, limit, read, sort) =>
+    invoke<EmailRow[]>("list_view_conversations", { accountIds, offset, limit, read: read ?? null, sort: sort ?? null }),
   syncAccount: (accountId) => invokeChecked<SyncReport>("sync_account", { accountId }),
   loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages }),
   listIdentities: (accountId) => invoke<Identity[]>("list_identities", { accountId }),

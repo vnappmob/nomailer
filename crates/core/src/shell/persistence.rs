@@ -361,6 +361,26 @@ pub trait Store {
         read: ReadFilter,
         offset: u32,
         limit: u32,
+    ) -> Result<Vec<Conversation>, StoreError> {
+        let sort = ListSort {
+            read,
+            ..ListSort::default()
+        };
+        self.conversations_sorted(mailbox, sort, offset, limit)
+    }
+
+    /// A page of a mailbox's conversations in the order of `sort` (card
+    /// ux-19, D69), limited by `sort.read` as in
+    /// [`Self::conversations_by_read`]. Every key is the row's own: the
+    /// newest email of the conversation in the mailbox. Ties are broken by
+    /// that email's date, then local id, in the same direction, as in
+    /// [`Self::emails_in_mailbox`]; pinned conversations come first.
+    fn conversations_sorted(
+        &self,
+        mailbox: MailboxId,
+        sort: ListSort,
+        offset: u32,
+        limit: u32,
     ) -> Result<Vec<Conversation>, StoreError>;
 
     /// Every stored email of the conversation `email` belongs to, in any

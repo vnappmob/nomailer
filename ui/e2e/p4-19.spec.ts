@@ -75,7 +75,7 @@ test("standard folders offer no rename or delete; Deleted Items can be emptied a
 });
 
 test("the list is sorted from its header and the order is kept", async ({ page }) => {
-  // The sort menu belongs to the message list, not the conversation view.
+  // The message list; the conversation view is covered by ux-19.spec.ts.
   await page.addInitScript(() => localStorage.setItem("groupByConversation", "false"));
   await start(page);
   await page.getByRole("button", { name: /^By Date/ }).click();

@@ -213,15 +213,20 @@ pub fn list_conversations(
     offset: u32,
     limit: u32,
     read: Option<String>,
+    sort: Option<String>,
 ) -> Answer {
+    // The list's sort object as JSON (card ux-19, D69), newest first without
+    // one; `read` takes the place of its read filter when given.
+    let mut order = match sort.as_deref() {
+        Some(s) if !s.is_empty() => parse::<dto::ListSortDto>(s)?.into(),
+        _ => nomailer_core::model::ListSort::default(),
+    };
+    if read.is_some() {
+        order.read = dto::read_filter(read.as_deref());
+    }
     let list = app()
         .store
-        .conversations_by_read(
-            MailboxId(id(mailbox_id)),
-            dto::read_filter(read.as_deref()),
-            offset,
-            limit.min(500),
-        )
+        .conversations_sorted(MailboxId(id(mailbox_id)), order, offset, limit.min(500))
         .map_err(|e| fail(store_error(&e)))?;
     json(&dto::rows(list))
 }

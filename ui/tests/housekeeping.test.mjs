@@ -9,6 +9,7 @@ import {
   deletionQuestion,
   directionLabel,
   emptyQuestion,
+  groupsByDay,
   loadListSort,
   loadSavedSearches,
   nameProblem,
@@ -47,6 +48,14 @@ test("choosing a key starts in its natural direction and choosing it again turns
   assert.equal(directionLabel(sort), "Z to A");
   assert.deepEqual(chooseSort(sort, "size"), { key: "size", descending: true });
   assert.equal(directionLabel({ key: "flagged", descending: true }), "Flagged on top");
+});
+
+test("day groups show only in date order, for messages and conversations alike (card ux-19)", () => {
+  assert.equal(groupsByDay({ key: "date", descending: true }), true);
+  assert.equal(groupsByDay({ key: "date", descending: false }), true);
+  for (const key of ["from", "subject", "size", "flagged"]) {
+    assert.equal(groupsByDay({ key, descending: true }), false, key);
+  }
 });
 
 test("saved searches keep Flagged first and relative dates as a choice", () => {

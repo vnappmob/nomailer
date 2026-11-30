@@ -362,6 +362,9 @@ pub struct Conversation {
     pub unread: u32,
     /// Any of those has a file attached (card ux-18).
     pub has_attachment: bool,
+    /// The size of `latest`'s raw message, its key in the Size order (card
+    /// ux-19, D69).
+    pub size: u64,
 }
 
 /// Where an email lives on the server, for fetching its body.

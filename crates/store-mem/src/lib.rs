@@ -554,21 +554,7 @@ impl State {
             .filter(|(_, e)| keep(e) && self.matches(e, sort.read))
             .map(|(id, e)| (*id, e))
             .collect();
-        list.sort_by(|(a_id, a), (b_id, b)| {
-            let primary = match sort.key {
-                SortKey::Date => std::cmp::Ordering::Equal,
-                SortKey::From => a.sort_from().cmp(&b.sort_from()),
-                SortKey::Subject => a.sort_subject().cmp(&b.sort_subject()),
-                SortKey::Size => a.size.cmp(&b.size),
-                SortKey::Flagged => a.is_flagged().cmp(&b.is_flagged()),
-            };
-            let order = primary.then_with(|| a.key(*a_id).cmp(&b.key(*b_id)));
-            if sort.descending {
-                order.reverse()
-            } else {
-                order
-            }
-        });
+        list.sort_by(|(a_id, a), (b_id, b)| list_order(sort, (*a_id, a), (*b_id, b)));
         list
     }
 
@@ -762,6 +748,28 @@ impl MemStore {
             .try_borrow_mut()
             .map_err(|_| StoreError("the store is busy".into()))?;
         Ok(f(&mut state))
+    }
+}
+
+/// The order of two emails in a list sorted by `sort`: the key, then the
+/// date, then the local id, all in the same direction.
+fn list_order(
+    sort: ListSort,
+    (a_id, a): (EmailId, &EmailRow),
+    (b_id, b): (EmailId, &EmailRow),
+) -> std::cmp::Ordering {
+    let primary = match sort.key {
+        SortKey::Date => std::cmp::Ordering::Equal,
+        SortKey::From => a.sort_from().cmp(&b.sort_from()),
+        SortKey::Subject => a.sort_subject().cmp(&b.sort_subject()),
+        SortKey::Size => a.size.cmp(&b.size),
+        SortKey::Flagged => a.is_flagged().cmp(&b.is_flagged()),
+    };
+    let order = primary.then_with(|| a.key(a_id).cmp(&b.key(b_id)));
+    if sort.descending {
+        order.reverse()
+    } else {
+        order
     }
 }
 
@@ -1340,13 +1348,14 @@ impl Store for MemStore {
         })
     }
 
-    fn conversations_by_read(
+    fn conversations_sorted(
         &self,
         mailbox: MailboxId,
-        read: ReadFilter,
+        sort: ListSort,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
+        let read = sort.read;
         self.with(|s| {
             // Newest first, so the first email seen of a group is its row.
             // How many emails of each group pass the filter; Read is the
@@ -1381,6 +1390,7 @@ impl Store for MemStore {
                     count: 1,
                     unread,
                     has_attachment: e.has_attachment,
+                    size: e.size,
                 });
             }
             let mut groups: Vec<Conversation> = groups
@@ -1404,6 +1414,13 @@ impl Store for MemStore {
                 })
                 .map(|(id, e)| e.thread_id.clone().unwrap_or_else(|| format!("#{}", id.0)))
                 .collect();
+            // In the chosen order by each row's own email (card ux-19, D69).
+            groups.sort_by(
+                |a, b| match (s.emails.get(&a.latest.id), s.emails.get(&b.latest.id)) {
+                    (Some(x), Some(y)) => list_order(sort, (a.latest.id, x), (b.latest.id, y)),
+                    _ => std::cmp::Ordering::Equal,
+                },
+            );
             groups.sort_by_key(|g| {
                 let key = s.emails.get(&g.latest.id).and_then(|e| e.thread_id.clone());
                 !pinned_threads.contains(&key.unwrap_or_else(|| format!("#{}", g.latest.id.0)))
