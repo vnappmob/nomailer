@@ -496,6 +496,13 @@ mod mac {
         );
         check(
             handle,
+            "help tip: the [?] bubble opens in the top layer, inside the window, above the dialog",
+            "index.html",
+            include_str!("shell_ui/pop-folders.init.js"),
+            include_str!("shell_ui/helptip.js"),
+        );
+        check(
+            handle,
             "read receipt: the bar sends or declines and goes away",
             "index.html",
             "window.__nomailerStubOverrides = { receiptState: { state: 'ask', to: ['sam@example.test'], elsewhere: false } };",

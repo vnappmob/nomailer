@@ -241,7 +241,7 @@ test("without copies left on the server the sentence says so; Empty folder uses 
 });
 
 /** The Settings dialog of the web layout on the Rules page (as in p6-02.spec.ts). */
-async function openRules(page: Page) {
+async function openRules(page: Page, rules: unknown = RULES) {
   await page.addInitScript(() => {
     window.__nomailerStubProps = {
       hasComposerWindow: false,
@@ -252,7 +252,7 @@ async function openRules(page: Page) {
       "settings.passwordsKept": "memory",
     };
   });
-  await page.addInitScript(popAccount, { leaves: true, rules: RULES });
+  await page.addInitScript(popAccount, { leaves: true, rules });
   await page.goto("/");
   await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: /^Settings…/ }).click();
@@ -320,4 +320,49 @@ test("the rule's folder list has the folders made here as a tree and New folder�
   await select.selectOption({ label: "New folder…" });
   await page.getByRole("dialog", { name: "New folder" }).getByRole("button", { name: "Cancel" }).click();
   await expect(select.locator("option:checked")).toHaveText("Orders");
+});
+
+test("a [?] at the bottom of the Rules dialog shows its whole tooltip above the dialog", async ({ page }) => {
+  // Distinct blocks: the list is keyed by them.
+  const many = Array.from({ length: 14 }, (_, i) => ({ ...rule(`Rule ${i + 1}`, "Orders"), block: 20 + i }));
+  const webmail = {
+    ...rule("Forward to accounts", "Orders"),
+    block: 99,
+    rule: null,
+    webmail: true,
+    canToggle: false,
+    summary: "Forward to accounts@example.test",
+    reason: "nomailer cannot edit forwarding rules.",
+  };
+  const settings = await openRules(page, { ...RULES, local: false, rows: [...many, webmail] });
+  await settings.getByRole("button", { name: "Edit rules…" }).click();
+  // A short window: the rule is at the very bottom of the dialog's scroll area.
+  await page.setViewportSize({ width: 1000, height: 560 });
+  const dialog = page.getByRole("dialog", { name: "Rules" });
+  const help = dialog.locator('li[data-rule="Forward to accounts"]').getByRole("button", { name: "Why this rule is read-only" });
+  await help.scrollIntoViewIfNeeded();
+  await help.hover();
+  const tip = dialog.locator('li[data-rule="Forward to accounts"]').getByRole("tooltip");
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("nomailer cannot edit forwarding rules.");
+  const box = (await tip.boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+  // Nothing of the dialog covers or clips it: every corner is the tooltip itself.
+  const corners = await tip.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return [
+      [r.left + 8, r.top + 8],
+      [r.right - 8, r.top + 8],
+      [r.left + 8, r.bottom - 8],
+      [r.right - 8, r.bottom - 8],
+    ].map(([x, y]) => {
+      const hit = document.elementFromPoint(x!, y!);
+      return el.contains(hit) ? true : `${hit?.tagName}.${hit?.className}`;
+    });
+  });
+  expect(corners).toEqual([true, true, true, true]);
 });
