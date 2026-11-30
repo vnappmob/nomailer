@@ -4,10 +4,32 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-30
+
 ### Added
 
 - **Snooze and pin.** Snooze a message until later today, tomorrow, the weekend, next week or a time you choose: it moves to a Snoozed folder and comes back to the Inbox, unread, while nomailer is running. Pin a message or conversation to keep it at the top of its folder. Both are stored on the mail server, so they apply on every device.
 - **Templates and quick text.** Save a message as a template, or write one in Settings > Templates, and insert it from the composer's Template button; quick text is a short piece of text inserted at the cursor from the Quick text menu (Ctrl or Cmd+J) or by typing its trigger and a space. They are kept on the server, so other devices and the web client have them, and can be exported and imported as `.eml` files.
+- **More list filters.** The message list's Filter menu adds Flagged, To me and Has attachments next to Unread.
+- **Trackers blocked and counted.** Remote images that only track opening are blocked, also after Show images, and the reading pane says how many were blocked.
+- **Unsubscribe.** Mail from a mailing list shows Unsubscribe, which uses the list's one-click request, a message, or its page. It is not offered for junk mail.
+- **Message importance.** High and Low importance are shown in the message list and the reading pane, and can be set in the composer's Options.
+- **Save all attachments.** Saves every attachment of a message into a folder you choose.
+- **Copy a folder to another account.** Copy a mail folder, optionally with its subfolders, into another of your accounts from the folder's menu or by dragging it there. Messages already in the target are skipped, and the copy can be stopped and resumed.
+- **Address book picker.** The composer's To, Cc and Bcc labels, and Cmd+Shift+B (Ctrl+Shift+B), open a dialog to pick recipients from your contacts, contact groups and the organization directory.
+- **Offline mail settings.** Settings shows, for each account, how far back message contents are kept on this computer and the storage limit, and lets you change both. The status bar shows the progress of the background download, and search says what it covered.
+- **Search scope.** Search the current folder, this account or all accounts; results from several accounts show which account each message belongs to.
+- **Sorting conversations.** With conversations on, the list can be sorted by date, sender, subject, size or flag, in either direction.
+
+### Changed
+
+- Settings > Accounts lists each account on one compact row. Everything about an account, including its server settings, password, Repair, offline mail and removal, is in one Account details sheet, opened by clicking the row; no second dialog opens on top of it.
+- Adding an account from Settings opens a sheet over the Accounts page.
+- When the default account is removed, the next account in the list becomes the default.
+
+### Fixed
+
+- After a repair of a folder's message list that does not fully match the server, the same repair is no longer repeated at every sync.
 
 ## [0.1.3] - 2026-11-28
 
@@ -62,7 +84,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/vnappmob/nomailer/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/vnappmob/nomailer/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/vnappmob/nomailer/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/vnappmob/nomailer/releases/tag/v0.1.1
