@@ -398,6 +398,10 @@
 </div>
 
 <style>
+  /* Opened from the account's details sheet (card ux-64), which is at z-index 60: above it. */
+  .backdrop {
+    z-index: 70;
+  }
   .sheet {
     width: min(540px, 94vw);
     padding: 0;

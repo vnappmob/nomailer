@@ -8,6 +8,7 @@
  * docs/02-architecture.md.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { openDetails } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -55,6 +56,7 @@ test("a POP3 account switched to JMAP keeps its mail on this computer, and may u
     [pop3Form, signedIn] as const,
   );
   await page.goto("/?window=settings#accounts");
+  await openDetails(page, undefined, "Server");
   await page.getByRole("button", { name: "Change settings…" }).click();
   const sheet = page.getByRole("dialog", { name: "Server settings" });
   await sheet.getByLabel("Server type").selectOption("jmap");
@@ -101,6 +103,7 @@ test("a POP3 account on another POP3 server chooses between new mail and everyth
     [pop3Form, signedIn] as const,
   );
   await page.goto("/?window=settings#accounts");
+  await openDetails(page, undefined, "Server");
   await page.getByRole("button", { name: "Change settings…" }).click();
   const sheet = page.getByRole("dialog", { name: "Server settings" });
   await page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host").fill("pop.new.example.test");
@@ -170,6 +173,7 @@ test("the account card names the mail on this computer and changes that were not
     };
   });
   await page.goto("/?window=settings#accounts");
+  await openDetails(page);
   await expect(page.locator("[data-local-mail='1']")).toHaveText("On this computer: 4,212 messages, 1.3 GB. Only on this Mac.");
   await expect(page.locator("[data-held-waiting='1']")).toContainText("One change waits for its message");
   const dropped = page.locator("[data-held-dropped='1']");

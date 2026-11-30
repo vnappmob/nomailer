@@ -75,7 +75,7 @@ test("U1: Settings opened from the banner shows the account's password field; a 
   await field.press("Enter");
   await expect(field).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText("The password for pilot@example.test was updated.");
-  await expect(page.getByRole("button", { name: "More actions for Test account" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Update password…" })).toBeFocused();
   expect(await argsOf(page, "updatePassword")).toEqual([
     [1, "wrong"],
     [1, "right"],
@@ -91,7 +91,7 @@ test("U1: the password field opens from the account row and Escape cancels it", 
   await field.fill("typed");
   await field.press("Escape");
   await expect(field).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "More actions for Test account" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Update password…" })).toBeFocused();
   expect(await argsOf(page, "updatePassword")).toEqual([]);
 });
 

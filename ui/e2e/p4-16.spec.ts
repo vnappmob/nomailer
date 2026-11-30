@@ -5,6 +5,7 @@
  * delegation" in docs/06-design-system.md). The stub bridge has the user's
  * own account and a linked account shared by its owner.
  */
+import { openDetails } from "./helpers";
 import { expect, test, type Page } from "@playwright/test";
 
 type Recorded = { method: string; args: unknown[] };
@@ -158,8 +159,9 @@ test("the composer offers sending on behalf of the shared mailbox's owner", asyn
 test("Settings, Accounts lists what others share and hides the linked account", async ({ page }) => {
   await sharedAccount(page);
   await page.goto("/?window=settings&page=accounts");
+  await openDetails(page, undefined, "Sharing");
   const shared = page.locator("[data-shared-with-me='1']");
-  await expect(shared).toContainText("Shared with you");
+  await expect(page.getByRole("tab", { name: "Sharing" })).toHaveAttribute("aria-selected", "true");
   await expect(shared).toContainText("Team Mailbox (team@example.test): 2 folders, 1 calendar");
   await expect(shared).toContainText("Folder “Team inbox”: Custom");
   await expect(shared).toContainText("Folder “Requests”: Editor");

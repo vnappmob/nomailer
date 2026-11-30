@@ -24,6 +24,11 @@ export interface RowDragHooks<T = number> {
   over: (target: T | null) => void;
   /** The button was released; `target` is the target under the pointer, if any. */
   drop: (target: T | null) => void;
+  /**
+   * The element that is being dragged, when the ghost should be a copy of it (an account row in
+   * Settings) instead of a text label. The copy keeps its size and follows the pointer.
+   */
+  ghostOf?: () => HTMLElement | null;
   /** Finds the target at a point; the default finds a folder row (`data-folder`). */
   at?: (doc: Document, x: number, y: number) => T | null;
   /** The drag ended, dropped or not. */
@@ -89,18 +94,38 @@ export function trackRowDrag<T = number>(
   let ghost: HTMLElement | null = null;
   let folder: T | null = null;
 
+  // A copy of the dragged element keeps its place relative to the pointer; the label sits beside it.
+  let copyOf: DOMRect | null = null;
   const place = (x: number, y: number) => {
-    if (ghost) ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
+    if (!ghost) return;
+    ghost.style.transform = copyOf ? `translate(${x - startX}px, ${y - startY}px)` : `translate(${x + 14}px, ${y + 10}px)`;
   };
 
   const move = (e: MouseEvent) => {
     if (!dragging) {
       if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD) return;
       dragging = true;
-      ghost = doc.createElement("div");
-      ghost.className = "drag-ghost";
+      const source = hooks.ghostOf?.() ?? null;
+      if (source) {
+        copyOf = source.getBoundingClientRect();
+        ghost = source.cloneNode(true) as HTMLElement;
+        ghost.removeAttribute("id");
+        ghost.className = "drag-ghost row-ghost";
+        ghost.style.left = `${copyOf.left}px`;
+        ghost.style.top = `${copyOf.top}px`;
+        ghost.style.width = `${copyOf.width}px`;
+        ghost.style.height = `${copyOf.height}px`;
+        // A copy of a row must not answer to a test or a script as the row itself.
+        for (const el of [ghost, ...Array.from(ghost.querySelectorAll("*"))]) {
+          for (const a of Array.from(el.attributes)) if (a.name.startsWith("data-")) el.removeAttribute(a.name);
+        }
+        for (const el of ghost.querySelectorAll("[tabindex], button")) el.setAttribute("tabindex", "-1");
+      } else {
+        ghost = doc.createElement("div");
+        ghost.className = "drag-ghost";
+        ghost.textContent = hooks.label();
+      }
       ghost.setAttribute("aria-hidden", "true");
-      ghost.textContent = hooks.label();
       doc.body.append(ghost);
       hooks.begin();
     }
