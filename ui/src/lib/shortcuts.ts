@@ -51,6 +51,7 @@ export type ShortcutAction =
   | "goToFolder"
   | "goInbox"
   | "saveDraft"
+  | "addressBook"
   | "closeComposer";
 
 export interface Binding {
@@ -363,6 +364,14 @@ export const SHORTCUTS: Shortcut[] = [
     other: [{ key: "s", mod: true }],
     verifiedAgainstOutlook: true,
     note: "Classic Outlook's Ctrl+S (Save an item).",
+  },
+  {
+    action: "addressBook",
+    label: "Select recipients from the address book (in the composer)",
+    mac: [{ key: "b", mod: true, shift: true }],
+    other: [{ key: "b", mod: true, shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "Outlook's Ctrl+Shift+B as given by the ux-14 audit; not confirmed against Microsoft's shortcut page (card ux-25). A browser may keep the key for itself in the web client.",
   },
   {
     action: "closeComposer",
