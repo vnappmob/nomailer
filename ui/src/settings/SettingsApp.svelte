@@ -34,6 +34,7 @@
     type UpdateState,
   } from "../bridge";
   import AddAccount from "../lib/AddAccount.svelte";
+  import Sheet from "../lib/Sheet.svelte";
   import AccountColourMenu from "./AccountColourMenu.svelte";
   import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
   import AutoReplies from "../lib/AutoReplies.svelte";
@@ -1197,22 +1198,11 @@
                 : "The mail accounts and calendar subscriptions on this computer. Passwords and calendar addresses are kept in the system keychain."}
             </p>
           </div>
-          {#if !adding}
-            <button class="primary" data-add-account onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
-          {/if}
+          <button class="primary" data-add-account onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
         </div>
         {#if adding && bridge}
-          <!-- svelte-ignore a11y_no_static_element_interactions (Escape cancels, as the Cancel button) -->
-          <section
-            class="section add"
-            onkeydown={(e) => {
-              if (e.key === "Escape" && !e.defaultPrevented) {
-                e.preventDefault();
-                cancelAdd();
-              }
-            }}
-          >
-            {#if bridge.offersSubscriptions}
+          {#snippet kindSwitch()}
+            {#if bridge?.offersSubscriptions}
               <Segmented
                 label="What to add"
                 value={addKind}
@@ -1223,12 +1213,15 @@
                 onchange={(v) => (addKind = v)}
               />
             {/if}
-            {#if addKind === "subscription"}
-              <SubscribeForm {bridge} onadded={() => void added()} oncancel={cancelAdd} />
-            {:else}
-              <AddAccount {bridge} onadded={() => void added()} oncancel={cancelAdd} />
-            {/if}
-          </section>
+          {/snippet}
+          {#if addKind === "subscription"}
+            <Sheet icon="calendar" step="Add account · calendar subscription" title="Subscribe to a calendar" onclose={cancelAdd}>
+              {@render kindSwitch()}
+              <SubscribeForm {bridge} sheet onadded={() => void added()} oncancel={cancelAdd} />
+            </Sheet>
+          {:else}
+            <AddAccount {bridge} sheet lead={kindSwitch} onadded={() => void added()} oncancel={cancelAdd} />
+          {/if}
         {/if}
         <section class="section accounts" class:several={accounts.length > 1} data-reorder-group="accounts">
           {#each accounts as a, place (a.id)}
@@ -2506,18 +2499,6 @@
     color: var(--text-tertiary);
     font-size: var(--text-sm);
   }
-  /* The form sits in the card at the page's left edge, not centred in it,
-     with a section-sized title (ux-02). */
-  .add :global(.add-account) {
-    max-width: 30rem;
-    margin: 0;
-    padding: var(--space-5) var(--space-6) var(--space-6);
-    box-shadow: none;
-    border: 0;
-  }
-  .add :global(.add-account h1) {
-    font-size: var(--text-lg);
-  }
   .password {
     align-items: flex-end;
   }
@@ -2662,9 +2643,6 @@
   }
   .row.change-address {
     display: block;
-  }
-  .add :global(.segmented) {
-    margin-bottom: var(--space-4);
   }
   .sr-only {
     position: absolute;
