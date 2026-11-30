@@ -4,15 +4,18 @@
 //! the variables are those of `dev_server_imap`, and none is printed.
 //!
 //! It probes the ManageSieve server on the IMAP host (port 4190, STARTTLS),
-//! records the scripts there and which one is active, adds a tagged foreign
-//! script and makes it active, checks that the rules show it as foreign and
-//! that saving is refused until replacement is agreed, then saves a tagged
-//! rule set as `nomailer-rules` and checks that the foreign script is still
-//! there, only inactive. A tagged message sent to the test address itself
-//! must be filed by the rule into a tagged nested folder, marked read and
-//! flagged. Afterwards the script that was active before is active again
-//! (or none), the tagged scripts, folders and messages are deleted, also
-//! after a failed step. Prints booleans and counts only.
+//! records the scripts there and which one is active, creates a tagged
+//! nested folder, then puts a tagged synthetic script in Roundcube's format
+//! as the active script (D72): one rule nomailer can edit (filing the tagged
+//! subject into the folder, marked read) and one it cannot. It loads the
+//! rules, checks that the first is editable and the second read-only, adds
+//! a flag and stop to the first, saves, and checks that the tagged script is
+//! still the active one, that no `nomailer-rules` was written and that the
+//! second rule is byte-identical. A tagged message sent to the test address
+//! itself must be filed by the edited rule, marked read and flagged.
+//! Afterwards the script that was active before is active again (or none),
+//! the tagged script, folders and messages are deleted, also after a failed
+//! step. Prints booleans and counts only, never script text.
 
 use std::time::Duration;
 
@@ -24,9 +27,9 @@ use nomailer_core::backend::mail::{
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::backend::submit::{Earlier, Folders, MailSubmission, OutgoingMessage};
 use nomailer_core::compose::new_message_id;
-use nomailer_core::model::{NewAccount, RulesScript};
+use nomailer_core::model::NewAccount;
 use nomailer_core::queue;
-use nomailer_core::rules::{self, Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::script::{Row, RulesEdit, Script};
 use nomailer_core::shell::Store;
 use nomailer_core::sync::sync_account;
 use nomailer_store_sqlite::SqliteStore;
@@ -54,7 +57,7 @@ async fn sieve()
 /// What the test created, for the cleanup.
 #[derive(Default)]
 struct Created {
-    foreign: Option<String>,
+    script: Option<String>,
     parent: Option<RemoteMailboxId>,
     child: Option<RemoteMailboxId>,
     subject: Option<String>,
@@ -86,14 +89,17 @@ fn dev_server_imap_sieve() {
             after.iter().find(|s| s.active).map(|s| s.name.clone()) == was_active
         );
         client.logout().await;
-        assert_eq!(after, before, "the scripts are as they were");
+        assert!(after == before, "the scripts are as they were");
         result.unwrap();
     });
 }
 
 async fn run(created: &mut Created) -> Result<(), String> {
     let mut backend = connect().await;
-    let probe = backend.probe_sieve().await.map_err(|e| format!("{e:?}"))?;
+    let probe = backend
+        .probe_sieve()
+        .await
+        .map_err(|e| format!("{:?}", e.kind()))?;
     println!(
         "probe: offered={} rules={} extensions={} mime={}",
         probe.offered,
@@ -121,56 +127,31 @@ async fn run(created: &mut Created) -> Result<(), String> {
         .unwrap();
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
 
-    // A tagged foreign script, active, as another program would leave it.
-    let tag = new_message_id(&OsRandom, "x@example.test")[..8].to_owned();
-    let foreign = format!("nomailer-test-foreign-{tag}");
-    {
-        let mut client = sieve().await;
-        client
-            .put_script(&foreign, "# synthetic test script\r\nkeep;\r\n")
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        created.foreign = Some(foreign.clone());
-        client
-            .set_active(&foreign)
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        client.logout().await;
-    }
+    // Stores the hierarchy delimiter, which rule paths use.
     queue::sync_rules(&mut backend, &store, &SystemClock, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
-    let state = store.rules(account).unwrap().unwrap();
-    let shown_foreign =
-        matches!(&state.script, RulesScript::Foreign { name, .. } if *name == foreign);
-    println!(
-        "sync: supported={} foreign_shown={}",
-        state.supported, shown_foreign
-    );
-    if !(state.supported && shown_foreign) {
-        return Err("the foreign script was not shown".into());
-    }
-
+        .map_err(|_| "the rules sync failed".to_owned())?;
+    let tag = new_message_id(&OsRandom, "x@example.test")[..8].to_owned();
     // A nested tagged folder: its rule path must be its full mailbox name.
     let parent = backend
         .create_folder(&format!("nomailer-sieve-{tag}"), None)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     created.parent = Some(parent.id.clone());
     // A LIST teaches the backend the new parent's delimiter.
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let child = backend
         .create_folder("filed", Some(&parent.id))
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     created.child = Some(child.id.clone());
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let paths = queue::rule_folders(&store, account).unwrap();
     let stored_child = store
         .mailboxes(account)
@@ -185,52 +166,104 @@ async fn run(created: &mut Created) -> Result<(), String> {
         return Err("the rule path is not the full mailbox name".into());
     }
 
-    let set = RuleSet {
-        rules: vec![Rule {
-            name: format!("nomailer test {tag}"),
-            enabled: true,
-            conditions: vec![Condition::Contains {
-                field: Field::Subject,
-                text: format!("[sieve-{tag}]"),
-            }],
-            mark_read: true,
-            flag: true,
-            disposition: Disposition::MoveTo(path),
-            stop: true,
-        }],
-        ..RuleSet::default()
-    };
-    let refused = queue::save_rules(&store, &SystemClock, account, set.clone(), false).is_err();
-    println!("save without agreement: refused={refused}");
-    if !refused {
-        return Err("a foreign script was about to be replaced without agreement".into());
+    // A tagged script as Roundcube writes it, made active.
+    let name = format!("nomailer-test-webmail-{tag}");
+    let opaque = format!(
+        "# rule:[webmail only {tag}]\r\n\
+         if anyof (header :matches \"subject\" \"*{tag}-never*\", header :contains \"x-nomailer-test\" \"{tag}\")\r\n\
+         {{\r\n\tkeep;\r\n}}\r\n"
+    );
+    let text = format!(
+        "require [\"fileinto\",\"imap4flags\"];\r\n\
+         # rule:[nomailer test {tag}]\r\n\
+         if header :contains \"subject\" \"[sieve-{tag}]\"\r\n\
+         {{\r\n\taddflag \"\\\\Seen\";\r\n\tfileinto {};\r\n}}\r\n{opaque}",
+        nomailer_core::rules::sieve::quote(&path)
+    );
+    {
+        let mut client = sieve().await;
+        client
+            .put_script(&name, &text)
+            .await
+            .map_err(|e| format!("{:?}", e.kind()))?;
+        created.script = Some(name.clone());
+        client
+            .set_active(&name)
+            .await
+            .map_err(|e| format!("{:?}", e.kind()))?;
+        client.logout().await;
     }
-    queue::save_rules(&store, &SystemClock, account, set.clone(), true)
-        .map_err(|e| format!("{e:?}"))?;
+    queue::sync_rules(&mut backend, &store, &SystemClock, account)
+        .await
+        .map_err(|_| "the save was refused".to_owned())?;
+    let view = queue::rules(&store, account).map_err(|e| e.to_string())?;
+    let shown = view.script.as_deref() == Some(name.as_str());
+    let kinds: Vec<bool> = view.rows.iter().map(|r| r.rule.is_some()).collect();
+    println!(
+        "sync: supported={} shown={shown} rows={} editable={kinds:?}",
+        view.supported,
+        view.rows.len()
+    );
+    if !(view.supported && shown && kinds == [true, false]) {
+        return Err("the webmail script was not read as expected".into());
+    }
+    let mut edited = view.rows[0].rule.clone().ok_or("no rule")?;
+    edited.flag = true;
+    edited.stop = true;
+    let edit = RulesEdit {
+        rows: vec![
+            Row::Rule {
+                block: Some(view.rows[0].block),
+                rule: edited.clone(),
+            },
+            Row::Keep {
+                block: view.rows[1].block,
+                enabled: true,
+            },
+        ],
+        blocked: None,
+    };
+    let saved = queue::save_rules(
+        &store,
+        &SystemClock,
+        account,
+        &view.base,
+        view.expected.as_deref(),
+        &edit,
+        false,
+    )
+    .map_err(|_| "the rules sync failed".to_owned())?;
     let report = queue::run_due(&mut backend, &store, &SystemClock, account)
         .await
         .unwrap();
-    println!("save: done={} failed={}", report.done, report.failed);
+    println!(
+        "save: queued={} done={} failed={}",
+        saved == queue::SaveOutcome::Queued,
+        report.done,
+        report.failed
+    );
     if report.done != 1 {
         return Err("the rules were not saved".into());
     }
     let scripts = backend
         .sieve_scripts()
         .await
-        .map_err(|e| format!("{e:?}"))?;
-    let ours_active = scripts
-        .iter()
-        .any(|s| s.name == queue::RULES_SCRIPT && s.active);
-    let foreign_kept = scripts.iter().any(|s| s.name == foreign && !s.active);
-    let text = backend
-        .sieve_content(queue::RULES_SCRIPT)
+        .map_err(|e| format!("{:?}", e.kind()))?;
+    let still_active = scripts.iter().any(|s| s.name == name && s.active);
+    let no_ours = !scripts.iter().any(|s| s.name == queue::RULES_SCRIPT);
+    let server = backend
+        .sieve_content(&name)
         .await
-        .map_err(|e| format!("{e:?}"))?;
-    let read_back = rules::parse(&text) == rules::Parsed::Own(set);
+        .map_err(|e| format!("{:?}", e.kind()))?;
+    let opaque_kept = server.ends_with(&opaque);
+    let rule_back = Script::parse(&server)
+        .ok()
+        .and_then(|s| s.rules().next().and_then(|(_, r)| r.rule.clone()));
+    let read_back = rule_back.as_ref() == Some(&edited);
     println!(
-        "server: ours_active={ours_active} foreign_kept_inactive={foreign_kept} read_back={read_back}"
+        "server: still_active={still_active} no_nomailer_rules={no_ours} opaque_byte_identical={opaque_kept} edit_read_back={read_back}"
     );
-    if !(ours_active && foreign_kept && read_back) {
+    if !(still_active && no_ours && opaque_kept && read_back) {
         return Err("the scripts on the server are not as expected".into());
     }
 
@@ -265,7 +298,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
     let mailboxes = backend
         .list_mailboxes()
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let with_role = |r: MailboxRole| {
         mailboxes
             .iter()
@@ -283,7 +316,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
     backend
         .send(&message, &folders, none)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let mut filed = None;
     for _ in 0..30 {
         let page = backend
@@ -295,7 +328,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
                 },
             )
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
         filed = page
             .emails
             .into_iter()
@@ -315,7 +348,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
             },
         )
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let in_inbox = inbox_page
         .emails
         .into_iter()
@@ -348,7 +381,7 @@ async fn cleanup(
 ) {
     let restored = client.set_active(was_active.unwrap_or("")).await.is_ok();
     let mut deleted = 0;
-    for name in [Some(queue::RULES_SCRIPT), created.foreign.as_deref()]
+    for name in [Some(queue::RULES_SCRIPT), created.script.as_deref()]
         .into_iter()
         .flatten()
     {

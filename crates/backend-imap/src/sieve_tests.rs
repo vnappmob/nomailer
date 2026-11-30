@@ -4,11 +4,12 @@
 
 use std::time::Duration;
 
-use nomailer_core::backend::mail::MailError;
+use nomailer_core::backend::mail::{MailError, MailboxRole, RemoteMailbox, RemoteMailboxId};
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::model::{AccountId, NewAccount, RulesScript};
 use nomailer_core::queue;
-use nomailer_core::rules::{self, Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::script::{Row, RulesEdit, Script};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
 use nomailer_core::shell::{Clock, Random, Store};
 use nomailer_store_mem::MemStore;
 
@@ -221,26 +222,81 @@ async fn deleting_the_active_script_deactivates_it_first() {
     assert_eq!(mock.remaining(), 0);
 }
 
-/// The core's rules sync and queue on an IMAP account: a foreign script
-/// is shown, saving is refused until replacement is agreed, and replacing
-/// stores and activates ours without deleting the foreign one.
+fn listed(text: &str) -> String {
+    let mut t =
+        "C: LISTSCRIPTS\nS: \"roundcube\" ACTIVE\nS: OK\nC: GETSCRIPT \"roundcube\"\nS: {#}\n"
+            .to_owned();
+    for line in text.split_terminator("\r\n") {
+        t.push_str(&format!("L: {line}\n"));
+    }
+    t.push_str("S:\nS: OK\n");
+    t
+}
+
+/// The core's rules sync and queue on an IMAP account (D72): the active
+/// script webmail wrote is read, a rule is added, and the script is
+/// written back under its own name with `PUTSCRIPT` alone: no `SETACTIVE`,
+/// no `DELETESCRIPT`, the webmail rule byte for byte.
 #[tokio::test]
-async fn a_foreign_script_is_kept_until_replacement_is_agreed() {
-    let set = rule_set();
-    let script = rules::generate(&set, &["fileinto".into(), "imap4flags".into()]).unwrap();
+async fn the_active_webmail_script_is_edited_in_place() {
+    let rule = rule_set().rules.remove(0);
+    let edit = RulesEdit {
+        rows: vec![
+            Row::Keep {
+                block: 1,
+                enabled: true,
+            },
+            Row::Rule {
+                block: None,
+                rule: rule.clone(),
+            },
+        ],
+        blocked: None,
+    };
+    let written = Script::parse(FOREIGN).unwrap().apply(&edit, None).unwrap();
+    assert!(written.starts_with("require [\"fileinto\",\"imap4flags\"];\r\n"));
+    assert!(written.contains(FOREIGN.split_once("\r\n").unwrap().1));
     let mut sieve = sieve_login(EXTENSIONS);
     // The sync.
     sieve.push_str(&foreign_listed());
-    // The agreed save: ours stored, then activated.
+    // The save: read again, written in place, read back.
     sieve.push_str(&foreign_listed());
-    sieve.push_str("C: PUTSCRIPT \"nomailer-rules\" {#+}\n");
-    for line in script.split_terminator("\r\n") {
+    sieve.push_str("C: PUTSCRIPT \"roundcube\" {#+}\n");
+    for line in written.split_terminator("\r\n") {
         sieve.push_str(&format!("L: {line}\n"));
     }
-    sieve.push_str("C:\nS: OK\nC: SETACTIVE \"nomailer-rules\"\nS: OK\n");
+    sieve.push_str("C:\nS: OK\n");
+    sieve.push_str(&listed(&written));
 
     let (mut backend, mock) = imap_account(&sieve).await;
     let (store, id) = store();
+    store
+        .replace_mailboxes(
+            id,
+            &[
+                RemoteMailbox {
+                    access: None,
+                    id: RemoteMailboxId("INBOX".into()),
+                    name: "INBOX".into(),
+                    parent: None,
+                    role: Some(MailboxRole::Inbox),
+                    can_hold_emails: true,
+                    total_emails: None,
+                    unread_emails: None,
+                },
+                RemoteMailbox {
+                    access: None,
+                    id: RemoteMailboxId("INBOX.Projects".into()),
+                    name: "Projects".into(),
+                    parent: Some(RemoteMailboxId("INBOX".into())),
+                    role: None,
+                    can_hold_emails: true,
+                    total_emails: None,
+                    unread_emails: None,
+                },
+            ],
+        )
+        .unwrap();
     backend.probe_sieve().await.unwrap();
     queue::sync_rules(&mut backend, &store, &Fixed, id)
         .await
@@ -250,17 +306,28 @@ async fn a_foreign_script_is_kept_until_replacement_is_agreed() {
     assert_eq!(state.folder_separator, ".");
     assert_eq!(
         state.script,
-        RulesScript::Foreign {
+        RulesScript::Script {
             name: "roundcube".into(),
-            text: FOREIGN.into()
+            text: FOREIGN.into(),
+            active: true,
         }
     );
+    let view = queue::rules(&store, id).unwrap();
+    assert_eq!(view.rows.len(), 1);
+    assert!(view.rows[0].webmail, "not written the way nomailer writes");
+    assert_eq!(view.rows[0].block, 1);
 
-    // Without agreement the save is refused before anything is queued.
-    assert!(queue::save_rules(&store, &Fixed, id, set.clone(), false).is_err());
-    assert!(store.operations(id).unwrap().is_empty());
-
-    queue::save_rules(&store, &Fixed, id, set, true).unwrap();
+    let outcome = queue::save_rules(
+        &store,
+        &Fixed,
+        id,
+        &view.base,
+        view.expected.as_deref(),
+        &edit,
+        false,
+    )
+    .unwrap();
+    assert_eq!(outcome, queue::SaveOutcome::Queued);
     let report = queue::run_due(&mut backend, &store, &Fixed, id)
         .await
         .unwrap();
@@ -269,5 +336,6 @@ async fn a_foreign_script_is_kept_until_replacement_is_agreed() {
     assert_eq!(mock.remaining(), 0);
     let sent = mock.received();
     assert!(!sent.iter().any(|c| c.starts_with(b"DELETESCRIPT")));
-    assert!(!sent.iter().any(|c| c.starts_with(b"SETACTIVE \"\"")));
+    assert!(!sent.iter().any(|c| c.starts_with(b"SETACTIVE")));
+    assert_eq!(queue::rules(&store, id).unwrap().base, written);
 }

@@ -989,17 +989,25 @@ pub fn get_rules(account_id: f64) -> Answer {
 }
 
 #[wasm_bindgen(js_name = setRules)]
-pub fn set_rules(account_id: f64, rules: String, replace_foreign: bool) -> Answer {
+pub fn set_rules(
+    account_id: f64,
+    base: String,
+    expected: Option<String>,
+    edit: String,
+    replace_reserved: bool,
+) -> Answer {
     let app = app();
-    settings::save_rules(
+    let answer = settings::save_rules(
         &app,
         AccountId(id(account_id)),
-        parse(&rules)?,
-        replace_foreign,
+        &base,
+        expected.as_deref(),
+        &parse::<serde_json::Value>(&edit)?,
+        replace_reserved,
     )
     .map_err(fail)?;
     app::run_queue(&app);
-    json(&())
+    json(&answer)
 }
 
 #[wasm_bindgen(js_name = dismissRulesFailure)]

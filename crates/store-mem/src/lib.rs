@@ -26,9 +26,9 @@ use nomailer_core::model::{
     DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
     ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
     OperationKind, OperationState, PendingReport, QuotaUsage, ReadFilter, ReplySignature,
-    RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail, on_computer,
+    RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
+    on_computer,
 };
-use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -2871,8 +2871,7 @@ impl Store for MemStore {
     fn queue_rules(
         &self,
         account: AccountId,
-        rules: &RuleSet,
-        replace_foreign: bool,
+        save: &RulesSave,
         now: i64,
     ) -> Result<bool, StoreError> {
         self.with(|s| {
@@ -2901,15 +2900,18 @@ impl Store for MemStore {
                     supported,
                     extensions,
                     folder_separator,
-                    script: RulesScript::Own(rules.clone()),
+                    script: RulesScript::Script {
+                        name: save.script.clone(),
+                        text: save.text.clone(),
+                        active: true,
+                    },
                 },
             );
             s.drop_waiting(account, |k| matches!(k, OperationKind::SetRules { .. }));
             s.push_operation(
                 account,
                 OperationKind::SetRules {
-                    rules: rules.clone(),
-                    replace_foreign,
+                    save: Box::new(save.clone()),
                 },
                 now,
             );

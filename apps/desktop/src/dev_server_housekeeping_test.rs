@@ -352,7 +352,7 @@ fn dev_server_housekeeping() {
             .await
             .unwrap();
         let view = queue::rules(&env.store, env.account).unwrap();
-        if !view.supported || view.foreign.is_some() || !view.rules.rules.is_empty() {
+        if !view.supported || view.script.is_some() || view.reserved.is_some() {
             println!("HOUSEKEEPING block sender skipped: the account has rules of its own");
         } else {
             let blocked = format!("blocked-{}@example.test", env.tag);
@@ -379,14 +379,14 @@ fn dev_server_housekeeping() {
                     .sieve_content(&ours.id)
                     .await
                     .map_err(|e| e.to_string())?;
-                if !text.contains(&format!("address :all :is \"from\" [\"{blocked}\"]")) {
+                if !text.contains(&format!("if address :is \"from\" \"{blocked}\"")) {
                     return Err("the script has no blocked-sender test".into());
                 }
                 queue::sync_rules(&mut env.backend, &env.store, &SystemClock, env.account)
                     .await
                     .map_err(|e| e.to_string())?;
                 let back = queue::rules(&env.store, env.account).map_err(|e| e.to_string())?;
-                if back.rules.blocked != [blocked.clone()] {
+                if back.blocked != [blocked.clone()] {
                     return Err("the list did not read back".into());
                 }
                 housekeeping::unblock_sender(&env.store, &SystemClock, env.account, &blocked)

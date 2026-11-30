@@ -12,7 +12,6 @@ use crate::backend::pim::{PimKind, RemoteObjectId};
 use crate::backend::submit::{OutgoingReport, RemoteIdentityId, WriteCheckpoint};
 use crate::backend::vacation::AutoReplySettings;
 use crate::pim::{CollectionId, ObjectId};
-use crate::rules::RuleSet;
 
 /// Local id of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -571,16 +570,50 @@ pub struct AutoRepliesState {
     pub settings: AutoReplySettings,
 }
 
-/// The Sieve script the server holds for the account's rules.
+/// The Sieve script the account's rules are read from and written to (D72).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RulesScript {
-    /// No script is in effect.
+    /// No script is active and there is no `nomailer-rules`.
     #[default]
     None,
-    /// Written by nomailer, so the rules can be edited.
-    Own(RuleSet),
-    /// Another program's script (or ours, edited by hand), shown read-only.
-    Foreign { name: String, text: String },
+    /// The active script, whatever its name, or `nomailer-rules` when
+    /// nothing is active.
+    Script {
+        name: String,
+        text: String,
+        active: bool,
+    },
+    /// The server's own automatic-reply script is active; `ours` is the
+    /// text of `nomailer-rules`, if it exists, which the dialog edits.
+    Reserved {
+        name: String,
+        text: String,
+        ours: Option<String>,
+    },
+}
+
+/// A queued save of the rules (card p5-09, D72): what to write, and what
+/// the server must still hold for it to be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesSave {
+    /// The script written.
+    pub script: String,
+    /// The script that was active when the user saved.
+    pub active_before: Option<String>,
+    /// Make `script` the active script.
+    pub activate: bool,
+    /// The text of `script` the server held; `None`: it did not exist.
+    pub expected: Option<String>,
+    /// The text the edit was made on, and the edit, for applying it again
+    /// when the server's script changed.
+    pub base: String,
+    pub edit: crate::rules::script::RulesEdit,
+    /// The new text.
+    pub text: String,
+    /// A save queued before D72, with its agreement to replace another
+    /// active script: it is written as `nomailer-rules` without comparing
+    /// texts, as p2-03 did.
+    pub legacy: Option<bool>,
 }
 
 /// What the store holds about an account's rules.
@@ -662,13 +695,10 @@ pub enum OperationKind {
     SaveTemplate(crate::templates::TemplateId),
     /// Remove the server copy of a deleted template or quick text.
     DeleteTemplate { remote: RemoteEmailId },
-    /// Replace the account's rules script. The rules are already stored
-    /// locally. A script of another program is replaced only when the user
-    /// agreed.
-    SetRules {
-        rules: RuleSet,
-        replace_foreign: bool,
-    },
+    /// Write the account's rules script (D72). The new text is already
+    /// stored locally; it is written only if the server still holds what
+    /// the save expects.
+    SetRules { save: Box<RulesSave> },
     /// Create or update an event or contact card from its stored body and
     /// local patch (P3). Reads the object's latest state when it runs.
     /// `notify` asks the server to send invitations or updates to the

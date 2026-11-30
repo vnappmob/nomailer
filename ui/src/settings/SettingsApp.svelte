@@ -19,7 +19,7 @@
     type OfflineMail,
     type Quota,
     type RemoteImagesPolicy,
-    type Rule,
+    type RuleEdit,
     type Rules as RulesState,
     type SettingsPage,
     type SettingsTopic,
@@ -42,6 +42,7 @@
   import ProblemReport from "../lib/ProblemReport.svelte";
   import TimeField from "../lib/TimeField.svelte";
   import Rules from "../lib/Rules.svelte";
+  import HelpTip from "../lib/HelpTip.svelte";
   import Segmented from "../lib/Segmented.svelte";
   import Signatures from "../lib/Signatures.svelte";
   import TemplateEditor from "../lib/TemplateEditor.svelte";
@@ -1061,11 +1062,20 @@
     }
   }
 
-  async function saveRules(rules: Rule[], replaceForeign: boolean) {
-    if (!bridge || accountId === null) return;
-    await bridge.setRules(accountId, rules, replaceForeign);
+  /** Saves the dialog's rules; a conflict keeps the dialog open to show it (D72). */
+  async function saveRules(base: string, expected: string | null, rows: RuleEdit[], replaceReserved: boolean) {
+    if (!bridge || accountId === null) return null;
+    const answer = await bridge.setRules(accountId, base, expected, rows, replaceReserved);
+    if (answer.conflict) return answer.conflict;
     editingRules = false;
     await mailSaved();
+    return null;
+  }
+
+  async function reloadRules() {
+    if (!bridge || accountId === null) return null;
+    const fresh = await bridge.getRules(accountId);
+    return fresh;
   }
 
   function replyWindow(r: AutoRepliesState): string {
@@ -2052,10 +2062,10 @@
         <div class="head">
           <div>
             <h1>Rules</h1>
-            <p class="lead">Rules run on the server, so they apply on every device, even when nomailer is closed.</p>
+            <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when nomailer is closed, and stay in step with webmail." /></p>
           </div>
           <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
-            {rulesState && rulesState.rules.length > 0 ? "Edit rules…" : "New rule…"}
+            {rulesState && rulesState.rows.length > 0 ? "Edit rules…" : "New rule…"}
           </button>
         </div>
         {@render accountPicker()}
@@ -2069,15 +2079,21 @@
           {:else if rulesState.pending}
             <p class="notice note">Saving to the server…</p>
           {/if}
-          {#if rulesState.foreign}
-            <p class="notice note">Another program's rules ("{rulesState.foreign.name}") are active on the server. Saving rules here asks before replacing them.</p>
+          {#if rulesState.conflict}
+            <p class="notice note">Rules changed in webmail. Your last changes were not saved; open Edit rules to apply them again or keep the webmail version.</p>
+          {/if}
+          {#if rulesState.reserved}
+            <p class="notice note">The server's script for automatic replies ("{rulesState.reserved.name}") is active, so these rules do not run until Automatic replies are switched off.</p>
+          {/if}
+          {#if rulesState.unreadable}
+            <p class="notice note">nomailer cannot read the rules script ("{rulesState.unreadable.name}") on the server. Change the rules in webmail.</p>
           {/if}
           <section class="section">
-            {#each rulesState.rules as rule, i (i)}
+            {#each rulesState.rows as row (row.block)}
               <div class="row">
                 <div class="text">
-                  <span class="label">{rule.name || "Untitled rule"}{rule.enabled ? "" : " (off)"}</span>
-                  <span class="desc">{ruleSummary(rule)}</span>
+                  <span class="label">{row.name}{row.enabled ? "" : " (off)"}{row.rule ? "" : " · Created in webmail"}</span>
+                  <span class="desc">{row.rule ? ruleSummary(row.rule) : row.summary}</span>
                 </div>
               </div>
             {:else}
@@ -2329,8 +2345,9 @@
   <Rules
     current={rulesState}
     onsave={saveRules}
-    oncancel={() => (editingRules = false)}
-    ondismiss={() => void act(async () => { await bridge!.dismissRulesFailure(accountId!); await loadMail(); })}
+    onreload={reloadRules}
+    oncancel={() => { editingRules = false; void loadMail(); }}
+    ondismiss={() => act(async () => { await bridge!.dismissRulesFailure(accountId!); })}
   />
 {/if}
 {#if reporting}

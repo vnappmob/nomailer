@@ -363,8 +363,8 @@ export const bridge: CoreBridge = {
     return { imported, skipped };
   },
   getRules: (accountId) => call(() => core.getRules(accountId)),
-  setRules: (accountId, rules, replaceForeign) =>
-    call(() => core.setRules(accountId, JSON.stringify(rules), replaceForeign)),
+  setRules: (accountId, base, expected, rows, replaceReserved) =>
+    call(() => core.setRules(accountId, base, expected ?? undefined, JSON.stringify({ rows }), replaceReserved)),
   dismissRulesFailure: (accountId) => call(() => core.dismissRulesFailure(accountId)),
   countRuleMatches: (mailboxId, rule) => call(() => core.countRuleMatches(mailboxId, JSON.stringify(rule))),
   runRuleNow: (mailboxId, rule) => call(() => core.runRuleNow(mailboxId, JSON.stringify(rule))),

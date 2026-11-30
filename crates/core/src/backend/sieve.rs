@@ -39,6 +39,13 @@ pub trait SieveScripts {
         None
     }
 
+    /// Names of scripts the server manages itself, which the app must not
+    /// edit as rules: the JMAP reference server's automatic-reply script
+    /// (D72).
+    fn sieve_reserved_scripts(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Every script of the account.
     fn sieve_scripts(&mut self) -> impl Future<Output = Result<Vec<SieveScriptInfo>, MailError>> {
         async { Err(MailError::Unsupported("sieve scripts")) }
@@ -49,14 +56,16 @@ pub trait SieveScripts {
         async { Err(MailError::Unsupported("sieve scripts")) }
     }
 
-    /// Stores `content` as the script `name` (replacing the script `existing`
-    /// when there is one) and makes it the active script. The previously
-    /// active script is deactivated, not deleted. Safe to repeat.
+    /// Stores `content` as the script `name`, replacing the script
+    /// `existing` when there is one, without changing which script is
+    /// active; with `activate`, it then becomes the active script and the
+    /// previously active one is deactivated, not deleted. Safe to repeat.
     fn store_sieve_script(
         &mut self,
         _existing: Option<&str>,
         _name: &str,
         _content: &str,
+        _activate: bool,
     ) -> impl Future<Output = Result<(), MailError>> {
         async { Err(MailError::Unsupported("sieve scripts")) }
     }

@@ -18,7 +18,7 @@ use nomailer_core::model::{
     EmailId, EmailListItem, IdentityId, ListSort, MailboxId, OperationId, ReplySignature,
     SearchFilters, SortKey, UnifiedView,
 };
-use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::Store;
 use nomailer_core::{housekeeping, queue};
 use serde::{Deserialize, Serialize};
@@ -2657,58 +2657,6 @@ pub struct RuleDto {
     stop: bool,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForeignScriptDto {
-    name: String,
-    text: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RulesDto {
-    /// The account's server stores Sieve scripts; the UI shows Rules only
-    /// then.
-    supported: bool,
-    rules: Vec<RuleDto>,
-    /// Another program's active script, shown read-only.
-    foreign: Option<ForeignScriptDto>,
-    /// Folder paths a rule can move messages to.
-    folders: Vec<String>,
-    /// Blocked senders, in lower case (card p4-19).
-    blocked: Vec<String>,
-    pending: bool,
-    error: Option<String>,
-}
-
-fn rule_dto(rule: &Rule) -> RuleDto {
-    let condition = |c: &Condition| match c {
-        Condition::Contains { field, text } => ConditionDto {
-            kind: field.header().to_owned(),
-            text: text.clone(),
-        },
-        Condition::HasAttachment => ConditionDto {
-            kind: "attachment".into(),
-            text: String::new(),
-        },
-    };
-    let (action, folder) = match &rule.disposition {
-        Disposition::Keep => ("keep", String::new()),
-        Disposition::MoveTo(f) => ("move", f.clone()),
-        Disposition::Delete(_) => ("delete", String::new()),
-    };
-    RuleDto {
-        name: rule.name.clone(),
-        enabled: rule.enabled,
-        conditions: rule.conditions.iter().map(condition).collect(),
-        mark_read: rule.mark_read,
-        flag: rule.flag,
-        action: action.into(),
-        folder,
-        stop: rule.stop,
-    }
-}
-
 fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
     let condition = |c: ConditionDto| match c.kind.as_str() {
         "attachment" => Ok(Condition::HasAttachment),
@@ -2748,60 +2696,55 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
     })
 }
 
+/// The account's rules as the Rules dialog shows them (D72); the JSON is
+/// written by the core, which the web shell shares.
 #[tauri::command]
-pub fn get_rules(app: AppState<'_>, account_id: i64) -> Result<RulesDto, String> {
+pub fn get_rules(app: AppState<'_>, account_id: i64) -> Result<serde_json::Value, String> {
     let account = AccountId(account_id);
     let view = queue::rules(&app.store, account).map_err(|e| queue_error(&e))?;
     let folders = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
-    Ok(RulesDto {
-        supported: view.supported,
-        rules: view.rules.rules.iter().map(rule_dto).collect(),
-        foreign: view
-            .foreign
-            .map(|(name, text)| ForeignScriptDto { name, text }),
-        folders: folders.into_iter().map(|f| f.path).collect(),
-        blocked: view.rules.blocked.clone(),
-        pending: view.pending,
-        error: view.error,
-    })
+    let paths: Vec<String> = folders.into_iter().map(|f| f.path).collect();
+    Ok(nomailer_core::rules::json::view_json(&view, &paths))
 }
 
+/// Saves the rules the dialog edited on `base` while the server was
+/// expected to hold `expected`. Answers `{ conflict }`: null when the save
+/// was queued, else what applying it again to the changed script gives.
 #[tauri::command]
 pub fn set_rules(
     app: AppState<'_>,
     account_id: i64,
-    rules: Vec<RuleDto>,
-    replace_foreign: bool,
-) -> Result<(), String> {
+    base: String,
+    expected: Option<String>,
+    edit: serde_json::Value,
+    replace_reserved: bool,
+) -> Result<serde_json::Value, String> {
     let account = AccountId(account_id);
     let paths = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
     let trash = paths
         .iter()
         .find(|f| f.role == Some(MailboxRole::Trash))
         .map(|f| f.path.as_str());
-    let rules = rules
-        .into_iter()
-        .map(|r| {
-            if r.action == "move" && !paths.iter().any(|f| f.path == r.folder) {
-                return Err(format!(
-                    "The folder of the rule \"{}\" does not exist on this account.",
-                    r.name
-                ));
-            }
-            rule_from_dto(r, trash)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let set = housekeeping::keeping_blocked(
+    let edit = nomailer_core::rules::json::edit_from_json(&edit, trash)?;
+    let outcome = queue::save_rules(
         &app.store,
+        &SystemClock,
         account,
-        RuleSet {
-            rules,
-            ..RuleSet::default()
-        },
+        &base,
+        expected.as_deref(),
+        &edit,
+        replace_reserved,
     )
     .map_err(|e| queue_error(&e))?;
-    let result = queue::save_rules(&app.store, &SystemClock, account, set, replace_foreign);
-    queued(&app, result)
+    Ok(match outcome {
+        queue::SaveOutcome::Queued => {
+            app.wake_queue();
+            serde_json::json!({ "conflict": null })
+        }
+        queue::SaveOutcome::Changed(c) => {
+            serde_json::json!({ "conflict": nomailer_core::rules::json::conflict_json(&c) })
+        }
+    })
 }
 
 /// Adds a sender to the account's blocked senders (card p4-19).

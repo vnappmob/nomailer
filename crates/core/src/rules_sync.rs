@@ -1,0 +1,748 @@
+//! Rules as Sieve on the server: what the dialog shows, saving through the
+//! queue, and the sync (cards p2-03, p5-08, p5-09; D71, D72).
+//!
+//! See the architecture document, "P2: rules as Sieve" and "Rules kept in
+//! step with webmail". The script edited is the account's active one,
+//! whatever its name; a save is written only if the server still holds the
+//! text it was made on.
+
+use crate::backend::mail::{MailError, MailboxRole};
+use crate::backend::sieve::{SieveScriptInfo, SieveScripts};
+use crate::model::{AccountId, Operation, OperationKind, OperationState, RulesSave, RulesScript};
+use crate::queue::{QueueError, describe};
+use crate::rules::rebase::{self, ChangeSummary};
+use crate::rules::script::{self, Loaded, RulesEdit, Script};
+use crate::rules::{self, Disposition, Rule};
+use crate::shell::persistence::StoreError;
+use crate::shell::{Clock, Store};
+
+/// The script nomailer creates when no script is active.
+pub const RULES_SCRIPT: &str = "nomailer-rules";
+
+/// Why a save was not written: the server's script changed (D72).
+pub const RULES_CHANGED: &str = "Rules changed in webmail. The list has been reloaded.";
+
+/// One row of the Rules dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleRow {
+    /// The block of the shown script this row is.
+    pub block: usize,
+    pub name: String,
+    pub enabled: bool,
+    /// The rule, when the editor can change it.
+    pub rule: Option<Rule>,
+    pub summary: String,
+    /// Why it is read-only.
+    pub reason: Option<String>,
+    pub can_toggle: bool,
+    /// Its text is not what nomailer writes: another program wrote it.
+    pub webmail: bool,
+    /// The server changed or added it while the user was editing.
+    pub changed: bool,
+}
+
+/// "Apply my changes again" (D72): the server's new script with the
+/// user's changes on top, not saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesConflict {
+    pub base: String,
+    pub expected: Option<String>,
+    pub rows: Vec<RuleRow>,
+    pub blocked: Vec<String>,
+    pub mine: ChangeSummary,
+}
+
+/// What the Rules dialog shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesView {
+    pub supported: bool,
+    /// The name of the script edited, if there is one.
+    pub script: Option<String>,
+    /// The text the rows index into; sent back with a save.
+    pub base: String,
+    /// What the server is expected to hold; sent back with a save.
+    pub expected: Option<String>,
+    pub rows: Vec<RuleRow>,
+    pub blocked: Vec<String>,
+    /// The server's automatic-reply script is active: its name and text.
+    pub reserved: Option<(String, String)>,
+    /// The script cannot be read: its name and text, shown read-only.
+    pub unreadable: Option<(String, String)>,
+    /// A save is queued or being sent.
+    pub pending: bool,
+    /// Why the last save was refused, unless the script changed.
+    pub error: Option<String>,
+    /// The last save was refused because the script changed.
+    pub conflict: Option<RulesConflict>,
+}
+
+/// The result of [`save_rules`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Queued,
+    /// The script changed since the dialog read it; nothing was queued.
+    Changed(Box<RulesConflict>),
+}
+
+fn rules_operation<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<Option<Operation>, StoreError> {
+    Ok(store
+        .operations(account)?
+        .into_iter()
+        .rev()
+        .find(|o| matches!(o.kind, OperationKind::SetRules { .. })))
+}
+
+fn save_of(op: &Operation) -> Option<&RulesSave> {
+    match &op.kind {
+        OperationKind::SetRules { save } => Some(save),
+        _ => None,
+    }
+}
+
+/// The script the dialog edits, as the store holds it: its name, text (if
+/// it exists), whether it is active, and the reserved script.
+struct Target {
+    name: String,
+    text: Option<String>,
+    active: bool,
+    reserved: Option<(String, String)>,
+}
+
+fn target(script: &RulesScript) -> Target {
+    match script {
+        RulesScript::None => Target {
+            name: RULES_SCRIPT.into(),
+            text: None,
+            active: false,
+            reserved: None,
+        },
+        RulesScript::Script { name, text, active } => Target {
+            name: name.clone(),
+            text: Some(text.clone()),
+            active: *active,
+            reserved: None,
+        },
+        RulesScript::Reserved { name, text, ours } => Target {
+            name: RULES_SCRIPT.into(),
+            text: ours.clone(),
+            active: false,
+            reserved: Some((name.clone(), text.clone())),
+        },
+    }
+}
+
+/// What the server is expected to hold for the edited script: what a
+/// waiting save expected, what a save being sent writes, else the stored
+/// text.
+fn expectation(op: Option<&Operation>, stored: Option<&String>) -> Option<String> {
+    match op.and_then(|o| save_of(o).map(|s| (o.state, s))) {
+        Some((OperationState::Pending, save)) => save.expected.clone(),
+        Some((OperationState::InFlight, save)) => Some(save.text.clone()),
+        _ => stored.cloned(),
+    }
+}
+
+/// The path of the account's Trash, which a rule's Delete files into.
+fn trash_path<S: Store>(store: &S, account: AccountId) -> Result<Option<String>, StoreError> {
+    Ok(rule_folders(store, account)?
+        .into_iter()
+        .find(|f| f.role == Some(MailboxRole::Trash))
+        .map(|f| f.path))
+}
+
+fn rows(script: &Script, trash: Option<&str>, changed: &[usize]) -> Vec<RuleRow> {
+    script
+        .rules()
+        .map(|(i, r)| {
+            let rule = r.rule.clone().map(|mut rule| {
+                if let Disposition::MoveTo(f) = &rule.disposition
+                    && Some(f.as_str()) == trash
+                {
+                    rule.disposition = Disposition::Delete(f.clone());
+                }
+                rule
+            });
+            RuleRow {
+                block: i,
+                name: r.name.clone().unwrap_or_else(|| "Unnamed rule".into()),
+                enabled: r.enabled,
+                rule,
+                summary: r.summary.clone(),
+                reason: r.reason.clone(),
+                can_toggle: r.toggled.is_some(),
+                webmail: r.rule.is_none() || r.foreign_text,
+                changed: changed.contains(&i),
+            }
+        })
+        .collect()
+}
+
+fn blocked_of(script: &Script) -> Vec<String> {
+    script.blocked().map(|b| b.addresses).unwrap_or_default()
+}
+
+fn invalid(e: impl std::fmt::Display) -> QueueError {
+    QueueError::Invalid(e.to_string())
+}
+
+fn unreadable_text() -> QueueError {
+    QueueError::Invalid(
+        "nomailer cannot read the rules script on the server, so it cannot change it. Change the rules in webmail."
+            .into(),
+    )
+}
+
+/// The conflict view for `edit`, made on `base` while the server was
+/// expected to hold `expected`, applied to `current`.
+fn conflict(
+    base: &str,
+    expected: Option<&str>,
+    edit: &RulesEdit,
+    current: &Loaded,
+    now_expected: Option<String>,
+    trash: Option<&str>,
+) -> Result<RulesConflict, QueueError> {
+    let base = Script::parse(base).map_err(|_| unreadable_text())?;
+    let expected = expected.and_then(|t| script::load(t).ok());
+    let merged = rebase::rebase(
+        &base,
+        edit,
+        expected.as_ref().map(|l| &l.script),
+        &current.script,
+    )
+    .map_err(invalid)?;
+    let script = Script::parse(&merged.text).map_err(|_| unreadable_text())?;
+    Ok(RulesConflict {
+        rows: rows(&script, trash, &merged.changed),
+        blocked: blocked_of(&script),
+        base: merged.text,
+        expected: now_expected,
+        mine: merged.mine,
+    })
+}
+
+/// The account's rules from the store. Accounts the store has not looked at
+/// yet are reported as unsupported, so the UI shows nothing until a sync
+/// has asked the server.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn rules<S: Store>(store: &S, account: AccountId) -> Result<RulesView, QueueError> {
+    let state = store.rules(account)?;
+    let op = rules_operation(store, account)?;
+    let supported = state.as_ref().is_some_and(|s| s.supported);
+    let target = target(&state.map(|s| s.script).unwrap_or_default());
+    let trash = trash_path(store, account)?;
+    let expected = expectation(op.as_ref(), target.text.as_ref());
+    let failed = op.as_ref().filter(|o| o.state == OperationState::Failed);
+    let mut view = RulesView {
+        supported,
+        script: target.text.as_ref().map(|_| target.name.clone()),
+        base: String::new(),
+        expected: expected.clone(),
+        rows: Vec::new(),
+        blocked: Vec::new(),
+        reserved: target.reserved.clone(),
+        unreadable: None,
+        pending: op
+            .as_ref()
+            .is_some_and(|o| o.state != OperationState::Failed),
+        error: failed.map(|o| {
+            o.last_error
+                .clone()
+                .unwrap_or_else(|| "The server refused the change.".into())
+        }),
+        conflict: None,
+    };
+    let text = target.text.clone().unwrap_or_default();
+    let Ok(loaded) = script::load(&text) else {
+        view.unreadable = Some((target.name, text));
+        return Ok(view);
+    };
+    view.rows = rows(&loaded.script, trash.as_deref(), &[]);
+    view.blocked = blocked_of(&loaded.script);
+    view.base.clone_from(&loaded.base);
+    if let Some(op) = failed
+        && op.last_error.as_deref() == Some(RULES_CHANGED)
+        && let Some(save) = save_of(op)
+    {
+        match conflict(
+            &save.base,
+            save.expected.as_deref(),
+            &save.edit,
+            &loaded,
+            expected,
+            trash.as_deref(),
+        ) {
+            Ok(c) => {
+                view.conflict = Some(c);
+                view.error = None;
+            }
+            Err(e) => view.error = Some(e.to_string()),
+        }
+    }
+    Ok(view)
+}
+
+/// Saves the rules the dialog edited: `edit` was made on `base` while the
+/// server was expected to hold `expected` (both from [`rules`] or a
+/// conflict). The new text is stored and queued; the UI can close the
+/// dialog at once. If the script changed since, nothing is queued and the
+/// answer says how applying the edit again would look.
+///
+/// `replace_reserved` is the user's agreement to replace the server's
+/// active automatic-reply script.
+///
+/// # Errors
+///
+/// Fails if the account does not offer rules, the script cannot be read, a
+/// row or rule is not usable or needs an extension the server lacks, the
+/// reserved script is active and replacing it was not agreed, the account
+/// is gone, or the store fails.
+pub fn save_rules<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    account: AccountId,
+    base: &str,
+    expected: Option<&str>,
+    edit: &RulesEdit,
+    replace_reserved: bool,
+) -> Result<SaveOutcome, QueueError> {
+    let Some(state) = store.rules(account)?.filter(|s| s.supported) else {
+        return Err(QueueError::Invalid(
+            "this account does not offer rules".into(),
+        ));
+    };
+    let target = target(&state.script);
+    if target.reserved.is_some() && !replace_reserved {
+        return Err(QueueError::Invalid(
+            "the server's automatic-reply script is active; agree to replace it first".into(),
+        ));
+    }
+    let op = rules_operation(store, account)?;
+    let now_expected = expectation(op.as_ref(), target.text.as_ref());
+    let current =
+        script::load(target.text.as_deref().unwrap_or_default()).map_err(|_| unreadable_text())?;
+    // A save waiting to be sent changed the stored script: the dialog must
+    // have been opened on it. Otherwise only the server matters; a dialog
+    // that applied a refused save again holds a base the store never had.
+    let waiting = op
+        .as_ref()
+        .is_some_and(|o| o.state != OperationState::Failed);
+    if expected != now_expected.as_deref() || (waiting && base != current.base) {
+        let trash = trash_path(store, account)?;
+        let c = conflict(
+            base,
+            expected,
+            edit,
+            &current,
+            now_expected,
+            trash.as_deref(),
+        )?;
+        return Ok(SaveOutcome::Changed(Box::new(c)));
+    }
+    let parsed;
+    let on = if base == current.base {
+        &current.script
+    } else {
+        parsed = Script::parse(base).map_err(|_| unreadable_text())?;
+        &parsed
+    };
+    let folders = rule_folders(store, account)?;
+    for row in &edit.rows {
+        if let script::Row::Rule { block, rule } = row
+            && let Disposition::MoveTo(f) = &rule.disposition
+            && !folders.iter().any(|p| p.path == *f)
+        {
+            let unchanged = block
+                .and_then(|b| on.rule(b))
+                .and_then(|r| r.rule.as_ref())
+                .is_some_and(|o| script::same_rule(o, rule));
+            if !unchanged {
+                return Err(QueueError::Invalid(format!(
+                    "The folder of the rule \"{}\" does not exist on this account.",
+                    rule.name
+                )));
+            }
+        }
+    }
+    let text = on.apply(edit, Some(&state.extensions)).map_err(invalid)?;
+    // The store shows a save that is waiting as the active script; what the
+    // server must hold is what that save expected.
+    let earlier = op
+        .as_ref()
+        .and_then(|o| save_of(o).map(|s| (o.state, s)))
+        .filter(|(state, s)| *state != OperationState::Failed && s.legacy.is_none());
+    let (script, activate, active_before) = match earlier {
+        Some((OperationState::Pending, s)) => {
+            (s.script.clone(), s.activate, s.active_before.clone())
+        }
+        Some((_, s)) => (
+            s.script.clone(),
+            false,
+            if s.activate {
+                Some(s.script.clone())
+            } else {
+                s.active_before.clone()
+            },
+        ),
+        None => (
+            target.name.clone(),
+            !target.active,
+            match (&target.reserved, target.active) {
+                (Some((name, _)), _) => Some(name.clone()),
+                (None, true) => Some(target.name.clone()),
+                (None, false) => None,
+            },
+        ),
+    };
+    let save = RulesSave {
+        script,
+        activate,
+        active_before,
+        expected: now_expected,
+        base: base.to_owned(),
+        edit: edit.clone(),
+        text,
+        legacy: None,
+    };
+    if store.queue_rules(account, &save, clock.now_unix_millis())? {
+        Ok(SaveOutcome::Queued)
+    } else {
+        Err(QueueError::NotFound)
+    }
+}
+
+/// Removes a refused save from the dialog ("Keep the webmail version").
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn dismiss_rules_failure<S: Store>(store: &S, account: AccountId) -> Result<(), QueueError> {
+    if let Some(op) = rules_operation(store, account)?
+        && op.state == OperationState::Failed
+    {
+        store.finish_operation(op.id)?;
+    }
+    Ok(())
+}
+
+/// The edit that keeps every rule and sets the blocked senders, for Block
+/// sender and Unblock (card p4-19).
+///
+/// # Errors
+///
+/// Fails if the account does not offer rules, the script cannot be read,
+/// the list is not usable, or the store fails.
+pub fn save_blocked<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    account: AccountId,
+    change: impl FnOnce(&mut script::Blocked) -> Result<bool, QueueError>,
+) -> Result<(), QueueError> {
+    let view = rules(store, account)?;
+    if !view.supported {
+        return Err(QueueError::Invalid(
+            "This account cannot block senders.".into(),
+        ));
+    }
+    if view.unreadable.is_some() {
+        return Err(unreadable_text());
+    }
+    let loaded = script::load(&view.base).map_err(|_| unreadable_text())?;
+    let mut blocked = loaded.script.blocked().unwrap_or_default();
+    if !change(&mut blocked)? {
+        return Ok(());
+    }
+    let edit = RulesEdit {
+        rows: view
+            .rows
+            .iter()
+            .map(|r| script::Row::Keep {
+                block: r.block,
+                enabled: r.enabled,
+            })
+            .collect(),
+        blocked: Some(blocked),
+    };
+    match save_rules(
+        store,
+        clock,
+        account,
+        &view.base,
+        view.expected.as_deref(),
+        &edit,
+        view.reserved.is_none(),
+    )? {
+        SaveOutcome::Queued => Ok(()),
+        SaveOutcome::Changed(_) => Err(QueueError::Invalid(
+            "The rules changed on the server. Try again.".into(),
+        )),
+    }
+}
+
+/// What separates nested folder names in the account's rules, as stored at
+/// the last sync (card p5-08).
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn rule_folder_separator<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<String, StoreError> {
+    Ok(store.rules(account)?.map_or_else(
+        || rules::DEFAULT_FOLDER_SEPARATOR.to_owned(),
+        |s| s.folder_separator,
+    ))
+}
+
+/// The account's folders as its rules name them.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn rule_folders<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<rules::FolderPath>, StoreError> {
+    let separator = rule_folder_separator(store, account)?;
+    Ok(rules::folder_paths(&store.mailboxes(account)?, &separator))
+}
+
+/// The separator the backend reports, else the stored one.
+fn backend_folder_separator<B: SieveScripts, S: Store>(
+    backend: &B,
+    store: &S,
+    account: AccountId,
+) -> Result<String, StoreError> {
+    match backend.sieve_folder_separator() {
+        Some(separator) if !separator.is_empty() => Ok(separator),
+        _ => rule_folder_separator(store, account),
+    }
+}
+
+/// The scripts on the server and the one the dialog edits.
+struct OnServer {
+    active: Option<SieveScriptInfo>,
+    /// The edited script, if it exists, with its text.
+    target: Option<(SieveScriptInfo, String)>,
+    script: RulesScript,
+}
+
+/// Reads the scripts: the active one, else `nomailer-rules`; while the
+/// server's automatic-reply script is active, `nomailer-rules` as well.
+async fn on_server<B: SieveScripts>(backend: &mut B) -> Result<OnServer, MailError> {
+    let scripts = backend.sieve_scripts().await?;
+    let reserved = backend.sieve_reserved_scripts();
+    let active = scripts.iter().find(|s| s.active).cloned();
+    let ours = scripts.iter().find(|s| s.name == RULES_SCRIPT).cloned();
+    match &active {
+        Some(a) if reserved.contains(&a.name) => {
+            let text = backend.sieve_content(&a.id).await?;
+            let ours_text = match &ours {
+                Some(o) => Some(backend.sieve_content(&o.id).await?),
+                None => None,
+            };
+            Ok(OnServer {
+                script: RulesScript::Reserved {
+                    name: a.name.clone(),
+                    text,
+                    ours: ours_text.clone(),
+                },
+                target: ours.zip(ours_text),
+                active,
+            })
+        }
+        Some(a) => {
+            let text = backend.sieve_content(&a.id).await?;
+            Ok(OnServer {
+                script: RulesScript::Script {
+                    name: a.name.clone(),
+                    text: text.clone(),
+                    active: true,
+                },
+                target: Some((a.clone(), text)),
+                active,
+            })
+        }
+        None => match ours {
+            Some(o) => {
+                let text = backend.sieve_content(&o.id).await?;
+                Ok(OnServer {
+                    script: RulesScript::Script {
+                        name: o.name.clone(),
+                        text: text.clone(),
+                        active: false,
+                    },
+                    target: Some((o, text)),
+                    active: None,
+                })
+            }
+            None => Ok(OnServer {
+                script: RulesScript::None,
+                target: None,
+                active: None,
+            }),
+        },
+    }
+}
+
+/// Reads the server's script into the store. If `nomailer-rules` exists
+/// and nothing is active, a save of the same text is queued to activate it
+/// again (see "P2: rules as Sieve").
+pub(crate) async fn read_rules<B: SieveScripts, S: Store>(
+    backend: &mut B,
+    store: &S,
+    now: i64,
+    account: AccountId,
+) -> Result<(), QueueError> {
+    let found = on_server(backend)
+        .await
+        .map_err(|e| QueueError::Invalid(describe(&e)))?;
+    let separator = backend_folder_separator(backend, store, account)?;
+    store.replace_rules(
+        account,
+        true,
+        &backend.sieve_extensions(),
+        &separator,
+        &found.script,
+    )?;
+    if let RulesScript::Script {
+        name,
+        text,
+        active: false,
+    } = &found.script
+        && rules_operation(store, account)?.is_none()
+    {
+        // Activating our own script replaces nothing; it goes through the
+        // queue like any save.
+        let edit = Script::parse(text).map_or_else(
+            |_| RulesEdit::default(),
+            |s| RulesEdit {
+                rows: s
+                    .rules()
+                    .map(|(i, r)| script::Row::Keep {
+                        block: i,
+                        enabled: r.enabled,
+                    })
+                    .collect(),
+                blocked: None,
+            },
+        );
+        let save = RulesSave {
+            script: name.clone(),
+            active_before: None,
+            activate: true,
+            expected: Some(text.clone()),
+            base: text.clone(),
+            edit,
+            text: text.clone(),
+            legacy: None,
+        };
+        store.queue_rules(account, &save, now)?;
+    }
+    Ok(())
+}
+
+/// Reads whether the account stores Sieve scripts and, if it does, the
+/// script in effect. The server's script replaces the stored one unless a
+/// save is waiting, so a sync never undoes a change not yet sent.
+///
+/// # Errors
+///
+/// Fails if the backend or the store fails.
+pub async fn sync_rules<B: SieveScripts, S: Store, C: Clock>(
+    backend: &mut B,
+    store: &S,
+    clock: &C,
+    account: AccountId,
+) -> Result<(), QueueError> {
+    if !backend.sieve_supported() {
+        let separator = backend_folder_separator(backend, store, account)?;
+        store.replace_rules(account, false, &[], &separator, &RulesScript::None)?;
+        return Ok(());
+    }
+    let waiting =
+        rules_operation(store, account)?.is_some_and(|o| o.state != OperationState::Failed);
+    if waiting {
+        let script = store.rules(account)?.map(|s| s.script).unwrap_or_default();
+        let separator = backend_folder_separator(backend, store, account)?;
+        store.replace_rules(
+            account,
+            true,
+            &backend.sieve_extensions(),
+            &separator,
+            &script,
+        )?;
+        return Ok(());
+    }
+    read_rules(backend, store, clock.now_unix_millis(), account).await
+}
+
+/// Writes a queued save. Nothing is written unless the server still holds
+/// what the save was made on; otherwise it fails with `rulesChanged`. After
+/// a write, the server's script is read back into the store unless another
+/// save is waiting.
+pub(crate) async fn store_rules<B: SieveScripts, S: Store>(
+    backend: &mut B,
+    store: &S,
+    now: i64,
+    op: &Operation,
+    save: &RulesSave,
+) -> Result<(), crate::queue::OpError> {
+    if !backend.sieve_supported() {
+        return Err(MailError::Rejected("unsupportedExtension".into()).into());
+    }
+    let found = on_server(backend).await?;
+    let (existing, write_as, activate) = if let Some(replace) = save.legacy {
+        // Queued before D72: our script, replacing another one only if the
+        // user agreed, as p2-03 did.
+        if found
+            .active
+            .as_ref()
+            .is_some_and(|a| a.name != RULES_SCRIPT)
+            && !replace
+        {
+            return Err(MailError::Rejected("rulesChanged".into()).into());
+        }
+        let ours = backend
+            .sieve_scripts()
+            .await?
+            .into_iter()
+            .find(|s| s.name == RULES_SCRIPT)
+            .map(|s| s.id);
+        (ours, RULES_SCRIPT.to_owned(), true)
+    } else {
+        let active = found.active.as_ref().map(|a| a.name.clone());
+        let target_name = match (&found.script, &found.target) {
+            (RulesScript::Reserved { .. }, _) | (_, None) => RULES_SCRIPT.to_owned(),
+            (_, Some((info, _))) => info.name.clone(),
+        };
+        let target_text = found.target.as_ref().map(|(_, t)| t.clone());
+        let as_expected = active == save.active_before && target_text == save.expected;
+        // An earlier attempt of this save was written and its answer lost.
+        let already = target_text.as_deref() == Some(save.text.as_str())
+            && (active == save.active_before || active.as_deref() == Some(save.script.as_str()));
+        if target_name != save.script || !(as_expected || already) {
+            return Err(MailError::Rejected("rulesChanged".into()).into());
+        }
+        (
+            found.target.map(|(info, _)| info.id),
+            save.script.clone(),
+            save.activate,
+        )
+    };
+    backend
+        .store_sieve_script(existing.as_deref(), &write_as, &save.text, activate)
+        .await?;
+    let latest = rules_operation(store, op.account)?;
+    if latest.is_none_or(|o| o.id == op.id) {
+        let _ = read_rules(backend, store, now, op.account).await;
+    }
+    Ok(())
+}

@@ -9,6 +9,11 @@
 
 use std::collections::BTreeSet;
 
+pub mod json;
+pub mod rebase;
+pub mod script;
+pub mod sieve;
+
 use serde_json::{Map, Value, json};
 
 use crate::backend::mail::{EmailAddress, Keyword, MailboxRole};
@@ -366,6 +371,13 @@ fn render(set: &RuleSet) -> String {
         line("}");
     }
     out
+}
+
+/// The script p2-03 wrote for a rule set, without checks: how an earlier
+/// store row is turned back into the script it described (D72).
+#[must_use]
+pub fn legacy_text(set: &RuleSet) -> String {
+    render(set)
 }
 
 /// Writes the rule set as a Sieve script, with CRLF line ends.

@@ -129,8 +129,8 @@ test("a rule created from a message is saved and run now on the folder", async (
   await editor.getByRole("button", { name: "OK" }).click();
   await expect(editor).toBeHidden();
   await expect.poll(() => calls(page)).toContain("runRuleNow");
-  const [[, rules]] = (await argsOf(page, "setRules")) as [number, { name: string }[]][];
-  expect(rules.map((r) => r.name)).toContain("Weekly report");
+  const [[, , , rows]] = (await argsOf(page, "setRules")) as [number, string, string | null, { rule: { name: string } | null }[]][];
+  expect(rows.map((r) => r.rule?.name)).toContain("Weekly report");
   await expect(page.getByText(/Ran it on 2 messages/)).toBeVisible();
 });
 

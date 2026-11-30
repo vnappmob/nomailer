@@ -1386,7 +1386,7 @@ fn sieve_needs_the_capability_in_session_and_account_and_lists_extensions() {
         Err(MailError::Unsupported(_))
     ));
     assert!(matches!(
-        now(backend.store_sieve_script(None, "nomailer-rules", "keep;")),
+        now(backend.store_sieve_script(None, "nomailer-rules", "keep;", true)),
         Err(MailError::Unsupported(_))
     ));
     assert_eq!(http.sent.borrow().len(), 1, "only the session was fetched");
@@ -1428,7 +1428,7 @@ fn a_new_script_is_uploaded_created_and_activated() {
     let mut backend = connect(&http);
     http.push(200, fixture!("sieve-upload.json"));
     http.push(200, fixture!("sieve-set-create.json"));
-    now(backend.store_sieve_script(None, "nomailer-rules", SIEVE_SCRIPT)).unwrap();
+    now(backend.store_sieve_script(None, "nomailer-rules", SIEVE_SCRIPT, true)).unwrap();
     {
         let sent = http.sent.borrow();
         assert_eq!(sent[1].method, "POST");
@@ -1456,11 +1456,25 @@ fn an_existing_script_is_updated_and_stays_active() {
     let mut backend = connect(&http);
     http.push(200, fixture!("sieve-upload.json"));
     http.push(200, fixture!("sieve-set-update.json"));
-    now(backend.store_sieve_script(Some("d"), "nomailer-rules", SIEVE_SCRIPT)).unwrap();
+    now(backend.store_sieve_script(Some("d"), "nomailer-rules", SIEVE_SCRIPT, true)).unwrap();
     let args = http.body(2)["methodCalls"][0][1].clone();
     assert_eq!(args["update"]["d"]["blobId"], "B01xxxxxxxxxxxxxxxxxxxx");
     assert!(args.get("create").is_none());
     assert_eq!(args["onSuccessActivateScript"], "d");
+}
+
+#[test]
+fn another_program_s_active_script_is_updated_without_activating() {
+    // D72: the active script is edited in place under its own name.
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    http.push(200, fixture!("sieve-upload.json"));
+    http.push(200, fixture!("sieve-set-update.json"));
+    now(backend.store_sieve_script(Some("d"), "roundcube", SIEVE_SCRIPT, false)).unwrap();
+    let args = http.body(2)["methodCalls"][0][1].clone();
+    assert_eq!(args["update"]["d"]["blobId"], "B01xxxxxxxxxxxxxxxxxxxx");
+    assert!(args.get("onSuccessActivateScript").is_none());
+    assert!(args.get("onSuccessDeactivateScript").is_none());
 }
 
 #[test]
@@ -1469,7 +1483,7 @@ fn a_script_the_server_cannot_parse_is_rejected_with_its_type() {
     let mut backend = connect(&http);
     http.push(200, fixture!("sieve-upload.json"));
     http.push(200, fixture!("sieve-set-invalid.json"));
-    let result = now(backend.store_sieve_script(None, "nomailer-rules", "if {"));
+    let result = now(backend.store_sieve_script(None, "nomailer-rules", "if {", true));
     assert_eq!(result, Err(MailError::Rejected("invalidScript".into())));
 }
 

@@ -1,15 +1,20 @@
-//! Rules as Sieve: the script in effect and the queued change (card p2-03).
+//! Rules as Sieve: the script in effect and the queued change (cards p2-03,
+//! p5-09).
 //!
-//! See the architecture document, "P2: rules as Sieve". The table is created
-//! when the store opens, outside the numbered migrations.
+//! See the architecture document, "P2: rules as Sieve" and "Rules kept in
+//! step with webmail". The table is created when the store opens, outside
+//! the numbered migrations. Rows and queued saves written before D72 are
+//! still read.
 
-use nomailer_core::model::{AccountId, OperationKind, RulesScript, RulesState};
+use nomailer_core::model::{AccountId, OperationKind, RulesSave, RulesScript, RulesState};
+use nomailer_core::rules::script::{Blocked, Row, RulesEdit, from_rule_set};
 use nomailer_core::rules::{
-    Condition, DEFAULT_FOLDER_SEPARATOR, Disposition, Field, Rule, RuleSet,
+    Condition, DEFAULT_FOLDER_SEPARATOR, Disposition, Field, Rule, RuleSet, legacy_text,
 };
+use nomailer_core::rules_sync::RULES_SCRIPT;
 use nomailer_core::shell::persistence::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::err;
 
@@ -19,8 +24,12 @@ const PENDING: &str = "pending";
 const FAILED: &str = "failed";
 
 const NONE: &str = "none";
+/// Before D72: nomailer's own script, kept as its rule set.
 const OWN: &str = "own";
+/// Before D72: another program's active script.
 const FOREIGN: &str = "foreign";
+const SCRIPT: &str = "script";
+const RESERVED: &str = "reserved";
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS rules (
@@ -35,62 +44,29 @@ CREATE TABLE IF NOT EXISTS rules (
 );
 ";
 
-/// Adds the column a table created before card p5-08 lacks.
+/// Adds the columns a table created before cards p5-08 and p5-09 lacks.
 pub fn upgrade(conn: &Connection) -> Result<(), StoreError> {
-    let present: bool = conn
-        .query_row(
-            "SELECT COUNT(*) > 0 FROM pragma_table_info('rules') WHERE name = 'folder_separator'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if !present {
-        conn.execute(
-            "ALTER TABLE rules ADD COLUMN folder_separator TEXT NOT NULL DEFAULT '/'",
-            [],
-        )
-        .map_err(err)?;
+    for (column, definition) in [
+        ("folder_separator", "TEXT NOT NULL DEFAULT '/'"),
+        ("active", "INTEGER NOT NULL DEFAULT 1"),
+        ("ours_text", "TEXT"),
+    ] {
+        let present: bool = conn
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('rules') WHERE name = ?1",
+                [column],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !present {
+            conn.execute(
+                &format!("ALTER TABLE rules ADD COLUMN {column} {definition}"),
+                [],
+            )
+            .map_err(err)?;
+        }
     }
     Ok(())
-}
-
-fn condition_json(c: &Condition) -> Value {
-    match c {
-        Condition::Contains { field, text } => json!({ "field": field.header(), "text": text }),
-        Condition::HasAttachment => json!({ "attachment": true }),
-    }
-}
-
-/// The rule set as stored: the list of rules, or, when senders are blocked
-/// (card p4-19), an object with the list, the blocked senders and the junk
-/// folder. A list alone is what earlier versions stored.
-fn rules_json(set: &RuleSet) -> Value {
-    let list = rule_list_json(set);
-    if set.blocked.is_empty() {
-        list
-    } else {
-        json!({ "rules": list, "blocked": set.blocked, "junk": set.junk })
-    }
-}
-
-fn rule_list_json(set: &RuleSet) -> Value {
-    Value::Array(
-        set.rules
-            .iter()
-            .map(|r| {
-                let then = match &r.disposition {
-                    Disposition::Keep => Value::Null,
-                    Disposition::MoveTo(f) => json!({ "move": f }),
-                    Disposition::Delete(f) => json!({ "delete": f }),
-                };
-                json!({
-                    "name": r.name, "enabled": r.enabled,
-                    "if": r.conditions.iter().map(condition_json).collect::<Vec<_>>(),
-                    "markRead": r.mark_read, "flag": r.flag, "then": then, "stop": r.stop,
-                })
-            })
-            .collect(),
-    )
 }
 
 fn parse_condition(v: &Value) -> Option<Condition> {
@@ -157,15 +133,46 @@ fn parse_rules(v: &Value) -> Option<RuleSet> {
 }
 
 /// The arguments of the operation, as stored in `args_json`.
-pub fn operation_args(rules: &RuleSet, replace_foreign: bool) -> Value {
-    json!({ "rules": rules_json(rules), "replaceForeign": replace_foreign })
+pub fn operation_args(save: &RulesSave) -> Value {
+    nomailer_core::rules::json::save_json(save)
 }
 
-/// Reads the arguments written by [`operation_args`].
+/// Reads the arguments written by [`operation_args`], or by p2-03 (the rule
+/// set and the agreement to replace another script), which become a save
+/// with p2-03's rule.
 pub fn parse_operation(args: &Value) -> Option<OperationKind> {
+    if let Some(save) = nomailer_core::rules::json::save_from_json(args) {
+        return Some(OperationKind::SetRules {
+            save: Box::new(save),
+        });
+    }
+    let set = parse_rules(args.get("rules")?)?;
+    let replace = args.get("replaceForeign")?.as_bool()?;
+    let save = RulesSave {
+        script: RULES_SCRIPT.into(),
+        active_before: None,
+        activate: true,
+        expected: None,
+        base: String::new(),
+        edit: RulesEdit {
+            rows: set
+                .rules
+                .iter()
+                .map(|r| Row::Rule {
+                    block: None,
+                    rule: r.clone(),
+                })
+                .collect(),
+            blocked: (!set.blocked.is_empty()).then(|| Blocked {
+                addresses: set.blocked.clone(),
+                junk: set.junk.clone(),
+            }),
+        },
+        text: from_rule_set(&set),
+        legacy: Some(replace),
+    };
     Some(OperationKind::SetRules {
-        rules: parse_rules(args.get("rules")?)?,
-        replace_foreign: args.get("replaceForeign")?.as_bool()?,
+        save: Box::new(save),
     })
 }
 
@@ -173,7 +180,7 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
     let row = conn
         .query_row(
             "SELECT supported, extensions_json, kind, rules_json, foreign_name, foreign_text,
-                    folder_separator
+                    folder_separator, active, ours_text
              FROM rules WHERE account_id = ?1",
             [account.0],
             |r| {
@@ -185,25 +192,44 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)? != 0,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             },
         )
         .optional()
         .map_err(err)?;
-    let Some((supported, extensions, kind, rules, name, text, folder_separator)) = row else {
+    let Some((supported, extensions, kind, rules, name, text, folder_separator, active, ours)) =
+        row
+    else {
         return Ok(None);
     };
     let extensions: Vec<String> = serde_json::from_str(&extensions).map_err(err)?;
     let script = match kind.as_str() {
-        OWN => RulesScript::Own(
-            rules
-                .and_then(|j| serde_json::from_str::<Value>(&j).ok())
-                .and_then(|v| parse_rules(&v))
-                .ok_or_else(|| StoreError("stored rules are unreadable".into()))?,
-        ),
-        FOREIGN => RulesScript::Foreign {
+        OWN => RulesScript::Script {
+            name: RULES_SCRIPT.into(),
+            text: legacy_text(
+                &rules
+                    .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+                    .and_then(|v| parse_rules(&v))
+                    .ok_or_else(|| StoreError("stored rules are unreadable".into()))?,
+            ),
+            active: true,
+        },
+        FOREIGN => RulesScript::Script {
             name: name.unwrap_or_default(),
             text: text.unwrap_or_default(),
+            active: true,
+        },
+        SCRIPT => RulesScript::Script {
+            name: name.unwrap_or_default(),
+            text: text.unwrap_or_default(),
+            active,
+        },
+        RESERVED => RulesScript::Reserved {
+            name: name.unwrap_or_default(),
+            text: text.unwrap_or_default(),
+            ours,
         },
         _ => RulesScript::None,
     };
@@ -223,32 +249,44 @@ pub fn replace(
     folder_separator: &str,
     script: &RulesScript,
 ) -> Result<(), StoreError> {
-    let (kind, rules, name, text) = match script {
-        RulesScript::None => (NONE, None, None, None),
-        RulesScript::Own(set) => (OWN, Some(rules_json(set).to_string()), None, None),
-        RulesScript::Foreign { name, text } => {
-            (FOREIGN, None, Some(name.as_str()), Some(text.as_str()))
-        }
+    let (kind, name, text, active, ours) = match script {
+        RulesScript::None => (NONE, None, None, false, None),
+        RulesScript::Script { name, text, active } => (
+            SCRIPT,
+            Some(name.as_str()),
+            Some(text.as_str()),
+            *active,
+            None,
+        ),
+        RulesScript::Reserved { name, text, ours } => (
+            RESERVED,
+            Some(name.as_str()),
+            Some(text.as_str()),
+            true,
+            ours.as_deref(),
+        ),
     };
     conn.execute(
         "INSERT INTO rules
              (account_id, supported, extensions_json, kind, rules_json, foreign_name, foreign_text,
-              folder_separator)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+              folder_separator, active, ours_text)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(account_id) DO UPDATE SET
              supported = excluded.supported, extensions_json = excluded.extensions_json,
-             kind = excluded.kind, rules_json = excluded.rules_json,
+             kind = excluded.kind, rules_json = NULL,
              foreign_name = excluded.foreign_name, foreign_text = excluded.foreign_text,
-             folder_separator = excluded.folder_separator",
+             folder_separator = excluded.folder_separator, active = excluded.active,
+             ours_text = excluded.ours_text",
         params![
             account.0,
             i64::from(supported),
             serde_json::to_string(extensions).map_err(err)?,
             kind,
-            rules,
             name,
             text,
-            folder_separator
+            folder_separator,
+            i64::from(active),
+            ours
         ],
     )
     .map_err(err)?;
@@ -258,8 +296,7 @@ pub fn replace(
 pub fn queue(
     conn: &mut Connection,
     account: AccountId,
-    set: &RuleSet,
-    replace_foreign: bool,
+    save: &RulesSave,
     now: i64,
 ) -> Result<bool, StoreError> {
     let tx = conn.transaction().map_err(err)?;
@@ -283,7 +320,11 @@ pub fn queue(
         supported,
         &extensions,
         &separator,
-        &RulesScript::Own(set.clone()),
+        &RulesScript::Script {
+            name: save.script.clone(),
+            text: save.text.clone(),
+            active: true,
+        },
     )?;
     // The last save wins; an attempt in flight finishes first because the
     // runner handles operations in order.
@@ -298,7 +339,7 @@ pub fn queue(
         params![
             account.0,
             SET,
-            operation_args(set, replace_foreign).to_string(),
+            operation_args(save).to_string(),
             PENDING,
             now
         ],

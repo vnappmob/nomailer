@@ -26,9 +26,9 @@ use crate::compose::{
 use crate::model::{
     AccountId, AttachmentId, Draft, DraftAttachment, DraftContent, DraftId, DraftSource,
     DraftStatus, EmailId, Identity, IdentityId, LocalSignature, Mailbox, MailboxId, NewDraft,
-    Operation, OperationId, OperationKind, OperationState, ReplySignature, RulesScript,
+    Operation, OperationId, OperationKind, OperationState, ReplySignature,
 };
-use crate::rules::{self, Parsed, RuleSet};
+use crate::rules;
 use crate::shell::persistence::StoreError;
 use crate::shell::{Clock, Random, Store};
 
@@ -1708,7 +1708,7 @@ impl RunReport {
     }
 }
 
-enum OpError {
+pub(crate) enum OpError {
     Mail(MailError),
     Store(StoreError),
     /// The operation no longer applies (its draft was deleted or changed
@@ -1984,7 +1984,8 @@ pub async fn run_due<
                     OperationKind::SetRules { .. } => {
                         // The server's script replaces the stored one, so
                         // the dialog shows what is really in effect.
-                        let _ = read_rules(backend, store, clock, op.account).await;
+                        let _ =
+                            read_rules(backend, store, clock.now_unix_millis(), op.account).await;
                     }
                     _ => roll_back_auto_replies(backend, store, op.account).await?,
                 }
@@ -2430,10 +2431,9 @@ async fn execute<
                 Err(e) => Err(e.into()),
             }
         }
-        OperationKind::SetRules {
-            rules,
-            replace_foreign,
-        } => Ok(store_rules(backend, rules, *replace_foreign).await?),
+        OperationKind::SetRules { save } => {
+            crate::rules_sync::store_rules(backend, store, now, op, save).await
+        }
         // Local mail is only in the store, which the change already updated
         // (card ux-41, D51): no backend is contacted for it.
         OperationKind::ChangeEmail { email, .. } if crate::model::on_computer(&email.0) => Ok(()),
@@ -2705,6 +2705,7 @@ pub fn describe_change(e: &MailError) -> String {
             "foreignScript" => "Another Sieve script is active on the server. Open Rules to \
                  review it and choose whether to replace it."
                 .into(),
+            "rulesChanged" => crate::rules_sync::RULES_CHANGED.into(),
             "unsupportedExtension" => {
                 "The server does not support a Sieve feature these rules need.".into()
             }
@@ -2897,281 +2898,14 @@ async fn roll_back_auto_replies<B: AutoReplies, S: Store>(
     Ok(())
 }
 
-// ---- rules as Sieve (card p2-03) -------------------------------------------------
+// ---- rules as Sieve (cards p2-03, p5-09) --------------------------------------------
 
-/// The name of the script nomailer owns. Any other script is foreign.
-pub const RULES_SCRIPT: &str = "nomailer-rules";
-
-/// What the Rules dialog shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RulesView {
-    pub supported: bool,
-    /// The rules in effect locally. Empty when a foreign script is active.
-    pub rules: RuleSet,
-    /// Another program's active script: its name and text, read-only.
-    pub foreign: Option<(String, String)>,
-    /// A save is queued or being sent.
-    pub pending: bool,
-    /// Why the last save was refused, if it was and the user has not
-    /// dismissed it.
-    pub error: Option<String>,
-}
-
-fn rules_operation<S: Store>(
-    store: &S,
-    account: AccountId,
-) -> Result<Option<Operation>, StoreError> {
-    Ok(store
-        .operations(account)?
-        .into_iter()
-        .rev()
-        .find(|o| matches!(o.kind, OperationKind::SetRules { .. })))
-}
-
-/// The account's rules from the store. Accounts the store has not looked at
-/// yet are reported as unsupported, so the UI shows nothing until a sync has
-/// asked the server.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn rules<S: Store>(store: &S, account: AccountId) -> Result<RulesView, QueueError> {
-    let state = store.rules(account)?;
-    let op = rules_operation(store, account)?;
-    let supported = state.as_ref().is_some_and(|s| s.supported);
-    let (rules, foreign) = match state.map(|s| s.script) {
-        Some(RulesScript::Own(rules)) => (rules, None),
-        Some(RulesScript::Foreign { name, text }) => (RuleSet::default(), Some((name, text))),
-        Some(RulesScript::None) | None => (RuleSet::default(), None),
-    };
-    Ok(RulesView {
-        supported,
-        rules,
-        foreign,
-        pending: op
-            .as_ref()
-            .is_some_and(|o| o.state != OperationState::Failed),
-        error: op.filter(|o| o.state == OperationState::Failed).map(|o| {
-            o.last_error
-                .unwrap_or_else(|| "The server refused the change.".into())
-        }),
-    })
-}
-
-/// Stores new rules and queues them for the server. The UI can close the
-/// dialog at once.
-///
-/// `replace_foreign` is the user's agreement to replace another program's
-/// active script; without it, saving is refused while one is active.
-///
-/// # Errors
-///
-/// Fails if the account does not offer rules, a rule is not usable or needs
-/// an extension the server lacks, a foreign script is active and replacing
-/// it was not agreed, the account is gone, or the store fails.
-pub fn save_rules<S: Store, C: Clock>(
-    store: &S,
-    clock: &C,
-    account: AccountId,
-    rules: RuleSet,
-    replace_foreign: bool,
-) -> Result<(), QueueError> {
-    let Some(state) = store.rules(account)?.filter(|s| s.supported) else {
-        return Err(QueueError::Invalid(
-            "this account does not offer rules".into(),
-        ));
-    };
-    rules::generate(&rules, &state.extensions).map_err(|e| QueueError::Invalid(e.to_string()))?;
-    if matches!(state.script, RulesScript::Foreign { .. }) && !replace_foreign {
-        return Err(QueueError::Invalid(
-            "another Sieve script is active; agree to replace it first".into(),
-        ));
-    }
-    if store.queue_rules(account, &rules, replace_foreign, clock.now_unix_millis())? {
-        Ok(())
-    } else {
-        Err(QueueError::NotFound)
-    }
-}
-
-/// Removes a refused save from the dialog.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn dismiss_rules_failure<S: Store>(store: &S, account: AccountId) -> Result<(), QueueError> {
-    if let Some(op) = rules_operation(store, account)?
-        && op.state == OperationState::Failed
-    {
-        store.finish_operation(op.id)?;
-    }
-    Ok(())
-}
-
-/// The script in effect on the server.
-struct InEffect {
-    script: RulesScript,
-    /// The id of our script, if the server has one.
-    ours: Option<String>,
-    /// Our script is intact but nothing is active: another program (or the
-    /// server, when automatic replies were switched on and off) deactivated
-    /// it.
-    deactivated: bool,
-}
-
-/// What separates nested folder names in the account's rules, as stored at
-/// the last sync (card p5-08).
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn rule_folder_separator<S: Store>(
-    store: &S,
-    account: AccountId,
-) -> Result<String, StoreError> {
-    Ok(store.rules(account)?.map_or_else(
-        || rules::DEFAULT_FOLDER_SEPARATOR.to_owned(),
-        |s| s.folder_separator,
-    ))
-}
-
-/// The account's folders as its rules name them.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn rule_folders<S: Store>(
-    store: &S,
-    account: AccountId,
-) -> Result<Vec<rules::FolderPath>, StoreError> {
-    let separator = rule_folder_separator(store, account)?;
-    Ok(rules::folder_paths(&store.mailboxes(account)?, &separator))
-}
-
-/// The separator the backend reports, else the stored one.
-fn backend_folder_separator<B: SieveScripts, S: Store>(
-    backend: &B,
-    store: &S,
-    account: AccountId,
-) -> Result<String, StoreError> {
-    match backend.sieve_folder_separator() {
-        Some(separator) if !separator.is_empty() => Ok(separator),
-        _ => rule_folder_separator(store, account),
-    }
-}
-
-/// The script in effect: the active one, else ours.
-async fn script_in_effect<B: SieveScripts>(backend: &mut B) -> Result<InEffect, MailError> {
-    let scripts = backend.sieve_scripts().await?;
-    let ours = scripts.iter().find(|s| s.name == RULES_SCRIPT);
-    let shown = scripts.iter().find(|s| s.active).or(ours);
-    let Some(shown) = shown else {
-        return Ok(InEffect {
-            script: RulesScript::None,
-            ours: None,
-            deactivated: false,
-        });
-    };
-    let text = backend.sieve_content(&shown.id).await?;
-    let script = match (shown.name == RULES_SCRIPT, rules::parse(&text)) {
-        (true, Parsed::Own(rules)) => RulesScript::Own(rules),
-        _ => RulesScript::Foreign {
-            name: shown.name.clone(),
-            text,
-        },
-    };
-    Ok(InEffect {
-        deactivated: !shown.active && matches!(script, RulesScript::Own(_)),
-        script,
-        ours: ours.map(|s| s.id.clone()),
-    })
-}
-
-async fn read_rules<B: SieveScripts, S: Store, C: Clock>(
-    backend: &mut B,
-    store: &S,
-    clock: &C,
-    account: AccountId,
-) -> Result<(), QueueError> {
-    let found = script_in_effect(backend)
-        .await
-        .map_err(|e| QueueError::Invalid(describe(&e)))?;
-    let separator = backend_folder_separator(backend, store, account)?;
-    store.replace_rules(
-        account,
-        true,
-        &backend.sieve_extensions(),
-        &separator,
-        &found.script,
-    )?;
-    if let (true, RulesScript::Own(rules)) = (found.deactivated, &found.script) {
-        // Activating our own intact script replaces nothing, so it needs no
-        // question; it goes through the queue like any save.
-        store.queue_rules(account, rules, false, clock.now_unix_millis())?;
-    }
-    Ok(())
-}
-
-/// Reads whether the account stores Sieve scripts and, if it does, the
-/// script in effect. The server's script replaces the stored rules unless a
-/// save is waiting, so a sync never undoes a change not yet sent. If our
-/// script is intact but not active and no other script is, it is activated
-/// again through the queue.
-///
-/// # Errors
-///
-/// Fails if the backend or the store fails.
-pub async fn sync_rules<B: SieveScripts, S: Store, C: Clock>(
-    backend: &mut B,
-    store: &S,
-    clock: &C,
-    account: AccountId,
-) -> Result<(), QueueError> {
-    if !backend.sieve_supported() {
-        let separator = backend_folder_separator(backend, store, account)?;
-        store.replace_rules(account, false, &[], &separator, &RulesScript::None)?;
-        return Ok(());
-    }
-    let waiting =
-        rules_operation(store, account)?.is_some_and(|o| o.state != OperationState::Failed);
-    if waiting {
-        let script = store.rules(account)?.map(|s| s.script).unwrap_or_default();
-        let separator = backend_folder_separator(backend, store, account)?;
-        store.replace_rules(
-            account,
-            true,
-            &backend.sieve_extensions(),
-            &separator,
-            &script,
-        )?;
-        return Ok(());
-    }
-    read_rules(backend, store, clock, account).await
-}
-
-/// Writes the script. Another program's script is never replaced unless the
-/// user agreed; the check reads the server again, since it may have changed
-/// since the dialog was filled.
-async fn store_rules<B: SieveScripts>(
-    backend: &mut B,
-    rules: &RuleSet,
-    replace_foreign: bool,
-) -> Result<(), MailError> {
-    if !backend.sieve_supported() {
-        return Err(MailError::Rejected("unsupportedExtension".into()));
-    }
-    let found = script_in_effect(backend).await?;
-    if matches!(found.script, RulesScript::Foreign { .. }) && !replace_foreign {
-        return Err(MailError::Rejected("foreignScript".into()));
-    }
-    let text = rules::generate(rules, &backend.sieve_extensions()).map_err(|e| match e {
-        rules::RuleError::Unsupported(_) => MailError::Rejected("unsupportedExtension".into()),
-        rules::RuleError::Invalid(_) => MailError::Rejected("invalidScript".into()),
-    })?;
-    backend
-        .store_sieve_script(found.ours.as_deref(), RULES_SCRIPT, &text)
-        .await
-}
+use crate::rules_sync::read_rules;
+pub use crate::rules_sync::{
+    RULES_CHANGED, RULES_SCRIPT, RuleRow, RulesConflict, RulesView, SaveOutcome,
+    dismiss_rules_failure, rule_folder_separator, rule_folders, rules, save_blocked, save_rules,
+    sync_rules,
+};
 
 /// Fetches the account's identities and stores them.
 ///
