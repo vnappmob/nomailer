@@ -57,6 +57,7 @@ test("a new folder's name is checked against its siblings without regard to case
   assert.equal(newFolderProblem("returns", 11, MAILBOXES), "There is already a folder named “Returns” here.");
   assert.match(newFolderProblem("a\u0007b", null, MAILBOXES), /not valid/);
   assert.match(newFolderProblem("x".repeat(256), null, MAILBOXES), /not valid/);
+  assert.match(newFolderProblem("Orders/2026", null, MAILBOXES), /\u201c\/\u201d/);
 });
 
 test("paths and the rules that file into a folder or one under it", () => {

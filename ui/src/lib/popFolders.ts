@@ -58,6 +58,9 @@ export function newFolderPlaces(accountName: string, mailboxes: readonly Mailbox
   ];
 }
 
+/** Rules name a folder by its path joined with "/", so a name with "/" could match a nested folder. */
+export const POP_FOLDER_SLASH = "A folder on this computer can't have “/” in its name, because rules use it between folder names.";
+
 /** Why a new folder's name cannot be used under `parentId`, or null. */
 export function newFolderProblem(name: string, parentId: number | null, mailboxes: readonly Mailbox[]): string | null {
   const trimmed = name.trim();
@@ -66,6 +69,7 @@ export function newFolderProblem(name: string, parentId: number | null, mailboxe
   if ([...trimmed].length > 255 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
     return "That folder name is not valid. Use up to 255 characters without control characters.";
   }
+  if (trimmed.includes("/")) return POP_FOLDER_SLASH;
   const lower = trimmed.toLowerCase();
   const taken = mailboxes.find((m) => m.parentId === parentId && m.name.toLowerCase() === lower);
   return taken ? `There is already a folder named “${taken.name}” here.` : null;
