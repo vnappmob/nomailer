@@ -33,14 +33,15 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
     AccountId, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
     LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind, OperationState, PendingReport,
-    QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesScript, SearchFilters,
-    SortKey,
+    QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesSave, RulesScript,
+    SearchFilters, SortKey,
 };
 use nomailer_core::pim::PimStore;
 use nomailer_core::prefetch::{Background, PauseReason, Step};
 use nomailer_core::queue;
 use nomailer_core::reconcile::{self, CheckMemo, Repair, RepairReport, RepairStep};
-use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::script::{Row, RulesEdit};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::persistence::{BodyPolicy, BodyQuery, Eviction};
 use nomailer_core::shell::{BackgroundConditions, UnknownConditions};
 use nomailer_core::shell::{Clock, Store};
@@ -101,6 +102,7 @@ macro_rules! conformance {
             local_signatures_show_while_the_server_keeps_their_version,
             auto_reply_saves_replace_each_other,
             rule_saves_replace_each_other_and_keep_the_server_support,
+            rules_scripts_keep_their_state,
             drafts_are_created_saved_and_listed,
             sending_drops_waiting_saves_and_freezes_the_draft,
             a_failed_send_can_be_reopened,
@@ -3001,33 +3003,47 @@ pub fn auto_reply_saves_replace_each_other<S: Store>(store: &S) {
     );
 }
 
+fn rules_save(script: &str, text: &str) -> RulesSave {
+    RulesSave {
+        script: script.into(),
+        active_before: Some(script.into()),
+        activate: false,
+        expected: Some("keep;\r\n".into()),
+        base: "keep;\r\n".into(),
+        edit: RulesEdit {
+            rows: vec![Row::Keep {
+                block: 0,
+                enabled: true,
+            }],
+            blocked: None,
+        },
+        text: text.into(),
+        legacy: None,
+    }
+}
+
 pub fn rule_saves_replace_each_other_and_keep_the_server_support<S: Store>(store: &S) {
     let account = account(store);
     let extensions = vec!["fileinto".to_owned()];
     store
         .replace_rules(account, true, &extensions, ".", &RulesScript::None)
         .unwrap();
-    let set = |name: &str| RuleSet {
-        rules: vec![Rule {
-            name: name.into(),
-            enabled: true,
-            conditions: vec![Condition::HasAttachment],
-            mark_read: true,
-            flag: false,
-            disposition: Disposition::Keep,
-            stop: false,
-        }],
-        ..RuleSet::default()
-    };
-    assert!(store.queue_rules(account, &set("one"), false, 1).unwrap());
-    assert!(store.queue_rules(account, &set("two"), true, 2).unwrap());
+    assert!(
+        store
+            .queue_rules(account, &rules_save("roundcube", "one"), 1)
+            .unwrap()
+    );
+    assert!(
+        store
+            .queue_rules(account, &rules_save("roundcube", "two"), 2)
+            .unwrap()
+    );
     let ops = store.operations(account).unwrap();
     assert_eq!(ops.len(), 1);
     assert_eq!(
         ops[0].kind,
         OperationKind::SetRules {
-            rules: set("two"),
-            replace_foreign: true,
+            save: Box::new(rules_save("roundcube", "two")),
         }
     );
     let stored = store.rules(account).unwrap().unwrap();
@@ -3035,12 +3051,52 @@ pub fn rule_saves_replace_each_other_and_keep_the_server_support<S: Store>(store
     assert_eq!(stored.extensions, extensions);
     // The separator the server reported survives a save (card p5-08).
     assert_eq!(stored.folder_separator, ".");
-    assert_eq!(stored.script, RulesScript::Own(set("two")));
+    // The saved text is the script shown, as the active one.
+    assert_eq!(
+        stored.script,
+        RulesScript::Script {
+            name: "roundcube".into(),
+            text: "two".into(),
+            active: true,
+        }
+    );
     assert!(
         !store
-            .queue_rules(AccountId(9999), &set("x"), false, 3)
+            .queue_rules(AccountId(9999), &rules_save("x", "x"), 3)
             .unwrap()
     );
+}
+
+pub fn rules_scripts_keep_their_state<S: Store>(store: &S) {
+    let account = account(store);
+    for script in [
+        RulesScript::None,
+        RulesScript::Script {
+            name: "nomailer-rules".into(),
+            text: "keep;\r\n".into(),
+            active: false,
+        },
+        RulesScript::Script {
+            name: "roundcube".into(),
+            text: "# rule:[\u{e9}]\r\nkeep;\r\n".into(),
+            active: true,
+        },
+        RulesScript::Reserved {
+            name: "vacation".into(),
+            text: "vacation \"x\";".into(),
+            ours: None,
+        },
+        RulesScript::Reserved {
+            name: "vacation".into(),
+            text: "vacation \"x\";".into(),
+            ours: Some("stop;".into()),
+        },
+    ] {
+        store
+            .replace_rules(account, true, &[], "/", &script)
+            .unwrap();
+        assert_eq!(store.rules(account).unwrap().unwrap().script, script);
+    }
 }
 
 pub fn drafts_are_created_saved_and_listed<S: Store>(store: &S) {
@@ -7236,7 +7292,7 @@ pub fn a_rebuild_keeps_exactly_what_stays<S: Store + PimStore>(store: &S) {
     queue::move_email(store, &TestClock, e2, None, local(store, account, "in")).unwrap();
     let folder = queue::create_mailbox(store, &TestClock, account, "Projects", None).unwrap();
     store
-        .queue_rules(account, &RuleSet::default(), false, 12)
+        .queue_rules(account, &rules_save("nomailer-rules", ""), 12)
         .unwrap();
     // Calendars: one event from the old server, one new and never sent.
     store

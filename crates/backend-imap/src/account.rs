@@ -821,15 +821,16 @@ where
         _existing: Option<&str>,
         name: &str,
         content: &str,
+        activate: bool,
     ) -> Result<(), MailError> {
-        // PUTSCRIPT replaces a script of the same name (the id is the
-        // name), then SETACTIVE deactivates whichever script was active,
-        // without deleting it (RFC 5804 sections 2.6 and 2.8). Both are
-        // safe to repeat.
+        // PUTSCRIPT replaces a script of the same name (the id is the name)
+        // and does not change which script is active; SETACTIVE, when
+        // asked, deactivates whichever script was active, without deleting
+        // it (RFC 5804 sections 2.6 and 2.8). Both are safe to repeat.
         let result = match self.sieve_client().await {
             Ok(client) => match client.put_script(name, content).await {
-                Ok(()) => client.set_active(name).await,
-                Err(e) => Err(e),
+                Ok(()) if activate => client.set_active(name).await,
+                other => other,
             },
             Err(e) => Err(e),
         };

@@ -1,6 +1,7 @@
 //! Rules as Sieve through the core's queue on the SQLite store, with a
 //! scripted backend holding scripts: the dialog's local state, the queued
-//! save, foreign scripts, refusals and retries.
+//! save, editing the active script in place, scripts changed elsewhere
+//! (D72), the automatic-reply script, refusals and retries.
 
 // Test helpers outside `#[test]` functions may panic on unexpected input.
 #![allow(clippy::unwrap_used)]
@@ -14,8 +15,8 @@ use std::time::Duration;
 
 use nomailer_core::backend::mail::{
     ChangeTracking, ChangesOutcome, EmailChange, EmailPage, EmailSummary, MailBackend,
-    MailCapabilities, MailChanges, MailError, PageRequest, RemoteEmailId, RemoteMailbox,
-    RemoteMailboxId, SyncScope, SyncScopeKind, SyncToken,
+    MailCapabilities, MailChanges, MailError, MailboxRole, PageRequest, RemoteEmailId,
+    RemoteMailbox, RemoteMailboxId, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::backend::sieve::{SieveScriptInfo, SieveScripts};
 use nomailer_core::backend::submit::{
@@ -25,7 +26,8 @@ use nomailer_core::backend::submit::{
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
 use nomailer_core::housekeeping;
 use nomailer_core::model::{AccountId, NewAccount};
-use nomailer_core::queue::{self, QueueError};
+use nomailer_core::queue::{self, QueueError, SaveOutcome};
+use nomailer_core::rules::script::{Row, RulesEdit};
 use nomailer_core::rules::{self, Condition, Disposition, Field, Rule, RuleSet};
 use nomailer_core::shell::{Clock, Store};
 use nomailer_store_sqlite::SqliteStore;
@@ -66,6 +68,8 @@ struct Server {
     stores: Vec<Option<String>>,
     /// Stores applied by the server whose answer is then lost.
     lose_answers: u32,
+    /// Scripts the server manages itself.
+    reserved: Vec<String>,
 }
 
 impl Server {
@@ -79,6 +83,7 @@ impl Server {
             answers: VecDeque::new(),
             stores: Vec::new(),
             lose_answers: 0,
+            reserved: Vec::new(),
         }
     }
 
@@ -91,6 +96,10 @@ impl Server {
     fn named(&self, name: &str) -> &(String, String, bool, String) {
         self.scripts.iter().find(|s| s.1 == name).unwrap()
     }
+
+    fn named_mut(&mut self, name: &str) -> &mut (String, String, bool, String) {
+        self.scripts.iter_mut().find(|s| s.1 == name).unwrap()
+    }
 }
 
 impl SieveScripts for Server {
@@ -100,6 +109,10 @@ impl SieveScripts for Server {
 
     fn sieve_extensions(&self) -> Vec<String> {
         self.extensions.clone()
+    }
+
+    fn sieve_reserved_scripts(&self) -> Vec<String> {
+        self.reserved.clone()
     }
 
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
@@ -127,21 +140,26 @@ impl SieveScripts for Server {
         existing: Option<&str>,
         name: &str,
         content: &str,
+        activate: bool,
     ) -> Result<(), MailError> {
         self.stores.push(existing.map(str::to_owned));
         self.answers.pop_front().unwrap_or(Ok(()))?;
-        for s in &mut self.scripts {
-            s.2 = false;
-        }
-        match existing {
+        let id = match existing {
             Some(id) => {
                 let s = self.scripts.iter_mut().find(|s| s.0 == id).unwrap();
-                s.2 = true;
                 s.3 = content.into();
+                id.to_owned()
             }
             None => {
                 let id = format!("s{}", self.scripts.len() + 1);
-                self.scripts.push((id, name.into(), true, content.into()));
+                self.scripts
+                    .push((id.clone(), name.into(), false, content.into()));
+                id
+            }
+        };
+        if activate {
+            for s in &mut self.scripts {
+                s.2 = s.0 == id;
             }
         }
         if self.lose_answers > 0 {
@@ -273,7 +291,36 @@ struct Env {
     account: AccountId,
 }
 
+fn folder(id: &str, name: &str, role: Option<MailboxRole>) -> RemoteMailbox {
+    RemoteMailbox {
+        access: None,
+        id: RemoteMailboxId(id.into()),
+        name: name.into(),
+        parent: None,
+        role,
+        can_hold_emails: true,
+        total_emails: None,
+        unread_emails: None,
+    }
+}
+
+/// An account with the folders the test rules file into, and Junk.
 fn env() -> Env {
+    let env = bare_env();
+    env.store
+        .replace_mailboxes(
+            env.account,
+            &[
+                folder("mb-test", "Test", None),
+                folder("mb-pilot", "Pilot users", None),
+                folder("mb-junk", "Junk Email", Some(MailboxRole::Junk)),
+            ],
+        )
+        .unwrap();
+    env
+}
+
+fn bare_env() -> Env {
     let store = SqliteStore::open_in_memory().unwrap();
     let account = store
         .create_account(&NewAccount {
@@ -304,14 +351,47 @@ fn test_rule() -> Rule {
     }
 }
 
-fn rules_of(list: Vec<Rule>) -> RuleSet {
-    RuleSet {
-        rules: list,
-        ..RuleSet::default()
-    }
+/// A script as Roundcube writes it, with one rule nomailer can edit and
+/// one it cannot (forwarding).
+const ROUNDCUBE: &str = "require [\"copy\",\"fileinto\",\"imap4flags\"];\r\n\
+# rule:[Pilot Users Group]\r\n\
+if header :contains \"to\" \"pilot@example.test\"\r\n\
+{\r\n\
+\taddflag \"\\\\Seen\";\r\n\
+\tfileinto \"Pilot users\";\r\n\
+}\r\n\
+# rule:[Forward deliveries]\r\n\
+if header :contains \"subject\" \"delivery\"\r\n\
+{\r\n\
+\tredirect :copy \"duc@example.test\";\r\n\
+}\r\n";
+
+const FORWARD: &str = "# rule:[Forward deliveries]\r\n\
+if header :contains \"subject\" \"delivery\"\r\n\
+{\r\n\
+\tredirect :copy \"duc@example.test\";\r\n\
+}\r\n";
+
+const VACATION: &str = "require [\"vacation\"];\r\nvacation \"I am away.\";\r\n";
+
+fn keep_all(view: &queue::RulesView) -> Vec<Row> {
+    view.rows
+        .iter()
+        .map(|r| Row::Keep {
+            block: r.block,
+            enabled: r.enabled,
+        })
+        .collect()
 }
 
-const FOREIGN: &str = "require [\"fileinto\"];\r\nfileinto \"Other\";\r\n";
+fn with_new(view: &queue::RulesView, rule: Rule) -> RulesEdit {
+    let mut rows = keep_all(view);
+    rows.push(Row::Rule { block: None, rule });
+    RulesEdit {
+        rows,
+        blocked: None,
+    }
+}
 
 impl Env {
     fn sync(&self, server: &mut Server) {
@@ -324,8 +404,33 @@ impl Env {
         .unwrap();
     }
 
-    fn save(&self, rules: RuleSet, replace: bool) -> Result<(), QueueError> {
-        queue::save_rules(&self.store, &self.clock, self.account, rules, replace)
+    fn save_on(
+        &self,
+        view: &queue::RulesView,
+        edit: &RulesEdit,
+        replace: bool,
+    ) -> Result<SaveOutcome, QueueError> {
+        queue::save_rules(
+            &self.store,
+            &self.clock,
+            self.account,
+            &view.base,
+            view.expected.as_deref(),
+            edit,
+            replace,
+        )
+    }
+
+    fn save(&self, edit: &RulesEdit) -> Result<SaveOutcome, QueueError> {
+        self.save_on(&self.view(), edit, false)
+    }
+
+    fn add(&self, rule: Rule) {
+        let view = self.view();
+        assert_eq!(
+            self.save_on(&view, &with_new(&view, rule), false).unwrap(),
+            SaveOutcome::Queued
+        );
     }
 
     fn run(&self, server: &mut Server) -> queue::RunReport {
@@ -343,12 +448,16 @@ impl Env {
     }
 }
 
+fn names(view: &queue::RulesView) -> Vec<String> {
+    view.rows.iter().map(|r| r.name.clone()).collect()
+}
+
 #[test]
 fn nothing_is_offered_before_the_first_sync() {
     let env = env();
     assert!(!env.view().supported);
     assert!(matches!(
-        env.save(rules_of(vec![test_rule()]), false),
+        env.save(&RulesEdit::default()),
         Err(QueueError::Invalid(why)) if why.contains("does not offer")
     ));
 }
@@ -360,7 +469,7 @@ fn a_server_without_the_capability_hides_the_feature() {
     server.supported = false;
     env.sync(&mut server);
     assert!(!env.view().supported);
-    assert!(env.save(rules_of(vec![test_rule()]), false).is_err());
+    assert!(env.save(&RulesEdit::default()).is_err());
 }
 
 #[test]
@@ -369,166 +478,218 @@ fn a_new_account_has_no_rules() {
     env.sync(&mut Server::new());
     let view = env.view();
     assert!(view.supported);
-    assert_eq!(view.rules, RuleSet::default());
-    assert_eq!(view.foreign, None);
+    assert!(view.rows.is_empty());
+    assert_eq!(view.script, None);
+    assert_eq!(view.expected, None);
+    assert_eq!(view.reserved, None);
 }
 
 #[test]
-fn a_save_is_local_first_then_written_and_activated() {
+fn a_first_save_creates_nomailer_rules_and_activates_it() {
     let env = env();
-    let mut server = Server::new().with_script("vacation", false, FOREIGN);
+    let mut server = Server::new().with_script("old", false, VACATION);
     env.sync(&mut server);
-    let rules = rules_of(vec![test_rule()]);
-    env.save(rules.clone(), false).unwrap();
+    env.add(test_rule());
     let view = env.view();
     assert!(view.pending);
-    assert_eq!(view.rules, rules);
+    assert_eq!(view.rows[0].rule.as_ref(), Some(&test_rule()));
     assert!(
         server.stores.is_empty(),
         "nothing is sent before the queue runs"
     );
-
     assert_eq!(env.run(&mut server).done, 1);
     let ours = server.named("nomailer-rules");
     assert!(ours.2, "our script is active");
-    assert_eq!(ours.3, rules::generate(&rules, &server.extensions).unwrap());
+    assert!(
+        ours.3
+            .contains("# rule:[Test]\r\nif header :contains \"subject\" \"[rule-test]\"\r\n{")
+    );
     assert_eq!(server.stores, [None]);
     assert!(!env.view().pending);
-    // The unrelated script is untouched.
-    assert_eq!(server.named("vacation").3, FOREIGN);
-}
-
-#[test]
-fn rules_are_read_back_from_the_server() {
-    let env = env();
-    let mut server = Server::new();
-    env.sync(&mut server);
-    let rules = rules_of(vec![test_rule()]);
-    env.save(rules.clone(), false).unwrap();
-    env.run(&mut server);
+    // The unrelated inactive script is untouched.
+    assert_eq!(server.named("old").3, VACATION);
+    assert!(!server.named("old").2);
     // A second device sees the same rules.
     let other = self::env();
     other.sync(&mut server);
-    assert_eq!(other.view().rules, rules);
-    assert_eq!(other.view().foreign, None);
+    assert_eq!(other.view().rows[0].rule.as_ref(), Some(&test_rule()));
 }
 
 #[test]
-fn the_second_save_updates_the_same_script() {
+fn the_active_webmail_script_is_edited_in_place() {
     let env = env();
-    let mut server = Server::new();
-    env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    env.run(&mut server);
-    let mut changed = test_rule();
-    changed.flag = true;
-    env.save(rules_of(vec![changed.clone()]), false).unwrap();
-    env.run(&mut server);
-    assert_eq!(server.scripts.len(), 1);
-    assert_eq!(server.stores, [None, Some("s1".into())]);
-    env.sync(&mut server);
-    assert_eq!(env.view().rules, rules_of(vec![changed]));
-}
-
-#[test]
-fn the_last_save_wins() {
-    let env = env();
-    let mut server = Server::new();
-    env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    let mut second = test_rule();
-    second.name = "Second".into();
-    env.save(rules_of(vec![second.clone()]), false).unwrap();
-    assert_eq!(env.run(&mut server).done, 1);
-    assert_eq!(server.stores.len(), 1);
-    assert!(server.named("nomailer-rules").3.contains("# rule: Second"));
-}
-
-#[test]
-fn a_foreign_active_script_is_shown_and_not_replaced_silently() {
-    let env = env();
-    let mut server = Server::new().with_script("mine-by-hand", true, FOREIGN);
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
     env.sync(&mut server);
     let view = env.view();
-    assert_eq!(view.foreign, Some(("mine-by-hand".into(), FOREIGN.into())));
-    assert!(view.rules.rules.is_empty());
-    assert!(matches!(
-        env.save(rules_of(vec![test_rule()]), false),
-        Err(QueueError::Invalid(why)) if why.contains("replace")
-    ));
-    assert!(server.stores.is_empty());
-
-    // Agreed: ours is written and activated; the other is deactivated, kept.
-    env.save(rules_of(vec![test_rule()]), true).unwrap();
-    assert_eq!(env.run(&mut server).done, 1);
-    assert!(server.named("nomailer-rules").2);
-    let old = server.named("mine-by-hand");
-    assert!(!old.2);
-    assert_eq!(old.3, FOREIGN);
-}
-
-#[test]
-fn a_script_that_appeared_after_the_dialog_was_filled_is_not_overwritten() {
-    let env = env();
-    let mut server = Server::new();
-    env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    // Another program activates its script before the queue runs.
-    server = server.with_script("other", true, FOREIGN);
-    let report = env.run(&mut server);
-    assert_eq!(report.failed, 1);
-    assert!(server.stores.is_empty());
-    assert!(!server.scripts.iter().any(|s| s.1 == "nomailer-rules"));
-    let view = env.view();
-    assert!(view.error.unwrap().contains("Another Sieve script"));
-    assert_eq!(view.foreign.unwrap().0, "other");
-    assert!(view.rules.rules.is_empty(), "the server's state is shown");
-    queue::dismiss_rules_failure(&env.store, env.account).unwrap();
-    assert_eq!(env.view().error, None);
-}
-
-#[test]
-fn a_script_edited_by_hand_is_foreign() {
-    let env = env();
-    let mut server = Server::new();
-    env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    env.run(&mut server);
-    let edited = server
-        .named("nomailer-rules")
-        .3
-        .replace("fileinto", "discard #");
-    server.scripts[0].3 = edited;
-    env.sync(&mut server);
-    let view = env.view();
+    assert_eq!(view.script.as_deref(), Some("roundcube"));
+    assert_eq!(names(&view), ["Pilot Users Group", "Forward deliveries"]);
+    assert!(view.rows[0].rule.is_some() && !view.rows[0].webmail);
+    assert!(view.rows[1].rule.is_none() && view.rows[1].webmail && view.rows[1].can_toggle);
     assert_eq!(
-        view.foreign.as_ref().map(|f| f.0.as_str()),
-        Some("nomailer-rules")
+        view.rows[1].reason.as_deref(),
+        Some("Forwarding is set up in webmail.")
     );
-    assert!(env.save(rules_of(vec![test_rule()]), false).is_err());
-}
-
-#[test]
-fn a_missing_extension_is_refused_before_queueing() {
-    let env = env();
-    let mut server = Server::new();
-    server.extensions = vec!["fileinto".into()];
-    env.sync(&mut server);
-    let mut rule = test_rule();
-    rule.mark_read = false;
-    rule.conditions = vec![Condition::HasAttachment];
-    let result = env.save(rules_of(vec![rule]), false);
-    assert!(matches!(result, Err(QueueError::Invalid(why)) if why.contains("mime")));
+    let mut pilot = view.rows[0].rule.clone().unwrap();
+    pilot.flag = true;
+    let mut rows = keep_all(&view);
+    rows[0] = Row::Rule {
+        block: Some(view.rows[0].block),
+        rule: pilot,
+    };
+    assert_eq!(
+        env.save_on(
+            &view,
+            &RulesEdit {
+                rows,
+                blocked: None
+            },
+            false
+        )
+        .unwrap(),
+        SaveOutcome::Queued
+    );
+    assert_eq!(env.run(&mut server).done, 1);
+    assert_eq!(server.scripts.len(), 1, "no script of our own");
+    let rc = server.named("roundcube");
+    assert!(rc.2, "still active");
+    assert!(rc.3.contains("\taddflag \"\\\\Flagged\";"));
+    assert!(
+        rc.3.ends_with(FORWARD),
+        "the read-only rule is kept byte for byte"
+    );
+    assert_eq!(server.stores, [Some("s1".to_owned())]);
     assert!(!env.view().pending);
 }
 
 #[test]
-fn an_unusable_rule_is_refused() {
+fn a_script_changed_in_webmail_is_not_overwritten() {
     let env = env();
-    env.sync(&mut Server::new());
-    let mut rule = test_rule();
-    rule.name = "two\nlines".into();
-    assert!(env.save(rules_of(vec![rule]), false).is_err());
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    env.sync(&mut server);
+    env.add(test_rule());
+    // Webmail changes the forward while the save waits.
+    let changed = ROUNDCUBE.replace("duc@", "an@");
+    server.named_mut("roundcube").3 = changed.clone();
+    assert_eq!(env.run(&mut server).done, 0);
+    assert_eq!(server.named("roundcube").3, changed, "nothing was written");
+    let view = env.view();
+    assert!(!view.pending);
+    assert_eq!(view.error, None, "shown as a conflict, not an error");
+    assert_eq!(view.base, changed, "the list is the server's");
+    let conflict = view.conflict.clone().unwrap();
+    assert_eq!(conflict.mine.added, ["Test"]);
+    let flagged: Vec<_> = conflict
+        .rows
+        .iter()
+        .filter(|r| r.changed)
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(flagged, ["Forward deliveries"]);
+    assert_eq!(
+        conflict
+            .rows
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Pilot Users Group", "Forward deliveries", "Test"]
+    );
+    // Apply my changes again: the user checks the list and confirms.
+    let edit = RulesEdit {
+        rows: conflict
+            .rows
+            .iter()
+            .map(|r| Row::Keep {
+                block: r.block,
+                enabled: r.enabled,
+            })
+            .collect(),
+        blocked: None,
+    };
+    let applied = queue::save_rules(
+        &env.store,
+        &env.clock,
+        env.account,
+        &conflict.base,
+        conflict.expected.as_deref(),
+        &edit,
+        false,
+    )
+    .unwrap();
+    assert_eq!(applied, SaveOutcome::Queued);
+    assert_eq!(env.run(&mut server).done, 1);
+    let text = &server.named("roundcube").3;
+    assert!(text.contains("an@example.test") && text.contains("# rule:[Test]"));
+    assert!(env.view().conflict.is_none());
+}
+
+#[test]
+fn keep_the_webmail_version_drops_my_changes() {
+    let env = env();
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    env.sync(&mut server);
+    env.add(test_rule());
+    server.named_mut("roundcube").3 = ROUNDCUBE.replace("pilot@", "team@");
+    env.run(&mut server);
+    assert!(env.view().conflict.is_some());
+    queue::dismiss_rules_failure(&env.store, env.account).unwrap();
+    let view = env.view();
+    assert!(view.conflict.is_none() && !view.pending);
+    assert_eq!(names(&view), ["Pilot Users Group", "Forward deliveries"]);
+    assert!(view.base.contains("team@"));
+}
+
+#[test]
+fn a_dialog_older_than_the_stored_script_is_answered_at_once() {
+    let env = env();
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    env.sync(&mut server);
+    let opened = env.view();
+    server.named_mut("roundcube").3 = ROUNDCUBE.replace("duc@", "an@");
+    env.sync(&mut server);
+    let outcome = env
+        .save_on(&opened, &with_new(&opened, test_rule()), false)
+        .unwrap();
+    let SaveOutcome::Changed(conflict) = outcome else {
+        panic!("expected a conflict");
+    };
+    assert!(conflict.base.contains("an@") && conflict.base.contains("# rule:[Test]"));
+    assert!(
+        env.store.operations(env.account).unwrap().is_empty(),
+        "nothing queued"
+    );
+}
+
+#[test]
+fn a_change_of_the_active_script_elsewhere_is_a_conflict() {
+    let env = env();
+    let mut server = Server::new()
+        .with_script("roundcube", true, ROUNDCUBE)
+        .with_script("other", false, VACATION);
+    env.sync(&mut server);
+    env.add(test_rule());
+    // Webmail switches to another filter set.
+    server.named_mut("roundcube").2 = false;
+    server.named_mut("other").2 = true;
+    assert_eq!(env.run(&mut server).done, 0);
+    assert_eq!(server.named("roundcube").3, ROUNDCUBE);
+    assert!(env.view().conflict.is_some());
+}
+
+#[test]
+fn saves_made_offline_are_compared_with_what_the_server_held_before_either() {
+    let env = env();
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    env.sync(&mut server);
+    env.add(test_rule());
+    let mut second = test_rule();
+    second.name = "Second".into();
+    env.add(second);
+    let ops = env.store.operations(env.account).unwrap();
+    assert_eq!(ops.len(), 1, "the last save wins");
+    assert_eq!(env.run(&mut server).done, 1);
+    let text = &server.named("roundcube").3;
+    assert!(text.contains("# rule:[Test]") && text.contains("# rule:[Second]"));
+    assert!(text.ends_with("}\r\n") && text.starts_with("require ["));
 }
 
 #[test]
@@ -536,30 +697,53 @@ fn a_sync_does_not_undo_a_save_that_is_waiting() {
     let env = env();
     let mut server = Server::new();
     env.sync(&mut server);
-    let rules = rules_of(vec![test_rule()]);
-    env.save(rules.clone(), false).unwrap();
+    env.add(test_rule());
     env.sync(&mut server);
-    assert_eq!(env.view().rules, rules);
-    assert!(env.view().pending);
+    assert_eq!(names(&env.view()), ["Test"]);
+}
+
+#[test]
+fn a_missing_extension_or_folder_is_refused_before_queueing() {
+    let env = env();
+    let mut server = Server::new();
+    server.extensions = vec!["fileinto".into()];
+    env.sync(&mut server);
+    let view = env.view();
+    assert!(matches!(
+        env.save_on(&view, &with_new(&view, test_rule()), false),
+        Err(QueueError::Invalid(why)) if why.contains("imap4flags")
+    ));
+    let mut bad = test_rule();
+    bad.name = "Bad\nname".into();
+    assert!(env.save_on(&view, &with_new(&view, bad), false).is_err());
+    let mut nowhere = test_rule();
+    nowhere.mark_read = false;
+    nowhere.disposition = Disposition::MoveTo("Missing".into());
+    assert!(matches!(
+        env.save_on(&view, &with_new(&view, nowhere), false),
+        Err(QueueError::Invalid(why)) if why.contains("does not exist")
+    ));
+    assert!(env.store.operations(env.account).unwrap().is_empty());
 }
 
 #[test]
 fn a_refusal_shows_the_reason_and_the_servers_state() {
     let env = env();
-    let mut server = Server::new();
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
     env.sync(&mut server);
+    env.add(test_rule());
     server
         .answers
         .push_back(Err(MailError::Rejected("invalidScript".into())));
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    assert_eq!(env.run(&mut server).failed, 1);
+    env.run(&mut server);
     let view = env.view();
     assert!(!view.pending);
     assert_eq!(
         view.error.as_deref(),
         Some("The server did not accept the rules.")
     );
-    assert!(view.rules.rules.is_empty());
+    assert!(view.conflict.is_none());
+    assert_eq!(view.base, ROUNDCUBE);
 }
 
 #[test]
@@ -567,7 +751,7 @@ fn network_trouble_retries_and_a_bad_password_waits() {
     let env = env();
     let mut server = Server::new();
     env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
+    env.add(test_rule());
     server
         .answers
         .push_back(Err(MailError::Network("down".into())));
@@ -589,117 +773,162 @@ fn network_trouble_retries_and_a_bad_password_waits() {
 #[test]
 fn a_lost_answer_to_saving_rules_leaves_one_script() {
     // The first save creates the script on the server and the answer is
-    // lost; the retry must replace that script, not add a second one.
-    for lost in [1, 2] {
-        let env = env();
-        let mut server = Server::new();
-        env.sync(&mut server);
-        let rules = rules_of(vec![test_rule()]);
-        env.save(rules.clone(), false).unwrap();
-        server.lose_answers = lost;
-        for _ in 0..lost {
-            assert_eq!(env.run(&mut server).done, 0, "lost: {lost}");
-            assert!(env.view().pending, "lost: {lost}");
-            assert_eq!(env.view().rules, rules, "lost: {lost}");
-            now(env.clock.sleep(Duration::from_secs(600)));
-        }
-        assert_eq!(env.run(&mut server).done, 1, "lost: {lost}");
-        let ours: Vec<_> = server
-            .scripts
-            .iter()
-            .filter(|s| s.1 == "nomailer-rules")
-            .collect();
-        assert_eq!(ours.len(), 1, "lost: {lost}: {:?}", server.stores);
-        assert!(ours[0].2, "lost: {lost}");
-        let view = env.view();
-        assert!(!view.pending && view.error.is_none(), "lost: {lost}");
-        assert_eq!(view.rules, rules, "lost: {lost}");
-    }
-}
-
-#[test]
-fn an_intact_script_that_was_deactivated_is_activated_again() {
-    // The reference server deactivates our script when automatic replies
-    // are switched on, and does not restore it when they are switched off.
+    // lost; the retry finds the script already holding the new text and
+    // finishes without a second script or a conflict.
     let env = env();
     let mut server = Server::new();
     env.sync(&mut server);
-    let rules = rules_of(vec![test_rule()]);
-    env.save(rules.clone(), false).unwrap();
+    env.add(test_rule());
+    server.lose_answers = 1;
+    assert_eq!(env.run(&mut server).done, 0);
+    now(env.clock.sleep(Duration::from_secs(600)));
     env.run(&mut server);
-    server.scripts[0].2 = false;
-    server = server.with_script("vacation", true, FOREIGN);
+    let ours: Vec<_> = server
+        .scripts
+        .iter()
+        .filter(|s| s.1 == "nomailer-rules")
+        .collect();
+    assert_eq!(ours.len(), 1, "{:?}", server.stores);
+    assert!(ours[0].2);
+    let view = env.view();
+    assert!(
+        !view.pending && view.conflict.is_none() && view.error.is_none(),
+        "{view:?}"
+    );
+    assert_eq!(names(&view), ["Test"]);
+}
+
+#[test]
+fn the_server_vacation_script_keeps_the_behaviour_of_p2_03() {
+    let env = env();
+    let mut server = Server::new().with_script("vacation", true, VACATION);
+    server.reserved = vec!["vacation".into()];
     env.sync(&mut server);
-    assert_eq!(env.view().foreign.unwrap().0, "vacation");
+    let view = env.view();
+    assert_eq!(
+        view.reserved.as_ref().map(|r| r.0.as_str()),
+        Some("vacation")
+    );
+    assert!(
+        view.rows.is_empty(),
+        "the automatic reply is not shown as rules"
+    );
+    // Saving needs the user's agreement to replace it.
+    assert!(
+        env.save_on(&view, &with_new(&view, test_rule()), false)
+            .is_err()
+    );
+    assert_eq!(
+        env.save_on(&view, &with_new(&view, test_rule()), true)
+            .unwrap(),
+        SaveOutcome::Queued
+    );
+    env.run(&mut server);
+    assert!(server.named("nomailer-rules").2);
+    assert!(!server.named("vacation").2, "deactivated, not deleted");
+    assert_eq!(server.named("vacation").3, VACATION);
+
+    // Switching the reply on and off again: the server activates its own
+    // script, then leaves nothing active; a sync activates ours again.
+    server.named_mut("nomailer-rules").2 = false;
+    server.named_mut("vacation").2 = true;
+    env.sync(&mut server);
+    assert_eq!(
+        names(&env.view()),
+        ["Test"],
+        "our rules are shown, inactive"
+    );
     assert!(
         !env.view().pending,
         "another script is active: nothing to repair"
     );
-
-    server.scripts[1].2 = false;
+    server.named_mut("vacation").2 = false;
     env.sync(&mut server);
-    let view = env.view();
-    assert!(view.pending, "reactivation is queued");
-    assert_eq!(view.rules, rules);
+    assert!(env.view().pending, "reactivation is queued");
     assert_eq!(env.run(&mut server).done, 1);
     assert!(server.named("nomailer-rules").2);
     assert!(!server.named("vacation").2);
 }
 
+#[test]
+fn an_earlier_nomailer_script_loads_and_moves_to_the_new_format() {
+    let env = env();
+    let mut off = test_rule();
+    off.name = "Off".into();
+    off.enabled = false;
+    let set = RuleSet {
+        rules: vec![test_rule(), off],
+        ..RuleSet::default()
+    };
+    let old = rules::generate(&set, &Server::new().extensions).unwrap();
+    let mut server = Server::new().with_script("nomailer-rules", true, &old);
+    env.sync(&mut server);
+    let view = env.view();
+    assert_eq!(names(&view), ["Test", "Off"]);
+    assert!(!view.rows[1].enabled && view.rows[1].rule.is_some());
+    assert_eq!(view.expected.as_deref(), Some(old.as_str()));
+    assert_eq!(
+        env.save_on(
+            &view,
+            &RulesEdit {
+                rows: keep_all(&view),
+                blocked: None
+            },
+            false
+        )
+        .unwrap(),
+        SaveOutcome::Queued
+    );
+    env.run(&mut server);
+    let text = &server.named("nomailer-rules").3;
+    assert!(!text.contains("nomailer-rules-json"));
+    assert!(text.contains("# rule:[Off]\r\nif false # header"));
+}
+
+#[test]
+fn a_script_nomailer_cannot_read_is_read_only() {
+    let env = env();
+    let mut server = Server::new().with_script("hand", true, "if true { stop;");
+    env.sync(&mut server);
+    let view = env.view();
+    assert_eq!(view.unreadable.as_ref().map(|u| u.0.as_str()), Some("hand"));
+    assert!(view.rows.is_empty());
+    assert!(env.save(&with_new(&view, test_rule())).is_err());
+}
+
 // ---- blocked senders (card p4-19) ----
 
 #[test]
-fn blocking_a_sender_writes_the_script_and_keeps_the_rules() {
+fn blocking_a_sender_edits_the_active_script_in_place() {
     let env = env();
-    env.store
-        .replace_mailboxes(
-            env.account,
-            &[nomailer_core::backend::mail::RemoteMailbox {
-                access: None,
-                id: nomailer_core::backend::mail::RemoteMailboxId("mb-junk".into()),
-                name: "Junk Email".into(),
-                parent: None,
-                role: Some(nomailer_core::backend::mail::MailboxRole::Junk),
-                can_hold_emails: true,
-                total_emails: None,
-                unread_emails: None,
-            }],
-        )
-        .unwrap();
-    let mut server = Server::new();
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
     env.sync(&mut server);
-    env.save(rules_of(vec![test_rule()]), false).unwrap();
-    env.run(&mut server);
     housekeeping::block_sender(&env.store, &env.clock, env.account, " Spam@Example.ORG ").unwrap();
     housekeeping::block_sender(&env.store, &env.clock, env.account, "spam@example.org").unwrap();
     assert!(
         housekeeping::block_sender(&env.store, &env.clock, env.account, "not an address").is_err()
     );
     let view = env.view();
-    assert_eq!(view.rules.blocked, ["spam@example.org"]);
-    assert_eq!(view.rules.junk, "Junk Email");
-    assert_eq!(view.rules.rules, [test_rule()]);
+    assert_eq!(view.blocked, ["spam@example.org"]);
+    assert_eq!(names(&view), ["Pilot Users Group", "Forward deliveries"]);
     env.run(&mut server);
-    let script = server.named("nomailer-rules").3.clone();
-    assert!(script.contains("if address :all :is \"from\" [\"spam@example.org\"] {"));
-    assert!(script.contains("fileinto \"Junk Email\";"));
-    // A save from the Rules dialog keeps the list.
-    let kept =
-        housekeeping::keeping_blocked(&env.store, env.account, rules_of(Vec::new())).unwrap();
-    assert_eq!(kept.blocked, ["spam@example.org"]);
+    let script = server.named("roundcube").3.clone();
+    assert!(script.contains("# rule:[Blocked senders]\r\nif address :is \"from\" \"spam@example.org\"\r\n{\r\n\tfileinto \"Junk Email\";\r\n\tstop;\r\n}\r\n# rule:[Pilot Users Group]"));
+    assert!(script.ends_with(FORWARD));
     // A second device reads the list back.
-    env.sync(&mut server);
-    assert_eq!(env.view().rules.blocked, ["spam@example.org"]);
+    let other = self::env();
+    other.sync(&mut server);
+    assert_eq!(other.view().blocked, ["spam@example.org"]);
     housekeeping::unblock_sender(&env.store, &env.clock, env.account, "SPAM@example.org").unwrap();
     env.run(&mut server);
-    assert!(env.view().rules.blocked.is_empty());
-    assert!(!server.named("nomailer-rules").3.contains("address"));
+    assert!(env.view().blocked.is_empty());
+    assert_eq!(server.named("roundcube").3, ROUNDCUBE);
 }
 
 #[test]
-fn blocking_waits_for_a_foreign_script_to_be_replaced() {
-    let env = env();
-    let mut server = Server::new().with_script("other", true, FOREIGN);
+fn blocking_needs_a_junk_folder() {
+    let env = bare_env();
+    let mut server = Server::new().with_script("other", true, ROUNDCUBE);
     env.sync(&mut server);
     assert!(
         housekeeping::block_sender(&env.store, &env.clock, env.account, "a@example.org").is_err()

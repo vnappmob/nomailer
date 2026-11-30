@@ -22,10 +22,9 @@ use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesScript, RulesState, SearchFilters,
-    SortKey, UnifiedView, ViewEmail,
+    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
+    SearchFilters, SortKey, UnifiedView, ViewEmail,
 };
-use nomailer_core::rules::RuleSet;
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -2471,11 +2470,10 @@ impl Store for SqliteStore {
     fn queue_rules(
         &self,
         account: AccountId,
-        rules: &RuleSet,
-        replace_foreign: bool,
+        save: &RulesSave,
         now: i64,
     ) -> Result<bool, StoreError> {
-        rules::queue(&mut *self.conn()?, account, rules, replace_foreign, now)
+        rules::queue(&mut *self.conn()?, account, save, now)
     }
 
     fn set_mailbox_listing(

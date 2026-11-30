@@ -17,10 +17,10 @@ use crate::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesScript, RulesState, SearchFilters,
-    UnifiedView, ViewEmail,
+    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
+    SearchFilters, UnifiedView, ViewEmail,
 };
-use crate::rules::{Candidate, RuleSet};
+use crate::rules::Candidate;
 use crate::templates::{Template, TemplateId};
 
 /// Why a store operation failed.
@@ -909,15 +909,14 @@ pub trait Store {
         script: &RulesScript,
     ) -> Result<(), StoreError>;
 
-    /// Stores the rules as the script in effect and queues sending them,
-    /// due at `now`, in one transaction. A waiting or failed earlier save is
-    /// dropped. Returns false, changing nothing, if the account does not
-    /// exist.
+    /// Stores the save's text as the active script `save.script` and queues
+    /// the save, due at `now`, in one transaction (D72). A waiting or
+    /// failed earlier save is dropped. Returns false, changing nothing, if
+    /// the account does not exist.
     fn queue_rules(
         &self,
         account: AccountId,
-        rules: &RuleSet,
-        replace_foreign: bool,
+        save: &RulesSave,
         now: i64,
     ) -> Result<bool, StoreError>;
 

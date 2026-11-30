@@ -411,6 +411,10 @@ impl SieveScripts for AccountBackend {
         forward!(self, b => b.sieve_folder_separator())
     }
 
+    fn sieve_reserved_scripts(&self) -> Vec<String> {
+        forward!(self, b => b.sieve_reserved_scripts())
+    }
+
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
         forward!(self, b => b.sieve_scripts().await)
     }
@@ -424,8 +428,9 @@ impl SieveScripts for AccountBackend {
         existing: Option<&str>,
         name: &str,
         content: &str,
+        activate: bool,
     ) -> Result<(), MailError> {
-        forward!(self, b => b.store_sieve_script(existing, name, content).await)
+        forward!(self, b => b.store_sieve_script(existing, name, content, activate).await)
     }
 
     async fn delete_sieve_script(&mut self, id: &str) -> Result<(), MailError> {

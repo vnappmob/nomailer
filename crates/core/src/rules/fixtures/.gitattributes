@@ -1,0 +1,2 @@
+# Byte-exact Sieve scripts: the round-trip tests compare bytes, CRLF included.
+*.sieve -text

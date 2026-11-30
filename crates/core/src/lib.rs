@@ -39,6 +39,7 @@ pub mod reconcile;
 pub mod redact;
 pub mod report;
 pub mod rules;
+pub mod rules_sync;
 pub mod search;
 pub mod share;
 pub mod shell;

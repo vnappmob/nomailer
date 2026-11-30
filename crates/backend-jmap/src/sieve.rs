@@ -50,6 +50,17 @@ impl<H: HttpClient> SieveScripts for JmapMailBackend<H> {
         self.client().session().sieve_extensions.clone()
     }
 
+    /// The reference server activates a script named `vacation` of its own
+    /// for automatic replies (checked 2026-11-21, see "P2: rules as
+    /// Sieve"), so it is not edited as rules (D72).
+    fn sieve_reserved_scripts(&self) -> Vec<String> {
+        if self.client().session().can_auto_reply {
+            vec!["vacation".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
         let account = self.client().session().account_id.clone();
         let value = self
@@ -99,6 +110,7 @@ impl<H: HttpClient> SieveScripts for JmapMailBackend<H> {
         existing: Option<&str>,
         name: &str,
         content: &str,
+        activate: bool,
     ) -> Result<(), MailError> {
         let account = self.client().session().account_id.clone();
         if !self.sieve_supported() {
@@ -108,26 +120,28 @@ impl<H: HttpClient> SieveScripts for JmapMailBackend<H> {
             .client()
             .upload(SIEVE, content.as_bytes().to_vec())
             .await?;
-        let (args, key, id) = match existing {
+        let (mut args, key, id, target) = match existing {
             Some(id) => (
-                json!({
-                    "accountId": account,
-                    "update": { id: { "blobId": blob } },
-                    "onSuccessActivateScript": id,
-                }),
+                json!({ "accountId": account, "update": { id: { "blobId": blob } } }),
                 "notUpdated",
                 id,
+                id.to_owned(),
             ),
             None => (
                 json!({
                     "accountId": account,
                     "create": { "rules": { "name": name, "blobId": blob } },
-                    "onSuccessActivateScript": "#rules",
                 }),
                 "notCreated",
                 "rules",
+                "#rules".to_owned(),
             ),
         };
+        // Updating a script's blob keeps it active or inactive (checked
+        // 2026-11-21); only activating changes which script is active.
+        if activate {
+            args["onSuccessActivateScript"] = Value::String(target);
+        }
         let value = self.sieve_call("SieveScript/set", args).await?;
         set_error(&value, key, id)
     }

@@ -11,7 +11,7 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{AccountId, MailboxId};
 use nomailer_core::queue::{self, QueueError};
 use nomailer_core::report::{self, ReportInput};
-use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::{Clock, Store};
 use serde::{Deserialize, Serialize};
 
@@ -106,60 +106,12 @@ pub struct RuleDto {
     stop: bool,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForeignScriptDto {
-    name: String,
-    text: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RulesDto {
-    supported: bool,
-    rules: Vec<RuleDto>,
-    foreign: Option<ForeignScriptDto>,
-    folders: Vec<String>,
-    /// Blocked senders, in lower case (card p4-19).
-    blocked: Vec<String>,
-    pending: bool,
-    error: Option<String>,
-}
-
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleRunDto {
     matched: u32,
     changed: u32,
     failed: u32,
-}
-
-fn rule_dto(rule: &Rule) -> RuleDto {
-    let condition = |c: &Condition| match c {
-        Condition::Contains { field, text } => ConditionDto {
-            kind: field.header().to_owned(),
-            text: text.clone(),
-        },
-        Condition::HasAttachment => ConditionDto {
-            kind: "attachment".into(),
-            text: String::new(),
-        },
-    };
-    let (action, folder) = match &rule.disposition {
-        Disposition::Keep => ("keep", String::new()),
-        Disposition::MoveTo(f) => ("move", f.clone()),
-        Disposition::Delete(_) => ("delete", String::new()),
-    };
-    RuleDto {
-        name: rule.name.clone(),
-        enabled: rule.enabled,
-        conditions: rule.conditions.iter().map(condition).collect(),
-        mark_read: rule.mark_read,
-        flag: rule.flag,
-        action: action.into(),
-        folder,
-        stop: rule.stop,
-    }
 }
 
 fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
@@ -212,53 +164,42 @@ fn folders(app: &App, account: AccountId) -> Result<(Vec<String>, Option<String>
     Ok((paths.into_iter().map(|f| f.path).collect(), trash))
 }
 
-pub fn rules(app: &App, account: AccountId) -> Result<RulesDto, String> {
+/// The account's rules as the Rules dialog shows them (D72); the JSON is
+/// the core's, shared with the desktop shell.
+pub fn rules(app: &App, account: AccountId) -> Result<serde_json::Value, String> {
     let view = queue::rules(&app.store, account).map_err(|e| queue_error(&e))?;
     let (folders, _) = folders(app, account)?;
-    Ok(RulesDto {
-        supported: view.supported,
-        rules: view.rules.rules.iter().map(rule_dto).collect(),
-        foreign: view
-            .foreign
-            .map(|(name, text)| ForeignScriptDto { name, text }),
-        folders,
-        blocked: view.rules.blocked.clone(),
-        pending: view.pending,
-        error: view.error,
-    })
+    Ok(nomailer_core::rules::json::view_json(&view, &folders))
 }
 
-/// Checks the rules against the account's folders and queues saving them.
+/// Saves the rules the dialog edited; answers `{ conflict }`, null when the
+/// save was queued.
 pub fn save_rules(
     app: &App,
     account: AccountId,
-    rules: Vec<RuleDto>,
-    replace_foreign: bool,
-) -> Result<(), String> {
-    let (paths, trash) = folders(app, account)?;
-    let rules = rules
-        .into_iter()
-        .map(|r| {
-            if r.action == "move" && !paths.contains(&r.folder) {
-                return Err(format!(
-                    "The folder of the rule \"{}\" does not exist on this account.",
-                    r.name
-                ));
-            }
-            rule_from_dto(r, trash.as_deref())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let set = nomailer_core::housekeeping::keeping_blocked(
+    base: &str,
+    expected: Option<&str>,
+    edit: &serde_json::Value,
+    replace_reserved: bool,
+) -> Result<serde_json::Value, String> {
+    let (_, trash) = folders(app, account)?;
+    let edit = nomailer_core::rules::json::edit_from_json(edit, trash.as_deref())?;
+    let outcome = queue::save_rules(
         &app.store,
+        &BrowserClock,
         account,
-        RuleSet {
-            rules,
-            ..RuleSet::default()
-        },
+        base,
+        expected,
+        &edit,
+        replace_reserved,
     )
     .map_err(|e| queue_error(&e))?;
-    queue::save_rules(&app.store, &BrowserClock, account, set, replace_foreign)
-        .map_err(|e| queue_error(&e))
+    Ok(match outcome {
+        queue::SaveOutcome::Queued => serde_json::json!({ "conflict": null }),
+        queue::SaveOutcome::Changed(c) => {
+            serde_json::json!({ "conflict": nomailer_core::rules::json::conflict_json(&c) })
+        }
+    })
 }
 
 /// Turns the page's rule into the core's, checking the folder and finding Trash.
@@ -422,22 +363,49 @@ mod tests {
                 &RulesScript::None,
             )
             .unwrap();
-        let err = save_rules(&app, account, vec![rule("move", "Nowhere")], false).unwrap_err();
-        assert!(err.contains("does not exist"), "{err}");
-        save_rules(
+        let edit = |rules: &[serde_json::Value]| serde_json::json!({ "rows": rules.iter().map(|r| serde_json::json!({ "block": null, "enabled": true, "rule": r })).collect::<Vec<_>>() });
+        let rule_json =
+            |action: &str, folder: &str| serde_json::to_value(rule(action, folder)).unwrap();
+        let err = save_rules(
             &app,
             account,
-            vec![rule("move", "Projects"), rule("delete", "")],
+            "",
+            None,
+            &edit(&[rule_json("move", "Nowhere")]),
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+        let answer = save_rules(
+            &app,
+            account,
+            "",
+            None,
+            &edit(&[rule_json("move", "Projects"), rule_json("delete", "")]),
             false,
         )
         .unwrap();
+        assert!(answer["conflict"].is_null());
         let view = rules(&app, account).unwrap();
-        assert!(view.supported && view.pending);
-        assert_eq!(view.rules.len(), 2);
-        assert_eq!(view.rules[0].name, "Invitations");
-        assert_eq!(view.rules[0].conditions[0].text, "invitation");
-        assert_eq!(view.rules[1].action, "delete");
-        assert!(view.folders.contains(&"Projects".to_owned()));
+        assert!(view["supported"] == true && view["pending"] == true);
+        let rows = view["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Invitations");
+        assert_eq!(rows[0]["rule"]["conditions"][0]["text"], "invitation");
+        assert_eq!(rows[1]["rule"]["action"], "delete");
+        assert!(
+            view["folders"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("Projects"))
+        );
+        // A dialog opened before that save is answered with the conflict.
+        let stale = save_rules(&app, account, "", None, &edit(&[]), false).unwrap();
+        assert!(
+            stale["conflict"]["rows"]
+                .as_array()
+                .is_some_and(|r| r.len() == 2)
+        );
         assert!(matches!(
             app.store.operations(account).unwrap()[0].kind,
             OperationKind::SetRules { .. }

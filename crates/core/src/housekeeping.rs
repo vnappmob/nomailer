@@ -7,9 +7,9 @@
 //! them. See the architecture document, "P4: folder and list housekeeping".
 
 use crate::backend::mail::{EmailChange, Keyword, MailboxChange, MailboxRole, RemoteMailboxId};
-use crate::model::{AccountId, EmailId, Mailbox, MailboxId, RulesScript};
-use crate::queue::{QueueError, save_rules, set_keyword};
-use crate::rules::{self, RuleSet};
+use crate::model::{AccountId, EmailId, Mailbox, MailboxId};
+use crate::queue::{QueueError, save_blocked, set_keyword};
+use crate::rules;
 use crate::shell::{Clock, Store};
 
 /// Longest folder name accepted, in characters.
@@ -476,32 +476,15 @@ pub fn mark_junk<S: Store, C: Clock>(
     }
 }
 
-/// The rule set that blocking or unblocking changes: the rules in effect,
-/// or none when the account has no script yet.
-fn own_rules<S: Store>(store: &S, account: AccountId) -> Result<RuleSet, QueueError> {
-    let state = store
-        .rules(account)?
-        .filter(|s| s.supported)
-        .ok_or_else(|| QueueError::Invalid("This account cannot block senders.".into()))?;
-    match state.script {
-        RulesScript::Own(set) => Ok(set),
-        RulesScript::None => Ok(RuleSet::default()),
-        RulesScript::Foreign { .. } => Err(QueueError::Invalid(
-            "Another program's rules are active on the server. Open Rules and replace them \
-             before blocking senders."
-                .into(),
-        )),
-    }
-}
-
 /// Adds `address` to the account's blocked senders, whose mail the server
-/// files into Junk; saved through the rules script. Blocking an address
-/// that is already blocked changes nothing.
+/// files into Junk; saved through the rules script, where the blocked list
+/// is one rule (D72). Blocking an address that is already blocked changes
+/// nothing.
 ///
 /// # Errors
 ///
-/// Fails if the account does not offer rules, another program's script is
-/// active, the address is not valid, the list is full, the account has no
+/// Fails if the account does not offer rules, the rules script cannot be
+/// read, the address is not valid, the list is full, the account has no
 /// Junk folder, or the store fails.
 pub fn block_sender<S: Store, C: Clock>(
     store: &S,
@@ -511,21 +494,23 @@ pub fn block_sender<S: Store, C: Clock>(
 ) -> Result<(), QueueError> {
     let address =
         rules::blocked_address(address).map_err(|e| QueueError::Invalid(e.to_string()))?;
-    let mut set = own_rules(store, account)?;
-    if set.blocked.contains(&address) {
-        return Ok(());
-    }
     let paths = crate::queue::rule_folders(store, account)?;
     let junk = paths
         .into_iter()
         .find(|p| p.role == Some(MailboxRole::Junk))
-        .ok_or_else(|| {
+        .map(|p| p.path);
+    save_blocked(store, clock, account, |set| {
+        if set.addresses.contains(&address) {
+            return Ok(false);
+        }
+        let junk = junk.ok_or_else(|| {
             QueueError::Invalid("This account has no Junk folder; sync the account first.".into())
         })?;
-    set.blocked.push(address);
-    set.blocked.sort();
-    set.junk = junk.path;
-    save_rules(store, clock, account, set, false)
+        set.addresses.push(address);
+        set.addresses.sort();
+        set.junk = junk;
+        Ok(true)
+    })
 }
 
 /// Removes `address` from the blocked senders.
@@ -541,33 +526,9 @@ pub fn unblock_sender<S: Store, C: Clock>(
     address: &str,
 ) -> Result<(), QueueError> {
     let address = address.trim().to_lowercase();
-    let mut set = own_rules(store, account)?;
-    let before = set.blocked.len();
-    set.blocked.retain(|a| *a != address);
-    if set.blocked.len() == before {
-        return Ok(());
-    }
-    if set.blocked.is_empty() {
-        set.junk.clear();
-    }
-    save_rules(store, clock, account, set, false)
-}
-
-/// `rules` with the account's blocked senders kept, for a save from the
-/// Rules dialog, which edits only the rules. A foreign or missing script
-/// has none to keep.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn keeping_blocked<S: Store>(
-    store: &S,
-    account: AccountId,
-    mut rules: RuleSet,
-) -> Result<RuleSet, QueueError> {
-    if let Some(RulesScript::Own(current)) = store.rules(account)?.map(|s| s.script) {
-        rules.blocked = current.blocked;
-        rules.junk = current.junk;
-    }
-    Ok(rules)
+    save_blocked(store, clock, account, |set| {
+        let before = set.addresses.len();
+        set.addresses.retain(|a| *a != address);
+        Ok(set.addresses.len() != before)
+    })
 }
