@@ -312,6 +312,7 @@ fn dev_server_housekeeping() {
             mailbox: a_remote.clone(),
             before: SystemClock.now_unix_millis() / 1000 + 1,
             children: vec![b_remote.clone()],
+            emails: Vec::new(),
         };
         env.backend.change_folder(&empty).await.unwrap();
         env.backend.change_folder(&empty).await.unwrap();

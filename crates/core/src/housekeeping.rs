@@ -6,7 +6,9 @@
 //! the commands of [`crate::queue`] do; [`crate::queue::run_due`] sends
 //! them. See the architecture document, "P4: folder and list housekeeping".
 
-use crate::backend::mail::{EmailChange, Keyword, MailboxChange, MailboxRole, RemoteMailboxId};
+use crate::backend::mail::{
+    EmailChange, Keyword, MailboxChange, MailboxRole, RemoteEmailId, RemoteMailboxId,
+};
 use crate::model::{AccountId, EmailId, Mailbox, MailboxId};
 use crate::queue::{QueueError, save_blocked, set_keyword};
 use crate::rules;
@@ -91,6 +93,31 @@ impl Tree {
         depth
     }
 
+    /// The server ids of the mail stored in these folders that is in no
+    /// other folder: what deleting them for good removes. With `bounded`,
+    /// that folder's mail counts only when received before the time.
+    /// Placeholders and mail only on this computer have no server copy.
+    fn stored_mail<S: Store>(
+        &self,
+        store: &S,
+        folders: &[RemoteMailboxId],
+        bounded: Option<(&RemoteMailboxId, i64)>,
+    ) -> Result<Vec<RemoteEmailId>, QueueError> {
+        let mut out = std::collections::BTreeSet::new();
+        for remote in folders {
+            let Some(m) = self.by_remote(remote) else {
+                continue;
+            };
+            let limit = bounded.filter(|(b, _)| *b == remote).map(|(_, t)| t);
+            for e in store.emails_only_in(m.id, folders, limit)? {
+                if !crate::model::on_computer(&e.0) && !e.0.starts_with("local:") {
+                    out.insert(e);
+                }
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
     /// Refuses a folder with a role.
     fn editable(&self) -> Result<(), QueueError> {
         if self.folder.role.is_some() {
@@ -129,6 +156,17 @@ fn queue<S: Store, C: Clock>(
     account: AccountId,
     change: &MailboxChange,
 ) -> Result<(), QueueError> {
+    check(store, account, change)?;
+    Ok(store.queue_mailbox_change(account, change, clock.now_unix_millis())?)
+}
+
+/// Refuses a change that mixes folders on this computer with others, or
+/// that the folders' rights do not allow.
+fn check<S: Store>(
+    store: &S,
+    account: AccountId,
+    change: &MailboxChange,
+) -> Result<(), QueueError> {
     let folders = change.mailboxes();
     let local = folders
         .iter()
@@ -137,8 +175,7 @@ fn queue<S: Store, C: Clock>(
     if local != 0 && local != folders.len() {
         return Err(QueueError::Invalid(MIXED_FOLDERS.into()));
     }
-    folder_rights(store, account, change)?;
-    Ok(store.queue_mailbox_change(account, change, clock.now_unix_millis())?)
+    folder_rights(store, account, change)
 }
 
 /// Refuses a folder change the folder's rights do not allow (cards p4-16,
@@ -185,7 +222,7 @@ fn folder_rights<S: Store>(
             }
             Ok(())
         }
-        MailboxChange::Destroy { mailboxes } => {
+        MailboxChange::Destroy { mailboxes, .. } => {
             mailboxes.iter().try_for_each(|m| check(m, right::DELETE))
         }
         MailboxChange::MarkRead { mailbox, .. } => check(mailbox, right::SET_SEEN),
@@ -213,16 +250,8 @@ pub fn rename_mailbox<S: Store, C: Clock>(
         return Ok(());
     }
     tree.name_free(name, tree.folder.parent.as_ref())?;
-    queue(
-        store,
-        clock,
-        tree.folder.account,
-        &MailboxChange::Update {
-            mailbox: tree.folder.remote_id.clone(),
-            name: name.to_owned(),
-            parent: tree.folder.parent.clone(),
-        },
-    )
+    let parent = tree.folder.parent.clone();
+    queue_update(store, clock, &tree, name, parent)
 }
 
 /// Moves a folder under `parent`, or to the top level without one.
@@ -260,16 +289,84 @@ pub fn move_mailbox<S: Store, C: Clock>(
         return Ok(());
     }
     tree.name_free(&tree.folder.name, parent.as_ref())?;
-    queue(
-        store,
-        clock,
-        tree.folder.account,
-        &MailboxChange::Update {
-            mailbox: tree.folder.remote_id.clone(),
-            name: tree.folder.name.clone(),
-            parent,
-        },
-    )
+    let name = tree.folder.name.clone();
+    queue_update(store, clock, &tree, &name, parent)
+}
+
+/// Queues a rename or move of the tree's folder, with the account's local
+/// rules following it (card p6-03, D74) in the same store write.
+fn queue_update<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    tree: &Tree,
+    name: &str,
+    parent: Option<RemoteMailboxId>,
+) -> Result<(), QueueError> {
+    let change = MailboxChange::Update {
+        mailbox: tree.folder.remote_id.clone(),
+        name: name.to_owned(),
+        parent: parent.clone(),
+    };
+    match following_rules(store, tree, name, parent.as_ref())? {
+        Some(rules) => {
+            check(store, tree.folder.account, &change)?;
+            Ok(store.queue_mailbox_change_with_rules(
+                tree.folder.account,
+                &change,
+                &rules,
+                clock.now_unix_millis(),
+            )?)
+        }
+        None => queue(store, clock, tree.folder.account, &change),
+    }
+}
+
+/// The account's local rules rewritten for the tree's folder renamed to
+/// `name` under `parent`, when a rule moves mail into it or a folder under
+/// it. A move into Deleted Items is a delete: the rules keep the old path,
+/// so their mail stays in the Inbox until the folder is back.
+fn following_rules<S: Store>(
+    store: &S,
+    tree: &Tree,
+    name: &str,
+    parent: Option<&RemoteMailboxId>,
+) -> Result<Option<String>, QueueError> {
+    let account = tree.folder.account;
+    let Some(text) = store.local_rules(account)? else {
+        return Ok(None);
+    };
+    if crate::model::on_computer(&tree.folder.remote_id.0) {
+        return Ok(None);
+    }
+    if let (Some(p), Some(trash)) = (parent, tree.role(MailboxRole::Trash))
+        && tree.is_within(p, &trash.remote_id)
+    {
+        return Ok(None);
+    }
+    let separator = crate::queue::rule_folder_separator(store, account)?;
+    let at = tree
+        .all
+        .iter()
+        .position(|m| m.id == tree.folder.id)
+        .ok_or(QueueError::NotFound)?;
+    let path_of = |all: &[Mailbox]| {
+        rules::folder_paths(all, &separator)
+            .into_iter()
+            .nth(at)
+            .map(|p| p.path)
+    };
+    let Some(old) = path_of(&tree.all) else {
+        return Ok(None);
+    };
+    let mut after = tree.all.clone();
+    if let Some(m) = after.get_mut(at) {
+        name.clone_into(&mut m.name);
+        m.parent = parent.cloned();
+    }
+    let Some(new) = path_of(&after) else {
+        return Ok(None);
+    };
+    Ok(rules::local::follow_folder(&text, &old, &new, &separator))
 }
 
 /// What deleting a folder does.
@@ -315,6 +412,23 @@ pub fn delete_mailbox<S: Store, C: Clock>(
     clock: &C,
     mailbox: MailboxId,
 ) -> Result<FolderDeletion, QueueError> {
+    delete_mailbox_with(store, clock, mailbox, false)
+}
+
+/// As [`delete_mailbox`]. With `server_copies` (an account whose backend
+/// downloads mail, so copies may be left on its server), a deletion for
+/// good carries the server ids of the stored mail it removes, so the
+/// backend deletes those copies too (card p6-03, D74).
+///
+/// # Errors
+///
+/// As [`delete_mailbox`].
+pub fn delete_mailbox_with<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    mailbox: MailboxId,
+    server_copies: bool,
+) -> Result<FolderDeletion, QueueError> {
     let tree = Tree::load(store, mailbox)?;
     tree.editable()?;
     let how = deletion(store, mailbox)?;
@@ -339,7 +453,12 @@ pub fn delete_mailbox<S: Store, C: Clock>(
         _ => {
             let mut mailboxes = tree.descendants(&tree.folder.remote_id);
             mailboxes.push(tree.folder.remote_id.clone());
-            MailboxChange::Destroy { mailboxes }
+            let emails = if server_copies {
+                tree.stored_mail(store, &mailboxes, None)?
+            } else {
+                Vec::new()
+            };
+            MailboxChange::Destroy { mailboxes, emails }
         }
     };
     queue(store, clock, tree.folder.account, &change)?;
@@ -388,6 +507,21 @@ pub fn empty_mailbox<S: Store, C: Clock>(
     clock: &C,
     mailbox: MailboxId,
 ) -> Result<(), QueueError> {
+    empty_mailbox_with(store, clock, mailbox, false)
+}
+
+/// As [`empty_mailbox`], with `server_copies` as for
+/// [`delete_mailbox_with`] (card p6-03, D74).
+///
+/// # Errors
+///
+/// As [`empty_mailbox`].
+pub fn empty_mailbox_with<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    mailbox: MailboxId,
+    server_copies: bool,
+) -> Result<(), QueueError> {
     let tree = Tree::load(store, mailbox)?;
     if !matches!(
         tree.folder.role,
@@ -398,14 +532,25 @@ pub fn empty_mailbox<S: Store, C: Clock>(
         ));
     }
     let children = tree.descendants(&tree.folder.remote_id);
+    let before = bound(clock);
+    let emails = if server_copies {
+        let mut all = children.clone();
+        all.push(tree.folder.remote_id.clone());
+        // The folder's own mail goes only when received before `before`,
+        // as the local effect does; the subfolders go whole.
+        tree.stored_mail(store, &all, Some((&tree.folder.remote_id, before)))?
+    } else {
+        Vec::new()
+    };
     queue(
         store,
         clock,
         tree.folder.account,
         &MailboxChange::Empty {
             mailbox: tree.folder.remote_id.clone(),
-            before: bound(clock),
+            before,
             children,
+            emails,
         },
     )
 }

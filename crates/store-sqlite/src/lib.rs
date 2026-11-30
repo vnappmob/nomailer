@@ -1414,6 +1414,35 @@ impl Store for SqliteStore {
         .map_err(err)
     }
 
+    fn emails_only_in(
+        &self,
+        mailbox: MailboxId,
+        within: &[RemoteMailboxId],
+        before: Option<i64>,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        let conn = self.conn()?;
+        let within =
+            serde_json::to_string(&within.iter().map(|m| m.0.as_str()).collect::<Vec<_>>())
+                .map_err(err)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.remote_id FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
+                 WHERE m.mailbox_id = ?1
+                   AND (?3 IS NULL OR e.received_at IS NULL OR e.received_at < ?3)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM email_mailboxes o JOIN mailboxes b ON b.id = o.mailbox_id
+                       WHERE o.email_id = e.id
+                         AND b.remote_id NOT IN (SELECT value FROM json_each(?2)))",
+            )
+            .map_err(err)?;
+        stmt.query_map(params![mailbox.0, within, before], |r| {
+            Ok(RemoteEmailId(r.get(0)?))
+        })
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)
+    }
+
     fn replace_mailboxes(
         &self,
         account: AccountId,
@@ -1465,6 +1494,9 @@ impl Store for SqliteStore {
                     !keep.contains(remote.as_str())
                         && !remote.starts_with(changes::PLACEHOLDER)
                         && !nomailer_core::model::on_computer(remote)
+                        // Folders the user made on an account that keeps
+                        // its folders here (card p6-03, D74).
+                        && !nomailer_core::model::made_here(remote)
                 })
                 .map(|(id, _)| id)
                 .collect();
@@ -2386,7 +2418,17 @@ impl Store for SqliteStore {
         change: &MailboxChange,
         now: i64,
     ) -> Result<(), StoreError> {
-        folders::queue(&mut *self.conn()?, account, change, now)
+        folders::queue(&mut *self.conn()?, account, change, None, now)
+    }
+
+    fn queue_mailbox_change_with_rules(
+        &self,
+        account: AccountId,
+        change: &MailboxChange,
+        local_rules: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        folders::queue(&mut *self.conn()?, account, change, Some(local_rules), now)
     }
 
     fn queue_create_mailbox(

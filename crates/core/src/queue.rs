@@ -1565,7 +1565,7 @@ pub fn failed_changes<S: Store>(
                     };
                     (action, Some(name.clone()))
                 }
-                MailboxChange::Destroy { mailboxes } => (
+                MailboxChange::Destroy { mailboxes, .. } => (
                     "Delete folder permanently",
                     mailboxes.last().and_then(name_of),
                 ),

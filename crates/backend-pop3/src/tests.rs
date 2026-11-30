@@ -18,11 +18,15 @@ use crate::client::MAX_LINE;
 use crate::mock::{self, PASSWORD, Server, USER, message};
 use crate::{Leave, Pop3Account, Pop3Address, Pop3Settings};
 
-struct Rand;
+/// Distinct bytes on every call, so folder ids differ (card p6-03).
+#[derive(Default)]
+struct Rand(Cell<u8>);
 
 impl Random for Rand {
     fn fill_bytes(&self, buf: &mut [u8]) {
-        buf.fill(7);
+        let next = self.0.get().wrapping_add(1);
+        self.0.set(next);
+        buf.fill(next);
     }
 }
 
@@ -67,7 +71,7 @@ async fn connect<'a>(server: &Server, days: &'a Days, leave: Leave) -> Account<'
     Pop3Account::connect(
         server.connector(),
         settings(leave, Security::Tls),
-        Rand,
+        Rand::default(),
         days,
     )
     .await
@@ -138,7 +142,7 @@ async fn a_server_that_refuses_stls_is_refused_before_any_credentials_are_sent()
     let result = Pop3Account::connect(
         server.connector(),
         settings(Leave::Forever, Security::StartTls),
-        Rand,
+        Rand::default(),
         &days,
     )
     .await;
@@ -154,7 +158,7 @@ async fn stls_comes_before_the_login() {
     let account = Pop3Account::connect(
         server.connector(),
         settings(Leave::Forever, Security::StartTls),
-        Rand,
+        Rand::default(),
         &days,
     )
     .await;
@@ -168,13 +172,13 @@ async fn refused_credentials_and_a_locked_mailbox_are_told_apart() {
     let days = Days::default();
     let mut wrong = settings(Leave::Forever, Security::Tls);
     wrong.password = "wrong".into();
-    let result = Pop3Account::connect(server.connector(), wrong, Rand, &days).await;
+    let result = Pop3Account::connect(server.connector(), wrong, Rand::default(), &days).await;
     assert!(matches!(result, Err(MailError::Authentication)));
     server.lock().locked = true;
     let result = Pop3Account::connect(
         server.connector(),
         settings(Leave::Forever, Security::Tls),
-        Rand,
+        Rand::default(),
         &days,
     )
     .await;
@@ -747,5 +751,247 @@ async fn the_server_filters_are_read_only_when_the_shell_allows_it() {
     assert!(matches!(
         backend.sieve_scripts().await,
         Err(MailError::Unsupported(_))
+    ));
+}
+
+// ---- folders created by the user (card p6-03, D74) ---------------------------
+
+/// Runs the queue on a fresh connection, as the shell does after a change.
+async fn run_queue(server: &Server, store: &MemStore, account: AccountId, days: &Days) {
+    let mut backend = connect(server, days, Leave::Forever).await;
+    let report = nomailer_core::queue::run_due(&mut backend, store, &days, account)
+        .await
+        .expect("queue");
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert_eq!(store.operations(account).expect("ops").len(), 0);
+}
+
+fn folder(store: &MemStore, account: AccountId, name: &str) -> nomailer_core::model::Mailbox {
+    store
+        .mailboxes(account)
+        .expect("mailboxes")
+        .into_iter()
+        .find(|m| m.name == name)
+        .expect("folder")
+}
+
+fn rule_targets(store: &MemStore, account: AccountId) -> Vec<String> {
+    let text = store.local_rules(account).expect("rules").expect("saved");
+    nomailer_core::rules::script::load(&text)
+        .expect("readable")
+        .script
+        .rules()
+        .filter_map(|(_, r)| match r.rule.as_ref()?.disposition.clone() {
+            nomailer_core::rules::Disposition::MoveTo(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_folder_made_here_is_kept_by_the_sync_and_rules_file_into_it() {
+    use nomailer_core::{housekeeping, queue};
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let connections = server.lock().connections;
+
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    let returns =
+        queue::create_mailbox(&store, &&days, account, "Returns", Some(orders.id)).expect("child");
+    run_queue(&server, &store, account, &days).await;
+    // Only the queue's own connection: creating folders asks no server.
+    assert_eq!(server.lock().connections, connections + 1);
+    assert_eq!(server.count("DELE"), 0);
+    let orders = store.mailbox(orders.id).expect("read").expect("kept");
+    assert!(nomailer_core::model::made_here(&orders.remote_id.0));
+    let returns = store.mailbox(returns.id).expect("read").expect("kept");
+    assert_eq!(returns.parent.as_ref(), Some(&orders.remote_id));
+
+    let mut rule = orders_rule();
+    rule.disposition = nomailer_core::rules::Disposition::MoveTo("Orders/Returns".into());
+    save_local_rules(&server, &store, account, &days, vec![rule]).await;
+    server.add("o4", order(4));
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    // The sync that listed the fixed folders kept both, and the rule filed
+    // the order into the subfolder.
+    assert!(store.mailbox(orders.id).expect("read").is_some());
+    let filed = folder_emails(&store, account, &returns.remote_id.0);
+    assert_eq!(filed.len(), 1);
+    assert_eq!(remote(&store, filed[0]), "u:o4");
+
+    // Renamed and moved: the rule follows, in the same write.
+    housekeeping::rename_mailbox(&store, &&days, orders.id, "Shop").expect("rename");
+    assert_eq!(rule_targets(&store, account), ["Shop/Returns"]);
+    let archive = folder(&store, account, "Archive");
+    housekeeping::move_mailbox(&store, &&days, returns.id, Some(archive.id)).expect("move");
+    assert_eq!(rule_targets(&store, account), ["Archive/Returns"]);
+    run_queue(&server, &store, account, &days).await;
+    server.add("o5", order(5));
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert_eq!(
+        folder_emails(&store, account, &returns.remote_id.0).len(),
+        2
+    );
+    assert_eq!(server.count("DELE"), 0);
+}
+
+#[tokio::test]
+async fn a_deleted_folder_keeps_the_rule_and_its_mail_stays_in_the_inbox() {
+    use nomailer_core::housekeeping::{self, FolderDeletion};
+    use nomailer_core::queue;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    run_queue(&server, &store, account, &days).await;
+    let mut rule = orders_rule();
+    rule.disposition = nomailer_core::rules::Disposition::MoveTo("Orders".into());
+    save_local_rules(&server, &store, account, &days, vec![rule]).await;
+
+    let done = housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("delete");
+    assert_eq!(done, FolderDeletion::ToDeletedItems);
+    // A delete is not a move the rule follows.
+    assert_eq!(rule_targets(&store, account), ["Orders"]);
+    run_queue(&server, &store, account, &days).await;
+    server.add("o4", order(4));
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let inbox: Vec<String> = inbox_ids(&store, account)
+        .into_iter()
+        .map(|id| remote(&store, id))
+        .collect();
+    assert!(inbox.contains(&"u:o4".to_owned()));
+    assert!(
+        folder_emails(
+            &store,
+            account,
+            &store.mailbox(orders.id).unwrap().unwrap().remote_id.0
+        )
+        .is_empty()
+    );
+    assert_eq!(server.count("DELE"), 0);
+}
+
+#[tokio::test]
+async fn deleting_a_folder_for_good_deletes_the_server_copies_in_one_session() {
+    use nomailer_core::housekeeping::{self, FolderDeletion};
+    use nomailer_core::queue;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let orders = queue::create_mailbox(&store, &&days, account, "Orders", None).expect("create");
+    let returns =
+        queue::create_mailbox(&store, &&days, account, "Returns", Some(orders.id)).expect("child");
+    run_queue(&server, &store, account, &days).await;
+    let orders = store.mailbox(orders.id).unwrap().unwrap();
+    let returns = store.mailbox(returns.id).unwrap().unwrap();
+    // a1 into Orders, b2 into Returns; c3 stays in the Inbox.
+    let ids = inbox_ids(&store, account);
+    for id in ids {
+        let to = match remote(&store, id).as_str() {
+            "u:a1" => orders.id,
+            "u:b2" => returns.id,
+            _ => continue,
+        };
+        queue::move_email(&store, &&days, id, None, to).expect("move");
+    }
+    run_queue(&server, &store, account, &days).await;
+
+    // Into Deleted Items first: nothing leaves the server.
+    housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("to trash");
+    run_queue(&server, &store, account, &days).await;
+    assert_eq!(server.uidls(), ["a1", "b2", "c3"]);
+
+    let connections = server.lock().connections;
+    let done =
+        housekeeping::delete_mailbox_with(&store, &&days, orders.id, true).expect("for good");
+    assert_eq!(done, FolderDeletion::Permanently);
+    assert!(store.mailbox(orders.id).unwrap().is_none());
+    assert!(store.mailbox(returns.id).unwrap().is_none());
+    run_queue(&server, &store, account, &days).await;
+    assert_eq!(server.uidls(), ["c3"]);
+    assert_eq!(server.lock().connections, connections + 1, "one session");
+    assert_eq!(server.count("DELE"), 2);
+    // The messages are not downloaded again.
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert_eq!(inbox_ids(&store, account).len(), 1);
+}
+
+#[tokio::test]
+async fn emptying_deleted_items_deletes_the_server_copies_and_a_repeat_is_harmless() {
+    use nomailer_core::backend::mail::{MailChanges, MailboxChange, RemoteMailboxId};
+    use nomailer_core::housekeeping;
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    let trash = folder(&store, account, "Trash");
+    for id in inbox_ids(&store, account) {
+        if remote(&store, id) != "u:c3" {
+            nomailer_core::queue::move_email(&store, &&days, id, None, trash.id).expect("move");
+        }
+    }
+    run_queue(&server, &store, account, &days).await;
+    // Later than the synthetic messages' dates: Empty takes mail received
+    // before the moment it is chosen.
+    days.0.set(3000);
+    housekeeping::empty_mailbox_with(&store, &&days, trash.id, true).expect("empty");
+    let op = store.operations(account).unwrap();
+    let emails = match &op[0].kind {
+        nomailer_core::model::OperationKind::ChangeMailbox {
+            change: MailboxChange::Empty { emails, .. },
+        } => emails.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(emails.len(), 2);
+    run_queue(&server, &store, account, &days).await;
+    assert_eq!(server.uidls(), ["c3"]);
+    // A repeat after a lost answer finds nothing to delete; an id of a copy
+    // made here is skipped.
+    let mut backend = connect(&server, &days, Leave::Forever).await;
+    let mut again = emails.clone();
+    again.push(RemoteEmailId("l:sent@example.test".into()));
+    backend
+        .change_folder(&MailboxChange::Empty {
+            mailbox: RemoteMailboxId("trash".into()),
+            before: 0,
+            children: Vec::new(),
+            emails: again,
+        })
+        .await
+        .expect("repeat");
+    assert_eq!(server.count("DELE"), 2);
+    // Without server copies (the default), the change carries none.
+    let (store2, account2) = self::store();
+    sync(&server, &store2, account2, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    let trash2 = folder(&store2, account2, "Trash");
+    housekeeping::empty_mailbox(&store2, &&days, trash2.id).expect("empty");
+    let ops = store2.operations(account2).unwrap();
+    assert!(matches!(
+        &ops[0].kind,
+        nomailer_core::model::OperationKind::ChangeMailbox {
+            change: MailboxChange::Empty { emails, .. },
+        } if emails.is_empty()
     ));
 }

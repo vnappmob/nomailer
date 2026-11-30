@@ -428,7 +428,7 @@ impl Server {
                 m.name.clone_from(name);
                 m.parent.clone_from(parent);
             }
-            MailboxChange::Destroy { mailboxes } => {
+            MailboxChange::Destroy { mailboxes, .. } => {
                 for m in mailboxes {
                     self.destroy_folder(m);
                 }
@@ -444,6 +444,7 @@ impl Server {
                 mailbox,
                 before,
                 children,
+                ..
             } => {
                 self.emails.retain_mut(|e| {
                     if e.mailboxes.contains(mailbox) && e.received_at.is_some_and(|t| t < *before) {

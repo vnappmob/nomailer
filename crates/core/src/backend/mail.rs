@@ -705,7 +705,14 @@ pub enum MailboxChange {
     },
     /// Deletes the folders for good, in this order (deepest first), with
     /// the mail that is only in them.
-    Destroy { mailboxes: Vec<RemoteMailboxId> },
+    Destroy {
+        mailboxes: Vec<RemoteMailboxId>,
+        /// The server ids of the stored mail the change removes, when its
+        /// copies may be left on a server that does not delete them with
+        /// the folder (a backend that downloads mail, D74); empty
+        /// otherwise. Other backends ignore it.
+        emails: Vec<RemoteEmailId>,
+    },
     /// Marks the folder's mail received before `before` (seconds since the
     /// Unix epoch, exclusive) as read.
     MarkRead {
@@ -719,6 +726,9 @@ pub enum MailboxChange {
         mailbox: RemoteMailboxId,
         before: i64,
         children: Vec<RemoteMailboxId>,
+        /// As for [`Self::Destroy`]: the stored mail removed, for a backend
+        /// that must delete its server copies one by one (D74).
+        emails: Vec<RemoteEmailId>,
     },
     /// Shares the folder with `principal` with these rights, or stops
     /// sharing it with `None` (cards p4-16, p4-17).
@@ -737,7 +747,7 @@ impl MailboxChange {
             Self::Update {
                 mailbox, parent, ..
             } => std::iter::once(mailbox).chain(parent).collect(),
-            Self::Destroy { mailboxes } => mailboxes.iter().collect(),
+            Self::Destroy { mailboxes, .. } => mailboxes.iter().collect(),
             Self::MarkRead { mailbox, .. } => vec![mailbox],
             Self::Empty {
                 mailbox, children, ..

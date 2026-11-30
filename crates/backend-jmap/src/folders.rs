@@ -243,12 +243,13 @@ impl<H: HttpClient> JmapMailBackend<H> {
                 name,
                 parent,
             } => self.update_mailbox(mailbox, name, parent.as_ref()).await,
-            MailboxChange::Destroy { mailboxes } => self.destroy_mailboxes(mailboxes).await,
+            MailboxChange::Destroy { mailboxes, .. } => self.destroy_mailboxes(mailboxes).await,
             MailboxChange::MarkRead { mailbox, before } => self.mark_read(mailbox, *before).await,
             MailboxChange::Empty {
                 mailbox,
                 before,
                 children,
+                ..
             } => self.empty(mailbox, *before, children).await,
             MailboxChange::Share {
                 mailbox,

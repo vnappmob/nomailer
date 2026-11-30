@@ -224,7 +224,7 @@ where
                 name,
                 parent,
             } => self.rename(mailbox, name, parent.as_ref()).await,
-            MailboxChange::Destroy { mailboxes } => self.delete_all(mailboxes).await,
+            MailboxChange::Destroy { mailboxes, .. } => self.delete_all(mailboxes).await,
             // IMAP's SEARCH counts days, not seconds; the whole folder is
             // marked (see the architecture document).
             MailboxChange::MarkRead { mailbox, .. } => {
