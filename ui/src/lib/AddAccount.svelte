@@ -1,7 +1,9 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { Account, ConnectionSecurity, CoreBridge, DiscoveredServer } from "../bridge";
   import { foundRows, kindOf } from "./discovered";
   import Icon from "./Icon.svelte";
+  import Sheet from "./Sheet.svelte";
   import { emptyServers, guessedFields, guessHosts, portFor, problem } from "./imapForm";
   import {
     emptyPop3Servers,
@@ -15,12 +17,18 @@
     onadded,
     notice = null,
     oncancel,
+    sheet = false,
+    lead,
   }: {
     bridge: CoreBridge;
     onadded: (a: Account) => void;
     notice?: string | null;
     /** Given where the form can be left (Settings): adds Cancel beside Continue. */
     oncancel?: () => void;
+    /** Shown as a modal sheet (Settings) instead of a page; needs `oncancel`. */
+    sheet?: boolean;
+    /** Shown first in the sheet's body (the choice between mail and a calendar subscription). */
+    lead?: Snippet;
   } = $props();
 
   let email = $state("");
@@ -182,258 +190,320 @@
   }
 </script>
 
-{#if found}
+{#snippet foundTable()}
+  <section class="found" aria-label="Server found for {email.trim()}">
+    <div class="found-head">
+      <span class="ok" aria-hidden="true"><Icon name="check" size={14} /></span>
+      <div>
+        <strong>We found {found?.host}</strong>
+        <small>{found ? kindOf(found) : ""} server for {email.trim()}. Connect?</small>
+      </div>
+    </div>
+    <dl>
+      {#each found ? foundRows(found) : [] as row (row.label)}
+        <dt>{row.label}</dt>
+        <dd>{#each row.lines as line, i (i)}<span>{line}</span>{/each}</dd>
+      {/each}
+    </dl>
+  </section>
+  <p class="hint">
+    <Icon name="lock" size={12} /> Your password is sent only to this server, and only if you continue.
+  </p>
+  {#if error}
+    <p role="alert" class="error">{error}</p>
+  {/if}
+{/snippet}
+
+{#snippet intro()}
+  {#if bridge.oauth}
+    {#if notice}
+      <p role="alert" class="error">{notice}</p>
+    {/if}
+    <button class="primary" type="button" onclick={signIn} disabled={busy}>
+      Sign in with your mail server
+    </button>
+    <p class="hint">
+      You sign in on your server's own page; nomailer never sees your password. Or use an app
+      password below.
+    </p>
+  {/if}
+  <p class="hint">
+    {kind === "auto"
+      ? "Enter your email address and password. nomailer finds the server for you."
+      : "Enter your email address and password, then your provider's server settings."}
+    Use an app password if your provider offers them.
+  </p>
+{/snippet}
+
+{#snippet fields()}
+  <label>
+    Email address
+    <input
+      bind:value={email}
+      type="email"
+      placeholder="you@example.com"
+      required
+      autocomplete="username"
+    />
+  </label>
+  <label>
+    Password
+    <input bind:value={password} type="password" required autocomplete="current-password" />
+  </label>
+  <details open={kind !== "auto"}>
+    <summary><Icon name="chevronRight" size={12} />Advanced</summary>
+    <fieldset class="kind">
+      <legend>Server</legend>
+      <label class="choice">
+        <input
+          type="radio"
+          name="kind"
+          checked={kind === "auto"}
+          onchange={() => chooseKind("auto")}
+        />
+        Find it automatically
+      </label>
+      <label class="choice">
+        <input
+          type="radio"
+          name="kind"
+          checked={kind === "jmap"}
+          onchange={() => chooseKind("jmap")}
+        />
+        JMAP server address
+      </label>
+      {#if bridge.offersImap}
+        <label class="choice">
+          <input
+            type="radio"
+            name="kind"
+            checked={kind === "imap"}
+            onchange={() => chooseKind("imap")}
+          />
+          IMAP and SMTP servers
+        </label>
+        <label class="choice">
+          <input
+            type="radio"
+            name="kind"
+            checked={kind === "pop3"}
+            onchange={() => chooseKind("pop3")}
+          />
+          POP3 and SMTP servers
+        </label>
+      {/if}
+    </fieldset>
+    {#if kind === "jmap"}
+      <label>
+        Server address
+        <input
+          bind:value={server}
+          placeholder="https://mail.example.com"
+          autocomplete="url"
+          required
+        />
+      </label>
+    {:else if kind === "imap"}
+      {#if guessed.imap || guessed.smtp}
+        <p class="notice guess-note" id="guess-note">
+          <Icon name="info" size={12} />
+          <span>
+            We could not find your server settings. The host names marked "Guess" come from your
+            address and may be wrong: check them with your provider before you continue.
+          </span>
+        </p>
+      {/if}
+      {#each ["imap", "smtp"] as const as which (which)}
+        <fieldset class="server">
+          <legend>{which === "imap" ? "Incoming mail (IMAP)" : "Outgoing mail (SMTP)"}</legend>
+          <div class="row">
+            <label class="host">
+              <span class="host-label">
+                Host
+                {#if guessed[which]}<span class="guess-tag">Guess</span>{/if}
+              </span>
+              {#if which === "imap"}
+                <input
+                  bind:value={servers.imapHost}
+                  placeholder="imap.example.com"
+                  required
+                  aria-describedby={guessed.imap ? "guess-note" : undefined}
+                />
+              {:else}
+                <input
+                  bind:value={servers.smtpHost}
+                  placeholder="smtp.example.com"
+                  required
+                  aria-describedby={guessed.smtp ? "guess-note" : undefined}
+                />
+              {/if}
+            </label>
+            <label class="port">
+              Port
+              {#if which === "imap"}
+                <input type="number" min="1" max="65535" bind:value={servers.imapPort} />
+              {:else}
+                <input type="number" min="1" max="65535" bind:value={servers.smtpPort} />
+              {/if}
+            </label>
+          </div>
+          <label>
+            Security
+            <select
+              value={which === "imap" ? servers.imapSecurity : servers.smtpSecurity}
+              onchange={(e) =>
+                setSecurity(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
+            >
+              <option value="tls">SSL/TLS</option>
+              <option value="starttls">STARTTLS</option>
+            </select>
+          </label>
+        </fieldset>
+      {/each}
+      <label>
+        User name
+        <input bind:value={imapUser} autocomplete="username" placeholder="Same as the email address" />
+      </label>
+      <p class="hint">Connections are always encrypted. Your password is sent to both servers.</p>
+    {:else if kind === "pop3"}
+      {#each ["pop", "smtp"] as const as which (which)}
+        <fieldset class="server">
+          <legend>{which === "pop" ? "Incoming mail (POP3)" : "Outgoing mail (SMTP)"}</legend>
+          <div class="row">
+            <label class="host">
+              Host
+              {#if which === "pop"}
+                <input bind:value={pop3.popHost} placeholder="pop.example.com" required />
+              {:else}
+                <input bind:value={pop3.smtpHost} placeholder="smtp.example.com" required />
+              {/if}
+            </label>
+            <label class="port">
+              Port
+              {#if which === "pop"}
+                <input type="number" min="1" max="65535" bind:value={pop3.popPort} />
+              {:else}
+                <input type="number" min="1" max="65535" bind:value={pop3.smtpPort} />
+              {/if}
+            </label>
+          </div>
+          <label>
+            Security
+            <select
+              value={which === "pop" ? pop3.popSecurity : pop3.smtpSecurity}
+              onchange={(e) =>
+                setPop3Security(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
+            >
+              <option value="tls">SSL/TLS</option>
+              <option value="starttls">STARTTLS</option>
+            </select>
+          </label>
+        </fieldset>
+      {/each}
+      <label class="choice">
+        <input type="checkbox" bind:checked={pop3.leaveOnServer} />
+        Leave messages on the server
+      </label>
+      {#if pop3.leaveOnServer}
+        <label>
+          Delete them from the server after this many days (0 keeps them)
+          <input type="number" min="0" max="3650" bind:value={pop3.leaveDays} />
+        </label>
+      {/if}
+      <label>
+        User name
+        <input bind:value={imapUser} autocomplete="username" placeholder="Same as the email address" />
+      </label>
+      <p class="hint">
+        POP3 has one folder and no flags: folders, flags and Sent copies stay on this computer.
+        Connections are always encrypted. Your password is sent to both servers.
+      </p>
+    {/if}
+  </details>
+{/snippet}
+
+{#snippet problems()}
+  {#if error}
+    <p role="alert" class="error">{error}</p>
+  {/if}
+{/snippet}
+
+{#snippet storedNote()}
+  <p class="hint">
+    {bridge.oauth
+      ? "The password stays in this tab and is gone when you close it."
+      : "The password is stored in the macOS Keychain, not in nomailer's database."}
+  </p>
+{/snippet}
+
+{#snippet formButtons()}
+  {#if oncancel}
+    <button type="button" onclick={oncancel} disabled={busy}>Cancel</button>
+  {/if}
+  <button class="primary" type="submit" disabled={busy}>
+    {busy ? (kind === "auto" ? "Looking for your server…" : "Connecting…") : "Continue"}
+  </button>
+{/snippet}
+
+{#snippet foundButtons()}
+  <button type="button" onclick={() => (found = null)} disabled={busy}>Back</button>
+  <button class="primary" type="button" onclick={confirm} disabled={busy}>
+    {busy ? "Connecting…" : "Connect"}
+  </button>
+{/snippet}
+
+{#if sheet && oncancel}
+  {#if found}
+    <Sheet
+      icon="user"
+      step="Add account · step 2 of 2"
+      title="Connect to your server"
+      hint="We looked up your server from your email address."
+      onclose={oncancel}
+    >
+      {@render lead?.()}
+      <label class="fld">
+        Email address
+        <input value={email} type="email" readonly />
+      </label>
+      {@render foundTable()}
+      {#snippet footer()}{@render foundButtons()}{/snippet}
+    </Sheet>
+  {:else}
+    <Sheet
+      icon={kind === "auto" ? "user" : "sliders"}
+      step={kind === "auto" ? "Add account · step 1 of 2" : "Add account · manual setup"}
+      title={kind === "auto" ? "Add your email account" : "Enter your server details"}
+      hint={kind === "auto" ? undefined : "Your provider or IT team can give you the server settings."}
+      onclose={oncancel}
+      onsubmit={submit}
+    >
+      {@render lead?.()}
+      {@render intro()}
+      {@render fields()}
+      {@render problems()}
+      {@render storedNote()}
+      {#snippet footer()}{@render formButtons()}{/snippet}
+    </Sheet>
+  {/if}
+{:else if found}
   <div class="add-account">
     <h1>Mail server found</h1>
-    <section class="found" aria-label="Server found for {email.trim()}">
-      <div class="found-head">
-        <span class="ok" aria-hidden="true"><Icon name="check" size={14} /></span>
-        <div>
-          <strong>We found {found.host}</strong>
-          <small>{kindOf(found)} server for {email.trim()}. Connect?</small>
-        </div>
-      </div>
-      <dl>
-        {#each foundRows(found) as row (row.label)}
-          <dt>{row.label}</dt>
-          <dd>{#each row.lines as line, i (i)}<span>{line}</span>{/each}</dd>
-        {/each}
-      </dl>
-    </section>
-    <p class="hint">
-      <Icon name="lock" size={12} /> Your password is sent only to this server, and only if you continue.
-    </p>
-    {#if error}
-      <p role="alert" class="error">{error}</p>
-    {/if}
+    {@render foundTable()}
     <div class="actions">
-      <button type="button" onclick={() => (found = null)} disabled={busy}>Back</button>
-      <button class="primary" type="button" onclick={confirm} disabled={busy}>
-        {busy ? "Connecting…" : "Connect"}
-      </button>
+      {@render foundButtons()}
     </div>
   </div>
 {:else}
   <form class="add-account" onsubmit={submit}>
     <h1>Add a mail account</h1>
-    {#if bridge.oauth}
-      {#if notice}
-        <p role="alert" class="error">{notice}</p>
-      {/if}
-      <button class="primary" type="button" onclick={signIn} disabled={busy}>
-        Sign in with your mail server
-      </button>
-      <p class="hint">
-        You sign in on your server's own page; nomailer never sees your password. Or use an app
-        password below.
-      </p>
-    {/if}
-    <p class="hint">
-      {kind === "auto"
-        ? "Enter your email address and password. nomailer finds the server for you."
-        : "Enter your email address and password, then your provider's server settings."}
-      Use an app password if your provider offers them.
-    </p>
-    <label>
-      Email address
-      <input
-        bind:value={email}
-        type="email"
-        placeholder="you@example.com"
-        required
-        autocomplete="username"
-      />
-    </label>
-    <label>
-      Password
-      <input bind:value={password} type="password" required autocomplete="current-password" />
-    </label>
-    <details open={kind !== "auto"}>
-      <summary><Icon name="chevronRight" size={12} />Advanced</summary>
-      <fieldset class="kind">
-        <legend>Server</legend>
-        <label class="choice">
-          <input
-            type="radio"
-            name="kind"
-            checked={kind === "auto"}
-            onchange={() => chooseKind("auto")}
-          />
-          Find it automatically
-        </label>
-        <label class="choice">
-          <input
-            type="radio"
-            name="kind"
-            checked={kind === "jmap"}
-            onchange={() => chooseKind("jmap")}
-          />
-          JMAP server address
-        </label>
-        {#if bridge.offersImap}
-          <label class="choice">
-            <input
-              type="radio"
-              name="kind"
-              checked={kind === "imap"}
-              onchange={() => chooseKind("imap")}
-            />
-            IMAP and SMTP servers
-          </label>
-          <label class="choice">
-            <input
-              type="radio"
-              name="kind"
-              checked={kind === "pop3"}
-              onchange={() => chooseKind("pop3")}
-            />
-            POP3 and SMTP servers
-          </label>
-        {/if}
-      </fieldset>
-      {#if kind === "jmap"}
-        <label>
-          Server address
-          <input
-            bind:value={server}
-            placeholder="https://mail.example.com"
-            autocomplete="url"
-            required
-          />
-        </label>
-      {:else if kind === "imap"}
-        {#if guessed.imap || guessed.smtp}
-          <p class="notice guess-note" id="guess-note">
-            <Icon name="info" size={12} />
-            <span>
-              We could not find your server settings. The host names marked "Guess" come from your
-              address and may be wrong: check them with your provider before you continue.
-            </span>
-          </p>
-        {/if}
-        {#each ["imap", "smtp"] as const as which (which)}
-          <fieldset class="server">
-            <legend>{which === "imap" ? "Incoming mail (IMAP)" : "Outgoing mail (SMTP)"}</legend>
-            <div class="row">
-              <label class="host">
-                <span class="host-label">
-                  Host
-                  {#if guessed[which]}<span class="guess-tag">Guess</span>{/if}
-                </span>
-                {#if which === "imap"}
-                  <input
-                    bind:value={servers.imapHost}
-                    placeholder="imap.example.com"
-                    required
-                    aria-describedby={guessed.imap ? "guess-note" : undefined}
-                  />
-                {:else}
-                  <input
-                    bind:value={servers.smtpHost}
-                    placeholder="smtp.example.com"
-                    required
-                    aria-describedby={guessed.smtp ? "guess-note" : undefined}
-                  />
-                {/if}
-              </label>
-              <label class="port">
-                Port
-                {#if which === "imap"}
-                  <input type="number" min="1" max="65535" bind:value={servers.imapPort} />
-                {:else}
-                  <input type="number" min="1" max="65535" bind:value={servers.smtpPort} />
-                {/if}
-              </label>
-            </div>
-            <label>
-              Security
-              <select
-                value={which === "imap" ? servers.imapSecurity : servers.smtpSecurity}
-                onchange={(e) =>
-                  setSecurity(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
-              >
-                <option value="tls">SSL/TLS</option>
-                <option value="starttls">STARTTLS</option>
-              </select>
-            </label>
-          </fieldset>
-        {/each}
-        <label>
-          User name
-          <input bind:value={imapUser} autocomplete="username" placeholder="Same as the email address" />
-        </label>
-        <p class="hint">Connections are always encrypted. Your password is sent to both servers.</p>
-      {:else if kind === "pop3"}
-        {#each ["pop", "smtp"] as const as which (which)}
-          <fieldset class="server">
-            <legend>{which === "pop" ? "Incoming mail (POP3)" : "Outgoing mail (SMTP)"}</legend>
-            <div class="row">
-              <label class="host">
-                Host
-                {#if which === "pop"}
-                  <input bind:value={pop3.popHost} placeholder="pop.example.com" required />
-                {:else}
-                  <input bind:value={pop3.smtpHost} placeholder="smtp.example.com" required />
-                {/if}
-              </label>
-              <label class="port">
-                Port
-                {#if which === "pop"}
-                  <input type="number" min="1" max="65535" bind:value={pop3.popPort} />
-                {:else}
-                  <input type="number" min="1" max="65535" bind:value={pop3.smtpPort} />
-                {/if}
-              </label>
-            </div>
-            <label>
-              Security
-              <select
-                value={which === "pop" ? pop3.popSecurity : pop3.smtpSecurity}
-                onchange={(e) =>
-                  setPop3Security(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
-              >
-                <option value="tls">SSL/TLS</option>
-                <option value="starttls">STARTTLS</option>
-              </select>
-            </label>
-          </fieldset>
-        {/each}
-        <label class="choice">
-          <input type="checkbox" bind:checked={pop3.leaveOnServer} />
-          Leave messages on the server
-        </label>
-        {#if pop3.leaveOnServer}
-          <label>
-            Delete them from the server after this many days (0 keeps them)
-            <input type="number" min="0" max="3650" bind:value={pop3.leaveDays} />
-          </label>
-        {/if}
-        <label>
-          User name
-          <input bind:value={imapUser} autocomplete="username" placeholder="Same as the email address" />
-        </label>
-        <p class="hint">
-          POP3 has one folder and no flags: folders, flags and Sent copies stay on this computer.
-          Connections are always encrypted. Your password is sent to both servers.
-        </p>
-      {/if}
-    </details>
-    {#if error}
-      <p role="alert" class="error">{error}</p>
-    {/if}
+    {@render intro()}
+    {@render fields()}
+    {@render problems()}
     <div class="actions">
-      {#if oncancel}
-        <button type="button" onclick={oncancel} disabled={busy}>Cancel</button>
-      {/if}
-      <button class="primary" type="submit" disabled={busy}>
-        {busy ? (kind === "auto" ? "Looking for your server…" : "Connecting…") : "Continue"}
-      </button>
+      {@render formButtons()}
     </div>
-    <p class="hint">
-      {bridge.oauth
-        ? "The password stays in this tab and is gone when you close it."
-        : "The password is stored in the macOS Keychain, not in nomailer's database."}
-    </p>
+    {@render storedNote()}
   </form>
 {/if}
 
@@ -623,6 +693,10 @@
     border: 1px solid var(--sun-line);
     font-size: var(--text-xs);
     font-weight: var(--weight-strong);
+  }
+  input[readonly] {
+    color: var(--text-secondary);
+    background: var(--surface-sunken);
   }
   .hint {
     font-size: var(--text-sm);

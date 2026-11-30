@@ -272,10 +272,10 @@ test("K5: Escape cancels removing, renaming and adding an account in Settings", 
 
   await page.getByRole("button", { name: /Add account/ }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Add a mail account")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Add your email account" })).toBeVisible();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Escape");
-  await expect(page.getByText("Add a mail account")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Add your email account" })).toHaveCount(0);
   expect(await focused(page)).toMatch(/Add account/);
 });
 

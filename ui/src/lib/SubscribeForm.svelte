@@ -15,6 +15,7 @@
   let {
     bridge,
     dialog = false,
+    sheet = false,
     change = null,
     onadded,
     onchanged,
@@ -23,6 +24,8 @@
     bridge: CoreBridge;
     /** Shown as a modal dialog rather than inside a page. */
     dialog?: boolean;
+    /** Inside a Settings sheet, which carries the title. */
+    sheet?: boolean;
     /** The subscription whose address is changed, instead of adding one. */
     change?: Account | null;
     onadded?: (account: Account) => void;
@@ -106,7 +109,7 @@
 
 {#snippet body()}
   <form class="subscribe" class:dialog aria-labelledby="subscribe-title" role={dialog ? "dialog" : undefined} aria-modal={dialog ? "true" : undefined} onsubmit={submit} data-subscribe-form>
-    <h2 id="subscribe-title">{changing ? `Change the address of ${change?.name}` : "Subscribe to a calendar"}</h2>
+    <h2 id="subscribe-title" class:sheet-title={sheet}>{changing ? `Change the address of ${change?.name}` : "Subscribe to a calendar"}</h2>
     <p class="hint">
       {changing
         ? "Paste the calendar's new address. nomailer reads it once before it replaces the old one."
@@ -189,6 +192,14 @@
   h2,
   p {
     margin: 0;
+  }
+  /* The sheet's header already says it. */
+  .sheet-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   h2 {
     font-size: var(--text-lg);
