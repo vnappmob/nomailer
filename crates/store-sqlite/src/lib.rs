@@ -2476,6 +2476,14 @@ impl Store for SqliteStore {
         rules::queue(&mut *self.conn()?, account, save, now)
     }
 
+    fn local_rules(&self, account: AccountId) -> Result<Option<String>, StoreError> {
+        rules::local(&*self.conn()?, account)
+    }
+
+    fn set_local_rules(&self, account: AccountId, text: &str) -> Result<bool, StoreError> {
+        rules::set_local(&*self.conn()?, account, text)
+    }
+
     fn set_mailbox_listing(
         &self,
         mailbox: MailboxId,

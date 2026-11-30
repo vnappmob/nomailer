@@ -70,6 +70,10 @@ struct Server {
     lose_answers: u32,
     /// Scripts the server manages itself.
     reserved: Vec<String>,
+    /// The account's rules run on this computer (card p6-02, D73).
+    local: bool,
+    /// The answer to reading the scripts, instead of the list.
+    refuse_read: Option<MailError>,
 }
 
 impl Server {
@@ -84,6 +88,8 @@ impl Server {
             stores: Vec::new(),
             lose_answers: 0,
             reserved: Vec::new(),
+            local: false,
+            refuse_read: None,
         }
     }
 
@@ -115,7 +121,14 @@ impl SieveScripts for Server {
         self.reserved.clone()
     }
 
+    fn rules_run_locally(&self) -> bool {
+        self.local
+    }
+
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
+        if let Some(e) = &self.refuse_read {
+            return Err(e.clone());
+        }
         Ok(self
             .scripts
             .iter()
@@ -955,4 +968,143 @@ fn qa_two_offline_saves_on_an_account_without_a_script_still_create_and_activate
     let ours = server.named("nomailer-rules");
     assert!(ours.2, "the script must be active");
     assert!(ours.3.contains("# rule:[Test]") && ours.3.contains("# rule:[Second]"));
+}
+
+// ---- rules that run on this computer (card p6-02, D73) ----------------------
+
+/// A POP3 account's server: no rules of its own, webmail filters readable.
+fn pop_server() -> Server {
+    let mut server = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    server.supported = false;
+    server.local = true;
+    server
+}
+
+#[test]
+fn local_rules_are_saved_on_this_computer_and_never_sent() {
+    let env = env();
+    let mut server = pop_server();
+    env.sync(&mut server);
+    let view = env.view();
+    assert!(view.supported && view.local);
+    assert!(
+        view.rows.is_empty(),
+        "webmail's rules are not the account's"
+    );
+    assert_eq!(view.script, None);
+    // Pilot Users Group files mail away; forwarding with :copy keeps it.
+    let filters: Vec<(&str, &str)> = view
+        .webmail_filters
+        .iter()
+        .map(|f| (f.name.as_str(), f.summary.as_str()))
+        .collect();
+    assert_eq!(
+        filters,
+        [(
+            "Pilot Users Group",
+            "To contains \"pilot@example.test\" \u{b7} mark as read, move to Pilot users"
+        )]
+    );
+
+    env.add(test_rule());
+    assert!(env.store.operations(env.account).unwrap().is_empty());
+    let view = env.view();
+    assert_eq!(names(&view), ["Test"]);
+    assert_eq!(view.rows[0].rule.as_ref(), Some(&test_rule()));
+    let text = env.store.local_rules(env.account).unwrap().unwrap();
+    assert!(text.contains("# rule:[Test]"), "{text}");
+    // Nothing went to the server, and its script is unchanged.
+    env.run(&mut server);
+    assert!(server.stores.is_empty());
+    assert_eq!(server.named("roundcube").3, ROUNDCUBE);
+
+    // Editing again keeps one rule; a sync keeps the local rules.
+    let view = env.view();
+    let mut changed = test_rule();
+    changed.flag = true;
+    let edit = RulesEdit {
+        rows: vec![Row::Rule {
+            block: Some(view.rows[0].block),
+            rule: changed.clone(),
+        }],
+        blocked: None,
+    };
+    assert_eq!(env.save(&edit).unwrap(), SaveOutcome::Queued);
+    env.sync(&mut server);
+    let view = env.view();
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].rule.as_ref(), Some(&changed));
+}
+
+#[test]
+fn the_warning_stands_until_read_again_and_goes_when_unreadable() {
+    let env = env();
+    let mut server = pop_server();
+    env.sync(&mut server);
+    assert_eq!(env.view().webmail_filters.len(), 1);
+    // Not read in this sync: the last answer stands.
+    server.refuse_read = Some(MailError::Unsupported("not now"));
+    env.sync(&mut server);
+    assert_eq!(env.view().webmail_filters.len(), 1);
+    // A passing failure keeps it too.
+    server.refuse_read = Some(MailError::Network("timed out".into()));
+    env.sync(&mut server);
+    assert_eq!(env.view().webmail_filters.len(), 1);
+    // Unreadable (nothing listening, sign-in refused): no warning, no error.
+    server.refuse_read = Some(MailError::Network("refused".into()));
+    env.sync(&mut server);
+    let view = env.view();
+    assert!(view.webmail_filters.is_empty());
+    assert!(view.supported && view.error.is_none());
+    // No active script: nothing to warn about.
+    server.refuse_read = None;
+    server.scripts[0].2 = false;
+    env.sync(&mut server);
+    assert!(env.view().webmail_filters.is_empty());
+}
+
+#[test]
+fn local_rules_refuse_a_folder_the_account_does_not_have() {
+    let env = env();
+    let mut server = pop_server();
+    env.sync(&mut server);
+    let mut rule = test_rule();
+    rule.disposition = Disposition::MoveTo("Elsewhere".into());
+    assert!(matches!(
+        env.save(&with_new(&env.view(), rule)),
+        Err(QueueError::Invalid(why)) if why.contains("does not exist")
+    ));
+    assert_eq!(env.store.local_rules(env.account).unwrap(), None);
+}
+
+#[test]
+fn blocking_a_sender_on_a_pop_account_edits_the_local_rules() {
+    let env = env();
+    let mut server = pop_server();
+    env.sync(&mut server);
+    housekeeping::block_sender(&env.store, &env.clock, env.account, "Spam@Example.test").unwrap();
+    assert!(env.store.operations(env.account).unwrap().is_empty());
+    assert_eq!(env.view().blocked, ["spam@example.test"]);
+    assert!(server.stores.is_empty());
+    housekeeping::unblock_sender(&env.store, &env.clock, env.account, "spam@example.test").unwrap();
+    assert!(env.view().blocked.is_empty());
+}
+
+#[test]
+fn switching_to_server_rules_keeps_the_local_ones_unused() {
+    let env = env();
+    let mut server = pop_server();
+    env.sync(&mut server);
+    env.add(test_rule());
+    let kept = env.store.local_rules(env.account).unwrap();
+    // The account now reaches a server that keeps rules (card ux-41).
+    let mut imap = Server::new().with_script("roundcube", true, ROUNDCUBE);
+    env.sync(&mut imap);
+    let view = env.view();
+    assert!(!view.local);
+    assert_eq!(names(&view), ["Pilot Users Group", "Forward deliveries"]);
+    assert_eq!(env.store.local_rules(env.account).unwrap(), kept);
+    // And back to POP3: they show again.
+    env.sync(&mut server);
+    assert_eq!(names(&env.view()), ["Test"]);
 }

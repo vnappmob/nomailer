@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { LOCAL_LINE } from "../settings/summary";
   import type { Address, CoreBridge, RuleEdit, Rules } from "../bridge";
   import { formProblem, matchWording, ruleFromForm, suggestRule, type RuleForm } from "./createRule";
 
@@ -211,7 +212,12 @@
     {/if}
 
     <p class="info" role="note">
-      Rules are saved on the server, so they run for every device, even when nomailer is closed.
+      {#if rules.local}
+        <!-- A POP account's rules run here as mail is downloaded (card p6-02, D73). -->
+        {LOCAL_LINE}.
+      {:else}
+        Rules are saved on the server, so they run for every device, even when nomailer is closed.
+      {/if}
     </p>
     {#if error}<p role="alert" class="error">{error}</p>{/if}
 

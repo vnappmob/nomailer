@@ -218,6 +218,8 @@ Download by UIDL, optional leave-on-server, send over SMTP. Flags and folders ar
 
 Started early (D34): the POP3 account in the desktop app (download by UIDL into a local Inbox, leave on server for ever, for a number of days or not at all, sending over the SMTP client of the IMAP account, local folders and flags, a local Sent folder). Tested against a scripted server with synthetic data and, once, against the maintainers' test mailbox. Design: "P6: POP3 account (early, D34)" in `docs/02-architecture.md`.
 
+Rules for POP3 accounts (card p6-02, D73): rules run on this computer while mail is downloaded, edited in the same Rules dialog, stored locally and never synced; the Rules page lists, read-only, the server's webmail filters that move mail out of the Inbox when the server lets the account read them (ManageSieve). Built 2026-11-30; see "Rules for POP3 accounts" in `docs/02-architecture.md`.
+
 ## P7 — Mobile (about 16 weeks)
 
 The choice of mobile shell (Tauri mobile, or Flutter on the same Rust core) is deferred until this phase and will be based on the state of Tauri mobile at that time. A push relay to APNs and FCM is required.

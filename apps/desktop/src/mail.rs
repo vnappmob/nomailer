@@ -1018,7 +1018,15 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     // And for the rules, after checking an IMAP account's ManageSieve
     // server when that is due (card p5-08).
     refresh_sieve(app, id, &mut backend).await;
+    // A POP3 account reads the server's filters at most as often as an
+    // IMAP account probes ManageSieve (card p6-02, D73); in between the
+    // stored answer stands.
+    let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
     let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
+    if reading {
+        app.imap_pools
+            .remember_sieve(id, SieveProbe::default(), false);
+    }
     // And for templates and quick text (card ux-57).
     let _ = nomailer_core::templates::sync(&mut backend, &app.store, id).await;
     remember_scheduling(app, id, &backend);

@@ -68,7 +68,7 @@ pub(crate) fn address() -> Pop3Address {
 
 /// How many of the tagged messages the server holds, looking only at the
 /// newest few messages, which is where a message just sent arrives.
-async fn on_server(subject: &str) -> usize {
+pub(crate) async fn on_server(subject: &str) -> usize {
     let a = address();
     let settings = Pop3Settings {
         user: a.address.clone(),
@@ -98,7 +98,12 @@ async fn on_server(subject: &str) -> usize {
     found
 }
 
-fn find(store: &SqliteStore, account: AccountId, r: MailboxRole, subject: &str) -> Option<EmailId> {
+pub(crate) fn find(
+    store: &SqliteStore,
+    account: AccountId,
+    r: MailboxRole,
+    subject: &str,
+) -> Option<EmailId> {
     let mailbox = store
         .mailboxes(account)
         .unwrap()
@@ -118,7 +123,7 @@ fn find(store: &SqliteStore, account: AccountId, r: MailboxRole, subject: &str) 
 }
 
 /// Runs the account's due operations as the queue runner does; none may fail.
-async fn run(app: &crate::mail::App, id: AccountId) {
+pub(crate) async fn run(app: &crate::mail::App, id: AccountId) {
     use nomailer_core::queue;
     let mut backend = crate::mail::connect_account(app, id)
         .await

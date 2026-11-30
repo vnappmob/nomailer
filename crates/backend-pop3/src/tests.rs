@@ -569,3 +569,183 @@ async fn the_account_declares_what_it_is() {
         Err(MailError::InvalidReference(_))
     ));
 }
+
+// ---- rules that run on this computer (card p6-02, D73) ----------------------
+
+fn folder_emails(store: &MemStore, account: AccountId, remote_id: &str) -> Vec<EmailId> {
+    let folder = store
+        .mailboxes(account)
+        .expect("mailboxes")
+        .into_iter()
+        .find(|m| m.remote_id.0 == remote_id)
+        .expect("folder");
+    store
+        .emails_in_mailbox(folder.id, nomailer_core::model::ListSort::default(), 0, 100)
+        .expect("list")
+        .into_iter()
+        .map(|e| e.id)
+        .collect()
+}
+
+/// Saves `rules` as the account's local rules, as the dialog does after a
+/// sync has recorded that they run here.
+async fn save_local_rules(
+    server: &Server,
+    store: &MemStore,
+    account: AccountId,
+    days: &Days,
+    rules: Vec<nomailer_core::rules::Rule>,
+) {
+    use nomailer_core::queue;
+    use nomailer_core::rules::script::{Row, RulesEdit};
+    let mut backend = connect(server, days, Leave::Forever).await;
+    queue::sync_rules(&mut backend, store, &days, account)
+        .await
+        .expect("rules sync");
+    let view = queue::rules(store, account).expect("view");
+    assert!(view.local && view.supported);
+    let edit = RulesEdit {
+        rows: rules
+            .into_iter()
+            .map(|rule| Row::Rule { block: None, rule })
+            .collect(),
+        blocked: None,
+    };
+    queue::save_rules(
+        store,
+        &days,
+        account,
+        &view.base,
+        view.expected.as_deref(),
+        &edit,
+        false,
+    )
+    .expect("saved");
+}
+
+fn orders_rule() -> nomailer_core::rules::Rule {
+    use nomailer_core::rules::{Condition, Disposition, Field, Rule};
+    Rule {
+        name: "Order confirmations".into(),
+        enabled: true,
+        conditions: vec![Condition::Contains {
+            field: Field::Subject,
+            text: "order #".into(),
+        }],
+        mark_read: true,
+        flag: false,
+        disposition: Disposition::MoveTo("Archive".into()),
+        stop: false,
+    }
+}
+
+fn order(n: usize) -> Vec<u8> {
+    format!(
+        "From: Shop <orders@shop.example.test>\r\nTo: {USER}\r\nSubject: Order #{n}\r\n\
+Message-ID: <o{n}@example.test>\r\nDate: Mon, 02 Jan 2027 11:00:00 +0000\r\n\r\nThanks {n}\r\n"
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn local_rules_place_mail_as_it_is_downloaded() {
+    let server = three();
+    let (store, account) = store();
+    let days = Days::default();
+    sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("first sync");
+    save_local_rules(&server, &store, account, &days, vec![orders_rule()]).await;
+    assert!(server.count("RETR") == 3);
+
+    server.add("o4", order(4));
+    server.add("d5", message(5, ""));
+    let report = sync(&server, &store, account, &days, Leave::Forever)
+        .await
+        .expect("sync");
+    assert_eq!(report.stored, 2);
+    // The order went straight to Archive, read; the other stays in the Inbox.
+    let archived = folder_emails(&store, account, "archive");
+    assert_eq!(archived.len(), 1);
+    assert_eq!(remote(&store, archived[0]), "u:o4");
+    let email = store.email(archived[0]).expect("email").expect("stored");
+    assert!(email.keywords.iter().any(|k| k.as_str() == "$seen"));
+    assert!(store.raw_body(archived[0]).expect("body").is_some());
+    let inbox: Vec<String> = inbox_ids(&store, account)
+        .into_iter()
+        .map(|id| remote(&store, id))
+        .collect();
+    assert_eq!(inbox.len(), 4);
+    assert!(!inbox.contains(&"u:o4".to_owned()));
+    // Mail already in folders was not touched.
+    assert!(inbox.contains(&"u:a1".to_owned()));
+    // Counts follow the destination: the order is read in Archive.
+    let archive = store
+        .mailboxes(account)
+        .expect("mailboxes")
+        .into_iter()
+        .find(|m| m.remote_id.0 == "archive")
+        .expect("archive");
+    assert_eq!((archive.total, archive.unread), (Some(1), Some(0)));
+}
+
+#[tokio::test]
+async fn an_interrupted_download_places_the_resumed_messages_too() {
+    let server = Server::with(&[("o1", order(1)), ("o2", order(2)), ("o3", order(3))]);
+    let (store, account) = store();
+    let days = Days::default();
+    // The rules exist before the first download.
+    let mut backend = connect(&server, &days, Leave::No).await;
+    nomailer_core::queue::sync_rules(&mut backend, &store, &&days, account)
+        .await
+        .expect("rules sync");
+    drop(backend);
+    sync(&server, &store, account, &days, Leave::No).await.ok();
+    save_local_rules(&server, &store, account, &days, vec![orders_rule()]).await;
+    // Nothing was downloaded twice; add messages and cut the download.
+    server.add("o4", order(4));
+    server.add("o5", order(5));
+    let before = server.count("RETR");
+    server.lock().die_at_retr = Some(before + 2);
+    assert!(
+        sync(&server, &store, account, &days, Leave::No)
+            .await
+            .is_err()
+    );
+    server.lock().die_at_retr = None;
+    sync(&server, &store, account, &days, Leave::No)
+        .await
+        .expect("resumed");
+    let archived: Vec<String> = folder_emails(&store, account, "archive")
+        .into_iter()
+        .map(|id| remote(&store, id))
+        .collect();
+    assert!(archived.contains(&"u:o4".to_owned()) && archived.contains(&"u:o5".to_owned()));
+    for id in folder_emails(&store, account, "archive") {
+        assert!(store.raw_body(id).expect("body").is_some());
+    }
+    assert!(server.uidls().is_empty(), "every copy released once stored");
+}
+
+#[tokio::test]
+async fn the_server_filters_are_read_only_when_the_shell_allows_it() {
+    use nomailer_core::backend::sieve::SieveScripts;
+    let server = three();
+    let days = Days::default();
+    let mut backend = connect(&server, &days, Leave::Forever).await;
+    assert!(backend.rules_run_locally());
+    assert!(!backend.sieve_supported());
+    assert!(matches!(
+        backend.sieve_scripts().await,
+        Err(MailError::Unsupported(_))
+    ));
+    // Allowed: the scripted POP3 server does not speak ManageSieve, so the
+    // read fails, once, and the next call is "not now" again.
+    backend.allow_sieve_read();
+    let first = backend.sieve_scripts().await;
+    assert!(first.is_err() && !matches!(first, Err(MailError::Unsupported(_))));
+    assert!(matches!(
+        backend.sieve_scripts().await,
+        Err(MailError::Unsupported(_))
+    ));
+}

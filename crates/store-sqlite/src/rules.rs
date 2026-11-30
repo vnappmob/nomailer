@@ -30,6 +30,9 @@ const OWN: &str = "own";
 const FOREIGN: &str = "foreign";
 const SCRIPT: &str = "script";
 const RESERVED: &str = "reserved";
+/// Rules that run on this computer (card p6-02, D73); `foreign_name` and
+/// `foreign_text` hold the server's active script when it could be read.
+const LOCAL: &str = "local";
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS rules (
@@ -41,6 +44,10 @@ CREATE TABLE IF NOT EXISTS rules (
     foreign_name    TEXT,
     foreign_text    TEXT,
     folder_separator TEXT NOT NULL DEFAULT '/'
+);
+CREATE TABLE IF NOT EXISTS local_rules (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    text       TEXT NOT NULL
 );
 ";
 
@@ -231,6 +238,9 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
             text: text.unwrap_or_default(),
             ours,
         },
+        LOCAL => RulesScript::Local {
+            server: name.zip(text),
+        },
         _ => RulesScript::None,
     };
     Ok(Some(RulesState {
@@ -264,6 +274,13 @@ pub fn replace(
             Some(text.as_str()),
             true,
             ours.as_deref(),
+        ),
+        RulesScript::Local { server } => (
+            LOCAL,
+            server.as_ref().map(|(n, _)| n.as_str()),
+            server.as_ref().map(|(_, t)| t.as_str()),
+            true,
+            None,
         ),
     };
     conn.execute(
@@ -347,6 +364,31 @@ pub fn queue(
     .map_err(err)?;
     tx.commit().map_err(err)?;
     Ok(true)
+}
+
+/// The text of the account's local rules (card p6-02, D73).
+pub fn local(conn: &Connection, account: AccountId) -> Result<Option<String>, StoreError> {
+    conn.query_row(
+        "SELECT text FROM local_rules WHERE account_id = ?1",
+        [account.0],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// Stores the text of the account's local rules; false if the account
+/// does not exist.
+pub fn set_local(conn: &Connection, account: AccountId, text: &str) -> Result<bool, StoreError> {
+    let changed = conn
+        .execute(
+            "INSERT INTO local_rules (account_id, text)
+             SELECT id, ?2 FROM accounts WHERE id = ?1
+             ON CONFLICT(account_id) DO UPDATE SET text = excluded.text",
+            params![account.0, text],
+        )
+        .map_err(err)?;
+    Ok(changed > 0)
 }
 
 #[cfg(test)]

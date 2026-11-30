@@ -590,6 +590,11 @@ pub enum RulesScript {
         text: String,
         ours: Option<String>,
     },
+    /// The account's rules run on this computer (card p6-02, D73): their
+    /// text is in [`crate::shell::Store::local_rules`]. `server` is the
+    /// name and text of the server's active Sieve script when it could be
+    /// read, for the warning about filters that keep mail from the Inbox.
+    Local { server: Option<(String, String)> },
 }
 
 /// A queued save of the rules (card p5-09, D72): what to write, and what

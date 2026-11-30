@@ -137,6 +137,10 @@ pub fn view_json(view: &RulesView, folders: &[String]) -> Value {
         "unreadable": pair(&view.unreadable), "folders": folders,
         "pending": view.pending, "error": view.error,
         "conflict": view.conflict.as_ref().map(conflict_json),
+        "local": view.local,
+        "webmailFilters": view.webmail_filters.iter()
+            .map(|f| json!({ "name": f.name, "summary": f.summary }))
+            .collect::<Vec<_>>(),
     })
 }
 

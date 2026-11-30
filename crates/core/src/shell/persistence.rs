@@ -920,6 +920,15 @@ pub trait Store {
         now: i64,
     ) -> Result<bool, StoreError>;
 
+    /// The text of the account's rules that run on this computer (card
+    /// p6-02, D73), or `None` if none were saved. Kept apart from what the
+    /// server holds, so a sync or a change of protocol never replaces it.
+    fn local_rules(&self, account: AccountId) -> Result<Option<String>, StoreError>;
+
+    /// Stores the text of the account's local rules. Returns false,
+    /// changing nothing, if the account does not exist.
+    fn set_local_rules(&self, account: AccountId, text: &str) -> Result<bool, StoreError>;
+
     /// The mailbox's own sync token, for backends that keep sync state per
     /// mailbox (D21); `None` before its first complete listing.
     fn mailbox_sync_state(&self, mailbox: MailboxId) -> Result<Option<String>, StoreError>;

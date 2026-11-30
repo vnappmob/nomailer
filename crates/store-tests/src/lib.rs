@@ -103,6 +103,7 @@ macro_rules! conformance {
             auto_reply_saves_replace_each_other,
             rule_saves_replace_each_other_and_keep_the_server_support,
             rules_scripts_keep_their_state,
+            local_rules_are_kept_apart_from_the_server_state,
             drafts_are_created_saved_and_listed,
             sending_drops_waiting_saves_and_freezes_the_draft,
             a_failed_send_can_be_reopened,
@@ -3091,12 +3092,53 @@ pub fn rules_scripts_keep_their_state<S: Store>(store: &S) {
             text: "vacation \"x\";".into(),
             ours: Some("stop;".into()),
         },
+        RulesScript::Local { server: None },
+        RulesScript::Local {
+            server: Some(("roundcube".into(), "fileinto \"A\";\r\n".into())),
+        },
     ] {
         store
             .replace_rules(account, true, &[], "/", &script)
             .unwrap();
         assert_eq!(store.rules(account).unwrap().unwrap().script, script);
     }
+}
+
+/// Rules that run on this computer (card p6-02, D73) live apart from what
+/// the server holds: a sync replacing the server state, or a queued server
+/// save, never touches them; they go with the account.
+pub fn local_rules_are_kept_apart_from_the_server_state<S: Store>(store: &S) {
+    let account = account(store);
+    let other = self::account(store);
+    assert_eq!(store.local_rules(account).unwrap(), None);
+    assert!(store.set_local_rules(account, "one").unwrap());
+    assert!(
+        store
+            .set_local_rules(account, "# rule:[\u{e9}]\r\nkeep;\r\n")
+            .unwrap()
+    );
+    assert_eq!(
+        store.local_rules(account).unwrap().as_deref(),
+        Some("# rule:[\u{e9}]\r\nkeep;\r\n")
+    );
+    assert_eq!(store.local_rules(other).unwrap(), None);
+    // The account changes protocol: the server's rules replace the state.
+    store
+        .replace_rules(account, true, &[], ".", &RulesScript::None)
+        .unwrap();
+    assert!(
+        store
+            .queue_rules(account, &rules_save("roundcube", "two"), 1)
+            .unwrap()
+    );
+    assert_eq!(
+        store.local_rules(account).unwrap().as_deref(),
+        Some("# rule:[\u{e9}]\r\nkeep;\r\n")
+    );
+    assert!(!store.set_local_rules(AccountId(9999), "x").unwrap());
+    assert_eq!(store.local_rules(AccountId(9999)).unwrap(), None);
+    store.delete_account(account).unwrap();
+    assert_eq!(store.local_rules(account).unwrap(), None);
 }
 
 pub fn drafts_are_created_saved_and_listed<S: Store>(store: &S) {
