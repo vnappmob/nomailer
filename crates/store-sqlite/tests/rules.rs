@@ -934,3 +934,25 @@ fn blocking_needs_a_junk_folder() {
         housekeeping::block_sender(&env.store, &env.clock, env.account, "a@example.org").is_err()
     );
 }
+
+/// Two saves made before the first one reaches the server, on an account
+/// with no script yet. The second save is made on the stored script, which
+/// the first queued as active, so it carries "nothing to activate" and an
+/// active script that the server does not have; the run then reports a
+/// conflict nobody caused, and would not activate the script anyway.
+#[test]
+fn qa_two_offline_saves_on_an_account_without_a_script_still_create_and_activate_it() {
+    let env = env();
+    let mut server = Server::new();
+    env.sync(&mut server);
+    env.add(test_rule());
+    let mut second = test_rule();
+    second.name = "Second".into();
+    env.add(second);
+    assert_eq!(env.store.operations(env.account).unwrap().len(), 1);
+    let report = env.run(&mut server);
+    assert_eq!(report.done, 1, "failed={}", report.failed);
+    let ours = server.named("nomailer-rules");
+    assert!(ours.2, "the script must be active");
+    assert!(ours.3.contains("# rule:[Test]") && ours.3.contains("# rule:[Second]"));
+}

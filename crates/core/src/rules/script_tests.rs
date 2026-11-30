@@ -673,3 +673,60 @@ fn an_earlier_nomailer_script_loads_and_migrates() {
     assert!(!plain.legacy);
     assert_eq!(plain.base, FIXTURES[0].1);
 }
+
+// ---- QA findings (card p5-09 review) --------------------------------------
+
+const BLOCKED_BLOCK: &str = "# rule:[Blocked senders]\r\nif address :is \"from\" \"ADDR\"\r\n{\r\n\tfileinto \"Junk\";\r\n\tstop;\r\n}\r\n";
+
+/// Two blocks named "Blocked senders" (webmail lets a user create the
+/// name twice). `Script::blocked()` shows only the first; replacing the
+/// blocked list must not duplicate the first one's text over the second
+/// or drop the second one's senders.
+#[test]
+fn qa_a_second_blocked_senders_block_keeps_its_senders() {
+    let text = format!(
+        "require [\"fileinto\"];\r\n{}{}",
+        BLOCKED_BLOCK.replace("ADDR", "a@x.test"),
+        BLOCKED_BLOCK.replace("ADDR", "b@x.test")
+    );
+    let s = Script::parse(&text).unwrap();
+    let mut edit = keep_all(&s);
+    edit.blocked = Some(Blocked {
+        addresses: vec!["a@x.test".into(), "c@x.test".into()],
+        junk: "Junk".into(),
+    });
+    let out = s.apply(&edit, None).unwrap();
+    assert!(
+        out.contains("b@x.test"),
+        "the second block's sender was lost: {out:?}"
+    );
+    assert_eq!(
+        out.matches("# rule:[Blocked senders]").count(),
+        2,
+        "the first block's text was written twice or one block vanished: {out:?}"
+    );
+}
+
+/// A plain comment after `if false #` is not a disabled test. Switching
+/// the rule on must not write that comment as a test (the server would
+/// refuse the script, or a word that happens to be a test name would change
+/// what the rule matches).
+#[test]
+fn qa_a_comment_after_if_false_is_not_a_switchable_test() {
+    let text = "# rule:[x]\r\nif false # note to self\r\n{\r\n\tstop;\r\n}\r\n";
+    let s = Script::parse(text).unwrap();
+    let (_, r) = s.rules().next().unwrap();
+    assert!(
+        r.toggled.is_none(),
+        "switching on would write: {:?}",
+        r.toggled
+    );
+}
+
+#[test]
+fn a_script_with_too_many_commands_is_read_only() {
+    let at_limit = "keep;\n".repeat(MAX_COMMANDS);
+    assert!(Script::parse(&at_limit).is_ok());
+    let over = "keep;\n".repeat(MAX_COMMANDS + 1);
+    assert_eq!(Script::parse(&over), Err(SyntaxError::TooLarge));
+}

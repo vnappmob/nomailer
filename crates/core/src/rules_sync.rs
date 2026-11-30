@@ -371,14 +371,38 @@ pub fn save_rules<S: Store, C: Clock>(
         }
     }
     let text = on.apply(edit, Some(&state.extensions)).map_err(invalid)?;
-    let active_before = match (&target.reserved, target.active) {
-        (Some((name, _)), _) => Some(name.clone()),
-        (None, true) => Some(target.name.clone()),
-        (None, false) => None,
+    // The store shows a save that is waiting as the active script; what the
+    // server must hold is what that save expected.
+    let earlier = op
+        .as_ref()
+        .and_then(|o| save_of(o).map(|s| (o.state, s)))
+        .filter(|(state, s)| *state != OperationState::Failed && s.legacy.is_none());
+    let (script, activate, active_before) = match earlier {
+        Some((OperationState::Pending, s)) => {
+            (s.script.clone(), s.activate, s.active_before.clone())
+        }
+        Some((_, s)) => (
+            s.script.clone(),
+            false,
+            if s.activate {
+                Some(s.script.clone())
+            } else {
+                s.active_before.clone()
+            },
+        ),
+        None => (
+            target.name.clone(),
+            !target.active,
+            match (&target.reserved, target.active) {
+                (Some((name, _)), _) => Some(name.clone()),
+                (None, true) => Some(target.name.clone()),
+                (None, false) => None,
+            },
+        ),
     };
     let save = RulesSave {
-        script: target.name,
-        activate: !target.active,
+        script,
+        activate,
         active_before,
         expected: now_expected,
         base: base.to_owned(),

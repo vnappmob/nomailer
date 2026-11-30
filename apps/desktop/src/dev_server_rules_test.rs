@@ -137,7 +137,7 @@ fn dev_server_rules() {
         let outcome: Result<(Vec<_>, Vec<_>), String> = async {
             nomailer_core::sync::sync_account(&mut env.backend, &env.store, env.account)
                 .await
-                .map_err(|e| format!("{e:?}"))?;
+                .map_err(|e| format!("{:?}", e.kind()))?;
             let rule = Rule {
                 name: "Rule test".into(),
                 enabled: true,
@@ -219,7 +219,7 @@ fn dev_server_rules() {
         assert!(
             left.iter()
                 .all(|s| s.name != queue::RULES_SCRIPT && !s.active),
-            "the test's script must be gone: {left:?}"
+            "the test's script must be gone"
         );
 
         let (filed, plain) = outcome.unwrap();
@@ -227,20 +227,10 @@ fn dev_server_rules() {
             .iter()
             .filter(|m| m.0.contains("[rule-test]") && m.1.contains(&folder_id))
             .collect();
-        assert_eq!(
-            in_folder.len(),
-            1,
-            "the matching message is filed: {filed:?}"
-        );
+        assert_eq!(in_folder.len(), 1, "the matching message is filed");
         let keywords = &in_folder[0].2;
-        assert!(
-            keywords.contains(&"$seen".to_owned()),
-            "marked read: {keywords:?}"
-        );
-        assert!(
-            keywords.contains(&"$flagged".to_owned()),
-            "flagged: {keywords:?}"
-        );
+        assert!(keywords.contains(&"$seen".to_owned()), "marked read");
+        assert!(keywords.contains(&"$flagged".to_owned()), "flagged");
         assert!(
             !in_folder[0].1.iter().any(|b| b != &folder_id),
             "it is only in the folder"
@@ -300,7 +290,7 @@ async fn webmail_script(env: &mut Env, before: &[nomailer_core::backend::sieve::
         env.backend
             .store_sieve_script(None, &name, &text, true)
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
         queue::sync_rules(&mut env.backend, &env.store, &SystemClock, env.account)
             .await
             .map_err(|e| e.to_string())?;
@@ -351,9 +341,9 @@ async fn webmail_script(env: &mut Env, before: &[nomailer_core::backend::sieve::
         if report.done != 1 {
             return Err("the edit was not saved".into());
         }
-        let scripts = env.backend.sieve_scripts().await.map_err(|e| format!("{e:?}"))?;
+        let scripts = env.backend.sieve_scripts().await.map_err(|e| format!("{:?}", e.kind()))?;
         let ours = scripts.iter().find(|s| s.name == name).ok_or("the script is gone")?;
-        let server = env.backend.sieve_content(&ours.id).await.map_err(|e| format!("{e:?}"))?;
+        let server = env.backend.sieve_content(&ours.id).await.map_err(|e| format!("{:?}", e.kind()))?;
         let parsed = Script::parse(&server).map_err(|e| format!("{e:?}"))?;
         let rule_back = parsed.rules().next().and_then(|(_, r)| r.rule.clone());
         let opaque_kept = server.ends_with(&opaque);

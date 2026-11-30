@@ -89,14 +89,17 @@ fn dev_server_imap_sieve() {
             after.iter().find(|s| s.active).map(|s| s.name.clone()) == was_active
         );
         client.logout().await;
-        assert_eq!(after, before, "the scripts are as they were");
+        assert!(after == before, "the scripts are as they were");
         result.unwrap();
     });
 }
 
 async fn run(created: &mut Created) -> Result<(), String> {
     let mut backend = connect().await;
-    let probe = backend.probe_sieve().await.map_err(|e| format!("{e:?}"))?;
+    let probe = backend
+        .probe_sieve()
+        .await
+        .map_err(|e| format!("{:?}", e.kind()))?;
     println!(
         "probe: offered={} rules={} extensions={} mime={}",
         probe.offered,
@@ -124,31 +127,31 @@ async fn run(created: &mut Created) -> Result<(), String> {
         .unwrap();
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
 
     // Stores the hierarchy delimiter, which rule paths use.
     queue::sync_rules(&mut backend, &store, &SystemClock, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|_| "the rules sync failed".to_owned())?;
     let tag = new_message_id(&OsRandom, "x@example.test")[..8].to_owned();
     // A nested tagged folder: its rule path must be its full mailbox name.
     let parent = backend
         .create_folder(&format!("nomailer-sieve-{tag}"), None)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     created.parent = Some(parent.id.clone());
     // A LIST teaches the backend the new parent's delimiter.
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let child = backend
         .create_folder("filed", Some(&parent.id))
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     created.child = Some(child.id.clone());
     sync_account(&mut backend, &store, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let paths = queue::rule_folders(&store, account).unwrap();
     let stored_child = store
         .mailboxes(account)
@@ -182,17 +185,17 @@ async fn run(created: &mut Created) -> Result<(), String> {
         client
             .put_script(&name, &text)
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
         created.script = Some(name.clone());
         client
             .set_active(&name)
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
         client.logout().await;
     }
     queue::sync_rules(&mut backend, &store, &SystemClock, account)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|_| "the save was refused".to_owned())?;
     let view = queue::rules(&store, account).map_err(|e| e.to_string())?;
     let shown = view.script.as_deref() == Some(name.as_str());
     let kinds: Vec<bool> = view.rows.iter().map(|r| r.rule.is_some()).collect();
@@ -229,7 +232,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
         &edit,
         false,
     )
-    .map_err(|e| format!("{e:?}"))?;
+    .map_err(|_| "the rules sync failed".to_owned())?;
     let report = queue::run_due(&mut backend, &store, &SystemClock, account)
         .await
         .unwrap();
@@ -245,13 +248,13 @@ async fn run(created: &mut Created) -> Result<(), String> {
     let scripts = backend
         .sieve_scripts()
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let still_active = scripts.iter().any(|s| s.name == name && s.active);
     let no_ours = !scripts.iter().any(|s| s.name == queue::RULES_SCRIPT);
     let server = backend
         .sieve_content(&name)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let opaque_kept = server.ends_with(&opaque);
     let rule_back = Script::parse(&server)
         .ok()
@@ -295,7 +298,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
     let mailboxes = backend
         .list_mailboxes()
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let with_role = |r: MailboxRole| {
         mailboxes
             .iter()
@@ -313,7 +316,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
     backend
         .send(&message, &folders, none)
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let mut filed = None;
     for _ in 0..30 {
         let page = backend
@@ -325,7 +328,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
                 },
             )
             .await
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{:?}", e.kind()))?;
         filed = page
             .emails
             .into_iter()
@@ -345,7 +348,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
             },
         )
         .await
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| format!("{:?}", e.kind()))?;
     let in_inbox = inbox_page
         .emails
         .into_iter()

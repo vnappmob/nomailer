@@ -16,6 +16,9 @@ use super::{Condition, Disposition, Field, Rule, RuleError, RuleSet, check_line,
 
 /// The name Roundcube shows for the blocked-senders rule nomailer writes.
 pub const BLOCKED_NAME: &str = "Blocked senders";
+/// Most top-level commands the app edits; a longer script is read-only, so
+/// matching rules when applying changes again stays quick.
+pub const MAX_COMMANDS: usize = 1000;
 /// The prefix of the comment line Roundcube reads a rule's name from.
 const NAME_PREFIX: &str = "# rule:[";
 
@@ -212,6 +215,9 @@ impl Script {
     pub fn parse(text: &str) -> Result<Self, SyntaxError> {
         let toks = sieve::lex(text)?;
         let commands = sieve::commands(&toks)?;
+        if commands.len() > MAX_COMMANDS {
+            return Err(SyntaxError::TooLarge);
+        }
         let eol = first_eol(text);
         let mut blocks = Vec::with_capacity(commands.len() + 1);
         let mut at = 0;
@@ -449,6 +455,11 @@ impl Script {
                 Kind::Rule(_) => {
                     let last = slots.last() == Some(&i);
                     emit_rules(&mut pieces, last);
+                }
+                // Only the first blocked-senders rule is the list; another
+                // one is kept as it is.
+                Kind::Blocked { .. } if blocked_at != Some(i) => {
+                    pieces.push((Some(i), block.text.clone()));
                 }
                 Kind::Blocked { .. } => match (&blocked_text, blocked) {
                     (Some(t), _) => pieces.push((None, t.clone())),
@@ -954,6 +965,33 @@ fn one_line(text: &str, toks: &[Token], first: usize, last: usize) -> Option<Str
 /// For an `if` whose test is `false`: Roundcube's disabled form, `false #
 /// <test>` with `{` on a later line. Returns the inner test, its text and
 /// where the comment's line ends.
+/// Every test of `t` is one RFC 5228 or a common extension defines.
+fn known_test(t: &Test) -> bool {
+    const KNOWN: [&str; 20] = [
+        "address",
+        "allof",
+        "anyof",
+        "body",
+        "currentdate",
+        "date",
+        "duplicate",
+        "envelope",
+        "exists",
+        "false",
+        "hasflag",
+        "header",
+        "ihave",
+        "mailboxexists",
+        "not",
+        "size",
+        "spamtest",
+        "string",
+        "true",
+        "virustest",
+    ];
+    KNOWN.contains(&t.name.as_str()) && t.tests.iter().all(known_test)
+}
+
 fn disabled_form(text: &str, toks: &[Token], c: &Command) -> Option<(Test, String, usize)> {
     let t = c.test.as_ref()?;
     if t.name != "false" || !t.args.is_empty() || !t.tests.is_empty() {
@@ -975,6 +1013,11 @@ fn disabled_form(text: &str, toks: &[Token], c: &Command) -> Option<(Test, Strin
         .trim_matches([' ', '\t']);
     let inner_toks = sieve::lex(comment).ok()?;
     let inner = sieve::single_test(&inner_toks).ok()?;
+    // A note after `#` that happens to parse is not a test: every name in
+    // it must be a Sieve test.
+    if !known_test(&inner) {
+        return None;
+    }
     let comment_end = after
         + hash
         + 1
