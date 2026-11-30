@@ -588,3 +588,61 @@
   background: var(--surface);
   border-color: var(--line);
 }
+
+/* The body and footer of a sheet with tabs (Account details, card ux-65; see
+   "Sheet" in docs/06-design-system.md): the body has a fixed height so that
+   switching tabs never moves the sheet, and scrolls inside; the footer
+   changes with the tab, and turns into the unsaved bar (.warn). */
+.as-body {
+  display: flex;
+  flex-direction: column;
+  height: 420px;
+  max-height: calc(100vh - 220px);
+  min-height: 0;
+  position: relative;
+}
+.as-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) var(--space-4);
+}
+.as-foot {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+.as-hint {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+.as-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.as-foot.warn {
+  background: var(--sun-soft);
+  border-top-color: var(--sun-text);
+}
+.as-foot.warn .as-hint {
+  color: var(--text);
+}
+.as-foot.warn .as-hint svg {
+  flex: none;
+  color: var(--sun-text);
+}

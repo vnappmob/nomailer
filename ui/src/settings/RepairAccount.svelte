@@ -1,46 +1,38 @@
 <script lang="ts">
   /**
-   * "Repair…" (card ux-41, D51, slice 2): the settings the account's email
-   * domain publishes next to the ones the account has, and whether signing
-   * in with the current ones works. Nothing is changed here: "Use these
-   * settings" opens "Change account settings…" with the found values filled
-   * in, where the user tests and saves. See "Repair" in
-   * docs/02-architecture.md.
+   * "Check against published settings" (card ux-41, D51, slice 2; Repair):
+   * the settings the account's email domain publishes next to the ones the
+   * account has, and whether signing in with the current ones works. Nothing
+   * is changed here: "Use these settings" fills the Server tab's form with the
+   * found values, where the user tests and saves. Drawn inside the Server tab
+   * of Account details (card ux-65); its footer holds Check again and the
+   * action, from `report`. See "Repair" in docs/02-architecture.md.
    */
   import { onMount } from "svelte";
-  import type { Account, ConnectionSettings, CoreBridge, RepairReport } from "../bridge";
+  import type { Account, CoreBridge, RepairReport } from "../bridge";
   import Icon from "../lib/Icon.svelte";
   import { REPAIR_LABEL, failureWord, repairValue, repairVerdict, serverLabel, serverLine, visibleRows } from "../lib/accountSettings";
 
   let {
     bridge,
     account,
-    colour,
-    onuse,
-    onchange,
-    onclose,
+    report = $bindable(null),
+    busy = $bindable(true),
   }: {
     bridge: CoreBridge;
     account: Account;
-    /** The account's colour, 1 to 8, for the dot beside its name. */
-    colour: number | null;
-    /** The user chose the found settings: open the change form with them. */
-    onuse: (settings: ConnectionSettings) => void;
-    /** Open the change form with the current settings. */
-    onchange: () => void;
-    onclose: () => void;
+    /** The last check's report, for the footer's action. */
+    report?: RepairReport | null;
+    busy?: boolean;
   } = $props();
 
-  let report = $state<RepairReport | null>(null);
   let error = $state<string | null>(null);
-  let busy = $state(true);
-  let first = $state<HTMLElement | null>(null);
-  let closeButton = $state<HTMLElement | null>(null);
   let verdict = $derived(report ? repairVerdict(report) : null);
   let rows = $derived(report ? visibleRows(report.rows) : []);
   let failed = $derived(report !== null && !report.signedIn);
 
-  async function run() {
+  /** Looks the settings up again (Check again). */
+  export async function run() {
     busy = true;
     error = null;
     report = null;
@@ -50,48 +42,14 @@
       error = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
-      // The primary action when there is one, else Close, so that Escape and Tab stay in the sheet.
-      queueMicrotask(() => (first ?? closeButton)?.focus());
     }
   }
 
   onMount(() => void run());
-
-  /** The sheet covers the whole window: it is moved out of the page, whose children have a width limit. */
-  function toBody(node: HTMLElement) {
-    document.body.appendChild(node);
-    return {
-      destroy() {
-        node.remove();
-      },
-    };
-  }
-
-  function keys(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onclose();
-    }
-  }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions (Escape closes, as the Close button) -->
-<div class="backdrop" onkeydown={keys} use:toBody>
-  <div class="dialog sheet" role="dialog" aria-modal="true" aria-labelledby="rp-title" aria-describedby="rp-who" data-repair={account.id}>
-    <div class="hd">
-      <span class="tile" aria-hidden="true"><Icon name="sync" /></span>
-      <div>
-        <div class="step">Repair · {account.name}</div>
-        <h2 id="rp-title">Check server settings</h2>
-        <span class="who" id="rp-who">
-          <span class="dot" style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"></span>{account.name} · {account.username}
-        </span>
-        <p class="help">nomailer looks up what your email domain publishes, without sending your password, and signs in with the settings you have now. It changes nothing by itself.</p>
-      </div>
-    </div>
-
-    <div class="bd">
+<div class="repair" data-repair={account.id}>
+  <div class="bd">
       {#if busy}
         <p class="muted" role="status">Checking…</p>
       {:else if error}
@@ -122,7 +80,7 @@
         {#if report.found}
           <table class="cmp" aria-label="Settings as set and as found">
             <thead>
-              <tr><th scope="col"><span class="sr-only">Setting</span></th><th scope="col">As set</th><th scope="col">As found</th></tr>
+              <tr><th scope="col">Setting</th><th scope="col">As set</th><th scope="col">As found</th></tr>
             </thead>
             <tbody>
               {#each rows as r (r.key)}
@@ -153,81 +111,17 @@
         {/if}
       {/if}
     </div>
-
-    <div class="sft">
-      <button type="button" onclick={() => void run()} disabled={busy}>Check again</button>
-      <button type="button" onclick={onchange} disabled={busy}>Change settings…</button>
-      {#if report?.found && report.canUse && verdict?.action}
-        {@const found = report.found.settings}
-        <button type="button" class="primary" bind:this={first} onclick={() => onuse(found)}>{verdict.action}</button>
-      {/if}
-      <button type="button" bind:this={closeButton} onclick={onclose}>Close</button>
-    </div>
-  </div>
 </div>
 
 <style>
-  /* Opened from the account's details sheet (card ux-64), which is at z-index 60: above it. */
-  .backdrop {
-    z-index: 70;
-  }
-  .sheet {
-    width: min(560px, 94vw);
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .hd {
-    display: flex;
-    gap: var(--space-4);
-    align-items: flex-start;
-    padding: var(--space-5) var(--space-6) var(--space-1);
-  }
-  .tile {
-    flex: none;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--radius-md);
-    display: grid;
-    place-items: center;
-    background: var(--accent-soft);
-    color: var(--accent-soft-text);
-  }
-  .step {
-    font-size: var(--text-xs);
-    font-weight: var(--weight-strong);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-tertiary);
-  }
-  h2 {
-    margin: 0 0 var(--space-1);
-  }
-  .who {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-  }
-  .dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: var(--radius-full);
-    background: var(--acct, var(--text-tertiary));
-  }
-  .help {
-    margin: var(--space-1) 0 0;
-    color: var(--text-tertiary);
-    font-size: var(--text-sm);
-  }
   .bd {
     display: grid;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-6) 0;
-    min-height: 4rem;
+  }
+  .muted {
+    margin: 0;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
   }
   .error {
     margin: 0;
@@ -362,16 +256,5 @@
     font-size: var(--text-xs);
     color: var(--text-tertiary);
     overflow-wrap: anywhere;
-  }
-  .sft {
-    display: flex;
-    gap: var(--space-2);
-    align-items: center;
-    justify-content: flex-end;
-    margin-top: var(--space-4);
-    padding: var(--space-3) var(--space-6) var(--space-4);
-    border-top: 1px solid var(--line);
-    background: var(--surface-sunken);
-    flex-wrap: wrap;
   }
 </style>

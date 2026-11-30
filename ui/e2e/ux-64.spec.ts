@@ -5,6 +5,8 @@
  * everything else about an account (name and colour, quota, server settings,
  * offline mail, what others share) in an "Account details" sheet. Layout
  * only: the behaviour behind each control is the one it had under the row.
+ * Card ux-65 removed the More actions menu and put Remove in a tab of its own
+ * (ux-65.spec.ts).
  */
 import { expect, test, type Page } from "@playwright/test";
 import { dragWithMouse, openDetails } from "./helpers";
@@ -71,7 +73,7 @@ test("ux-64: every account is one compact row of the same height; nothing else s
   await expect(first).toContainText("Default");
   await expect(first).toContainText("minh.tran@example.test");
   await expect(first.locator("[data-sync-dot]")).toHaveAttribute("title", /No problems reported/);
-  await expect(first.getByRole("button", { name: "More actions for Work" })).toBeVisible();
+  await expect(first.getByRole("button", { name: /^More actions/ })).toHaveCount(0);
   // What used to sit under each row is not in the list.
   await expect(page.locator(".accounts [data-offline-mail]")).toHaveCount(0);
   await expect(page.locator(".accounts [data-quota-account]")).toHaveCount(0);
@@ -84,19 +86,18 @@ test("ux-64: a click on a row opens the details sheet; Done and Escape close it"
   await withAccounts(page);
   await page.goto("/?window=settings&page=accounts");
   const sheet = await openDetails(page, "Personal");
-  await expect(sheet.getByText("Account details", { exact: true })).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Personal" })).toBeVisible();
   await expect(sheet).toContainText("minh@home.example.test");
   await expect(sheet.getByLabel("Account name")).toHaveValue("Personal");
   await expect(sheet.getByRole("group", { name: "Colour of Personal" }).getByRole("button")).toHaveCount(8);
   await expect(sheet.locator("[data-quota-account]")).toContainText("of 8.7 GB used (74%)");
   await expect(sheet.getByRole("button", { name: "Set as default" })).toBeEnabled();
-  // Remove is a danger zone at the foot of General; the footer holds Done only.
-  await expect(sheet.getByRole("button", { name: "Remove…", exact: true })).toBeVisible();
-  await expect(sheet.locator(".sft").getByRole("button")).toHaveText(["Done"]);
+  // The footer holds Done only.
+  await expect(sheet.locator(".as-foot").getByRole("button")).toHaveText(["Done"]);
   await page.screenshot({ path: "test-results/ux-64-details.png" });
   await sheet.getByRole("tab", { name: "Server" }).click();
-  for (const name of ["Change settings…", "Update password…", "Repair…"]) await expect(sheet.getByRole("button", { name })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Check against published settings" })).toBeVisible();
+  await expect(sheet.getByLabel("Password")).toBeVisible();
   await page.screenshot({ path: "test-results/ux-64-details-server.png" });
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(sheet).toHaveCount(0);
@@ -111,18 +112,7 @@ test("ux-64: a click on a row opens the details sheet; Done and Escape close it"
   expect(await argsOf(page, "setDefaultAccount")).toEqual([]);
 });
 
-test("ux-64: More actions starts with Account details… and opens the sheet", async ({ page }) => {
-  await withAccounts(page);
-  await page.goto("/?window=settings&page=accounts");
-  await page.getByRole("button", { name: "More actions for Shop" }).click();
-  const menu = page.getByRole("menu", { name: "Actions for Shop" });
-  await expect(menu.getByRole("menuitem").first()).toHaveText("Account details…");
-  await menu.getByRole("menuitem", { name: "Account details…" }).click();
-  const sheet = page.getByRole("dialog", { name: "Account details" });
-  await expect(sheet.getByLabel("Account name")).toHaveValue("Shop");
-});
-
-test("ux-64: the name saves from the sheet; Set as default and Remove… work there", async ({ page }) => {
+test("ux-64: the name saves from the sheet; Set as default and Remove work there", async ({ page }) => {
   await withAccounts(page);
   await page.goto("/?window=settings&page=accounts");
   const sheet = await openDetails(page, "Shop");
@@ -132,10 +122,8 @@ test("ux-64: the name saves from the sheet; Set as default and Remove… work th
   await expect(page.locator("[data-account-row='4']")).toContainText("Harbor Shop");
   await sheet.getByRole("button", { name: "Set as default" }).click();
   await expect.poll(() => argsOf(page, "setDefaultAccount")).toEqual([[4]]);
-  await sheet.getByRole("button", { name: "Remove…", exact: true }).click();
-  const confirm = page.getByRole("alertdialog", { name: "Remove account" });
-  await expect(confirm).toContainText("Remove Harbor Shop?");
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
+  await sheet.getByRole("tab", { name: "Remove" }).click();
+  await sheet.getByRole("button", { name: "Remove Harbor Shop" }).click();
   await expect.poll(() => argsOf(page, "removeAccount")).toEqual([[4]]);
   await expect(page.getByRole("dialog", { name: "Account details" })).toHaveCount(0);
 });
@@ -213,13 +201,13 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   const sheet = await openDetails(page, "Work");
   const tabs = sheet.getByRole("tablist", { name: "Account details" });
   // A mail account that offers Offline mail and has nothing shared: no Sharing tab.
-  await expect(tabs.getByRole("tab")).toHaveText(["General", "Server", "Offline mail"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["General", "Server", "Offline mail", "Remove"]);
   const general = tabs.getByRole("tab", { name: "General" });
   await expect(general).toHaveAttribute("aria-selected", "true");
   const panel = sheet.getByRole("tabpanel");
   await expect(panel).toHaveAttribute("aria-labelledby", "ad-tab-general");
   await expect(panel.getByLabel("Account name")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Change settings…" })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "Check against published settings" })).toHaveCount(0);
   // Right selects and focuses the next tab, wrapping at the end; the others are out of the Tab order.
   await general.focus();
   await page.keyboard.press("ArrowRight");
@@ -227,23 +215,19 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   await expect(server).toBeFocused();
   await expect(server).toHaveAttribute("aria-selected", "true");
   await expect(general).toHaveAttribute("tabindex", "-1");
-  await expect(panel.getByRole("button", { name: "Change settings…" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Check against published settings" })).toBeVisible();
   await expect(panel.getByLabel("Account name")).toHaveCount(0);
   await page.keyboard.press("ArrowRight");
   await expect(tabs.getByRole("tab", { name: "Offline mail" })).toBeFocused();
   await expect(panel.getByLabel("Storage limit")).toBeVisible();
   await page.keyboard.press("ArrowRight");
+  await expect(tabs.getByRole("tab", { name: "Remove" })).toBeFocused();
+  await page.keyboard.press("ArrowRight");
   await expect(general).toBeFocused();
   await page.keyboard.press("End");
-  await expect(tabs.getByRole("tab", { name: "Offline mail" })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab", { name: "Remove" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Home");
   await expect(general).toHaveAttribute("aria-selected", "true");
-  // Update password… from the menu opens the Server tab with the field.
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "More actions for Shop" }).click();
-  await page.getByRole("menuitem", { name: "Update password…" }).click();
-  await expect(page.getByRole("tab", { name: "Server" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByLabel(/^New password for /)).toBeFocused();
 });
 
 test("ux-64: a calendar subscription has General and Subscription tabs only", async ({ page }) => {
@@ -256,11 +240,12 @@ test("ux-64: a calendar subscription has General and Subscription tabs only", as
   await page.goto("/?window=settings&page=accounts");
   await expect(rows(page)).toHaveCount(4);
   const sheet = await openDetails(page, "Public holidays");
-  await expect(sheet.getByRole("tab")).toHaveText(["General", "Subscription"]);
+  await expect(sheet.getByRole("tab")).toHaveText(["General", "Subscription", "Remove"]);
   await expect(sheet.getByRole("button", { name: "Set as default" })).toHaveCount(0);
-  await expect(sheet.getByText("Remove subscription")).toBeVisible();
   await sheet.getByRole("tab", { name: "Subscription" }).click();
   await expect(sheet.getByRole("button", { name: "Refresh now" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Change address…" })).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Update password…" })).toHaveCount(0);
+  await expect(sheet.getByLabel("Password")).toHaveCount(0);
+  await sheet.getByRole("tab", { name: "Remove" }).click();
+  await expect(sheet.getByRole("button", { name: "Remove Public holidays" })).toBeVisible();
 });

@@ -5,7 +5,7 @@
  * docs/02-architecture.md.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { calls } from "./helpers";
+import { calls, openDetails } from "./helpers";
 
 const AUTH = "The server refused the username or password. Check them and try again.";
 
@@ -60,38 +60,39 @@ test("U1: Settings opened from the banner shows the account's password field; a 
     };
   }, AUTH);
   await page.goto("/?window=settings#password-1");
-  const field = page.getByLabel("New password for pilot@example.test");
+  // Since card ux-65 the password is a field of the Server tab of Account details.
+  const sheet = page.getByRole("dialog", { name: "Account details" });
+  const field = sheet.getByLabel("Password");
   await expect(field).toBeVisible();
   await expect(field).toBeFocused();
   await expect(field).toHaveAttribute("type", "password");
-  const save = page.getByRole("button", { name: "Save password" });
+  const save = sheet.getByRole("button", { name: "Test and save password" });
   await expect(save).toBeDisabled();
   await field.fill("wrong");
   await save.click();
-  await expect(page.getByRole("alert")).toContainText("The server did not accept this password.");
+  await expect(sheet.getByRole("alert").filter({ hasText: "The server did not accept this password." })).toBeVisible();
   await expect(field).toBeVisible();
-  // The right one closes the field and says so.
+  // The right one empties the field and says so.
   await field.fill("right");
   await field.press("Enter");
-  await expect(field).toHaveCount(0);
-  await expect(page.getByRole("status")).toContainText("The password for pilot@example.test was updated.");
-  await expect(page.getByRole("button", { name: "Update password…" })).toBeFocused();
+  await expect(field).toHaveValue("");
+  await expect(sheet.getByRole("status").filter({ hasText: "Password saved." })).toBeVisible();
+  await expect(field).toBeFocused();
   expect(await argsOf(page, "updatePassword")).toEqual([
     [1, "wrong"],
     [1, "right"],
   ]);
 });
 
-test("U1: the password field opens from the account row and Escape cancels it", async ({ page }) => {
+test("U1: the password field is in the Server tab and a typed password can be discarded", async ({ page }) => {
   await page.goto("/?window=settings");
-  await page.getByRole("button", { name: "More actions for Test account" }).click();
-  await page.getByRole("menuitem", { name: "Update password…" }).click();
-  const field = page.getByLabel(/^New password for /);
-  await expect(field).toBeFocused();
+  const sheet = await openDetails(page, undefined, "Server");
+  const field = sheet.getByLabel("Password");
   await field.fill("typed");
   await field.press("Escape");
-  await expect(field).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Update password…" })).toBeFocused();
+  await sheet.locator("[data-unsaved-bar]").getByRole("button", { name: "Discard changes" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator("[data-open-details='1']")).toBeFocused();
   expect(await argsOf(page, "updatePassword")).toEqual([]);
 });
 

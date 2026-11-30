@@ -3,7 +3,7 @@
  * header's context menu and in Settings, Accounts; the order is changed by
  * dragging a header, with Move up and Move down, and in Settings (the
  * colour dot's popover; the drag handle, with Alt+Up and Alt+Down on it, and
- * Move up and Move down in the row's More actions menu). Both are
+ * Alt+Up and Alt+Down on the row's name since card ux-65). Both are
  * local preferences of the device ("Slice 3 as built" in
  * docs/02-architecture.md). The stub keeps the accounts in memory, so a
  * change reads back as the shell would answer.
@@ -182,40 +182,24 @@ test("Settings, Accounts: the handle reorders by drag and with Alt+Up and Alt+Do
   await expect.poll(order).toEqual([4, 1, 2]);
 });
 
-test("Settings, Accounts: More actions has Account details, Change settings, Update password, Repair, Set as default, Move up and down, and Remove", async ({ page }) => {
+test("Settings, Accounts: Alt+Down on a row moves it; Set as default and Remove are in the account's sheet (card ux-65)", async ({ page }) => {
   await accountsWithState(page);
   await page.goto("/?window=settings&page=accounts");
-  const more = page.getByRole("button", { name: "More actions for Work" });
-  await more.click();
-  const menu = page.getByRole("menu", { name: "Actions for Work" });
-  await expect(menu.getByRole("menuitem")).toHaveText([
-    "Account details…",
-    "Change settings…",
-    "Update password…",
-    "Repair…",
-    "Set as default",
-    "Move up",
-    "Move down",
-    "Remove…",
-  ]);
-  // Work is the default and the first account.
-  await expect(menu.getByRole("menuitem", { name: "Set as default" })).toBeDisabled();
-  await expect(menu.getByRole("menuitem", { name: "Move up" })).toBeDisabled();
-  await menu.getByRole("menuitem", { name: "Move down" }).click();
+  await expect(page.getByRole("button", { name: /^More actions for / })).toHaveCount(0);
+  const work = page.locator("[data-open-details='1']");
+  await work.focus();
+  await page.keyboard.press("Alt+ArrowDown");
   await expect.poll(async () => (await argsOf(page, "setAccountOrder")).map((a) => a[0])).toEqual([[2, 1, 4]]);
   await expect(page.locator("[data-account-row]").nth(1)).toHaveAttribute("data-account-row", "1");
-  await expect(more).toBeFocused();
-  // Set as default on another account.
-  await page.getByRole("button", { name: "More actions for Harbor Shop" }).click();
-  await page.getByRole("menuitem", { name: "Set as default" }).click();
+  await expect(work).toBeFocused();
+  // Set as default on another account, in its sheet.
+  const sheet = await openDetails(page, "Harbor Shop");
+  await sheet.getByRole("button", { name: "Set as default" }).click();
   await expect.poll(async () => argsOf(page, "setDefaultAccount")).toEqual([[4]]);
-  // Remove… opens the details sheet and asks first; Cancel gives the focus to Remove account….
-  await page.getByRole("button", { name: "More actions for Harbor Shop" }).click();
-  await page.getByRole("menuitem", { name: "Remove…" }).click();
-  await expect(page.getByRole("alertdialog", { name: "Remove account" })).toBeVisible();
-  await expect(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" })).toBeFocused();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByRole("button", { name: "Remove…", exact: true })).toBeFocused();
+  // The Remove tab asks nothing and removes nothing until its button is pressed.
+  await sheet.getByRole("tab", { name: "Remove" }).click();
+  await expect(sheet.getByRole("button", { name: "Remove Harbor Shop" })).toBeVisible();
+  await sheet.getByRole("button", { name: "Done" }).click();
   expect(await argsOf(page, "removeAccount")).toEqual([]);
 });
 
@@ -226,7 +210,7 @@ test("Settings, Accounts: no sideways scrolling at the window's minimum size; lo
     const list = (o.listAccounts as () => { id: number; name: string; username: string }[])();
     const personal = list.find((a) => a.id === 2);
     if (personal) {
-      personal.name = "Personal mail with a rather long display name";
+      personal.name = "Personal mail with a rather long display name that keeps going well past the width of the row";
       personal.username = "minh.nguyen.personal.address@home.example.test";
     }
   });
@@ -241,12 +225,10 @@ test("Settings, Accounts: no sideways scrolling at the window's minimum size; lo
   expect(widths.page[0]).toBeLessThanOrEqual(widths.page[1]!);
   for (const [scroll, client] of widths.rows) expect(scroll).toBeLessThanOrEqual(client!);
   // Every control of a row is inside the window.
-  for (const name of ["More actions for Harbor Shop"]) {
-    const box = await page.getByRole("button", { name }).last().boundingBox();
-    expect(box && box.x + box.width).toBeLessThanOrEqual(760);
-  }
+  const box = await page.locator('[data-account-row="4"] .chev').boundingBox();
+  expect(box && box.x + box.width).toBeLessThanOrEqual(760);
   const name = page.locator('[data-account-row="2"] .label .truncate');
-  await expect(name).toHaveAttribute("title", "Personal mail with a rather long display name");
+  await expect(name).toHaveAttribute("title", "Personal mail with a rather long display name that keeps going well past the width of the row");
   expect(await name.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
   await expect(page.locator('[data-account-row="2"] .desc.truncate')).toHaveAttribute("title", "minh.nguyen.personal.address@home.example.test");
 });
@@ -260,7 +242,6 @@ test("with one account there is no colour menu, no colour row and no order contr
   await page.goto("/?window=settings&page=accounts");
   await expect(page.getByRole("button", { name: /^Colour of / })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Reorder / })).toHaveCount(0);
-  await page.getByRole("button", { name: /^More actions for / }).click();
-  await expect(page.getByRole("menuitem", { name: "Move up" })).toHaveCount(0);
-  await expect(page.getByRole("menuitem", { name: "Set as default" })).toHaveCount(0);
+  const sheet = await openDetails(page);
+  await expect(sheet.getByRole("button", { name: "Set as default" })).toHaveCount(0);
 });

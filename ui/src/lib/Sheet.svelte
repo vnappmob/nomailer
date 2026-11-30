@@ -3,7 +3,9 @@
   // with an icon tile, a step line, the title, a hint and a close button; a
   // body; and a footer on --surface-sunken for the actions. It owns what every
   // modal needs: Escape closes, Tab stays inside, the page behind does not
-  // scroll, and the focus goes back to what opened it.
+  // scroll, and the focus goes back to what opened it. With `tabs` and
+  // `panel` (Account details, card ux-65) a tab bar sits under the header and
+  // the content draws its own body and footer, which change with the tab.
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
   import { focusOrigin } from "./focusOrigin";
@@ -23,10 +25,12 @@
     lead,
     status,
     width,
+    tabs,
+    panel = false,
   }: {
     icon?: IconName;
     /** The small line over the title, such as "Add account · step 2 of 2". */
-    step: string;
+    step?: string;
     title: string;
     hint?: string;
     /** Names the dialog when `title` is not what it is about. */
@@ -42,6 +46,10 @@
     status?: Snippet;
     /** The dialog's width, as CSS; default 500px. */
     width?: string;
+    /** A tab bar under the header. */
+    tabs?: Snippet;
+    /** The content is a body and a footer of its own: no padding, no scrolling, and `footer` is not used. */
+    panel?: boolean;
   } = $props();
 
   let dialogEl = $state<HTMLElement | null>(null);
@@ -118,15 +126,16 @@
       <span class="tile" aria-hidden="true"><Icon name={icon} /></span>
     {/if}
     <div class="titles">
-      <div class="step">{step}</div>
+      {#if step}<div class="step">{step}</div>{/if}
       <h2 id="{uid}-title">{title}</h2>
       {#if hint}<p class="help" id="{uid}-hint">{hint}</p>{/if}
     </div>
  {#if status}<div class="status">{@render status()}</div>{/if}
     <button type="button" class="icon-button close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
   </div>
-  <div class="bd">{@render children()}</div>
-  {#if footer}<div class="sft">{@render footer()}</div>{/if}
+  {#if tabs}{@render tabs()}{/if}
+  <div class="bd" class:panel>{@render children()}</div>
+  {#if footer && !panel}<div class="sft">{@render footer()}</div>{/if}
 {/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions (Escape closes and Tab stays inside, as in a modal dialog) -->
@@ -245,6 +254,13 @@
   }
   .bd:last-child {
     padding-bottom: var(--space-5);
+  }
+  .bd.panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
   }
   .sft :global(.lnk) {
     margin-right: auto;

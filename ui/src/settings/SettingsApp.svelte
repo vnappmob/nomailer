@@ -35,7 +35,6 @@
   } from "../bridge";
   import AddAccount from "../lib/AddAccount.svelte";
   import Sheet from "../lib/Sheet.svelte";
-  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
   import AutoReplies from "../lib/AutoReplies.svelte";
   import Icon, { type IconName } from "../lib/Icon.svelte";
   import ImportPst from "../lib/ImportPst.svelte";
@@ -55,7 +54,7 @@
   import { IS_MAC } from "../lib/shortcuts";
   import { setWeekStart } from "../calendar/dates";
   import CategoryList from "../lib/CategoryList.svelte";
-  import type { CategoryDef, ConnectionSettings } from "../bridge";
+  import type { CategoryDef } from "../bridge";
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
   import { quotaAdvice } from "../lib/quota";
@@ -77,9 +76,8 @@
   import { CHANNELS, channelNote, progressText } from "./updates";
   import { searchSettings } from "./search";
   import { rovingToolbar } from "../lib/roving";
-  import { accountPageTarget, passwordFailure, passwordTarget, serverTarget } from "../lib/syncStatus";
-  import ChangeAccountSettings from "./ChangeAccountSettings.svelte";
-  import RepairAccount from "./RepairAccount.svelte";
+  import { accountPageTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
+  import AccountServer from "./AccountServer.svelte";
 
   /** How often the mail pages read the state of a save from the store; a local query. */
   /** The trademark notice; the site footer, the docs and the README carry the same text. */
@@ -239,23 +237,52 @@
   let notify = $state<NotifySettings>({ dockBadge: true, accounts: [] });
   /** The name typed in the details sheet of an account. */
   let nameDraft = $state("");
-  /** The account whose details sheet is open (card ux-64). */
+  /** The account whose details sheet is open (cards ux-64, ux-65). */
   let detailsFor = $state<number | null>(null);
   const detailsAccount = $derived(detailsFor === null ? undefined : accounts.find((x) => x.id === detailsFor));
-  type DetailsTab = "general" | "server" | "offline" | "sharing" | "subscription";
+  type DetailsTab = "general" | "server" | "offline" | "sharing" | "subscription" | "remove";
   /** The tab of the details sheet that is showing. */
   let detailsTab = $state<DetailsTab>("general");
+  /** The tab last shown for each account in this window; the sheet opens on it again (card ux-65). */
+  const lastTab: Record<number, DetailsTab> = {};
   /** What the Server tab says of the account: the type and host, found by reading its settings. */
   let serverLine = $state<{ id: number; text: string; note: string | null } | null>(null);
+  /** The Server tab has changes that are not saved, or a confirmation step open (card ux-65). */
+  let serverDirty = $state(false);
+  /** The Server tab shows a confirmation step: the other tabs are off. */
+  let serverLocked = $state(false);
+  /** What the user asked for while the Server tab had changes: the unsaved bar shows until they choose. */
+  let leaving = $state<(() => void) | null>(null);
+  /**
+   * Accounts that cannot sign in, and why: the main window's sign-in banner opened Settings for
+   * one (the page `password-<id>`), or a sync failed with the kind `auth` while Settings was open.
+   */
+  let signInErrors = $state<Record<number, string>>({});
+  /** The account whose Server tab was opened from a network error: its check takes the focus. */
+  let checkFor = $state<number | null>(null);
   /** The tabs that apply to an account: a subscription has no server, offline mail or sharing. */
   function detailsTabs(a: Account): { id: DetailsTab; label: string }[] {
-    if (!hasMail(a)) return [{ id: "general", label: "General" }, { id: "subscription", label: "Subscription" }];
+    if (!hasMail(a)) return [{ id: "general", label: "General" }, { id: "subscription", label: "Subscription" }, { id: "remove", label: "Remove" }];
     const tabs: { id: DetailsTab; label: string }[] = [{ id: "general", label: "General" }, { id: "server", label: "Server" }];
     const o = offlineMail[a.id];
     if (o && o.kind !== "downloads") tabs.push({ id: "offline", label: "Offline mail" });
     if (shared[a.id]) tabs.push({ id: "sharing", label: "Sharing" });
+    tabs.push({ id: "remove", label: "Remove" });
     return tabs;
   }
+  /** Shows a tab; leaving the Server tab with changes asks first, in the sheet's footer. */
+  function selectTab(id: DetailsTab) {
+    if (id === detailsTab) return;
+    if (serverLocked) return;
+    if (detailsTab === "server" && serverDirty) {
+      leaving = () => (detailsTab = id);
+      return;
+    }
+    detailsTab = id;
+  }
+  $effect(() => {
+    if (detailsFor !== null) lastTab[detailsFor] = detailsTab;
+  });
   /** Left and Right (and Home and End) move between the tabs and select the one they reach. */
   function tabKey(e: KeyboardEvent, tabs: { id: DetailsTab }[]) {
     const i = tabs.findIndex((t) => t.id === detailsTab);
@@ -267,8 +294,8 @@
     const target = tabs[next];
     if (!target) return;
     e.preventDefault();
-    detailsTab = target.id;
-    void focusAfter(`[data-details-tab="${target.id}"]`);
+    selectTab(target.id);
+    if (detailsTab === target.id) void focusAfter(`[data-details-tab="${target.id}"]`);
   }
   $effect(() => {
     const a = detailsAccount;
@@ -278,15 +305,7 @@
       .accountSettings(id)
       .then(({ settings: c }) => {
         const label = c.kind === "jmap" ? "JMAP" : c.kind === "imap" ? "IMAP" : "POP3";
-        let host = c.incoming?.host ?? "";
-        if (c.kind === "jmap") {
-          try {
-            host = new URL(c.server).host;
-          } catch {
-            host = c.server;
-          }
-        }
-        serverLine = { id, text: host ? `${label} · ${host}` : label, note: c.outgoing ? `Outgoing mail: ${c.outgoing.host}.` : null };
+        serverLine = { id, text: label, note: null };
       })
       .catch(() => {
         if (serverLine?.id === id) serverLine = null;
@@ -298,21 +317,6 @@
     nameDraft = detailsName;
   });
 
-  /** The account whose password field is open, what was typed, and how the update went (ux-05). */
-  let passwordFor = $state<number | null>(null);
-  let passwordDraft = $state("");
-  let passwordBusy = $state(false);
-  let passwordError = $state<string | null>(null);
-  let passwordNote = $state<string | null>(null);
-
-  /** The account whose "Change account settings" sheet is open (card ux-41, D51). */
-  let changingSettings = $state<number | null>(null);
-  /** Found settings Repair filled into the change form (card ux-41, slice 2), or null for the stored ones. */
-  let changePrefill = $state<ConnectionSettings | null>(null);
-  /** The account whose Repair is open. */
-  let repairing = $state<number | null>(null);
-  let settingsNote = $state<string | null>(null);
-
   let adding = $state(false);
   /** What Add account adds: a mail account or a calendar subscription (card l-01). */
   let addKind = $state<"mail" | "subscription">("mail");
@@ -321,9 +325,8 @@
   /** A subscription being refreshed (Refresh now). */
   let refreshingSub = $state<number | null>(null);
   let subscriptionNote = $state<string | null>(null);
-  let removing = $state<Account | null>(null);
-  let removingOutbox = $state(0);
-  let removeCancel = $state<HTMLButtonElement | null>(null);
+  /** The messages in the Outbox of the account whose Remove tab is showing. */
+  let removingOutbox = $state<{ id: number; count: number } | null>(null);
 
   let identities = $state<Identity[]>([]);
   let signatureState = $state<SignatureState>({ pending: [], error: null });
@@ -379,7 +382,7 @@
 
   /** An inner dialog or field that Escape closes first. */
   const innerOpen = $derived(
-    adding || detailsFor !== null || removing !== null || passwordFor !== null || changingSettings !== null || repairing !== null || editingSignatures || editingTemplate !== null || editingAutoReplies ||
+    adding || detailsFor !== null || editingSignatures || editingTemplate !== null || editingAutoReplies ||
       editingRules || reporting || importing || importingFile,
   );
 
@@ -406,12 +409,6 @@
         first.focus();
       }
     }
-  }
-
-  /** Focuses and selects a field when it appears. */
-  function focusOnMount(node: HTMLInputElement) {
-    node.focus();
-    node.select();
   }
 
   function errorText(e: unknown): string {
@@ -451,6 +448,13 @@
       stops.push(await b.onSettingsPage((p) => void show(p)));
       stops.push(await b.onSettingsChanged((topic) => void changed(topic)));
       stops.push(await b.onMailCoverage(() => offlineSoon()));
+      // The main window sees sync errors; Settings marks an account that cannot sign in (card ux-65).
+      stops.push(
+        await b.onSyncError((event) => {
+          if (event.error?.kind === "auth") signInErrors[event.accountId] = event.error.message;
+          else if (event.error === null) delete signInErrors[event.accountId];
+        }),
+      );
       poll = setInterval(() => {
         void loadMail();
         void loadOffline();
@@ -482,17 +486,25 @@
   });
 
   async function show(next: Page) {
-    // "password-<id>": the Accounts page with that account's password field open (the sign-in banner).
+    // "password-<id>": the account's details on Server, with the sign-in error and the password first (the sign-in banner).
     const target = passwordTarget(next);
     if (target !== null) {
       next = "accounts";
-      openPassword(target);
+      const a = accounts.find((x) => x.id === target);
+      if (a && hasMail(a)) {
+        signInErrors[target] ??= `The server refused the saved password for ${a.username}.`;
+        openDetails(target, "server");
+      }
     }
-    // "server-<id>": the Accounts page with that account's "Change account settings" open (ux-41).
+    // "server-<id>": the account's details on Server, its check first (a network error, ux-41).
     const server = serverTarget(next);
     if (server !== null) {
       next = "accounts";
-      if (!hiddenControls.has("account-settings")) openServerSettings(server);
+      const a = accounts.find((x) => x.id === server);
+      if (a && hasMail(a)) {
+        checkFor = server;
+        openDetails(server, "server");
+      }
     }
     // "rules-<id>", "auto-replies-<id>": the page for the main window's selected folder's account (D50).
     const mail = accountPageTarget(next);
@@ -580,33 +592,56 @@
     document.querySelector<HTMLElement>(selector)?.focus();
   }
 
-  function cancelRemove() {
-    const id = removing?.id;
-    removing = null;
-    if (id !== undefined) void focusAfter(`[data-remove-account="${id}"]`);
-  }
-
-  /** Opens the details sheet of an account (a click on its row, or "Account details…" in its menu). */
-  function openDetails(id: number, tab: DetailsTab = "general") {
+  /** Opens the details sheet of an account: on Server while it cannot sign in, else on the tab last shown. */
+  function openDetails(id: number, tab?: DetailsTab) {
     const a = accounts.find((x) => x.id === id);
     if (!a) return;
+    if (detailsFor !== null && detailsFor !== id) {
+      // Another account's sheet with changes on its Server tab asks first.
+      if (detailsTab === "server" && serverDirty) {
+        leaving = () => {
+          closeNow();
+          openDetails(id, tab);
+        };
+        return;
+      }
+      closeNow();
+    }
     nameDraft = a.name;
-    detailsTab = tab;
+    detailsTab = tab ?? (signInErrors[id] !== undefined && hasMail(a) ? "server" : (lastTab[id] ?? "general"));
+    leaving = null;
     detailsFor = id;
   }
 
-  function closeDetails() {
+  /** Done, Escape or the close button: with changes on the Server tab, the unsaved bar asks first. */
+  function requestClose() {
+    if (detailsTab === "server" && serverDirty) {
+      leaving = closeNow;
+      return;
+    }
+    closeNow();
+  }
+
+  function closeNow() {
     const id = detailsFor;
     detailsFor = null;
-    passwordFor = null;
-    passwordDraft = "";
-    passwordError = null;
+    leaving = null;
+    checkFor = null;
     changingAddress = null;
-    removing = null;
+    serverDirty = false;
+    serverLocked = false;
     if (id !== null) void focusAfter(`[data-open-details="${id}"]`);
   }
 
-  /** A click on a row opens its details; the grip, the menu button and the like keep their own clicks. */
+  /** The unsaved bar: the changes were discarded or saved, so what the user asked for goes on. */
+  function proceed() {
+    const go = leaving;
+    leaving = null;
+    serverDirty = false;
+    go?.();
+  }
+
+  /** A click on a row opens its details; the grip keeps its own clicks. */
   function rowClick(e: MouseEvent, a: Account) {
     if ((e.target as HTMLElement).closest("button:not(.open)")) return;
     openDetails(a.id);
@@ -618,105 +653,30 @@
     gripPress(e, a);
   }
 
+  /** Alt+Up and Alt+Down on a row move the account, as on its grip. */
+  function rowKey(e: KeyboardEvent, a: Account) {
+    if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    void moveBy(a, e.key === "ArrowUp" ? -1 : 1, "data-open-details");
+  }
+
   /**
    * What the dot of a row says. The Settings window does not see sync errors (the main window
    * does), so the dot reports what it can read here: a stored quota that is full and changes held
    * for a switched mailbox that were not made.
    */
-  function attention(a: Account): { level: "ok" | "warn"; text: string } {
+  function attention(a: Account): { level: "ok" | "warn" | "err"; text: string; short?: string } {
+    if (signInErrors[a.id] !== undefined) return { level: "err", text: `Can't sign in · ${signInErrors[a.id]}`, short: "Can't sign in" };
     if (quotas[a.id]?.level === "full") return { level: "warn", text: "The mailbox is full" };
     if ((locals[a.id]?.heldDropped ?? 0) > 0) return { level: "warn", text: "Some changes were not made; open the details" };
     return { level: "ok", text: "No problems reported" };
   }
 
-  function openPassword(id: number) {
-    // The password field is in the account's details sheet.
-    detailsFor = id;
-    detailsTab = "server";
-    passwordFor = id;
-    passwordDraft = "";
-    passwordError = null;
-    passwordNote = null;
-  }
-
-  function openServerSettings(id: number, prefill: ConnectionSettings | null = null) {
-    settingsNote = null;
-    repairing = null;
-    changePrefill = prefill;
-    changingSettings = id;
-  }
-
-  function closeServerSettings() {
-    const id = changingSettings;
-    changingSettings = null;
-    changePrefill = null;
-    if (id !== null) void focusAfter(`[data-server-settings="${id}"]`);
-  }
-
-  function openRepair(id: number) {
-    settingsNote = null;
-    changingSettings = null;
-    changePrefill = null;
-    repairing = id;
-  }
-
-  function closeRepair() {
-    const id = repairing;
-    repairing = null;
-    if (id !== null) void focusAfter(`[data-repair="${id}"]`);
-  }
-
-  /** New settings were saved; the account reconnects and the list is read again. */
-  async function serverSettingsSaved(a: Account) {
-    settingsNote = `The server settings of ${a.name} were saved. nomailer is reconnecting; nothing is downloaded again.`;
-    closeServerSettings();
+  /** The Server tab saved new settings or a password: the account list is read again, and the main window told. */
+  async function serverSaved(a: Account) {
+    delete signInErrors[a.id];
     await loadAccounts();
     if (embedded) onchanged?.("accounts");
-  }
-
-  function cancelPassword() {
-    const id = passwordFor;
-    passwordFor = null;
-    passwordDraft = "";
-    passwordError = null;
-    if (id !== null) void focusAfter(`[data-update-password="${id}"]`);
-  }
-
-  /** Signs in with the new password; the shell stores it only when the server accepts it. */
-  async function savePassword(a: Account) {
-    if (!bridge || passwordBusy || passwordDraft === "") return;
-    passwordBusy = true;
-    passwordError = null;
-    try {
-      await bridge.updatePassword(a.id, passwordDraft);
-      passwordFor = null;
-      passwordNote = `The password for ${a.username} was updated.`;
-      if (embedded) onchanged?.("accounts");
-      void focusAfter(`[data-update-password="${a.id}"]`);
-    } catch (e) {
-      passwordError = passwordFailure(e);
-    } finally {
-      // The typed password is not kept once it was used.
-      passwordDraft = passwordError === null ? "" : passwordDraft;
-      passwordBusy = false;
-    }
-  }
-
-  function focusButton(node: HTMLButtonElement) {
-    node.focus();
-  }
-
-  /** Leaves the page for the server's sign-in; the page comes back signed in. */
-  async function signInAgain() {
-    if (!bridge?.oauth || passwordBusy) return;
-    passwordBusy = true;
-    passwordError = null;
-    try {
-      await bridge.oauth.signIn();
-    } catch (e) {
-      passwordError = errorText(e);
-      passwordBusy = false;
-    }
   }
 
   function cancelAdd() {
@@ -780,7 +740,7 @@
     });
   }
   /** Moves an account one place among the own accounts (Alt+Up or Alt+Down on its
-   * handle, or Move up and Move down in its "More actions" menu) and says where it went. */
+   * row or its handle) and says where it went. */
   async function moveBy(a: Account, by: -1 | 1, refocus: string) {
     const ids = accounts.map((x) => x.id);
     const next = moveAccount(ids, a.id, by);
@@ -798,66 +758,6 @@
   }
   /** What the screen reader hears after a move; read from a live region. */
   let orderNote = $state("");
-  /** The account whose "More actions" menu is open, and where. */
-  let menuFor = $state<{ id: number; x: number; y: number } | null>(null);
-  function openAccountMenu(e: MouseEvent, id: number) {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    // Under the button, its right edge on the button's (the menu is 13rem wide).
-    menuFor = { id, x: Math.max(4, box.right - 13 * 16), y: box.bottom + 4 };
-  }
-  function accountMenu(a: Account, place: number): MenuItem[] {
-    const run = (work: () => void) => () => {
-      menuFor = null;
-      work();
-    };
-    const items: MenuItem[] = [{ label: "Account details…", onselect: run(() => openDetails(a.id)) }];
-    const move: MenuItem[] =
-      accounts.length > 1
-        ? [
-            { label: "Move up", separator: true, disabled: place === 0, onselect: run(() => void moveBy(a, -1, "data-account-menu")) },
-            { label: "Move down", disabled: place === accounts.length - 1, onselect: run(() => void moveBy(a, 1, "data-account-menu")) },
-          ]
-        : [];
-    const remove: MenuItem = {
-      label: "Remove…",
-      separator: true,
-      danger: true,
-      onselect: run(() => {
-        openDetails(a.id);
-        void askRemove(a);
-      }),
-    };
-    if (!hasMail(a)) {
-      // A calendar subscription (card l-01): its address, not a password.
-      items.push({
-        label: "Change address…",
-        disabled: changingAddress === a.id,
-        onselect: run(() => {
-          openDetails(a.id, "subscription");
-          changingAddress = a.id;
-        }),
-      });
-      items.push(...move, remove);
-      return items;
-    }
-    if (!hiddenControls.has("account-settings")) items.push({ label: "Change settings…", onselect: run(() => openServerSettings(a.id)) });
-    items.push({
-      label: a.signIn === "server" ? "Sign in again…" : "Update password…",
-      disabled: passwordFor === a.id,
-      onselect: run(() => {
-        openDetails(a.id, "server");
-        openPassword(a.id);
-      }),
-    });
-    if (!hiddenControls.has("account-settings")) {
-      items.push({ label: "Repair…", onselect: run(() => openRepair(a.id)) });
-    }
-    if (accounts.length > 1 && !hiddenControls.has("default-account")) {
-      items.push({ label: "Set as default", separator: true, disabled: a.isDefault, onselect: run(() => void chooseDefault(a.id)) });
-    }
-    items.push(...move, remove);
-    return items;
-  }
   let draggingAccount = $state<number | null>(null);
   let dropAccountBefore = $state<number | null | undefined>(undefined);
   /**
@@ -881,7 +781,7 @@
   });
   /** A press on the grip or the row: a reorder follows if the pointer moves (pointer events, not HTML5 drag; see `lib/rowDrag.ts`). */
   function gripPress(e: PointerEvent, a: Account) {
-    if (!startsRowDrag(e) || removing !== null) return;
+    if (!startsRowDrag(e) || detailsFor !== null) return;
     e.stopPropagation();
     const ids = accounts.map((x) => x.id);
     let last: ReorderTarget | null = null;
@@ -1086,28 +986,38 @@
 
   // ---- accounts -------------------------------------------------------------
 
-  async function askRemove(a: Account) {
-    if (!bridge) return;
-    removing = a;
-    removingOutbox = 0;
-    try {
-      if (hasMail(a)) removingOutbox = (await bridge.listOutbox(a.id)).length;
-    } catch {
-      // The warning is left out; removing still asks.
-    }
-    await tick();
-    removeCancel?.focus();
+  // The Remove tab says how many messages of the Outbox would not be sent.
+  $effect(() => {
+    const a = detailsAccount;
+    if (!a || detailsTab !== "remove" || !bridge || !hasMail(a)) return;
+    const id = a.id;
+    bridge
+      .listOutbox(id)
+      .then((list) => (removingOutbox = { id, count: list.length }))
+      .catch(() => (removingOutbox = null));
+  });
+
+  /** The account the default moves to when `a`, the default, is removed: the next in the list, top to bottom. */
+  function nextDefault(a: Account): Account | null {
+    if (!a.isDefault || !hasMail(a)) return null;
+    return accounts.find((x) => x.id !== a.id && hasMail(x)) ?? null;
   }
 
-  async function remove() {
-    const gone = removing;
-    if (!bridge || !gone) return;
+  /** "Remove …" in the Remove tab: the account goes, the sheet closes, the next row takes the focus. */
+  async function remove(gone: Account) {
+    if (!bridge) return;
+    const at = accounts.findIndex((x) => x.id === gone.id);
     await act(async () => {
       await bridge!.removeAccount(gone.id);
-      removing = null;
       detailsFor = null;
+      leaving = null;
+      serverDirty = false;
+      serverLocked = false;
+      delete signInErrors[gone.id];
       await loadAccounts();
       if (embedded) onchanged?.("accounts");
+      const next = accounts[Math.min(at, accounts.length - 1)];
+      void focusAfter(next ? `[data-open-details="${next.id}"]` : "[data-add-account]");
     });
   }
 
@@ -1361,11 +1271,10 @@
               <div class="row account-gap" data-drop-gap aria-hidden="true"></div>
             {:else}
               {@const a = slot.account}
-              {@const place = accounts.indexOf(a)}
               {@const several = accounts.length > 1}
               {@const colour = accountColour(accounts, a.id)}
               {@const health = attention(a)}
-              <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (the name is a button that opens the details; the handle takes Alt+Up and Alt+Down, and the More actions menu has Move up and Move down) -->
+              <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (the name is a button that opens the details and takes Alt+Up and Alt+Down; so does the handle) -->
               <div
                 class="row account"
                 data-account-row={a.id}
@@ -1381,7 +1290,6 @@
                     aria-label="Reorder {a.name}"
                     aria-describedby="grip-hint"
                     title="Drag to reorder, or press Alt+Up or Alt+Down"
-                    disabled={removing !== null}
                     onkeydown={(e) => gripKey(e, a)}
                     onpointerdown={(e) => gripPress(e, a)}
                     ><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"
@@ -1392,7 +1300,15 @@
                 <span class="initial" class:coloured={colour !== null} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"
                   >{accountInitials(a)}</span
                 >
-                <button type="button" class="text open" data-open-details={a.id} aria-label="Account details, {a.name}" aria-haspopup="dialog">
+                <button
+                  type="button"
+                  class="text open"
+                  data-open-details={a.id}
+                  aria-label="{a.name}, {health.text}. Open account details"
+                  aria-describedby={several ? "grip-hint" : undefined}
+                  aria-haspopup="dialog"
+                  onkeydown={(e) => rowKey(e, a)}
+                >
                   <span class="label name-line"
                     ><span class="truncate" title={a.name}>{a.name}</span>{#if a.isDefault && several}<span class="badge">Default</span>{/if}</span
                   >
@@ -1404,23 +1320,10 @@
                     >
                   {/if}
                 </button>
+                {#if health.short}<span class="status-line {health.level}" data-status-line={a.id}>{health.short}</span>{/if}
                 <span class="status-dot {health.level}" data-sync-dot={health.level} role="img" aria-label={health.text} title={health.text}></span>
-                <button
-                  type="button"
-                  class="quiet more"
-                  data-account-menu={a.id}
-                  aria-label="More actions for {a.name}"
-                  aria-haspopup="menu"
-                  aria-expanded={menuFor?.id === a.id}
-                  title="More actions"
-                  disabled={removing !== null}
-                  onclick={(e) => openAccountMenu(e, a.id)}><Icon name="more" /></button
-                >
                 <span class="chev" aria-hidden="true"><Icon name="chevronRight" /></span>
               </div>
-              {#if menuFor?.id === a.id}
-                <ContextMenu x={menuFor.x} y={menuFor.y} label="Actions for {a.name}" items={accountMenu(a, place)} onclose={() => (menuFor = null)} />
-              {/if}
             {/if}
           {:else}
             <p class="row desc">No accounts yet.</p>
@@ -1433,394 +1336,311 @@
           {@const colour = accountColour(accounts, a.id)}
           {@const health = attention(a)}
           {@const mail = hasMail(a)}
-          {@const tabs = detailsTabs(a)}
-          {@const tab = tabs.some((t) => t.id === detailsTab) ? detailsTab : "general"}
+          {@const tabList = detailsTabs(a)}
+          {@const tab = tabList.some((t) => t.id === detailsTab) ? detailsTab : "general"}
           {@const line = serverLine?.id === a.id ? serverLine.text : null}
-          <Sheet label="Account details" step="Account details" title={a.name} hint={mail ? `${a.username}${line ? ` · ${line.split(" · ")[0]}` : ""}` : `${calendarOnly(a) ? "Calendar subscription" : "Calendars and contacts"}${a.host ? ` · ${a.host}` : ""}`} width="min(620px, 94vw)" onclose={closeDetails}>
+          {@const nextDef = nextDefault(a)}
+          <Sheet
+            label="Account details"
+            title={a.name}
+            hint={mail ? `${a.username}${line ? ` · ${line}` : ""}` : `${calendarOnly(a) ? "Calendar subscription" : "Calendars and contacts"}${a.host ? ` · ${a.host}` : ""}`}
+            width="min(680px, 94vw)"
+            panel
+            onclose={requestClose}
+          >
             {#snippet lead()}
               <span class="initial big" class:coloured={colour !== null} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true">{accountInitials(a)}</span>
             {/snippet}
             {#snippet status()}
-              <span class="ad-sync" data-details-sync={health.level}
-                >{#if a.isDefault && several}<span class="badge">Default</span>{/if}<span class="status-dot {health.level}"></span>{health.text}</span
+              <span class="ad-sync {health.level}" data-details-sync={health.level}
+                >{#if a.isDefault && several && mail}<span class="badge">Default</span>{/if}<span class="status-dot {health.level}"></span>{health.short ?? health.text}</span
               >
             {/snippet}
-            <div class="ad-tabs" role="tablist" aria-label="Account details" tabindex="-1" onkeydown={(e) => tabKey(e, tabs)}>
-              {#each tabs as t (t.id)}
-                <button
-                  type="button"
-                  role="tab"
-                  id="ad-tab-{t.id}"
-                  class="ad-tab"
-                  data-details-tab={t.id}
-                  aria-selected={tab === t.id}
-                  aria-controls="ad-panel"
-                  tabindex={tab === t.id ? 0 : -1}
-                  onclick={() => (detailsTab = t.id)}>{t.label}</button
-                >
-              {/each}
-            </div>
-            <div class="ad-panel" id="ad-panel" role="tabpanel" aria-labelledby="ad-tab-{tab}" tabindex="-1">
-              {#if tab === "general"}
-                <div class="ad-sec">
-                  <label class="ad-f">
-                    <span>Name</span>
-                    <input
-                      class="name"
-                      aria-label="Account name"
-                      maxlength="80"
-                      data-account-name={a.id}
-                      bind:value={nameDraft}
-                      disabled={hiddenControls.has("rename-account")}
-                      onblur={() => void saveName(a)}
-                      onkeydown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void saveName(a);
-                        } else if (e.key === "Escape" && nameDraft !== a.name) {
-                          // Escape first puts the name back; the next one closes the sheet.
-                          e.preventDefault();
-                          e.stopPropagation();
-                          nameDraft = a.name;
-                        }
-                      }}
-                    />
-                  </label>
-                  {#if colour !== null}
-                    <div class="ad-f" role="group" aria-label="Colour of {a.name}">
-                      <span>Colour</span>
-                      <span class="ad-cols">
-                        {#each COLOUR_NAMES as colourName, k (colourName)}
-                          <button
-                            type="button"
-                            class="colour-option"
-                            class:ring={colour === k + 1}
-                            data-colour-option={k + 1}
-                            style="--c: var(--cal-{k + 1});"
-                            aria-label={colourName}
-                            aria-pressed={colour === k + 1}
-                            title={colourName}
-                            disabled={removing !== null}
-                            onclick={() => void chooseColour(a.id, k + 1)}
-                          ></button>
-                        {/each}
-                      </span>
-                    </div>
-                  {/if}
-                  {#if mail && several && !hiddenControls.has("default-account")}
-                    <div class="ad-f">
-                      <span>Default account</span>
-                      {#if a.isDefault}
-                        <span class="ad-q"><span class="badge">Default</span>New messages are sent from this account.</span>
-                      {:else}
-                        <button type="button" data-set-default={a.id} disabled={removing !== null} onclick={() => void chooseDefault(a.id)}>Set as default</button>
-                      {/if}
-                    </div>
-                  {/if}
-                  {#if q}
-                    <div class="ad-f">
-                      <span>Mailbox</span>
-                      <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
-                        Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
-                      </span>
-                    </div>
-                  {/if}
-                  {#if offlineMail[a.id]?.kind === "downloads"}
-                    <span class="desc" data-offline-mail={a.id}>Mail from this account is kept on this computer in full.</span>
-                  {/if}
-                  {#if locals[a.id]}
-                    {@const l = locals[a.id]!}
-                    {#if l.count > 0}
-                      <span class="desc" data-local-mail={a.id}
-                        >On this computer: {messages(l.count)}, {fileSize(l.bytes)}. Only on this Mac.{l.uploadPending ? " Uploaded to the server after the next sync." : ""}</span
-                      >
-                    {/if}
-                    {#if l.heldWaiting > 0}
-                      <span class="desc" data-held-waiting={a.id}
-                        >{l.heldWaiting === 1 ? "One change waits" : `${l.heldWaiting} changes wait`} for {l.heldWaiting === 1 ? "its message" : "their messages"} to download from the new server.</span
-                      >
-                    {/if}
-                    {#if l.heldDropped > 0}
-                      <span class="desc" data-held-dropped={a.id}
-                        >{l.heldDropped === 1 ? "One change was" : `${l.heldDropped} changes were`} not made: the {l.heldDropped === 1 ? "message is" : "messages are"} not on the new server.
-                        <button type="button" class="link" onclick={() => void dismissDropped(a.id)}>Dismiss</button></span
-                      >
-                    {/if}
-                  {/if}
-                </div>
-                {#if removing?.id === a.id}
-                  <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
-                  <div
-                    class="ad-danger"
-                    role="alertdialog"
-                    aria-label="Remove account"
-                    tabindex="-1"
-                    onkeydown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        cancelRemove();
-                      }
-                    }}
+            {#snippet tabs()}
+              <div class="ad-tabs" role="tablist" aria-label="Account details" tabindex="-1" onkeydown={(e) => tabKey(e, tabList)}>
+                {#each tabList as t (t.id)}
+                  <button
+                    type="button"
+                    role="tab"
+                    id="ad-tab-{t.id}"
+                    class="ad-tab"
+                    class:rm={t.id === "remove"}
+                    data-details-tab={t.id}
+                    aria-selected={tab === t.id}
+                    aria-controls="ad-panel"
+                    tabindex={tab === t.id ? 0 : -1}
+                    disabled={serverLocked && t.id !== tab}
+                    onclick={() => selectTab(t.id)}>{t.label}</button
                   >
-                    <div class="text">
-                      <b>Remove {a.name}?</b>
-                      <span class="desc">
-                        {#if !mail}
-                          Its events stored on this computer and its saved address are deleted. Nothing is sent anywhere.
-                        {:else}
-                          Its mail stored on this computer and its saved password are deleted. Mail on the server is not touched.{/if}{#if removingOutbox > 0}
-                          {" "}{removingOutbox === 1 ? "One message" : `${removingOutbox} messages`} in the Outbox will not be sent.{/if}
-                      </span>
-                    </div>
-                    <button bind:this={removeCancel} data-autofocus onclick={cancelRemove}>Cancel</button>
-                    <button class="primary danger" onclick={() => void remove()}>Remove</button>
-                  </div>
-                {:else}
-                  <div class="ad-danger">
-                    <div class="text">
-                      <b>Remove {mail ? "account" : "subscription"}</b>
-                      <span class="desc"
-                        >{mail
-                          ? "Its mail stored on this computer and its saved password are deleted. Mail on the server is not touched."
-                          : "Its events are removed from this computer. The published calendar is not touched."}</span
-                      >
-                    </div>
-                    <button type="button" class="danger-text" data-remove-account={a.id} onclick={() => void askRemove(a)}>Remove…</button>
-                  </div>
-                {/if}
-              {:else if tab === "server"}
-                <div class="ad-sec">
-                  <div class="ad-line">
-                    <Icon name="mail" />
-                    <div>
-                      <b>{line ?? "Server and password"}</b>
-                      <span class="desc">{serverLine?.id === a.id && serverLine.note ? serverLine.note : "Change the server, the password or check the settings."}</span>
-                    </div>
-                  </div>
-                  {#if !hiddenControls.has("account-settings")}
-                    <div class="ad-f">
-                      <span>Server settings</span>
-                      <button type="button" data-server-settings={a.id} title="Change account settings…" disabled={removing !== null} onclick={() => openServerSettings(a.id)}>Change settings…</button>
-                    </div>
-                  {/if}
-                  <div class="ad-f">
-                    <span>Password</span>
-                    <button type="button" data-update-password={a.id} disabled={removing !== null || passwordFor === a.id} onclick={() => openPassword(a.id)}
-                      >{a.signIn === "server" ? "Sign in again…" : "Update password…"}</button
-                    >
-                  </div>
-                  {#if !hiddenControls.has("account-settings")}
-                    <div class="ad-f">
-                      <span>Something not working?</span>
-                      <button type="button" data-repair={a.id} disabled={removing !== null} onclick={() => openRepair(a.id)}>Repair…</button>
-                    </div>
-                    <span class="desc">Repair compares these settings with the ones your address publishes and offers to fix differences.</span>
-                  {/if}
-                  {#if passwordFor === a.id && a.signIn === "server"}
-                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
-                    <div
-                      class="row password sub-form"
-                      role="group"
-                      aria-label="Sign in again as {a.username}"
-                      onkeydown={(e) => {
-                        if (e.key === "Escape" && !passwordBusy) {
-                          e.preventDefault();
-                          cancelPassword();
-                        }
-                      }}
-                    >
-                      <div class="text">
-                        <span class="label">Sign in again as {a.username}</span>
-                        <span class="desc" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}>
-                          {passwordError ??
-                            "This account signs in with the server, not with a password here. nomailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}
-                        </span>
-                      </div>
-                      <button type="button" onclick={cancelPassword} disabled={passwordBusy}>Cancel</button>
-                      <button type="button" class="primary" data-autofocus use:focusButton disabled={passwordBusy} onclick={() => void signInAgain()}
-                        >{passwordBusy ? "Opening…" : "Sign in"}</button
-                      >
-                    </div>
-                  {:else if passwordFor === a.id}
-                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape cancels, as the Cancel button) -->
-                    <form
-                      class="row password sub-form"
-                      aria-label="Update password for {a.username}"
-                      onsubmit={(e) => {
-                        e.preventDefault();
-                        void savePassword(a);
-                      }}
-                      onkeydown={(e) => {
-                        if (e.key === "Escape" && !passwordBusy) {
-                          e.preventDefault();
-                          cancelPassword();
-                        }
-                      }}
-                    >
-                      <div class="text">
-                        <label class="label" for="password-{a.id}">New password for {a.username}</label>
-                        <input
-                          id="password-{a.id}"
-                          type="password"
-                          autocomplete="current-password"
-                          spellcheck="false"
-                          bind:value={passwordDraft}
-                          disabled={passwordBusy}
-                          aria-invalid={passwordError !== null}
-                          aria-describedby="password-{a.id}-note"
-                          data-autofocus
-                          use:focusOnMount
-                        />
-                        <span class="desc" id="password-{a.id}-note" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}>
-                          {passwordError ?? "nomailer signs in with it first and keeps it only if the server accepts it. Your mail and the Outbox are kept."}
-                        </span>
-                      </div>
-                      <button type="button" onclick={cancelPassword} disabled={passwordBusy}>Cancel</button>
-                      <button type="submit" class="primary" disabled={passwordBusy || passwordDraft === ""}>{passwordBusy ? "Checking…" : "Save password"}</button>
-                    </form>
-                  {/if}
-                </div>
-              {:else if tab === "offline"}
-              {#if offlineMail[a.id]}
-                {@const o = offlineMail[a.id]!}
-                {@const pct = usagePercent(o)}
-                {@const notice = limitNotice(o)}
-              <div class="ad-sec offline-mail" data-offline-mail={a.id} role="group" aria-label="Offline mail, {a.name}">
-                {#if o.kind === "downloads"}
-                  <span class="desc">Mail from this account is kept on this computer in full.</span>
-                {:else}
-                  <label class="field">
-                    <span>Download message contents</span>
-                    <select
-                      data-offline-window={a.id}
-                      value={String(o.windowMonths)}
-                      onchange={(e) => void changePolicy(a, Number(e.currentTarget.value), o.cacheMb)}
-                    >
-                      {#each WINDOWS as w (w.months)}
-                        <option value={String(w.months)}>{w.label}</option>
-                      {/each}
-                    </select>
-                  </label>
-                  <span class="desc">Older messages are downloaded when you open them. The message list always shows all mail.</span>
-                  <label class="field">
-                    <span>Storage limit</span>
-                    <select
-                      data-offline-limit={a.id}
-                      value={o.cacheMb === null ? "none" : String(o.cacheMb)}
-                      onchange={(e) => {
-                        const v = e.currentTarget.value;
-                        void changePolicy(a, o.windowMonths, v === "none" ? null : Number(v));
-                      }}
-                    >
-                      {#each LIMITS as l (l.mb)}
-                        <option value={l.mb === null ? "none" : String(l.mb)}>{l.label}</option>
-                      {/each}
-                    </select>
-                  </label>
-                  {#if pct !== null}
-                    <span class="meter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}
-                      ><span class="meter-fill" style:width="{pct}%"></span></span
-                    >
-                  {/if}
-                  <span class="desc tertiary" data-offline-usage={a.id}>{usageText(o)}</span>
-                  <span class="desc tertiary" data-offline-index={a.id}>{searchIndexText(o)}</span>
-                  <span class="desc" data-offline-status={a.id} role="status">{statusLine(o)}</span>
-                  {#if notice}
-                    <span class="notice note limit-notice" data-offline-notice={a.id}
-                      >{notice}
-                      <button type="button" class="link" onclick={() => raiseLimit(a.id)}>Raise limit</button></span
-                    >
-                  {/if}
-                  {#if offlineError[a.id]}
-                    <span class="desc error" role="alert">{offlineError[a.id]}</span>
-                  {/if}
-                {/if}
-              </div>
-              {/if}
-              {:else if tab === "sharing"}
-              <div class="ad-sec" data-shared-with-me={a.id}>
-                                {#each shared[a.id] ?? [] as s (s.accountId)}
-                  <span class="desc">
-                    <strong>{s.name}</strong>{s.ownerEmail && s.ownerEmail !== s.name ? ` (${s.ownerEmail})` : ""}: {summaryText(s)}
-                  </span>
-                  {#each [...s.folders.map((f) => ["Folder", f] as const), ...s.calendars.map((f) => ["Calendar", f] as const), ...s.addressBooks.map((f) => ["Address book", f] as const)] as [what, item], i (i)}
-                    <span class="desc shared-item">{what} “{item.name}”: {presetLabel(item.preset)}</span>
-                  {/each}
                 {/each}
-                <span class="desc">The owner manages access; it appears in the folder pane under this account.</span>
-                <span class="desc" data-shared-offline={a.id}>Offline mail uses the settings of {a.name}.</span>
               </div>
-              {:else if tab === "subscription"}
-                <div class="ad-sec">
-                  <div class="ad-line">
-                    <Icon name="calendar" />
-                    <div>
-                      <b>{a.host ?? "Calendar subscription"}</b>
-                      <span class="desc">Read-only. The full address is kept in the system keychain.</span>
-                    </div>
+            {/snippet}
+            <div class="ad-panel" id="ad-panel" role="tabpanel" aria-labelledby="ad-tab-{tab}">
+              {#if tab === "server" && bridge}
+                <AccountServer
+                  {bridge}
+                  account={a}
+                  canChange={!hiddenControls.has("account-settings")}
+                  signInError={signInErrors[a.id] ?? null}
+                  focusCheck={checkFor === a.id}
+                  leaving={leaving !== null}
+                  bind:dirty={serverDirty}
+                  bind:locked={serverLocked}
+                  onstay={() => (leaving = null)}
+                  onproceed={proceed}
+                  onsaved={() => void serverSaved(a)}
+                  onpassword={() => void serverSaved(a)}
+                  ondone={requestClose}
+                />
+              {:else}
+                <div class="as-body">
+                  <div class="as-scroll">
+                    {#if tab === "general"}
+                      <div class="ad-sec">
+                        <label class="ad-f">
+                          <span>Name</span>
+                          <input
+                            class="name"
+                            aria-label="Account name"
+                            maxlength="80"
+                            data-account-name={a.id}
+                            bind:value={nameDraft}
+                            disabled={hiddenControls.has("rename-account")}
+                            onblur={() => void saveName(a)}
+                            onkeydown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void saveName(a);
+                              } else if (e.key === "Escape" && nameDraft !== a.name) {
+                                // Escape first puts the name back; the next one closes the sheet.
+                                e.preventDefault();
+                                e.stopPropagation();
+                                nameDraft = a.name;
+                              }
+                            }}
+                          />
+                        </label>
+                        {#if colour !== null}
+                          <div class="ad-f" role="group" aria-label="Colour of {a.name}">
+                            <span>Colour</span>
+                            <span class="ad-cols">
+                              {#each COLOUR_NAMES as colourName, k (colourName)}
+                                <button
+                                  type="button"
+                                  class="colour-option"
+                                  class:ring={colour === k + 1}
+                                  data-colour-option={k + 1}
+                                  style="--c: var(--cal-{k + 1});"
+                                  aria-label={colourName}
+                                  aria-pressed={colour === k + 1}
+                                  title={colourName}
+                                  onclick={() => void chooseColour(a.id, k + 1)}
+                                ></button>
+                              {/each}
+                            </span>
+                          </div>
+                        {/if}
+                        {#if mail && several && !hiddenControls.has("default-account")}
+                          <div class="ad-f">
+                            <span>Default account</span>
+                            {#if a.isDefault}
+                              <span class="ad-q"><span class="badge">Default</span>New messages are sent from this account.</span>
+                            {:else}
+                              <button type="button" data-set-default={a.id} onclick={() => void chooseDefault(a.id)}>Set as default</button>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                      {#if q || offlineMail[a.id]?.kind === "downloads" || locals[a.id]}
+                        <div class="ad-sec">
+                          <div class="ad-h">Mailbox</div>
+                          {#if q}
+                            <div class="ad-f">
+                              <span>Space on the server</span>
+                              <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
+                                Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
+                              </span>
+                            </div>
+                          {/if}
+                          {#if offlineMail[a.id]?.kind === "downloads"}
+                            <span class="desc" data-offline-mail={a.id}>Mail from this account is kept on this computer in full.</span>
+                          {/if}
+                          {#if locals[a.id]}
+                            {@const l = locals[a.id]!}
+                            {#if l.count > 0}
+                              <span class="desc" data-local-mail={a.id}
+                                >On this computer: {messages(l.count)}, {fileSize(l.bytes)}. Only on this Mac.{l.uploadPending ? " Uploaded to the server after the next sync." : ""}</span
+                              >
+                            {/if}
+                            {#if l.heldWaiting > 0}
+                              <span class="desc" data-held-waiting={a.id}
+                                >{l.heldWaiting === 1 ? "One change waits" : `${l.heldWaiting} changes wait`} for {l.heldWaiting === 1 ? "its message" : "their messages"} to download from the new server.</span
+                              >
+                            {/if}
+                            {#if l.heldDropped > 0}
+                              <span class="desc" data-held-dropped={a.id}
+                                >{l.heldDropped === 1 ? "One change was" : `${l.heldDropped} changes were`} not made: the {l.heldDropped === 1 ? "message is" : "messages are"} not on the new server.
+                                <button type="button" class="link" onclick={() => void dismissDropped(a.id)}>Dismiss</button></span
+                              >
+                            {/if}
+                          {/if}
+                        </div>
+                      {/if}
+                    {:else if tab === "offline"}
+                      {#if offlineMail[a.id]}
+                        {@const o = offlineMail[a.id]!}
+                        {@const pct = usagePercent(o)}
+                        {@const notice = limitNotice(o)}
+                        <div class="ad-sec offline-mail" data-offline-mail={a.id} role="group" aria-label="Offline mail, {a.name}">
+                          {#if o.kind === "downloads"}
+                            <span class="desc">Mail from this account is kept on this computer in full.</span>
+                          {:else}
+                            <label class="field">
+                              <span>Download message contents</span>
+                              <select
+                                data-offline-window={a.id}
+                                value={String(o.windowMonths)}
+                                onchange={(e) => void changePolicy(a, Number(e.currentTarget.value), o.cacheMb)}
+                              >
+                                {#each WINDOWS as w (w.months)}
+                                  <option value={String(w.months)}>{w.label}</option>
+                                {/each}
+                              </select>
+                            </label>
+                            <span class="desc">Older messages are downloaded when you open them. The message list always shows all mail.</span>
+                            <label class="field">
+                              <span>Storage limit</span>
+                              <select
+                                data-offline-limit={a.id}
+                                value={o.cacheMb === null ? "none" : String(o.cacheMb)}
+                                onchange={(e) => {
+                                  const v = e.currentTarget.value;
+                                  void changePolicy(a, o.windowMonths, v === "none" ? null : Number(v));
+                                }}
+                              >
+                                {#each LIMITS as l (l.mb)}
+                                  <option value={l.mb === null ? "none" : String(l.mb)}>{l.label}</option>
+                                {/each}
+                              </select>
+                            </label>
+                            {#if pct !== null}
+                              <span class="meter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}
+                                ><span class="meter-fill" style:width="{pct}%"></span></span
+                              >
+                            {/if}
+                            <span class="desc tertiary" data-offline-usage={a.id}>{usageText(o)}</span>
+                            <span class="desc tertiary" data-offline-index={a.id}>{searchIndexText(o)}</span>
+                            <span class="desc" data-offline-status={a.id} role="status">{statusLine(o)}</span>
+                            {#if notice}
+                              <span class="notice note limit-notice" data-offline-notice={a.id}
+                                >{notice}
+                                <button type="button" class="link" onclick={() => raiseLimit(a.id)}>Raise limit</button></span
+                              >
+                            {/if}
+                            {#if offlineError[a.id]}
+                              <span class="desc error" role="alert">{offlineError[a.id]}</span>
+                            {/if}
+                          {/if}
+                        </div>
+                      {/if}
+                    {:else if tab === "sharing"}
+                      <div class="ad-sec" data-shared-with-me={a.id}>
+                        {#each shared[a.id] ?? [] as s (s.accountId)}
+                          <span class="desc">
+                            <strong>{s.name}</strong>{s.ownerEmail && s.ownerEmail !== s.name ? ` (${s.ownerEmail})` : ""}: {summaryText(s)}
+                          </span>
+                          {#each [...s.folders.map((f) => ["Folder", f] as const), ...s.calendars.map((f) => ["Calendar", f] as const), ...s.addressBooks.map((f) => ["Address book", f] as const)] as [what, item], i (i)}
+                            <span class="desc shared-item">{what} “{item.name}”: {presetLabel(item.preset)}</span>
+                          {/each}
+                        {/each}
+                        <span class="desc">The owner manages access; it appears in the folder pane under this account.</span>
+                        <span class="desc" data-shared-offline={a.id}>Offline mail uses the settings of {a.name}.</span>
+                      </div>
+                    {:else if tab === "subscription"}
+                      <div class="ad-sec">
+                        <div class="ad-line">
+                          <Icon name="calendar" />
+                          <div>
+                            <b>{a.host ?? "Calendar subscription"}</b>
+                            <span class="desc">Read-only calendar. The full address is kept in the system keychain.</span>
+                          </div>
+                        </div>
+                        <div class="ad-f">
+                          <span>Calendar address</span>
+                          <span class="ad-q"
+                            ><Icon name="lock" size={12} />Saved in the system keychain
+                            <button type="button" data-change-address={a.id} disabled={changingAddress === a.id} onclick={() => (changingAddress = a.id)}>Change address…</button></span
+                          >
+                        </div>
+                        <div class="ad-f">
+                          <span>Refresh</span>
+                          <button type="button" data-refresh-subscription={a.id} title="Read the calendar again now" disabled={refreshingSub !== null} onclick={() => void refreshNow(a)}
+                            ><Icon name="sync" size={14} />{refreshingSub === a.id ? "Refreshing…" : "Refresh now"}</button
+                          >
+                        </div>
+                        {#if subscriptionNote}
+                          <p class="desc" role="status" data-subscription-note>{subscriptionNote}</p>
+                        {/if}
+                      </div>
+                      {#if changingAddress === a.id && bridge}
+                        <div class="ad-sec sub-form change-address">
+                          <div class="ad-h">Change address</div>
+                          <SubscribeForm {bridge} change={a} onchanged={() => void addressChanged(a)} oncancel={() => (changingAddress = null)} />
+                        </div>
+                      {/if}
+                    {:else if tab === "remove"}
+                      {@const outbox = removingOutbox?.id === a.id ? removingOutbox.count : 0}
+                      <div class="ad-rm" data-remove-tab={a.id}>
+                        <h3>Remove {a.name} from this computer</h3>
+                        <h4><Icon name="trash" size={14} />Deleted from this computer</h4>
+                        <ul>
+                          {#if mail}
+                            <li>Its mail stored on this computer</li>
+                            <li>{bridge?.settings.passwordsKept === "memory" ? "The password kept in this tab" : "The saved password in the system keychain"}</li>
+                            {#if outbox > 0}
+                              <li data-remove-outbox>{outbox === 1 ? "One message" : `${outbox} messages`} in the Outbox, which will not be sent</li>
+                            {/if}
+                          {:else}
+                            <li>Its events stored on this computer</li>
+                            <li>The saved calendar address in the system keychain</li>
+                          {/if}
+                        </ul>
+                        <h4><Icon name="check" size={14} />Not touched</h4>
+                        <ul>
+                          {#if mail}
+                            <li>Mail, calendars and contacts on the server</li>
+                            <li>Your other accounts</li>
+                          {:else}
+                            <li>The published calendar; nothing is sent anywhere</li>
+                          {/if}
+                        </ul>
+                        {#if nextDef}
+                          <h4><Icon name="info" size={14} />Default account</h4>
+                          <ul>
+                            <li data-next-default={nextDef.id}>{a.name} is your default account. The next account in the list, {nextDef.name}, becomes the default.</li>
+                          </ul>
+                        {/if}
+                        <div class="ad-go">
+                          <small>{mail ? "You can add the account again later; its mail is downloaded again." : "You can subscribe to the calendar again later."}</small>
+                          <button type="button" class="primary danger" data-remove-account={a.id} onclick={() => void remove(a)}
+                            ><Icon name="trash" size={14} />Remove {a.name}</button
+                          >
+                        </div>
+                      </div>
+                    {/if}
                   </div>
-                  <div class="ad-f">
-                    <span>Refresh</span>
-                    <button type="button" data-refresh-subscription={a.id} title="Read the calendar again now" disabled={removing !== null || refreshingSub !== null} onclick={() => void refreshNow(a)}
-                      >{refreshingSub === a.id ? "Refreshing…" : "Refresh now"}</button
-                    >
-                  </div>
-                  <div class="ad-f">
-                    <span>Address</span>
-                    <button type="button" data-change-address={a.id} disabled={removing !== null || changingAddress === a.id} onclick={() => (changingAddress = a.id)}>Change address…</button>
-                  </div>
-                  {#if changingAddress === a.id && bridge}
-                    <div class="sub-form change-address">
-                      <SubscribeForm {bridge} change={a} onchanged={() => void addressChanged(a)} oncancel={() => (changingAddress = null)} />
-                    </div>
-                  {/if}
+                </div>
+                <div class="as-foot">
+                  <span class="as-hint">{tab === "remove" ? `Nothing is removed until you press Remove ${a.name}.` : "Changes on this tab are saved as you make them."}</span>
+                  <button type="button" class="primary" data-details-done onclick={requestClose}>Done</button>
                 </div>
               {/if}
             </div>
-            {#snippet footer()}
-              <button type="button" class="primary" data-details-done onclick={closeDetails}>Done</button>
-            {/snippet}
           </Sheet>
         {/if}
         {#if accounts.length > 1}
           <p class="sr-only" id="grip-hint">Press Alt+Up or Alt+Down to move the account.</p>
           <p class="sr-only" role="status" data-order-note>{orderNote}</p>
-        {/if}
-        {#if passwordNote}
-          <p class="desc password-note" role="status">{passwordNote}</p>
-        {/if}
-        {#if settingsNote}
-          <p class="desc password-note" role="status" data-settings-note>{settingsNote}</p>
-        {/if}
-        {#if subscriptionNote}
-          <p class="desc password-note" role="status" data-subscription-note>{subscriptionNote}</p>
-        {/if}
-        {#if changingSettings !== null && bridge}
-          {@const target = accounts.find((x) => x.id === changingSettings)}
-          {#if target}
-            <ChangeAccountSettings
-              {bridge}
-              account={target}
-              colour={accountColour(accounts, target.id)}
-              initial={changePrefill}
-              onsaved={() => void serverSettingsSaved(target)}
-              onrepair={() => openRepair(target.id)}
-              oncancel={closeServerSettings}
-            />
-          {/if}
-        {/if}
-        {#if repairing !== null && bridge}
-          {@const target = accounts.find((x) => x.id === repairing)}
-          {#if target}
-            <RepairAccount
-              {bridge}
-              account={target}
-              colour={accountColour(accounts, target.id)}
-              onuse={(found) => openServerSettings(target.id, found)}
-              onchange={() => openServerSettings(target.id)}
-              onclose={closeRepair}
-            />
-          {/if}
         {/if}
         {#if mailAccounts.length > 1 && !hiddenControls.has("default-account")}
           <label class="picker">
@@ -2737,19 +2557,6 @@
     color: var(--text-tertiary);
     font-size: var(--text-sm);
   }
-  .password {
-    align-items: flex-end;
-  }
-  .password input {
-    max-width: 320px;
-    margin: var(--space-1) 0;
-  }
-  .password .error {
-    color: var(--danger);
-  }
-  .password-note {
-    margin: var(--space-3) var(--space-1) 0;
-  }
   .initial.coloured {
     background: var(--acct);
     color: var(--accent-text);
@@ -2803,11 +2610,6 @@
   .grip svg {
     fill: currentColor;
   }
-  .more {
-    width: var(--control-h);
-    min-width: var(--control-h);
-    padding: 0;
-  }
   /* Settings, Accounts (card ux-64, D50, D51): one row of fixed height per own
      account, so that a drag never changes the list's size. The name opens the
      account's details sheet; long names and addresses end in an ellipsis with
@@ -2852,6 +2654,22 @@
     background: var(--sun);
     box-shadow: 0 0 0 1px var(--sun-text);
   }
+  .status-dot.err {
+    background: var(--danger);
+  }
+  /* A short word beside the dot when the account needs the user (card ux-65): the row keeps its height. */
+  .status-line {
+    flex: none;
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+  .status-line.err {
+    color: var(--danger);
+    font-weight: var(--weight-strong);
+  }
+  .status-line.warn {
+    color: var(--sun-text);
+  }
   .chev {
     display: grid;
     flex: none;
@@ -2875,9 +2693,9 @@
   }
   .ad-tabs {
     display: flex;
-    gap: var(--space-1);
-    margin: 0 calc(-1 * var(--space-6));
-    padding: 0 var(--space-6);
+    gap: 2px;
+    margin-top: var(--space-2);
+    padding: 0 var(--space-5);
     border-bottom: 1px solid var(--line);
   }
   .ad-tab {
@@ -2897,11 +2715,67 @@
     color: var(--text);
     font-weight: var(--weight-strong);
   }
+  .ad-tab:hover:not(:disabled):not([aria-selected="true"]) {
+    background: var(--surface-hover);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  }
+  .ad-tab:disabled {
+    color: var(--text-disabled, var(--text-tertiary));
+    opacity: 0.6;
+  }
+  /* Remove stands apart at the right and turns red when chosen (card ux-65). */
+  .ad-tab.rm {
+    margin-left: auto;
+  }
+  .ad-tab.rm[aria-selected="true"] {
+    border-bottom-color: var(--danger);
+    color: var(--danger);
+  }
   .ad-panel {
-    height: 270px;
-    box-sizing: border-box;
-    overflow: auto;
-    padding-top: var(--space-2);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .ad-rm h3 {
+    margin: 0 0 var(--space-2);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
+  }
+  .ad-rm h4 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: var(--space-2) 0 2px;
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+  }
+  .ad-rm ul {
+    margin: 0;
+    padding-left: calc(var(--space-5) + 6px);
+    display: grid;
+    gap: 2px;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .ad-go {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-md);
+    background: var(--danger-soft);
+  }
+  .ad-go small {
+    flex: 1;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .ad-go button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
   }
   .ad-line {
     display: flex;
@@ -2925,28 +2799,6 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
   }
-  .ad-danger {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-    margin-top: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--danger);
-    border-radius: var(--radius-md);
-    background: var(--danger-soft);
-  }
-  .ad-danger > .text {
-    flex: 1;
-    display: grid;
-    gap: 2px;
-  }
-  .ad-danger b {
-    color: var(--danger);
-    font-weight: var(--weight-strong);
-  }
-  .ad-danger .desc {
-    color: var(--text-secondary);
-  }
   .ad-sync {
     display: flex;
     align-items: center;
@@ -2955,6 +2807,10 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
     white-space: nowrap;
+  }
+  .ad-sync.err {
+    color: var(--danger);
+    font-weight: var(--weight-strong);
   }
   .ad-sec {
     display: grid;

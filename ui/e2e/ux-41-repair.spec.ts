@@ -1,11 +1,13 @@
 /**
- * Card ux-41, slice 2 (D51): "Repair…" in Settings, Accounts. Discovery for
+ * Card ux-41, slice 2 (D51): Repair in Settings, Accounts; since card ux-65
+ * "Check against published settings", a state of the Server tab. Discovery for
  * the account's address next to its current settings, the comparison, and
  * "Use these settings" opening the change form with the found values (the
  * user still tests and saves). Against the stub bridge, whose account 1 is
  * an IMAP account. See "Repair" in docs/02-architecture.md.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { openDetails } from "./helpers";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -17,10 +19,9 @@ const argsOf = (page: Page, method: string) =>
 
 async function openRepair(page: Page) {
   await page.goto("/?window=settings#accounts");
-  await page.getByRole("button", { name: "More actions for Test account" }).click();
-  await page.getByRole("menuitem", { name: "Repair…" }).click();
-  const sheet = page.getByRole("dialog", { name: "Check server settings" });
-  await expect(sheet).toBeVisible();
+  const sheet = await openDetails(page, undefined, "Server");
+  await sheet.getByRole("button", { name: "Check against published settings" }).click();
+  await expect(sheet.locator("[data-repair]")).toBeVisible();
   return sheet;
 }
 
@@ -40,8 +41,8 @@ test("Repair shows the sign-in, the table with the differing rows marked, and Us
   expect(await argsOf(page, "changeAccountSettings")).toEqual([]);
 
   await sheet.getByRole("button", { name: "Use these settings" }).click();
-  const form = page.getByRole("dialog", { name: "Server settings" });
-  await expect(form).toBeVisible();
+  const form = sheet;
+  await expect(form.locator("[data-change-settings]")).toBeVisible();
   await expect(page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host")).toHaveValue("mail.example.test");
   await expect(page.getByRole("group", { name: /^Outgoing/ }).getByLabel("Port")).toHaveValue("587");
   // The stored settings drive the hints, and Save still waits for a test.
@@ -76,8 +77,8 @@ test("a match, a JMAP offer and nothing found each say so", async ({ page }) => 
     const sheet = await openRepair(page);
     await expect(sheet.locator(`[data-repair-outcome=${outcome}]`)).toContainText(title);
     await expect(sheet.getByRole("button", { name: /Use these settings|Switch to JMAP/ })).toHaveCount(0);
-    // Escape closes the sheet even though nothing was offered to focus.
-    await expect(sheet.getByRole("button", { name: "Close" })).toBeFocused();
+    // The way back to the form has the focus, so Escape and Tab stay in the sheet.
+    await expect(sheet.getByRole("button", { name: "Server settings" })).toBeFocused();
     if (tried) await expect(sheet.locator("details")).toContainText(tried);
   }
 });
@@ -108,11 +109,13 @@ test("settings of a type the account cannot change to are not offered", async ({
   const sheet = await openRepair(page);
   await expect(sheet.locator("[data-repair-outcome=differs]")).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Use these settings" })).toHaveCount(0);
+  // Escape goes back to the form, unchanged.
   await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
+  await expect(sheet.locator("[data-repair]")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host")).toHaveValue("imap.example.test");
 });
 
-test("a failed sign-in with the current settings is shown with what to do, and Change settings opens the form", async ({ page }) => {
+test("a failed sign-in with the current settings is shown with what to do, and Server settings goes back to the form", async ({ page }) => {
   await page.addInitScript(() => {
     window.__nomailerStubOverrides = {
       repairAccount: {
@@ -132,12 +135,12 @@ test("a failed sign-in with the current settings is shown with what to do, and C
   const sheet = await openRepair(page);
   await expect(sheet.locator("[data-repair-signin=failed]")).toContainText("Signing in with your current settings fails");
   await expect(sheet.locator("[data-repair-signin=failed]")).toContainText("Can't reach imap.example.test on port 993");
-  await sheet.getByRole("button", { name: "Change settings…" }).click();
-  await expect(page.getByRole("dialog", { name: "Server settings" })).toBeVisible();
+  await sheet.getByRole("button", { name: "Server settings" }).click();
+  await expect(sheet.locator("[data-change-settings]")).toBeVisible();
   await expect(page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host")).toHaveValue("imap.example.test");
 });
 
-test("the change form links to Repair, and a lookup that cannot run says why", async ({ page }) => {
+test("the Server tab links to the check, and a lookup that cannot run says why", async ({ page }) => {
   await page.addInitScript(() => {
     window.__nomailerStubOverrides = {
       repairAccount: () => {
@@ -146,12 +149,12 @@ test("the change form links to Repair, and a lookup that cannot run says why", a
     };
   });
   await page.goto("/?window=settings#server-1");
-  const form = page.getByRole("dialog", { name: "Server settings" });
-  await form.getByRole("button", { name: "Repair…" }).click();
-  const sheet = page.getByRole("dialog", { name: "Check server settings" });
+  const sheet = page.getByRole("dialog", { name: "Account details" });
+  await sheet.getByRole("button", { name: "Check against published settings" }).click();
   await expect(sheet.getByRole("alert")).toContainText("no email address to look up");
-  await sheet.getByRole("button", { name: "Close" }).click();
-  await expect(sheet).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Server settings" }).click();
+  await expect(sheet.locator("[data-repair]")).toHaveCount(0);
+  await expect(page.locator("[role=dialog]")).toHaveCount(1);
 });
 
 test("the web client does not offer Repair", async ({ page }) => {
@@ -159,6 +162,6 @@ test("the web client does not offer Repair", async ({ page }) => {
     window.__nomailerStubProps = { "settings.hidden": ["account-settings"] };
   });
   await page.goto("/?window=settings#accounts");
-  await page.getByRole("button", { name: "More actions for Test account" }).click();
-  await expect(page.getByRole("menuitem", { name: "Repair…" })).toHaveCount(0);
+  const sheet = await openDetails(page, undefined, "Server");
+  await expect(sheet.getByRole("button", { name: "Check against published settings" })).toHaveCount(0);
 });

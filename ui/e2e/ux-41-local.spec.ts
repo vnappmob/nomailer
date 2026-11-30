@@ -56,9 +56,7 @@ test("a POP3 account switched to JMAP keeps its mail on this computer, and may u
     [pop3Form, signedIn] as const,
   );
   await page.goto("/?window=settings#accounts");
-  await openDetails(page, undefined, "Server");
-  await page.getByRole("button", { name: "Change settings…" }).click();
-  const sheet = page.getByRole("dialog", { name: "Server settings" });
+  const sheet = await openDetails(page, undefined, "Server");
   await sheet.getByLabel("Server type").selectOption("jmap");
   await expect(sheet.locator("[data-kind-change]")).toContainText("the mail on this computer stays");
   await sheet.getByLabel("Server address").fill("https://mail.example.test");
@@ -72,8 +70,8 @@ test("a POP3 account switched to JMAP keeps its mail on this computer, and may u
   const group = confirm.getByRole("group", { name: "Mail on this computer" });
   await expect(group.getByLabel('Keep it apart, in "On this computer"')).toBeChecked();
   await group.getByLabel("Upload it to the server once the account has synced").check();
-  await confirm.getByRole("button", { name: "Switch and download" }).click();
-  await expect(sheet).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Switch and download" }).click();
+  await expect(confirm).toHaveCount(0);
   const saved = await argsOf(page, "changeAccountSettings");
   expect(saved[0]![3]).toEqual({ switchMailbox: true, downloadAll: false, uploadLocal: true });
 });
@@ -103,9 +101,7 @@ test("a POP3 account on another POP3 server chooses between new mail and everyth
     [pop3Form, signedIn] as const,
   );
   await page.goto("/?window=settings#accounts");
-  await openDetails(page, undefined, "Server");
-  await page.getByRole("button", { name: "Change settings…" }).click();
-  const sheet = page.getByRole("dialog", { name: "Server settings" });
+  const sheet = await openDetails(page, undefined, "Server");
   await page.getByRole("group", { name: /^Incoming/ }).getByLabel("Host").fill("pop.new.example.test");
   await sheet.getByRole("button", { name: "Test" }).click();
   await expect(sheet.locator("[data-test-result=moved]")).toContainText("This is a different POP3 mailbox.");
@@ -113,7 +109,7 @@ test("a POP3 account on another POP3 server chooses between new mail and everyth
   const confirm = sheet.locator("[data-switch-confirm]");
   await expect(confirm.getByLabel("Download only new mail")).toBeChecked();
   await confirm.getByLabel("Download everything on the server again").check();
-  await confirm.getByRole("button", { name: "Switch", exact: true }).click();
+  await sheet.getByRole("button", { name: "Switch", exact: true }).click();
   const saved = await argsOf(page, "changeAccountSettings");
   expect(saved[0]![3]).toEqual({ switchMailbox: true, downloadAll: true, uploadLocal: false });
 });

@@ -4,47 +4,34 @@
    * another server type (card ux-41, D51, "Confirmation"): what is kept,
    * what is downloaded again from the new server, and the pending changes
    * that are not made there; for a POP3 account on another POP3 server,
-   * whether to download only new mail. Cancel has the focus.
+   * whether to download only new mail. A step of the Server tab of Account
+   * details (card ux-65): Back and Switch are in the sheet's footer, which
+   * reads the choices made here.
    */
-  import { onMount } from "svelte";
-  import type { SaveChoices, SettingsTestReport } from "../bridge";
+  import type { SettingsTestReport } from "../bridge";
   import Icon from "../lib/Icon.svelte";
   import { downloadedLines, keptLines, switchWarnings } from "../lib/accountSettings";
   import { fileSize } from "../lib/format";
 
   let {
     report,
-    busy,
-    onconfirm,
-    oncancel,
+    downloads = $bindable("new"),
+    local = $bindable("keep"),
   }: {
     report: SettingsTestReport;
-    busy: boolean;
-    onconfirm: (choices: SaveChoices) => void;
-    oncancel: () => void;
+    /** For a POP3 account on another POP3 server: download only new mail, or everything again. */
+    downloads?: "new" | "all";
+    /** The mail on this computer of a POP3 account: kept apart, or uploaded. */
+    local?: "keep" | "upload";
   } = $props();
-
-  let downloads = $state<"new" | "all">("new");
-  let local = $state<"keep" | "upload">("keep");
-  let cancel = $state<HTMLButtonElement | null>(null);
 
   let pending = $derived(report.pending ?? null);
   let hasLocal = $derived((report.localMail?.count ?? 0) > 0);
-
-  onMount(() => queueMicrotask(() => cancel?.focus()));
-
-  function confirm() {
-    onconfirm({
-      switchMailbox: true,
-      downloadAll: downloads === "all",
-      uploadLocal: local === "upload",
-    });
-  }
 </script>
 
 <div class="confirm" data-switch-confirm>
   {#if report.restartDownloads}
-    <h3>Switch to the new POP3 server?</h3>
+    <h3 tabindex="-1">Switch to the new POP3 server?</h3>
     <p>The mail on this computer stays as it is. Choose what to download from the new server.</p>
     <fieldset>
       <legend class="sr">Download from the new server</legend>
@@ -56,7 +43,7 @@
       >
     </fieldset>
   {:else}
-    <h3>Switch this account to the new server?</h3>
+    <h3 tabindex="-1">Switch this account to the new server?</h3>
     <div class="groups">
       <section aria-labelledby="sc-kept">
         <h4 id="sc-kept"><Icon name="check" size={14} />Kept</h4>
@@ -92,12 +79,6 @@
       <p class="warn"><Icon name="info" size={14} /><span>{line}</span></p>
     {/each}
   {/if}
-  <div class="actions">
-    <button type="button" bind:this={cancel} onclick={oncancel} disabled={busy}>Cancel</button>
-    <button type="button" class="primary" onclick={confirm} disabled={busy}
-      >{busy ? "Switching…" : report.restartDownloads ? "Switch" : "Switch and download"}</button
-    >
-  </div>
 </div>
 
 <style>
@@ -109,8 +90,12 @@
   }
   h3 {
     margin: 0;
-    font-size: var(--text-md);
+    font-size: var(--text-lg);
+    font-weight: var(--weight-strong);
     color: var(--text);
+  }
+  h3:focus {
+    outline: none;
   }
   p {
     margin: 0;
@@ -175,10 +160,5 @@
     flex: none;
     margin-top: 2px;
     color: var(--text-tertiary);
-  }
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--space-2);
   }
 </style>

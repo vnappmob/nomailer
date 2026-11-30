@@ -365,12 +365,8 @@ pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
         .iter()
         .filter(|a| crate::subscription::provides_mail(&a.session_url))
         .collect();
-    let default = app
-        .settings
-        .get()
-        .default_account
-        .filter(|id| senders.iter().any(|a| a.id.0 == *id))
-        .or_else(|| senders.first().map(|a| a.id.0));
+    let senders: Vec<i64> = senders.iter().map(|a| a.id.0).collect();
+    let default = effective_default(app.settings.get().default_account, &senders);
     // In the order the user chose (card ux-38, D50); the default above
     // stays the oldest account when none is saved.
     let order = app.store.account_order().map_err(|e| store_error(&e))?;
@@ -395,6 +391,27 @@ pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
             dto
         })
         .collect())
+}
+
+/// The account new messages are sent from: the saved choice while that
+/// account still sends mail, else the oldest account that does (`senders`
+/// is in the order the accounts were added).
+fn effective_default(saved: Option<i64>, senders: &[i64]) -> Option<i64> {
+    saved
+        .filter(|id| senders.contains(id))
+        .or_else(|| senders.first().copied())
+}
+
+/// The default after the default account `removed` is removed: the first
+/// other account with mail in the order of the account list, top to bottom
+/// (card ux-65). `order` is the list's order and may name accounts without
+/// mail, which never become the default (D59).
+fn default_after_removal(order: &[i64], senders: &[i64], removed: i64) -> Option<i64> {
+    order
+        .iter()
+        .copied()
+        .find(|id| *id != removed && senders.contains(id))
+        .or_else(|| senders.iter().copied().find(|id| *id != removed))
 }
 
 /// Records the order of the user's own accounts (card ux-38, D50), set by
@@ -1165,8 +1182,30 @@ pub async fn remove_account(
     push: PushState<'_>,
     account_id: i64,
 ) -> Result<(), String> {
+    // The default before the removal: when it is the account removed, the
+    // next one in the list takes its place (card ux-65).
+    let accounts = app.store.accounts().map_err(|e| store_error(&e))?;
+    let senders: Vec<i64> = accounts
+        .iter()
+        .filter(|a| crate::subscription::provides_mail(&a.session_url))
+        .map(|a| a.id.0)
+        .collect();
+    let was_default =
+        effective_default(app.settings.get().default_account, &senders) == Some(account_id);
+    let order: Vec<i64> = app
+        .store
+        .account_order()
+        .map_err(|e| store_error(&e))?
+        .into_iter()
+        .map(|id| id.0)
+        .collect();
     let app = Arc::clone(&app);
-    blocking(move || block_on(mail::remove_account(&app, AccountId(account_id)))).await?;
+    let removed = Arc::clone(&app);
+    blocking(move || block_on(mail::remove_account(&removed, AccountId(account_id)))).await?;
+    if was_default {
+        let next = default_after_removal(&order, &senders, account_id);
+        app.settings.update(|s| s.default_account = next)?;
+    }
     push.unwatch(AccountId(account_id));
     crate::windows::notify(&handle, "accounts");
     Ok(())
@@ -3326,6 +3365,34 @@ pub async fn import_pim_run(
         ))
     })
     .await
+}
+
+#[cfg(test)]
+mod default_account_tests {
+    use super::{default_after_removal, effective_default};
+
+    #[test]
+    fn the_saved_default_holds_while_it_sends_mail() {
+        assert_eq!(effective_default(Some(3), &[1, 2, 3]), Some(3));
+        assert_eq!(effective_default(Some(9), &[1, 2, 3]), Some(1));
+        assert_eq!(effective_default(None, &[2, 1]), Some(2));
+        assert_eq!(effective_default(None, &[]), None);
+    }
+
+    /// Card ux-65: removing the default makes the next account in the list,
+    /// top to bottom, the default; never a calendar subscription.
+    #[test]
+    fn removing_the_default_picks_the_first_other_account_in_list_order() {
+        // The list shows 4, 1, 7 (a subscription), 2; account 1 is the oldest.
+        let order = [4, 1, 7, 2];
+        let senders = [1, 2, 4];
+        assert_eq!(default_after_removal(&order, &senders, 4), Some(1));
+        assert_eq!(default_after_removal(&order, &senders, 1), Some(4));
+        assert_eq!(default_after_removal(&[7, 2, 1], &senders, 1), Some(2));
+        // Accounts missing from the order (none was ever saved) fall back to age.
+        assert_eq!(default_after_removal(&[], &senders, 1), Some(2));
+        assert_eq!(default_after_removal(&order, &[4], 4), None);
+    }
 }
 
 #[cfg(test)]
