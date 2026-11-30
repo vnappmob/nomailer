@@ -7,6 +7,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Added
 
 - **Rules for POP accounts.** POP accounts get the Rules dialog too. Their rules run on this computer when nomailer downloads mail, so a message lands in its folder, read or flagged, before it shows in the Inbox. They are not synced to webmail or other devices. If webmail filters on the server move mail out of the Inbox, which POP never downloads, the Rules page lists them so you know why that mail is missing.
+- **Folders for POP accounts.** You can create your own folders and subfolders on a POP account (New folder, Shift+Cmd+N on a Mac, Ctrl+Shift+E elsewhere), and rename, move and delete them like other folders. They are kept on this computer only. Rules can file mail into them, and follow a folder you rename or move. Deleting a folder for good, or emptying Deleted Items, also deletes the copies left on the mail server.
 
 ### Changed
 
