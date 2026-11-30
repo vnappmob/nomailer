@@ -293,6 +293,19 @@ export const bridge: CoreBridge = {
   // UI adds the server's results for the text.
   searchLocal: (accountId, text, filters) =>
     call(() => core.searchLocal(accountId, text, filters ? JSON.stringify(filters) : undefined)),
+  // The web client offers no scope across accounts (D68); several targets
+  // are searched one at a time and merged as the desktop core does.
+  searchLocalIn: async (targets, text, filters) => {
+    const rows: EmailRow[] = [];
+    for (const t of targets) {
+      const found = await call<EmailRow[]>(() =>
+        core.searchLocal(t.accountId, text, JSON.stringify({ ...filters, mailboxId: t.mailboxId })),
+      );
+      rows.push(...found.map((r) => ({ ...r, accountId: t.accountId })));
+    }
+    rows.sort((x, y) => (y.receivedAt ?? 0) - (x.receivedAt ?? 0));
+    return rows.slice(0, 200);
+  },
   searchServer: (accountId, text, filters) =>
     call(() => core.searchServer(accountId, text, filters ? JSON.stringify(filters) : undefined)),
   createMailbox: (accountId, name, parentId) =>

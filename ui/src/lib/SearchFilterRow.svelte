@@ -4,6 +4,8 @@
   import type { CategoryDef, Mailbox, SearchFilters } from "../bridge";
   import { mailboxTree } from "./format";
   import Icon from "./Icon.svelte";
+  import Segmented from "./Segmented.svelte";
+  import type { SearchScope } from "./searchScope";
   import { DATE_PRESETS, dateRange, type DatePreset } from "./searchFilters";
 
   /**
@@ -20,7 +22,17 @@
     onchange,
     onpreset,
     categories = [],
+    scope = "account",
+    scopes = [],
+    onscope,
+    folderFilter = true,
   }: {
+    /** The search scope (D68) and its choices; no control with fewer than two. */
+    scope?: SearchScope;
+    scopes?: { value: SearchScope; label: string }[];
+    onscope?: (next: SearchScope) => void;
+    /** The Folder chip applies (This account); hidden when the scope names the folder or spans accounts. */
+    folderFilter?: boolean;
     /** The master list, for the Category filter (card p4-23). */
     categories?: CategoryDef[];
     filters: SearchFilters;
@@ -76,19 +88,24 @@
 </script>
 
 <div class="filters" role="group" aria-label="Search filters">
-  <label class="chip pick" class:on={filters.mailboxId != null}>
-    <span aria-hidden="true">{folderLabel}</span><Icon name="chevronDown" size={12} />
-    <span class="visually-hidden">Folder</span>
-    <select
-      value={filters.mailboxId ?? ""}
-      onchange={(e) => change({ mailboxId: e.currentTarget.value === "" ? null : Number(e.currentTarget.value) })}
-    >
-      <option value="">Folder: All folders</option>
-      {#each tree as node (node.mailbox.id)}
-        <option value={node.mailbox.id}>{" ".repeat(node.depth)}{node.mailbox.name}</option>
-      {/each}
-    </select>
-  </label>
+  {#if scopes.length > 1 && onscope}
+    <Segmented value={scope} options={scopes} label="Search in" onchange={onscope} small />
+  {/if}
+  {#if folderFilter}
+    <label class="chip pick" class:on={filters.mailboxId != null}>
+      <span aria-hidden="true">{folderLabel}</span><Icon name="chevronDown" size={12} />
+      <span class="visually-hidden">Folder</span>
+      <select
+        value={filters.mailboxId ?? ""}
+        onchange={(e) => change({ mailboxId: e.currentTarget.value === "" ? null : Number(e.currentTarget.value) })}
+      >
+        <option value="">Folder: All folders</option>
+        {#each tree as node (node.mailbox.id)}
+          <option value={node.mailbox.id}>{" ".repeat(node.depth)}{node.mailbox.name}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
   {#if categories.length > 0}
     <label class="chip pick" class:on={(filters.category ?? null) !== null}>
       <span aria-hidden="true">{filters.category ? `Category: ${filters.category}` : "Category"}</span><Icon name="chevronDown" size={12} />

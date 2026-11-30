@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use crate::backend::mail::{MailBackend, RemoteEmailId, RemoteMailboxId};
-use crate::model::{AccountId, EmailListItem, SearchFilters};
+use crate::model::{AccountId, EmailListItem, MailboxId, SearchFilters, ViewEmail};
 use crate::shell::Store;
 use crate::shell::persistence::StoreError;
 use crate::sync::{SyncError, reapply_pending, store_summaries};
@@ -197,6 +197,53 @@ pub fn local<S: Store>(
         return Ok(Vec::new());
     }
     store.search_emails(account, query.as_deref(), &filters, LOCAL_LIMIT)
+}
+
+/// Where a search with a scope looks (card ux-42, slice 6, D68): an
+/// account, and optionally one of its folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchTarget {
+    pub account: AccountId,
+    /// Only this folder of the account; `None` searches every folder.
+    pub mailbox: Option<MailboxId>,
+}
+
+/// Searches several accounts in the store (D68): the local search of
+/// [`local`] for each target, a target's folder replacing the filters'
+/// folder, merged newest first and cut to [`LOCAL_LIMIT`]. Emails without a
+/// date come last; ties keep the targets' order. The store is asked one
+/// account at a time, so every query uses that account's index.
+///
+/// # Errors
+///
+/// Fails if the store fails for any target.
+pub fn local_in<S: Store>(
+    store: &S,
+    targets: &[SearchTarget],
+    text: &str,
+    filters: &SearchFilters,
+) -> Result<Vec<ViewEmail>, StoreError> {
+    let mut found = Vec::new();
+    for target in targets {
+        let mut narrowed = filters.clone();
+        if target.mailbox.is_some() || targets.len() > 1 {
+            // A folder belongs to one account, so a folder filter cannot
+            // narrow a search of several accounts.
+            narrowed.mailbox = target.mailbox;
+        }
+        found.extend(
+            local(store, target.account, text, &narrowed)?
+                .into_iter()
+                .map(|email| ViewEmail {
+                    account: target.account,
+                    email,
+                }),
+        );
+    }
+    // A stable sort, so equal dates keep the targets' order.
+    found.sort_by_key(|r| std::cmp::Reverse(r.email.received_at));
+    found.truncate(LOCAL_LIMIT as usize);
+    Ok(found)
 }
 
 /// The filters with blank texts dropped and long ones cut. A text filter

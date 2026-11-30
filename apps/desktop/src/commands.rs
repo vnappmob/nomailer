@@ -2906,6 +2906,44 @@ pub fn search_local(
         .map_err(|e| store_error(&e))
 }
 
+/// One place a search with a scope looks (card ux-42, slice 6, D68).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTargetDto {
+    account_id: i64,
+    mailbox_id: Option<i64>,
+}
+
+/// The local search of several accounts or folders, merged newest first;
+/// rows carry their account.
+#[tauri::command]
+pub fn search_local_in(
+    app: AppState<'_>,
+    targets: Vec<SearchTargetDto>,
+    text: String,
+    filters: Option<SearchFiltersDto>,
+) -> Result<Vec<EmailRowDto>, String> {
+    let filters = filters.map(SearchFilters::from).unwrap_or_default();
+    use nomailer_core::search::SearchTarget;
+    let targets: Vec<SearchTarget> = targets
+        .into_iter()
+        .map(|t| SearchTarget {
+            account: AccountId(t.account_id),
+            mailbox: t.mailbox_id.map(MailboxId),
+        })
+        .collect();
+    Ok(
+        nomailer_core::search::local_in(&app.store, &targets, &text, &filters)
+            .map_err(|e| store_error(&e))?
+            .into_iter()
+            .map(|r| EmailRowDto {
+                account_id: Some(r.account.0),
+                ..EmailRowDto::from(r.email)
+            })
+            .collect(),
+    )
+}
+
 #[tauri::command]
 pub async fn search_server(
     app: AppState<'_>,

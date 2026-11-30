@@ -112,6 +112,7 @@ fn main() {
             "dismiss_dropped_changes",
             "change_account_settings",
             "search_local",
+            "search_local_in",
             "search_server",
             "load_older",
             "focus_mailbox",

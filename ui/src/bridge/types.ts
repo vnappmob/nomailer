@@ -310,6 +310,12 @@ export interface CoreBridge {
    */
   searchLocal(accountId: number, text: string, filters?: SearchFilters): Promise<EmailRow[]>;
   /**
+   * The stored messages of several accounts or folders matching the text and
+   * the filters (a target's folder replaces the Folder filter), merged newest
+   * first, at most 200; each row carries its `accountId` (D68).
+   */
+  searchLocalIn(targets: SearchTarget[], text: string, filters?: SearchFilters): Promise<EmailRow[]>;
+  /**
    * Asks the server for the text; the results are stored, and those that pass
    * the filters are returned.
    */
@@ -1585,6 +1591,13 @@ export interface SearchFilters {
   before?: number | null;
   /** Has this category (card p4-23). */
   category?: string | null;
+}
+
+/** One place a search with a scope looks (card ux-42, slice 6, D68). */
+export interface SearchTarget {
+  accountId: number;
+  /** Only this folder of the account; null for every folder. */
+  mailboxId: number | null;
 }
 
 export interface Address {
