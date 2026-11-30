@@ -35,6 +35,7 @@ async fn open(transcript: &str) -> (ImapMailBackend<TestStream>, MockStream) {
     let connector = TestConnector {
         imap: Some(mock.clone()),
         smtp: None,
+        sieve: None,
     };
     let backend =
         ImapMailBackend::connect(&connector, &imap_endpoint(Security::Tls), USER, PASSWORD)
@@ -57,6 +58,7 @@ async fn starttls_comes_before_the_login() {
     let connector = TestConnector {
         imap: Some(mock.clone()),
         smtp: None,
+        sieve: None,
     };
     let backend = ImapMailBackend::connect(
         &connector,
@@ -76,6 +78,7 @@ async fn no_starttls_means_no_login() {
     let connector = TestConnector {
         imap: Some(mock.clone()),
         smtp: None,
+        sieve: None,
     };
     let err = ImapMailBackend::connect(
         &connector,

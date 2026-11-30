@@ -3005,7 +3005,7 @@ pub fn rule_saves_replace_each_other_and_keep_the_server_support<S: Store>(store
     let account = account(store);
     let extensions = vec!["fileinto".to_owned()];
     store
-        .replace_rules(account, true, &extensions, &RulesScript::None)
+        .replace_rules(account, true, &extensions, ".", &RulesScript::None)
         .unwrap();
     let set = |name: &str| RuleSet {
         rules: vec![Rule {
@@ -3033,6 +3033,8 @@ pub fn rule_saves_replace_each_other_and_keep_the_server_support<S: Store>(store
     let stored = store.rules(account).unwrap().unwrap();
     assert!(stored.supported);
     assert_eq!(stored.extensions, extensions);
+    // The separator the server reported survives a save (card p5-08).
+    assert_eq!(stored.folder_separator, ".");
     assert_eq!(stored.script, RulesScript::Own(set("two")));
     assert!(
         !store

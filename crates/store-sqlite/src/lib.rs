@@ -596,6 +596,7 @@ impl SqliteStore {
         conn.execute_batch(templates::SCHEMA).map_err(err)?;
         // Likewise; see "P2: rules as Sieve".
         conn.execute_batch(rules::SCHEMA).map_err(err)?;
+        rules::upgrade(&conn)?;
         // Likewise; see "P2: PST import".
         conn.execute_batch(import::SCHEMA).map_err(err)?;
         import::upgrade(&conn)?;
@@ -2454,9 +2455,17 @@ impl Store for SqliteStore {
         account: AccountId,
         supported: bool,
         extensions: &[String],
+        folder_separator: &str,
         script: &RulesScript,
     ) -> Result<(), StoreError> {
-        rules::replace(&*self.conn()?, account, supported, extensions, script)
+        rules::replace(
+            &*self.conn()?,
+            account,
+            supported,
+            extensions,
+            folder_separator,
+            script,
+        )
     }
 
     fn queue_rules(

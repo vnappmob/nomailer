@@ -4,7 +4,9 @@
 //! when the store opens, outside the numbered migrations.
 
 use nomailer_core::model::{AccountId, OperationKind, RulesScript, RulesState};
-use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::{
+    Condition, DEFAULT_FOLDER_SEPARATOR, Disposition, Field, Rule, RuleSet,
+};
 use nomailer_core::shell::persistence::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -28,9 +30,29 @@ CREATE TABLE IF NOT EXISTS rules (
     kind            TEXT NOT NULL DEFAULT 'none',
     rules_json      TEXT,
     foreign_name    TEXT,
-    foreign_text    TEXT
+    foreign_text    TEXT,
+    folder_separator TEXT NOT NULL DEFAULT '/'
 );
 ";
+
+/// Adds the column a table created before card p5-08 lacks.
+pub fn upgrade(conn: &Connection) -> Result<(), StoreError> {
+    let present: bool = conn
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('rules') WHERE name = 'folder_separator'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !present {
+        conn.execute(
+            "ALTER TABLE rules ADD COLUMN folder_separator TEXT NOT NULL DEFAULT '/'",
+            [],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
 
 fn condition_json(c: &Condition) -> Value {
     match c {
@@ -150,7 +172,8 @@ pub fn parse_operation(args: &Value) -> Option<OperationKind> {
 pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT supported, extensions_json, kind, rules_json, foreign_name, foreign_text
+            "SELECT supported, extensions_json, kind, rules_json, foreign_name, foreign_text,
+                    folder_separator
              FROM rules WHERE account_id = ?1",
             [account.0],
             |r| {
@@ -161,12 +184,13 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
                 ))
             },
         )
         .optional()
         .map_err(err)?;
-    let Some((supported, extensions, kind, rules, name, text)) = row else {
+    let Some((supported, extensions, kind, rules, name, text, folder_separator)) = row else {
         return Ok(None);
     };
     let extensions: Vec<String> = serde_json::from_str(&extensions).map_err(err)?;
@@ -186,6 +210,7 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
     Ok(Some(RulesState {
         supported,
         extensions,
+        folder_separator,
         script,
     }))
 }
@@ -195,6 +220,7 @@ pub fn replace(
     account: AccountId,
     supported: bool,
     extensions: &[String],
+    folder_separator: &str,
     script: &RulesScript,
 ) -> Result<(), StoreError> {
     let (kind, rules, name, text) = match script {
@@ -206,12 +232,14 @@ pub fn replace(
     };
     conn.execute(
         "INSERT INTO rules
-             (account_id, supported, extensions_json, kind, rules_json, foreign_name, foreign_text)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             (account_id, supported, extensions_json, kind, rules_json, foreign_name, foreign_text,
+              folder_separator)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(account_id) DO UPDATE SET
              supported = excluded.supported, extensions_json = excluded.extensions_json,
              kind = excluded.kind, rules_json = excluded.rules_json,
-             foreign_name = excluded.foreign_name, foreign_text = excluded.foreign_text",
+             foreign_name = excluded.foreign_name, foreign_text = excluded.foreign_text,
+             folder_separator = excluded.folder_separator",
         params![
             account.0,
             i64::from(supported),
@@ -219,7 +247,8 @@ pub fn replace(
             kind,
             rules,
             name,
-            text
+            text,
+            folder_separator
         ],
     )
     .map_err(err)?;
@@ -244,13 +273,16 @@ pub fn queue(
     if !exists {
         return Ok(false);
     }
-    let (supported, extensions) =
-        get(&tx, account)?.map_or((true, Vec::new()), |s| (s.supported, s.extensions));
+    let (supported, extensions, separator) = get(&tx, account)?.map_or_else(
+        || (true, Vec::new(), DEFAULT_FOLDER_SEPARATOR.to_owned()),
+        |s| (s.supported, s.extensions, s.folder_separator),
+    );
     replace(
         &tx,
         account,
         supported,
         &extensions,
+        &separator,
         &RulesScript::Own(set.clone()),
     )?;
     // The last save wins; an attempt in flight finishes first because the
@@ -274,4 +306,41 @@ pub fn queue(
     .map_err(err)?;
     tx.commit().map_err(err)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_table_from_before_the_separator_gains_it_with_slash() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY);
+             INSERT INTO accounts (id) VALUES (1);
+             CREATE TABLE rules (
+                 account_id      INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                 supported       INTEGER NOT NULL,
+                 extensions_json TEXT NOT NULL DEFAULT '[]',
+                 kind            TEXT NOT NULL DEFAULT 'none',
+                 rules_json      TEXT,
+                 foreign_name    TEXT,
+                 foreign_text    TEXT
+             );
+             INSERT INTO rules (account_id, supported) VALUES (1, 1);",
+        )
+        .unwrap();
+        upgrade(&conn).unwrap();
+        // Twice is harmless.
+        upgrade(&conn).unwrap();
+        let state = get(&conn, AccountId(1)).unwrap().unwrap();
+        assert_eq!(state.folder_separator, "/");
+        replace(&conn, AccountId(1), true, &[], ".", &RulesScript::None).unwrap();
+        assert_eq!(
+            get(&conn, AccountId(1)).unwrap().unwrap().folder_separator,
+            "."
+        );
+    }
 }

@@ -6,3 +6,13 @@ recorded from a real mailbox. Addresses use the reserved `example.org` and
 `example.com` domains (RFC 2606) and all content is invented.
 
 The format is described in `src/mock.rs`.
+
+## ManageSieve transcripts
+
+The `*.sieve` files are ManageSieve sessions (RFC 5804) for the tests in
+`src/managesieve.rs` and `src/sieve_tests.rs`, in the format described in the
+`mock` module of `src/managesieve.rs`. `sieve-session.sieve` follows the shape
+of an exchange recorded with a test server on 2026-11-30, with the host, the
+user, the implementation string, the greeting text and the script content
+replaced; the others are written by hand from the grammar in RFC 5804
+section 4. The user is `user@example.test` and the password `test-password`.

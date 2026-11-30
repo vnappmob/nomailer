@@ -23,6 +23,7 @@ mod changes;
 pub mod discovery;
 mod flags;
 mod headers;
+pub mod managesieve;
 mod pool;
 mod refs;
 pub mod smtp;
@@ -39,6 +40,8 @@ mod pool_tests;
 #[cfg(test)]
 mod rw_tests;
 #[cfg(test)]
+mod sieve_tests;
+#[cfg(test)]
 mod test_connector;
 
 use std::fmt;
@@ -47,7 +50,7 @@ use std::io;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
-pub use account::{ImapAccount, ImapSettings};
+pub use account::{ImapAccount, ImapSettings, SieveProbe};
 pub use address::{AccountAddress, AddressError};
 pub use backend::{ImapMailBackend, ServerReport};
 pub use pool::{PoolLimits, SessionPool};

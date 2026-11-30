@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use nomailer_backend_imap::{AccountAddress, ImapAccount, ImapSettings};
+use nomailer_backend_imap::{AccountAddress, ImapAccount, ImapSettings, SieveProbe};
 use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_backend_pop3::{Pop3Account, Pop3Address, Pop3Settings};
 use nomailer_core::backend::mail::MailboxRole;
@@ -793,14 +793,88 @@ async fn connect_imap(
         password,
         name,
     };
-    ImapAccount::connect_pooled(
+    let mut backend = ImapAccount::connect_pooled(
         TcpConnector,
         settings,
         OsRandom,
         SystemClock,
         app.imap_pools.of(account.id),
     )
-    .await
+    .await?;
+    // What the ManageSieve server offered (card p5-08): the probe of this
+    // run, else what the last sync stored, so the queue can save rules
+    // without dialling port 4190 first.
+    let known = app.imap_pools.sieve(account.id).or_else(|| {
+        app.store
+            .rules(account.id)
+            .ok()
+            .flatten()
+            .map(|r| SieveProbe {
+                offered: r.supported,
+                extensions: r.extensions,
+            })
+    });
+    if let Some(probe) = known {
+        backend.set_sieve(probe);
+    }
+    Ok(backend)
+}
+
+/// A connection refused outright: nothing listens on the port.
+fn refused_connection(e: &MailError) -> bool {
+    matches!(e, MailError::Network(kind) if kind.contains("refused"))
+}
+
+/// Probes the ManageSieve server of an IMAP account when the last probe is
+/// old enough (card p5-08, D71). Any failure counts as "no rules", except a
+/// network failure on an account whose rules worked, which keeps them; a
+/// network failure other than a refused connection is tried again sooner. Logs the outcome without host or user.
+async fn refresh_sieve(app: &App, id: AccountId, backend: &mut AccountBackend) {
+    if !app.imap_pools.sieve_due(id, Instant::now()) {
+        return;
+    }
+    let known = app.imap_pools.sieve(id).or_else(|| {
+        app.store.rules(id).ok().flatten().map(|r| SieveProbe {
+            offered: r.supported,
+            extensions: r.extensions,
+        })
+    });
+    let Some(result) = backend.probe_sieve().await else {
+        return;
+    };
+    let (probe, retry_soon) = match result {
+        Ok(probe) => (probe, false),
+        Err(e) => {
+            crate::logging::debug(
+                "sync",
+                &format!("account {}: sieve probe failed: {:?}", id.0, e.kind()),
+            );
+            match known {
+                Some(known) if e.is_transient() && known.supports_rules() => {
+                    if let AccountBackend::Imap(b) = backend {
+                        b.set_sieve(known.clone());
+                    }
+                    (known, true)
+                }
+                // A network failure before any answer is tried again soon;
+                // a refused connection, sign-in or STARTTLS stands longer.
+                _ => (
+                    SieveProbe::default(),
+                    e.is_transient() && !refused_connection(&e),
+                ),
+            }
+        }
+    };
+    crate::logging::info(
+        "sync",
+        &format!(
+            "account {}: sieve offered={} rules={}",
+            id.0,
+            probe.offered,
+            probe.supports_rules()
+        ),
+    );
+    app.imap_pools.remember_sieve(id, probe, retry_soon);
 }
 
 async fn connect_pop3(account: &Account, password: String) -> Result<Pop3Backend, MailError> {
@@ -941,7 +1015,9 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     let _ = queue::sync_identities(&mut backend, &app.store, id).await;
     // Likewise for the automatic reply settings.
     let _ = queue::sync_auto_replies(&mut backend, &app.store, id).await;
-    // And for the rules.
+    // And for the rules, after checking an IMAP account's ManageSieve
+    // server when that is due (card p5-08).
+    refresh_sieve(app, id, &mut backend).await;
     let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
     // And for templates and quick text (card ux-57).
     let _ = nomailer_core::templates::sync(&mut backend, &app.store, id).await;

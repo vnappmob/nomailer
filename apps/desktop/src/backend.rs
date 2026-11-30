@@ -121,6 +121,20 @@ impl AccountBackend {
     }
 }
 
+impl AccountBackend {
+    /// Probes the ManageSieve server on an IMAP account's host (card
+    /// p5-08); `None` for other accounts, whose rules (if any) need no
+    /// probe.
+    pub(crate) async fn probe_sieve(
+        &mut self,
+    ) -> Option<Result<nomailer_backend_imap::SieveProbe, MailError>> {
+        match self {
+            Self::Imap(backend) => Some(backend.probe_sieve().await),
+            Self::Jmap(_) | Self::Pop3(_) | Self::Ics(_) => None,
+        }
+    }
+}
+
 /// Forwards a call to whichever backend the account has.
 macro_rules! forward {
     ($self:ident, $b:ident => $call:expr) => {
@@ -391,6 +405,10 @@ impl SieveScripts for AccountBackend {
 
     fn sieve_extensions(&self) -> Vec<String> {
         forward!(self, b => b.sieve_extensions())
+    }
+
+    fn sieve_folder_separator(&self) -> Option<String> {
+        forward!(self, b => b.sieve_folder_separator())
     }
 
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {

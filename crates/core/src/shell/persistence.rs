@@ -898,12 +898,14 @@ pub trait Store {
     fn rules(&self, account: AccountId) -> Result<Option<RulesState>, StoreError>;
 
     /// Stores what the server holds: whether it offers Sieve, its
-    /// extensions and the script in effect.
+    /// extensions, what separates nested folder names in a rule and the
+    /// script in effect.
     fn replace_rules(
         &self,
         account: AccountId,
         supported: bool,
         extensions: &[String],
+        folder_separator: &str,
         script: &RulesScript,
     ) -> Result<(), StoreError>;
 

@@ -590,6 +590,9 @@ pub struct RulesState {
     pub supported: bool,
     /// The Sieve extensions the server accepts.
     pub extensions: Vec<String>,
+    /// What goes between folder names in a rule's folder path; see
+    /// [`crate::backend::sieve::SieveScripts::sieve_folder_separator`].
+    pub folder_separator: String,
     pub script: RulesScript,
 }
 

@@ -11,7 +11,7 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{AccountId, MailboxId};
 use nomailer_core::queue::{self, QueueError};
 use nomailer_core::report::{self, ReportInput};
-use nomailer_core::rules::{self, Condition, Disposition, Field, Rule, RuleSet};
+use nomailer_core::rules::{Condition, Disposition, Field, Rule, RuleSet};
 use nomailer_core::shell::{Clock, Store};
 use serde::{Deserialize, Serialize};
 
@@ -204,8 +204,7 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
 
 /// The account's folder paths and the path of its Trash folder.
 fn folders(app: &App, account: AccountId) -> Result<(Vec<String>, Option<String>), String> {
-    let mailboxes = app.store.mailboxes(account).map_err(|e| store_error(&e))?;
-    let paths = rules::folder_paths(&mailboxes);
+    let paths = queue::rule_folders(&app.store, account).map_err(|e| store_error(&e))?;
     let trash = paths
         .iter()
         .find(|f| f.role == Some(MailboxRole::Trash))
@@ -419,6 +418,7 @@ mod tests {
                 account,
                 true,
                 &["fileinto".to_owned(), "imap4flags".to_owned()],
+                "/",
                 &RulesScript::None,
             )
             .unwrap();
