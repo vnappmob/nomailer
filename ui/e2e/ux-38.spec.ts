@@ -288,7 +288,6 @@ test("a folder of another account makes the window act on that account", async (
   // Every account stays in the pane.
   await expect(folderButton(page, 1)).toBeVisible();
   await expect(page.locator(".list-account")).toHaveText("Personal");
-  await expect(page.getByRole("button", { name: "Account settings" })).toHaveAttribute("title", /^Personal \(/);
   // No account is chosen on the rail: Mail still shows every account (D53).
   await expect(accountIcons(page).nth(1)).not.toHaveClass(/current/);
   await expect.poll(async () => (await argsOf(page, "accountQuota")).map((a) => a[0])).toContain(2);

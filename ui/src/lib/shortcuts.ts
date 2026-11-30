@@ -118,7 +118,7 @@ export const SHORTCUTS: Shortcut[] = [
   },
   {
     action: "sync",
-    label: "Send and receive (sync)",
+    label: "Sync",
     mac: [{ key: "F9" }],
     other: [{ key: "F9" }],
     verifiedAgainstOutlook: false,

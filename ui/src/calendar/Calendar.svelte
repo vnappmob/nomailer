@@ -59,6 +59,8 @@
     printRequest = 0,
     onnotice,
     onaddaccount,
+    onsync,
+    syncing = false,
   }: {
     bridge: CoreBridge;
     /** Every account, own and linked; those whose server offers calendars are read. */
@@ -79,6 +81,10 @@
     onnotice?: (text: string) => void;
     /** Add an account, from the empty state. */
     onaddaccount?: () => void;
+    /** Syncs every account now (the Sync command, F9); resolves when it is done. */
+    onsync?: () => Promise<void>;
+    /** A sync is running. */
+    syncing?: boolean;
   } = $props();
 
   const calendar = $derived(bridge.calendar);
@@ -651,8 +657,7 @@
       delete: () => {
         if (selected && mayWrite(selected)) remove(selected);
       },
-      sync: () =>
-        void Promise.all(offering.map((a) => bridge.syncAccount(a.id))).then(refresh, (err) => (notice = err instanceof Error ? err.message : String(err))),
+      sync: () => void onsync?.().then(refresh, (err) => (notice = err instanceof Error ? err.message : String(err))),
     };
     const f = action ? run[action] : undefined;
     if (f && !(e.repeat && action === "delete")) {
@@ -695,13 +700,22 @@
       { id: "reminders", label: "Reminders", icon: "bell", title: "Show the Reminders window", run: () => void showReminders() },
       { id: "more", label: "More", icon: "more", title: "More commands", run: onmore },
     ];
-    return { primary, groups, trailing };
+    const sync: Command = {
+      id: "sync",
+      label: syncing ? "Syncing…" : "Sync",
+      icon: "sync",
+      title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${hint("sync")}): check every account now`,
+      pressed: syncing,
+      busy: syncing,
+      run: () => void onsync?.().then(refresh, (err) => (notice = err instanceof Error ? err.message : String(err))),
+    };
+    return { primary, sync, groups, trailing };
   });
 </script>
 
 <svelte:window onkeydown={keydown} />
 
-<CommandBar label="Calendar commands" primary={commands.primary} groups={commands.groups} trailing={commands.trailing} />
+<CommandBar label="Calendar commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
 <div class="calendar">
   <aside class="side" aria-label="Calendars">
     <MiniMonth

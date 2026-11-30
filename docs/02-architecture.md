@@ -607,6 +607,10 @@ Not verified: real providers' files beyond the synthetic fixtures; how many doma
 
 This is the UI part of P2 item "Complete Outlook-style shortcut set, drag and drop to folders, context menus" in `docs/03-roadmap.md`. It uses the existing bridge commands only (read state, flag, move, delete, reply, create draft, sync); there is no core, bridge or schema change, so invariants 1, 2 and 4 are untouched.
 
+### Sync, app version and update (card ux-66)
+
+Sync is the second command of the command bar in Mail, Calendar and Contacts (F9). It calls the existing `syncAccount` for every own account in turn (linked accounts follow their parent; a calendar subscription is an own account and is refreshed too); each call syncs the account and then wakes the queue (`mail::wake_account`: operations waiting on a retry are due at once and the queue thread runs them, the Outbox included; read from the code, not measured against a server). While it runs the command reads "Syncing…", a second press does nothing, the status bar reads "Syncing · <account> <n> of <total> accounts · <stored> new" and "Outbox: sending <n>", and Esc stops it before the next account. Offline, it does nothing. The title bar shows the build's version (`getUpdateState`); where the build can update itself, the app checks `checkForUpdate` at start-up and every six hours and shows "Update to X.Y.Z" while an offer is held. Its popover shows the release notes the offer carries and offers Later (hides the button until the offer changes or the app restarts) and Install and restart (`installUpdate`, progress from `onUpdateProgress`). It reuses the updater of Settings, About (D54); nothing new in the shell.
+
 ### Shortcuts
 
 All bindings are one table in `ui/src/lib/shortcuts.ts`. The window handler in `App.svelte` and the composer ask `shortcutFor(event)` which action an event is; nothing else matches keys. `Mod` is Cmd on macOS and Ctrl elsewhere. Message actions work on the selected message and, as before, only when focus is not in a text field and no message is being composed.
@@ -618,7 +622,7 @@ All bindings are one table in `ui/src/lib/shortcuts.ts`. The window handler in `
 | Reply all | Cmd+Shift+R | Ctrl+Shift+R |
 | Forward | Cmd+J | Ctrl+F |
 | Send (in the composer) | Cmd+Enter | Ctrl+Enter |
-| Send and receive (sync) | F9 | F9 |
+| Sync | F9 | F9 |
 | Search | Cmd+E | Ctrl+E or F3 |
 | Delete | Delete or Backspace | Delete or Backspace |
 | Delete permanently, after a confirmation (ux-23) | not bound | Shift+Delete |
