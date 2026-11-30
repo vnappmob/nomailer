@@ -3168,7 +3168,7 @@ pub fn folders_made_here_survive_a_replaced_folder_list<S: Store>(store: &S) {
     store
         .replace_mailboxes(account, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
         .unwrap();
-    let kept = store.mailbox(orders).unwrap().expect("kept");
+    let kept = store.mailbox(orders).unwrap().unwrap();
     assert_eq!(kept.name, "Orders");
     assert_eq!(kept.parent, Some(RemoteMailboxId("a".into())));
     assert_eq!(
