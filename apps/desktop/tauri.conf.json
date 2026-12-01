@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "nomailer",
+  "productName": "NoMailer",
   "version": "../../package.json",
   "identifier": "com.vnappmob.nomailer",
   "build": {
@@ -21,7 +21,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "nomailer",
+        "title": "NoMailer",
         "width": 1200,
         "height": 780,
         "minWidth": 760,
@@ -70,13 +70,18 @@
       "icons/icon.png"
     ],
     "shortDescription": "Mail, calendar and contacts, JMAP-first",
-    "longDescription": "nomailer is an open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring.",
+    "longDescription": "NoMailer is an open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring.",
     "category": "Productivity",
     "copyright": "Copyright (c) 2026 Kris Luu (VNAppMob). Licensed under the Apache License, Version 2.0.",
-    "publisher": "nomailer",
+    "publisher": "NoMailer",
     "homepage": "https://nomailer.vnappmob.com",
     "license": "Apache-2.0",
     "createUpdaterArtifacts": true,
+    "windows": {
+      "wix": {
+        "upgradeCode": "60791782-cdba-51aa-95fd-8c781f032968"
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "11.0",
       "entitlements": "entitlements.plist"
