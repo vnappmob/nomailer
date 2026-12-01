@@ -179,7 +179,7 @@ test("Settings shows the quota of an account and the undo send choice", async ({
   });
   await page.goto("/?window=settings#accounts");
   await openDetails(page);
-  await expect(page.locator("[data-quota-account]").first()).toContainText("of 9.3 GB used (95%)");
+  await expect(page.locator("[data-quota-account]").first()).toContainText("of 9.3 GB (95%)");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "General" }).click();
   await page.getByLabel("Undo send").selectOption("10");

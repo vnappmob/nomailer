@@ -39,11 +39,11 @@ const policyCalls = (page: Page) =>
 test("Settings shows the offline mail of an account and changes the window and the limit", async ({ page }) => {
   await answerWith(page, offlineMail);
   await page.goto("/?window=settings#accounts");
-  await openDetails(page, undefined, "Offline mail");
+  await openDetails(page);
   const group = page.getByRole("group", { name: /^Offline mail/ });
   await expect(group).toBeVisible();
-  await expect(group.getByLabel("Download message contents")).toHaveValue("3");
-  await expect(group.getByLabel("Download message contents").locator("option")).toHaveText([
+  await expect(group.getByLabel("Message contents")).toHaveValue("3");
+  await expect(group.getByLabel("Message contents").locator("option")).toHaveText([
     "Last month",
     "Last 3 months",
     "Last 6 months",
@@ -61,7 +61,7 @@ test("Settings shows the offline mail of an account and changes the window and t
   );
   await expect(group.locator("[data-offline-notice]")).toHaveCount(0);
 
-  await group.getByLabel("Download message contents").selectOption("6");
+  await group.getByLabel("Message contents").selectOption("6");
   await group.getByLabel("Storage limit").selectOption("none");
   expect(await policyCalls(page)).toEqual([
     [1, 6, 2048],
@@ -72,7 +72,7 @@ test("Settings shows the offline mail of an account and changes the window and t
 test("without a limit the bar goes; the storage notice names the date and Raise limit focuses the select", async ({ page }) => {
   await answerWith(page, { ...offlineMail, cacheMb: null, cutAt: Date.UTC(2026, 7, 3, 12) / 1000, state: "low-power" });
   await page.goto("/?window=settings#accounts");
-  await openDetails(page, undefined, "Offline mail");
+  await openDetails(page);
   const group = page.getByRole("group", { name: /^Offline mail/ });
   await expect(group.locator("[data-offline-usage]")).toHaveText("640 MB used");
   await expect(group.getByRole("progressbar")).toHaveCount(0);
@@ -88,9 +88,9 @@ test("a POP3 account shows one line instead of the group", async ({ page }) => {
   await answerWith(page, { ...offlineMail, kind: "downloads" });
   await page.goto("/?window=settings#accounts");
   const sheet = await openDetails(page);
-  // A POP3 account has no Offline mail tab; General says it keeps everything.
+  // A POP3 account has no download window or limit; the Offline mail group of General says it keeps everything.
   await expect(sheet.getByRole("tab", { name: "Offline mail" })).toHaveCount(0);
-  await expect(sheet.locator("[data-offline-mail]")).toContainText("Mail from this account is kept on this computer in full.");
+  await expect(sheet.locator("[data-offline-mail]")).toContainText("All mail is kept on this computer");
   await expect(sheet.getByLabel("Storage limit")).toHaveCount(0);
 });
 
@@ -165,7 +165,7 @@ test("only Settings asks for the sums over whole tables", async ({ page }) => {
     p.evaluate(() => (window.__nomailerStub?.calls as Recorded[]).filter((c) => c.method === "offlineMail").map((c) => c.args[1] ?? false));
   expect((await asked(page)).every((d) => d === false)).toBe(true);
   await page.goto("/?window=settings#accounts");
-  await openDetails(page, undefined, "Offline mail");
+  await openDetails(page);
   await expect(page.locator("[data-offline-usage]")).toBeVisible();
   expect((await asked(page)).every((d) => d === true)).toBe(true);
 });

@@ -172,6 +172,9 @@
 
   onMount(async () => {
     await load();
+    // The password field is part of the form, which exists once the settings are read: it takes the focus
+    // that the sign-in banner asks for, after the sheet's own first focus.
+    if (banner && !oauth) setTimeout(() => void focus("[data-password-field]"), 0);
     // Opened from a network error: the check is the next step. The summary appears only once the
     // settings are read; after the sheet's own first focus, which runs on the next task.
     if (focusCheck && !banner) setTimeout(() => void focus("[data-check-published]"), 0);
@@ -370,60 +373,141 @@
   });
 </script>
 
-{#snippet passwordField()}
-  {#if oauth}
-    <div class="fld oauth">
-      <span class="lbl">Password</span>
-      <div class="oauth-line">
-        <span>Signs in with the server.</span>
-        {#if !signingIn}
-          <button type="button" data-sign-in-again onclick={() => (signingIn = true)}>Sign in again…</button>
+{#snippet signInGroup()}
+  <div class="af-g" role="group" aria-labelledby="as-signin" data-signin-group>
+    <div class="af-h" id="as-signin">Sign-in</div>
+    {#if form && stored}
+      <label class="af-l" for="as-username">User name</label>
+      <div class="af-c">
+        <input
+          id="as-username"
+          bind:value={form.username}
+          spellcheck="false"
+          autocomplete="username"
+          placeholder={form.kind === "jmap" ? undefined : "Same as the sending address"}
+        />
+        {#if textWas(stored.username, form.username)}<span class="af-help">{textWas(stored.username, form.username)}</span>{/if}
+      </div>
+    {/if}
+    {#if oauth}
+      <div class="af-l">Password</div>
+      <div class="af-c">
+        <span class="af-v">
+          <span>Signs in with the server.</span>
+          {#if !signingIn}
+            <button type="button" data-sign-in-again onclick={() => (signingIn = true)}>Sign in again…</button>
+          {/if}
+        </span>
+        {#if signingIn}
+          <div class="signin" role="group" aria-label="Sign in again as {account.username}">
+            <span class="af-help" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}
+              >{passwordError ??
+                "NoMailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}</span
+            >
+            <div class="row-acts">
+              <button type="button" onclick={() => (signingIn = false)} disabled={busy === "signin"}>Cancel</button>
+              <button type="button" class="primary" disabled={busy === "signin"} onclick={() => void signInAgain()}
+                >{busy === "signin" ? "Opening…" : "Sign in"}</button
+              >
+            </div>
+          </div>
         {/if}
       </div>
-      {#if signingIn}
-        <div class="signin" role="group" aria-label="Sign in again as {account.username}">
-          <span class="kc" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}
-            >{passwordError ??
-              "NoMailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}</span
-          >
-          <div class="row-acts">
-            <button type="button" onclick={() => (signingIn = false)} disabled={busy === "signin"}>Cancel</button>
-            <button type="button" class="primary" disabled={busy === "signin"} onclick={() => void signInAgain()}
-              >{busy === "signin" ? "Opening…" : "Sign in"}</button
+    {:else}
+      <label class="af-l" for="as-password">Password</label>
+      <div class="af-c">
+        <input
+          id="as-password"
+          type="password"
+          bind:value={password}
+          autocomplete="current-password"
+          spellcheck="false"
+          placeholder={banner ? "Current password" : "Leave empty to keep the saved password"}
+          class:invalid={marked.has("password") || passwordError !== null}
+          aria-invalid={marked.has("password") || passwordError !== null}
+          aria-describedby="as-pw-note"
+          data-password-field
+          data-autofocus={banner ? true : undefined}
+          onkeydown={(e) => {
+            if (e.key === "Enter" && passwordOnly) {
+              e.preventDefault();
+              void savePassword();
+            }
+          }}
+        />
+        <span class="af-help" id="as-pw-note" class:error={passwordError !== null} role={passwordError ? "alert" : passwordNote ? "status" : undefined}>
+          {#if !passwordError && !passwordNote}<Icon name="lock" size={12} />{/if}{passwordError ??
+            passwordNote ??
+            (bridge.settings.passwordsKept === "memory"
+              ? "The password is kept in this tab's memory only. A new one is kept only if the server accepts it."
+              : "The saved password is kept in the system keychain. A new one is kept only if the server accepts it.")}
+        </span>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet serverGroup(which: "incoming" | "outgoing")}
+  {#if form && stored}
+    {@const server = form[which]}
+    {#if server}
+      {@const was = stored.kind === form.kind ? serverWas(stored[which], server) : null}
+      <div class="af-g" role="group" aria-labelledby="as-{which}">
+        <div class="af-h" id="as-{which}">{which === "incoming" ? `Incoming (${KIND_SHORT[form.kind]})` : "Outgoing (SMTP)"}</div>
+        <div class="af-l">Server</div>
+        <div class="af-c">
+          <div class="af-srv">
+            <input
+              bind:value={server.host}
+              aria-label="Host"
+              spellcheck="false"
+              class:invalid={marked.has(`${which}.host`)}
+              aria-invalid={marked.has(`${which}.host`)}
+            />
+            <input
+              type="number"
+              class="port"
+              min="1"
+              max="65535"
+              aria-label="Port"
+              bind:value={server.port}
+              class:invalid={marked.has(`${which}.port`)}
+              aria-invalid={marked.has(`${which}.port`)}
+            />
+            <select
+              aria-label="Security"
+              value={server.security}
+              class:invalid={marked.has(`${which}.security`)}
+              aria-invalid={marked.has(`${which}.security`)}
+              onchange={(e) => setSecurity(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
             >
+              <option value="tls">SSL/TLS</option>
+              <option value="starttls">STARTTLS</option>
+            </select>
           </div>
+          {#if was}<span class="af-help" data-was={which}>{was}</span>{/if}
         </div>
-      {/if}
-    </div>
-  {:else}
-    <label class="fld">
-      <span class="lbl">Password</span>
-      <input
-        type="password"
-        bind:value={password}
-        autocomplete="current-password"
-        spellcheck="false"
-        placeholder={banner ? "Current password" : "Leave empty to keep the saved password"}
-        class:invalid={marked.has("password") || passwordError !== null}
-        aria-invalid={marked.has("password") || passwordError !== null}
-        aria-describedby="as-pw-note"
-        data-password-field
-        data-autofocus={banner ? true : undefined}
-        onkeydown={(e) => {
-          if (e.key === "Enter" && passwordOnly) {
-            e.preventDefault();
-            void savePassword();
-          }
-        }}
-      />
-      <span class="kc" id="as-pw-note" class:error={passwordError !== null} role={passwordError ? "alert" : passwordNote ? "status" : undefined}>
-        {#if !passwordError && !passwordNote}<Icon name="lock" size={12} />{/if}{passwordError ??
-          passwordNote ??
-          (bridge.settings.passwordsKept === "memory"
-            ? "The password is kept in this tab's memory only. A new one is kept only if the server accepts it."
-            : "The saved password is kept in the system keychain. A new one is kept only if the server accepts it.")}
-      </span>
-    </label>
+        {#if which === "outgoing"}
+          <label class="af-l" for="as-sending">Sending address</label>
+          <div class="af-c">
+            <input id="as-sending" bind:value={form.email} type="email" spellcheck="false" />
+            {#if stored.kind !== "jmap" && textWas(stored.email, form.email)}<span class="af-help">{textWas(stored.email, form.email)}</span>{/if}
+          </div>
+        {:else if form.kind === "pop3"}
+          <div class="af-l">Messages</div>
+          <div class="af-c">
+            <label class="af-choice"><input type="checkbox" bind:checked={form.leaveOnServer} />Leave messages on the server</label>
+          </div>
+          {#if form.leaveOnServer}
+            <label class="af-l" for="as-leave-days">Delete after</label>
+            <div class="af-c">
+              <input id="as-leave-days" type="number" class="days" min="0" max="3650" bind:value={form.leaveDays} />
+              <span class="af-help">Days; 0 keeps them on the server.</span>
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {/if}
   {/if}
 {/snippet}
 
@@ -467,16 +551,14 @@
         {#if note}
           <p class="saved" role="status" data-settings-note>{note}</p>
         {/if}
-        {#if banner || !canChange}
-          {@render passwordField()}
-        {/if}
         {#if loadError}
           <p class="error" role="alert">{loadError}</p>
         {:else if canChange && (!form || !stored)}
           <p class="muted">Loading…</p>
         {:else if form && stored}
+          <!-- The form pattern of the sheet (card ux-70, mockups settings-acct-sheet-server and -password). -->
           <form
-            class="form"
+            class="af"
             data-change-settings={account.id}
             onsubmit={(e) => {
               e.preventDefault();
@@ -484,113 +566,52 @@
               else if (formChanged) void test();
             }}
           >
-            <label class="fld">
-              <span class="lbl">Server type</span>
-              <select value={form.kind} onchange={(e) => chooseKind((e.currentTarget as HTMLSelectElement).value as ServerKind)}>
-                {#each kinds as k (k)}
-                  <option value={k}>{KIND_LABEL[k]}</option>
-                {/each}
-              </select>
-            </label>
-
-            {#if form.kind !== stored.kind}
-              <p class="info" data-kind-change>
-                <Icon name="info" size={14} />
-                <span
-                  >Changing from {KIND_SHORT[stored.kind]} to {KIND_SHORT[form.kind]} downloads this account's mail again from the {KIND_SHORT[form.kind]} server{stored.kind ===
-                  "pop3"
-                    ? "; the mail on this computer stays, under “On this computer”"
-                    : ""}. Test shows whether the new settings work.</span
-                >
-              </p>
+            {#if banner}
+              {@render signInGroup()}
             {/if}
-
-            {#if form.kind === "jmap"}
-              <label class="fld">
-                <span class="lbl">Server address</span>
-                <input
-                  bind:value={form.server}
-                  type="url"
-                  spellcheck="false"
-                  autocomplete="url"
-                  class:invalid={marked.has("server")}
-                  aria-invalid={marked.has("server")}
-                />
-                {#if stored.kind === "jmap" && textWas(stored.server, form.server)}<span class="was">{textWas(stored.server, form.server)}</span>{/if}
-              </label>
-              <label class="fld">
-                <span class="lbl">User name</span>
-                <input bind:value={form.username} spellcheck="false" autocomplete="username" />
-                {#if textWas(stored.username, form.username)}<span class="was">{textWas(stored.username, form.username)}</span>{/if}
-              </label>
-              <span class="hint">Only secure addresses that start with https:// are accepted.</span>
-            {:else}
-              {#each ["incoming", "outgoing"] as const as which (which)}
-                {@const server = form[which]}
-                {#if server}
-                  {@const was = stored.kind === form.kind ? serverWas(stored[which], server) : null}
-                  <div class="group" role="group" aria-labelledby="as-{which}">
-                    <div class="sl" id="as-{which}">{which === "incoming" ? `Incoming (${KIND_SHORT[form.kind]})` : "Outgoing (SMTP)"}</div>
-                    <div class="g3">
-                      <label class="fld">
-                        <span class="lbl">Host</span>
-                        <input bind:value={server.host} spellcheck="false" class:invalid={marked.has(`${which}.host`)} aria-invalid={marked.has(`${which}.host`)} />
-                      </label>
-                      <label class="fld port">
-                        <span class="lbl">Port</span>
-                        <input
-                          type="number"
-                          min="1"
-                          max="65535"
-                          bind:value={server.port}
-                          class:invalid={marked.has(`${which}.port`)}
-                          aria-invalid={marked.has(`${which}.port`)}
-                        />
-                      </label>
-                      <label class="fld">
-                        <span class="lbl">Security</span>
-                        <select
-                          value={server.security}
-                          class:invalid={marked.has(`${which}.security`)}
-                          aria-invalid={marked.has(`${which}.security`)}
-                          onchange={(e) => setSecurity(which, (e.currentTarget as HTMLSelectElement).value as ConnectionSecurity)}
-                        >
-                          <option value="tls">SSL/TLS</option>
-                          <option value="starttls">STARTTLS</option>
-                        </select>
-                      </label>
-                      {#if was}<span class="was" data-was={which}>{was}</span>{/if}
-                    </div>
-                  </div>
+            <div class="af-g">
+              <label class="af-l" for="as-kind">Server type</label>
+              <div class="af-c">
+                <select id="as-kind" value={form.kind} onchange={(e) => chooseKind((e.currentTarget as HTMLSelectElement).value as ServerKind)}>
+                  {#each kinds as k (k)}
+                    <option value={k}>{KIND_LABEL[k]}</option>
+                  {/each}
+                </select>
+                {#if form.kind !== stored.kind}
+                  <p class="info" data-kind-change>
+                    <Icon name="info" size={14} />
+                    <span
+                      >Changing from {KIND_SHORT[stored.kind]} to {KIND_SHORT[form.kind]} downloads this account's mail again from the {KIND_SHORT[form.kind]} server{stored.kind ===
+                      "pop3"
+                        ? "; the mail on this computer stays, under “On this computer”"
+                        : ""}. Test shows whether the new settings work.</span
+                    >
+                  </p>
                 {/if}
-              {/each}
-              <div class="g2">
-                <label class="fld">
-                  <span class="lbl">User name</span>
-                  <input bind:value={form.username} spellcheck="false" autocomplete="username" placeholder="Same as the sending address" />
-                  {#if textWas(stored.username, form.username)}<span class="was">{textWas(stored.username, form.username)}</span>{/if}
-                </label>
-                <label class="fld">
-                  <span class="lbl">Sending address</span>
-                  <input bind:value={form.email} type="email" spellcheck="false" />
-                  {#if stored.kind !== "jmap" && textWas(stored.email, form.email)}<span class="was">{textWas(stored.email, form.email)}</span>{/if}
-                </label>
               </div>
-              {#if form.kind === "pop3"}
-                <div class="leave">
-                  <label class="choice"><input type="checkbox" bind:checked={form.leaveOnServer} />Leave messages on the server</label>
-                  {#if form.leaveOnServer}
-                    <label class="fld days">
-                      <span class="lbl">Delete them after this many days (0 keeps them)</span>
-                      <input type="number" min="0" max="3650" bind:value={form.leaveDays} />
-                    </label>
-                  {/if}
+              {#if form.kind === "jmap"}
+                <label class="af-l" for="as-jmap-server">Server address</label>
+                <div class="af-c">
+                  <input
+                    id="as-jmap-server"
+                    bind:value={form.server}
+                    type="url"
+                    spellcheck="false"
+                    autocomplete="url"
+                    class:invalid={marked.has("server")}
+                    aria-invalid={marked.has("server")}
+                  />
+                  {#if stored.kind === "jmap" && textWas(stored.server, form.server)}<span class="af-help">{textWas(stored.server, form.server)}</span>{/if}
+                  <span class="af-help">Only secure addresses that start with https:// are accepted.</span>
                 </div>
               {/if}
+            </div>
+            {#if form.kind !== "jmap"}
+              {@render serverGroup("incoming")}
+              {@render serverGroup("outgoing")}
             {/if}
-
             {#if !banner}
-              {@render passwordField()}
+              {@render signInGroup()}
             {/if}
             {#if formError}
               <p class="error" role="alert">{formError}</p>
@@ -598,6 +619,9 @@
             <!-- Enter in a field tests the values, as Test does. -->
             <button type="submit" hidden aria-hidden="true" tabindex="-1"></button>
           </form>
+        {:else if !canChange}
+          <!-- The web client changes only the password. -->
+          <div class="af">{@render signInGroup()}</div>
         {/if}
       {/if}
     </div>
@@ -788,47 +812,38 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
   }
-  .form {
-    display: grid;
-    gap: var(--space-3);
-  }
-  .fld {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-    min-width: 0;
-  }
-  .fld input,
-  .fld select {
-    color: var(--text);
-    font-size: var(--text-md);
-    max-width: none;
-  }
   .invalid {
     border-color: var(--danger) !important;
   }
-  .kc {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--text-tertiary);
-    font-size: var(--text-sm);
-  }
-  .kc.error {
-    color: var(--danger);
-  }
-  .oauth-line,
-  .row-acts {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    color: var(--text);
-    font-size: var(--text-md);
-  }
   .row-acts {
     justify-content: flex-end;
+  }
+  .muted {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+  .row-acts {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+  .af-c > .signin {
+    width: 100%;
+    max-width: 440px;
+    box-sizing: border-box;
+  }
+  /* The form starts a step below the banner, the summary and the note above it. */
+  .banner ~ .af,
+  .sum ~ .af {
+    margin-top: var(--space-2);
+  }
+  .af > .error {
+    margin: 0;
+  }
+  .af-c > .info {
+    max-width: 440px;
   }
   .signin {
     display: grid;
@@ -836,59 +851,6 @@
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--line);
     border-radius: var(--radius-md);
-  }
-  .sl {
-    font-size: var(--text-xs);
-    font-weight: var(--weight-strong);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--text-tertiary);
-    margin-bottom: var(--space-1);
-  }
-  .g3 {
-    display: grid;
-    grid-template-columns: 1fr 72px 132px;
-    gap: var(--space-2);
-    align-items: end;
-  }
-  .g2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--space-2) var(--space-3);
-  }
-  .was {
-    grid-column: 1 / -1;
-    font-size: var(--text-xs);
-    color: var(--text-tertiary);
-    overflow-wrap: anywhere;
-  }
-  .hint,
-  .muted {
-    margin: 0;
-    font-size: var(--text-sm);
-    color: var(--text-tertiary);
-  }
-  .port input {
-    appearance: textfield;
-  }
-  .port input::-webkit-inner-spin-button,
-  .port input::-webkit-outer-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
-  }
-  .leave {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-  .choice {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-  }
-  .days input {
-    max-width: 6rem;
   }
   .info {
     display: flex;

@@ -60,6 +60,7 @@
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
   import { quotaAdvice } from "../lib/quota";
+  import { QUOTA_TOGGLE_SHOWN, loadQuotaLine, saveQuotaLine } from "../lib/quotaPref";
   import { LIMITS, WINDOWS, limitNotice, searchIndexText, statusLine, usagePercent, usageText } from "../lib/offlineMail";
   import { longDate } from "../lib/format";
   import {
@@ -164,6 +165,8 @@
   let offlineError = $state<Record<number, string>>({});
   /** The mailbox quota of each account the server reports one for (card p4-15). */
   let quotas = $state<Record<number, Quota>>({});
+  /** Whether each account's mailbox space shows in the folder pane; per installation, off by default (card ux-70). */
+  let quotaLine = $state<Record<number, boolean>>({});
   /** Mail on this computer and held changes of each account (card ux-41, D51). */
   let locals = $state<Record<number, LocalMailStatus>>({});
   /** What others share with the user, by the account it comes through. */
@@ -244,7 +247,7 @@
   /** The account whose details sheet is open (cards ux-64, ux-65). */
   let detailsFor = $state<number | null>(null);
   const detailsAccount = $derived(detailsFor === null ? undefined : accounts.find((x) => x.id === detailsFor));
-  type DetailsTab = "general" | "server" | "offline" | "sharing" | "subscription" | "remove";
+  type DetailsTab = "general" | "server" | "sharing" | "subscription" | "remove";
   /** The tab of the details sheet that is showing. */
   let detailsTab = $state<DetailsTab>("general");
   /** The tab last shown for each account in this window; the sheet opens on it again (card ux-65). */
@@ -264,12 +267,10 @@
   let signInErrors = $state<Record<number, string>>({});
   /** The account whose Server tab was opened from a network error: its check takes the focus. */
   let checkFor = $state<number | null>(null);
-  /** The tabs that apply to an account: a subscription has no server, offline mail or sharing. */
+  /** The tabs that apply to an account: a subscription has no server or sharing. */
   function detailsTabs(a: Account): { id: DetailsTab; label: string }[] {
     if (!hasMail(a)) return [{ id: "general", label: "General" }, { id: "subscription", label: "Subscription" }, { id: "remove", label: "Remove" }];
     const tabs: { id: DetailsTab; label: string }[] = [{ id: "general", label: "General" }, { id: "server", label: "Server" }];
-    const o = offlineMail[a.id];
-    if (o && o.kind !== "downloads") tabs.push({ id: "offline", label: "Offline mail" });
     if (shared[a.id]) tabs.push({ id: "sharing", label: "Sharing" });
     tabs.push({ id: "remove", label: "Remove" });
     return tabs;
@@ -884,6 +885,13 @@
     await loadOffline();
   }
 
+  function setQuotaLine(id: number, on: boolean) {
+    quotaLine[id] = on;
+    saveQuotaLine(() => localStorage, id, on);
+    // The main window reads the value when it shows the quota line (not built yet).
+    void notifyChanged("mail");
+  }
+
   /** "Raise limit" in the storage notice: the Storage limit select takes the focus. */
   function raiseLimit(id: number) {
     document.querySelector<HTMLElement>(`[data-offline-limit="${id}"]`)?.focus();
@@ -906,6 +914,7 @@
       if (list.length > 0) sharedRead[a.id] = list;
     }
     quotas = read;
+    quotaLine = Object.fromEntries(accounts.map((a) => [a.id, loadQuotaLine(() => localStorage, a.id)]));
     await loadOffline();
     locals = localRead;
     shared = sharedRead;
@@ -1469,153 +1478,211 @@
                 <div class="as-body">
                   <div class="as-scroll">
                     {#if tab === "general"}
-                      <div class="ad-sec">
-                        <label class="ad-f">
-                          <span>Name</span>
-                          <input
-                            class="name"
-                            aria-label="Account name"
-                            maxlength="80"
-                            data-account-name={a.id}
-                            bind:value={nameDraft}
-                            disabled={hiddenControls.has("rename-account")}
-                            onblur={() => void saveName(a)}
-                            onkeydown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void saveName(a);
-                              } else if (e.key === "Escape" && nameDraft !== a.name) {
-                                // Escape first puts the name back; the next one closes the sheet.
-                                e.preventDefault();
-                                e.stopPropagation();
-                                nameDraft = a.name;
-                              }
-                            }}
-                          />
-                        </label>
-                        {#if colour !== null}
-                          <div class="ad-f" role="group" aria-label="Colour of {a.name}">
-                            <span>Colour</span>
-                            <span class="ad-cols">
-                              {#each COLOUR_NAMES as colourName, k (colourName)}
-                                <button
-                                  type="button"
-                                  class="colour-option"
-                                  class:ring={colour === k + 1}
-                                  data-colour-option={k + 1}
-                                  style="--c: var(--cal-{k + 1});"
-                                  aria-label={colourName}
-                                  aria-pressed={colour === k + 1}
-                                  title={colourName}
-                                  onclick={() => void chooseColour(a.id, k + 1)}
-                                ></button>
-                              {/each}
-                            </span>
+                      <!-- The form pattern of the sheet, with the Offline mail group folded in (card ux-70, settings-acct-sheet-general). -->
+                      {@const o = mail ? offlineMail[a.id] : undefined}
+                      {@const l = locals[a.id]}
+                      <div class="af" data-general-form={a.id}>
+                        <div class="af-g">
+                          <label class="af-l" for="ad-name">Name</label>
+                          <div class="af-c">
+                            <input
+                              id="ad-name"
+                              class="name"
+                              aria-label="Account name"
+                              maxlength="80"
+                              data-account-name={a.id}
+                              bind:value={nameDraft}
+                              disabled={hiddenControls.has("rename-account")}
+                              onblur={() => void saveName(a)}
+                              onkeydown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  void saveName(a);
+                                } else if (e.key === "Escape" && nameDraft !== a.name) {
+                                  // Escape first puts the name back; the next one closes the sheet.
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  nameDraft = a.name;
+                                }
+                              }}
+                            />
+                          </div>
+                          {#if colour !== null}
+                            <div class="af-l" id="ad-colour-label">Colour</div>
+                            <div class="af-c">
+                              <div class="af-v ad-cols" role="group" aria-label="Colour of {a.name}">
+                                {#each COLOUR_NAMES as colourName, k (colourName)}
+                                  <button
+                                    type="button"
+                                    class="colour-option"
+                                    class:ring={colour === k + 1}
+                                    data-colour-option={k + 1}
+                                    style="--c: var(--cal-{k + 1});"
+                                    aria-label={colourName}
+                                    aria-pressed={colour === k + 1}
+                                    title={colourName}
+                                    onclick={() => void chooseColour(a.id, k + 1)}
+                                  ></button>
+                                {/each}
+                              </div>
+                            </div>
+                          {/if}
+                          {#if mail && several && !hiddenControls.has("default-account")}
+                            <div class="af-l">Default account</div>
+                            <div class="af-c">
+                              {#if a.isDefault}
+                                <span class="af-v"><span class="badge">Default</span>New messages are sent from this account.</span>
+                              {:else}
+                                <span class="af-v"
+                                  ><button type="button" data-set-default={a.id} onclick={() => void chooseDefault(a.id)}>Set as default</button></span
+                                >
+                              {/if}
+                            </div>
+                          {/if}
+                        </div>
+                        {#if mail}
+                          <div class="af-g" role="group" aria-label="Mailbox, {a.name}">
+                            <div class="af-h">Mailbox</div>
+                            <div class="af-l">Space on the server</div>
+                            <div class="af-c">
+                              {#if q}
+                                <span class="af-v" data-quota-account={a.id} data-quota={q.level}>
+                                  <span
+                                    class="af-meter"
+                                    role="progressbar"
+                                    aria-label="Space used on the server"
+                                    aria-valuemin="0"
+                                    aria-valuemax="100"
+                                    aria-valuenow={q.percent}><span style:width="{q.percent}%"></span></span
+                                  >
+                                  <span class="quota">{fileSize(q.used)} of {fileSize(q.limit)} ({q.percent}%)</span>
+                                </span>
+                                {#if quotaAdvice(q)}
+                                  <span class="af-help" class:error={q.level === "full"}>{quotaAdvice(q)}</span>
+                                {/if}
+                              {:else}
+                                <span class="af-v" data-quota-account={a.id} data-quota="none">Not reported by the server</span>
+                              {/if}
+                            </div>
+                            {#if QUOTA_TOGGLE_SHOWN}
+                              <div class="af-l">Folder pane</div>
+                              <div class="af-c">
+                                <span class="af-choice">
+                                  <Switch
+                                    label="Show mailbox space under the account name"
+                                    checked={q !== undefined && quotaLine[a.id] === true}
+                                    disabled={q === undefined}
+                                    onchange={(on) => setQuotaLine(a.id, on)}
+                                  />Show mailbox space under the account name
+                                </span>
+                              </div>
+                            {/if}
+                            {#if l}
+                              {#if l.count > 0}
+                                <div class="af-l">On this computer</div>
+                                <div class="af-c">
+                                  <span class="af-v" data-local-mail={a.id}
+                                    >{messages(l.count)}, {fileSize(l.bytes)}. Only on this Mac.{l.uploadPending ? " Uploaded to the server after the next sync." : ""}</span
+                                  >
+                                </div>
+                              {/if}
+                              {#if l.heldWaiting > 0}
+                                <div class="af-l">Held changes</div>
+                                <div class="af-c">
+                                  <span class="af-v" data-held-waiting={a.id}
+                                    >{l.heldWaiting === 1 ? "One change waits" : `${l.heldWaiting} changes wait`} for {l.heldWaiting === 1 ? "its message" : "their messages"} to download from the new server.</span
+                                  >
+                                </div>
+                              {/if}
+                              {#if l.heldDropped > 0}
+                                <div class="af-l">Changes not made</div>
+                                <div class="af-c">
+                                  <span class="af-v" data-held-dropped={a.id}
+                                    >{l.heldDropped === 1 ? "One change was" : `${l.heldDropped} changes were`} not made: the {l.heldDropped === 1 ? "message is" : "messages are"} not on the new server.
+                                    <button type="button" onclick={() => void dismissDropped(a.id)}>Dismiss</button></span
+                                  >
+                                </div>
+                              {/if}
+                            {/if}
                           </div>
                         {/if}
-                        {#if mail && several && !hiddenControls.has("default-account")}
-                          <div class="ad-f">
-                            <span>Default account</span>
-                            {#if a.isDefault}
-                              <span class="ad-q"><span class="badge">Default</span>New messages are sent from this account.</span>
+                        {#if o}
+                          {@const pct = usagePercent(o)}
+                          {@const notice = limitNotice(o)}
+                          <div class="af-g" data-offline-mail={a.id} role="group" aria-label="Offline mail, {a.name}">
+                            <div class="af-h">Offline mail</div>
+                            {#if o.kind === "downloads"}
+                              <div class="af-l">Messages</div>
+                              <div class="af-c">
+                                <span class="af-v">All mail is kept on this computer</span>
+                                <span class="af-help">POP3 downloads every message, so there is no download window or storage limit.</span>
+                              </div>
                             {:else}
-                              <button type="button" data-set-default={a.id} onclick={() => void chooseDefault(a.id)}>Set as default</button>
+                              <label class="af-l" for="ad-offline-window">Message contents</label>
+                              <div class="af-c">
+                                <select
+                                  id="ad-offline-window"
+                                  data-offline-window={a.id}
+                                  value={String(o.windowMonths)}
+                                  onchange={(e) => void changePolicy(a, Number(e.currentTarget.value), o.cacheMb)}
+                                >
+                                  {#each WINDOWS as w (w.months)}
+                                    <option value={String(w.months)}>{w.label}</option>
+                                  {/each}
+                                </select>
+                                <span class="af-help">Older messages are downloaded when you open them. The message list always shows all mail.</span>
+                              </div>
+                              <label class="af-l" for="ad-offline-limit">Storage limit</label>
+                              <div class="af-c">
+                                <span class="af-v">
+                                  <select
+                                    id="ad-offline-limit"
+                                    data-offline-limit={a.id}
+                                    value={o.cacheMb === null ? "none" : String(o.cacheMb)}
+                                    onchange={(e) => {
+                                      const v = e.currentTarget.value;
+                                      void changePolicy(a, o.windowMonths, v === "none" ? null : Number(v));
+                                    }}
+                                  >
+                                    {#each LIMITS as lim (lim.mb)}
+                                      <option value={lim.mb === null ? "none" : String(lim.mb)}>{lim.label}</option>
+                                    {/each}
+                                  </select>
+                                  {#if pct !== null}
+                                    <span
+                                      class="af-meter"
+                                      role="progressbar"
+                                      aria-label="Storage used"
+                                      aria-valuemin="0"
+                                      aria-valuemax="100"
+                                      aria-valuenow={pct}><span style:width="{pct}%"></span></span
+                                    >
+                                  {/if}
+                                  <span data-offline-usage={a.id}>{usageText(o)}</span>
+                                </span>
+                                <span class="af-help" data-offline-index={a.id}>{searchIndexText(o)}</span>
+                              </div>
+                              <div class="af-l">Message list</div>
+                              <div class="af-c">
+                                <span class="af-v" data-offline-status={a.id} role="status">{statusLine(o)}</span>
+                              </div>
+                              {#if notice}
+                                <div></div>
+                                <div class="af-c">
+                                  <span class="notice note limit-notice" data-offline-notice={a.id}
+                                    >{notice}
+                                    <button type="button" class="link" onclick={() => raiseLimit(a.id)}>Raise limit</button></span
+                                  >
+                                </div>
+                              {/if}
+                              {#if offlineError[a.id]}
+                                <div></div>
+                                <div class="af-c"><span class="af-help error" role="alert">{offlineError[a.id]}</span></div>
+                              {/if}
                             {/if}
                           </div>
                         {/if}
                       </div>
-                      {#if q || offlineMail[a.id]?.kind === "downloads" || locals[a.id]}
-                        <div class="ad-sec">
-                          <div class="ad-h">Mailbox</div>
-                          {#if q}
-                            <div class="ad-f">
-                              <span>Space on the server</span>
-                              <span class="desc quota" class:error={q.level === "full"} data-quota-account={a.id} data-quota={q.level}>
-                                Mailbox: {fileSize(q.used)} of {fileSize(q.limit)} used ({q.percent}%).{quotaAdvice(q) ? ` ${quotaAdvice(q)}` : ""}
-                              </span>
-                            </div>
-                          {/if}
-                          {#if offlineMail[a.id]?.kind === "downloads"}
-                            <span class="desc" data-offline-mail={a.id}>Mail from this account is kept on this computer in full.</span>
-                          {/if}
-                          {#if locals[a.id]}
-                            {@const l = locals[a.id]!}
-                            {#if l.count > 0}
-                              <span class="desc" data-local-mail={a.id}
-                                >On this computer: {messages(l.count)}, {fileSize(l.bytes)}. Only on this Mac.{l.uploadPending ? " Uploaded to the server after the next sync." : ""}</span
-                              >
-                            {/if}
-                            {#if l.heldWaiting > 0}
-                              <span class="desc" data-held-waiting={a.id}
-                                >{l.heldWaiting === 1 ? "One change waits" : `${l.heldWaiting} changes wait`} for {l.heldWaiting === 1 ? "its message" : "their messages"} to download from the new server.</span
-                              >
-                            {/if}
-                            {#if l.heldDropped > 0}
-                              <span class="desc" data-held-dropped={a.id}
-                                >{l.heldDropped === 1 ? "One change was" : `${l.heldDropped} changes were`} not made: the {l.heldDropped === 1 ? "message is" : "messages are"} not on the new server.
-                                <button type="button" class="link" onclick={() => void dismissDropped(a.id)}>Dismiss</button></span
-                              >
-                            {/if}
-                          {/if}
-                        </div>
-                      {/if}
-                    {:else if tab === "offline"}
-                      {#if offlineMail[a.id]}
-                        {@const o = offlineMail[a.id]!}
-                        {@const pct = usagePercent(o)}
-                        {@const notice = limitNotice(o)}
-                        <div class="ad-sec offline-mail" data-offline-mail={a.id} role="group" aria-label="Offline mail, {a.name}">
-                          {#if o.kind === "downloads"}
-                            <span class="desc">Mail from this account is kept on this computer in full.</span>
-                          {:else}
-                            <label class="field">
-                              <span>Download message contents</span>
-                              <select
-                                data-offline-window={a.id}
-                                value={String(o.windowMonths)}
-                                onchange={(e) => void changePolicy(a, Number(e.currentTarget.value), o.cacheMb)}
-                              >
-                                {#each WINDOWS as w (w.months)}
-                                  <option value={String(w.months)}>{w.label}</option>
-                                {/each}
-                              </select>
-                            </label>
-                            <span class="desc">Older messages are downloaded when you open them. The message list always shows all mail.</span>
-                            <label class="field">
-                              <span>Storage limit</span>
-                              <select
-                                data-offline-limit={a.id}
-                                value={o.cacheMb === null ? "none" : String(o.cacheMb)}
-                                onchange={(e) => {
-                                  const v = e.currentTarget.value;
-                                  void changePolicy(a, o.windowMonths, v === "none" ? null : Number(v));
-                                }}
-                              >
-                                {#each LIMITS as l (l.mb)}
-                                  <option value={l.mb === null ? "none" : String(l.mb)}>{l.label}</option>
-                                {/each}
-                              </select>
-                            </label>
-                            {#if pct !== null}
-                              <span class="meter" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}
-                                ><span class="meter-fill" style:width="{pct}%"></span></span
-                              >
-                            {/if}
-                            <span class="desc tertiary" data-offline-usage={a.id}>{usageText(o)}</span>
-                            <span class="desc tertiary" data-offline-index={a.id}>{searchIndexText(o)}</span>
-                            <span class="desc" data-offline-status={a.id} role="status">{statusLine(o)}</span>
-                            {#if notice}
-                              <span class="notice note limit-notice" data-offline-notice={a.id}
-                                >{notice}
-                                <button type="button" class="link" onclick={() => raiseLimit(a.id)}>Raise limit</button></span
-                              >
-                            {/if}
-                            {#if offlineError[a.id]}
-                              <span class="desc error" role="alert">{offlineError[a.id]}</span>
-                            {/if}
-                          {/if}
-                        </div>
-                      {/if}
                     {:else if tab === "sharing"}
                       <!-- The form pattern of the sheet (card ux-68, settings-acct-sheet-sharing). -->
                       <div class="af" data-shared-with-me={a.id}>
@@ -3037,34 +3104,11 @@
   .danger-text {
     color: var(--danger);
   }
-  .offline-mail .field {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-    margin-top: var(--space-3);
-    color: var(--text);
-    font-size: var(--text-sm);
-  }
-  .offline-mail .tertiary {
-    color: var(--text-tertiary);
-  }
-  .offline-mail .meter {
+  .limit-notice {
     display: block;
-    height: 6px;
-    margin: var(--space-2) 0;
-    border-radius: 3px;
-    background: var(--line);
-    overflow: hidden;
   }
-  .offline-mail .meter-fill {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-  }
-  .offline-mail .limit-notice {
-    display: block;
-    margin-top: var(--space-2);
+  .af-v.ad-cols {
+    justify-content: flex-start;
   }
   .sr-only {
     position: absolute;
