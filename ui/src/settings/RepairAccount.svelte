@@ -105,7 +105,7 @@
         </div>
         {#if report.outcome === "none" && report.tried.length > 0}
           <details class="tried">
-            <summary>Where NoMailer looked</summary>
+            <summary>Where nomailer looked</summary>
             <ul>{#each report.tried as t (t)}<li>{t}</li>{/each}</ul>
           </details>
         {/if}

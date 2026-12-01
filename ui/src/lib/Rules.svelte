@@ -51,10 +51,10 @@
   ];
 
   const SYNC_HELP =
-    "The server runs these rules on new mail from top to bottom, even when NoMailer is closed. Changes made here or in webmail show up in both. Rules NoMailer cannot edit are marked “Created in webmail” and kept as they are.";
-  const KEEP_HELP = "NoMailer keeps this rule as it is: you can move, turn off or delete it here, and edit it in webmail.";
+    "The server runs these rules on new mail from top to bottom, even when nomailer is closed. Changes made here or in webmail show up in both. Rules nomailer cannot edit are marked “Created in webmail” and kept as they are.";
+  const KEEP_HELP = "nomailer keeps this rule as it is: you can move, turn off or delete it here, and edit it in webmail.";
   const EDIT_HELP =
-    "Saving here changes it in webmail too. It only uses conditions and actions NoMailer can edit, so it works the same in both.";
+    "Saving here changes it in webmail too. It only uses conditions and actions nomailer can edit, so it works the same in both.";
 
   /** A row of the dialog's own copy of the list. */
   interface Item {
@@ -454,7 +454,7 @@
 
       {#if shown.unreadable}
         <p class="warn">
-          NoMailer cannot read the rules script “{shown.unreadable.name}” on the server, so it cannot change it. It is shown
+          nomailer cannot read the rules script “{shown.unreadable.name}” on the server, so it cannot change it. It is shown
           below, read-only. Change the rules in webmail.
         </p>
         <pre class="script">{shown.unreadable.text}</pre>

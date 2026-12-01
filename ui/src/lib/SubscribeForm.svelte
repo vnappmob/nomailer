@@ -112,8 +112,8 @@
     <h2 id="subscribe-title" class:sheet-title={sheet}>{changing ? `Change the address of ${change?.name}` : "Subscribe to a calendar"}</h2>
     <p class="hint">
       {changing
-        ? "Paste the calendar's new address. NoMailer reads it once before it replaces the old one."
-        : "Paste the address of a published calendar (https:// or webcal://). NoMailer shows its events read-only and refreshes them in the background. The address is kept in the system keychain, like a password."}
+        ? "Paste the calendar's new address. nomailer reads it once before it replaces the old one."
+        : "Paste the address of a published calendar (https:// or webcal://). nomailer shows its events read-only and refreshes them in the background. The address is kept in the system keychain, like a password."}
     </p>
     <label for="subscribe-address">Calendar address</label>
     <input

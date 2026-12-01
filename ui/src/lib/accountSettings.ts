@@ -273,7 +273,7 @@ export function verdictText(
     case "same":
       return {
         title: "Same mailbox.",
-        text: "NoMailer reconnects; nothing is downloaded again.",
+        text: "nomailer reconnects; nothing is downloaded again.",
       };
     case "moved":
       if (r.restartDownloads)
@@ -403,7 +403,7 @@ export function switchWarnings(r: SettingsTestReport): string[] {
   const p = r.pending;
   if (p && p.heldSends > 0)
     out.push(
-      `${p.heldSends === 1 ? "One message waits" : `${p.heldSends} messages wait`} on the old server to be sent later. NoMailer cancels ${p.heldSends === 1 ? "it" : "them"} there and sends ${p.heldSends === 1 ? "it" : "them"} from the new server at the same time; if the old server can't be reached, ${p.heldSends === 1 ? "it stays" : "they stay"} in the Outbox and the old server may still send ${p.heldSends === 1 ? "it" : "them"}.`,
+      `${p.heldSends === 1 ? "One message waits" : `${p.heldSends} messages wait`} on the old server to be sent later. nomailer cancels ${p.heldSends === 1 ? "it" : "them"} there and sends ${p.heldSends === 1 ? "it" : "them"} from the new server at the same time; if the old server can't be reached, ${p.heldSends === 1 ? "it stays" : "they stay"} in the Outbox and the old server may still send ${p.heldSends === 1 ? "it" : "them"}.`,
     );
   if (p && p.unconfirmedSends > 0)
     out.push(

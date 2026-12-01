@@ -347,7 +347,7 @@ test("a [?] at the bottom of the Rules dialog shows its whole tooltip above the 
     webmail: true,
     canToggle: false,
     summary: "Forward to accounts@example.test",
-    reason: "NoMailer cannot edit forwarding rules.",
+    reason: "nomailer cannot edit forwarding rules.",
   };
   const settings = await openRules(page, { ...RULES, local: false, rows: [...many, webmail] });
   await settings.getByRole("button", { name: "Edit rules…" }).click();
@@ -359,7 +359,7 @@ test("a [?] at the bottom of the Rules dialog shows its whole tooltip above the 
   await help.hover();
   const tip = dialog.locator('li[data-rule="Forward to accounts"]').getByRole("tooltip");
   await expect(tip).toBeVisible();
-  await expect(tip).toContainText("NoMailer cannot edit forwarding rules.");
+  await expect(tip).toContainText("nomailer cannot edit forwarding rules.");
   const box = (await tip.boundingBox())!;
   const view = page.viewportSize()!;
   expect(box.x).toBeGreaterThanOrEqual(0);

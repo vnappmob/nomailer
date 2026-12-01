@@ -260,7 +260,7 @@ test("the verdict says what Save does", () => {
   };
   assert.deepEqual(verdictText(r, "imap", "imap"), {
     title: "Same mailbox.",
-    text: "NoMailer reconnects; nothing is downloaded again.",
+    text: "nomailer reconnects; nothing is downloaded again.",
   });
   assert.equal(
     verdictText(
