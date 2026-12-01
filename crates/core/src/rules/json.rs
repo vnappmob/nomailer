@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::rebase::ChangeSummary;
-use super::script::{Blocked, Row, RulesEdit};
+use super::script::{Blocked, Row, RuleParts, RulesEdit};
 use super::{Condition, Disposition, Field, Rule};
 use crate::model::RulesSave;
 use crate::rules_sync::{RuleRow, RulesConflict, RulesView};
@@ -95,11 +95,21 @@ pub fn rule_from_json(v: &Value, trash: Option<&str>) -> Result<Rule, String> {
     })
 }
 
+/// A read-only rule as the UI's `RuleParts` type has it (card ux-68).
+fn parts_json(p: &RuleParts) -> Value {
+    json!({
+        "rule": rule_json(&p.rule), "otherConditions": p.other_conditions,
+        "otherActions": p.other_actions, "whole": p.whole, "notCopied": p.not_copied,
+        "copyable": p.copyable(),
+    })
+}
+
 fn row_json(r: &RuleRow) -> Value {
     json!({
         "block": r.block, "name": r.name, "enabled": r.enabled,
         "rule": r.rule.as_ref().map(rule_json), "summary": r.summary, "reason": r.reason,
         "canToggle": r.can_toggle, "webmail": r.webmail, "changed": r.changed,
+        "parts": r.parts.as_ref().map(parts_json),
     })
 }
 
@@ -326,5 +336,34 @@ mod tests {
         assert!(rule_from_json(&v, None).is_err());
         v["action"] = json!("forward");
         assert!(rule_from_json(&v, Some("Trash")).is_err());
+    }
+
+    #[test]
+    fn a_read_only_rule_carries_its_parts() {
+        let script = crate::rules::script::Script::parse(
+            "# rule:[Fwd]\nif header :contains \"subject\" \"x\"\n{\n\tredirect \"a@example.test\";\n}\n",
+        )
+        .unwrap();
+        let (_, r) = script.rules().next().unwrap();
+        let row = RuleRow {
+            block: 0,
+            name: "Fwd".into(),
+            enabled: true,
+            rule: None,
+            summary: String::new(),
+            reason: r.reason.clone(),
+            can_toggle: false,
+            webmail: true,
+            changed: false,
+            parts: r.parts.as_deref().cloned(),
+        };
+        let v = row_json(&row);
+        let p = &v["parts"];
+        assert_eq!(p["rule"]["conditions"][0]["kind"], "subject");
+        assert_eq!(p["otherActions"][0], "redirect \"a@example.test\";");
+        assert_eq!(p["otherConditions"], json!([]));
+        assert_eq!(p["whole"], Value::Null);
+        assert_eq!(p["notCopied"][0], "forwarding to a@example.test");
+        assert_eq!(p["copyable"], true);
     }
 }

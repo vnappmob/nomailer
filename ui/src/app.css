@@ -646,3 +646,97 @@
   flex: none;
   color: var(--sun-text);
 }
+
+/* The form pattern of sheets and dialogs (card ux-68; "Form pattern" in
+   docs/06-design-system.md): groups (.af-g) with an optional small-capitals
+   title (.af-h) and a divider between them; each row is a label (.af-l) in
+   a 148 px column and a control column (.af-c) with its helper text
+   (.af-help) below. A value that cannot be edited is text (.af-v), with the
+   row's small button after it. Buttons that save, test, confirm or remove
+   sit only in the sheet's footer (.as-foot), on the right. */
+.af {
+  display: grid;
+  gap: var(--space-4);
+}
+.af-g {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: var(--space-3) var(--space-5);
+  align-items: start;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.af > .af-g:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.af-h {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.af-l {
+  min-width: 0;
+  /* The first line sits level with the middle of a 30 px control. */
+  padding-top: calc((var(--control-h) - 1.35em) / 2);
+  color: var(--text-secondary);
+  font-size: var(--text-md);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.af-c {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  min-width: 0;
+}
+.af-c > input:not([type="checkbox"], [type="radio"]) {
+  width: 100%;
+  max-width: 360px;
+  height: var(--control-h);
+}
+.af-c > select {
+  width: 200px;
+}
+.af-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) 10px;
+  min-height: var(--control-h);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+.af-v > button {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+.af-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+.af-help {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 440px;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+.af-help.error {
+  color: var(--danger);
+}
+.af-help svg {
+  flex: none;
+}

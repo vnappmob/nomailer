@@ -1849,6 +1849,28 @@ export interface RuleRow {
   webmail: boolean;
   /** The server changed or added it while the user was editing. */
   changed: boolean;
+  /** For a read-only rule, what its view shows (card ux-68); absent from shells that do not send it. */
+  parts?: RuleParts | null;
+}
+
+/**
+ * A read-only rule split for its view (card ux-68): the conditions and
+ * actions the editor can show, and the rest as the Sieve text of that part,
+ * as written. The text is untrusted: shown as text, never as markup.
+ */
+export interface RuleParts {
+  /** What the editor can show; no conditions and "keep" when it shows none. */
+  rule: Rule;
+  /** Tests the editor cannot show, each as written. */
+  otherConditions: string[];
+  /** Actions the editor cannot show, each as written. */
+  otherActions: string[];
+  /** The whole command, when it is not one `if` with one block. */
+  whole: string | null;
+  /** What "Duplicate as new rule" leaves out, in phrases. */
+  notCopied: string[];
+  /** It has a condition or an action a copy keeps. */
+  copyable: boolean;
 }
 
 /** What the user changed in a save the server's changes stopped. */

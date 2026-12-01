@@ -8,8 +8,12 @@
    * when the core says so, or deleted after a confirmation. Saving sends the
    * text the list was made on; when webmail changed the rules meanwhile,
    * nothing is saved and the dialog offers to apply the changes again.
+   * A read-only rule opens in View rule (card ux-68, approved screen
+   * settings-rule-view-webmail): the same form, locked, with the parts the
+   * editor cannot show as their Sieve text and "Duplicate as new rule".
    */
-  import type { ConditionKind, Rule, RuleEdit, RuleRow, Rules, RulesConflict } from "../bridge";
+  import type { ConditionKind, Rule, RuleEdit, RuleParts, RuleRow, Rules, RulesConflict } from "../bridge";
+  import { copyName, notCopiedText, roStrip } from "./ruleView";
   import { LOCAL_HELP, LOCAL_LINE, ruleSummary } from "../settings/summary";
   import { CHOOSE_FOLDER, folderNotFound, rulePicker } from "./popFolders";
   import HelpTip from "./HelpTip.svelte";
@@ -71,6 +75,8 @@
     canToggle: boolean;
     webmail: boolean;
     changed: boolean;
+    /** A read-only rule's parts for View rule (card ux-68). */
+    parts: RuleParts | null;
   }
 
   let nextKey = 0;
@@ -87,6 +93,7 @@
       canToggle: r.canToggle,
       webmail: r.webmail,
       changed: r.changed,
+      parts: r.parts ?? null,
     }));
   }
 
@@ -108,6 +115,10 @@
   let editing = $state<number | null>(null);
   let draft = $state<Rule>(blank());
   let draftWebmail = $state(false);
+  /** The read-only rule open in View rule. */
+  let viewing = $state<number | null>(null);
+  /** "Not copied: …" above a rule made by Duplicate as new rule. */
+  let copyNote = $state<string | null>(null);
   let confirming = $state<number | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -166,6 +177,7 @@
   function add() {
     draft = blank();
     draftWebmail = false;
+    copyNote = null;
     editing = -1;
     error = null;
   }
@@ -177,7 +189,27 @@
     // A local rule whose folder is gone: the list asks for another (card p6-03).
     if (folderNotFound(draft, current)) draft.folder = "";
     draftWebmail = item.webmail;
+    copyNote = null;
     editing = index;
+    error = null;
+  }
+
+  function view(index: number) {
+    const item = list[index];
+    if (!item || item.rule) return;
+    viewing = index;
+  }
+
+  /** "Duplicate as new rule": New rule with the parts the editor can show; the original stays as it is. */
+  function duplicate(item: Item) {
+    const p = item.parts;
+    if (!p?.copyable) return;
+    const copy = structuredClone($state.snapshot(p.rule)) as Rule;
+    draft = { ...copy, name: copyName(item.name), enabled: true };
+    draftWebmail = false;
+    copyNote = notCopiedText(p.notCopied);
+    viewing = null;
+    editing = -1;
     error = null;
   }
 
@@ -248,6 +280,7 @@
         canToggle: true,
         webmail: false,
         changed: false,
+        parts: null,
       });
     }
     editing = null;
@@ -332,6 +365,7 @@
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
     if (confirming !== null) confirming = null;
+    else if (viewing !== null) viewing = null;
     else if (editing !== null) editing = null;
     else oncancel();
   }
@@ -339,14 +373,105 @@
 
 <svelte:window onkeydown={keydown} />
 
-<div class="backdrop" role="dialog" aria-modal="true" aria-label={editing === null ? "Rules" : editing === -1 ? "New rule" : "Edit rule"}>
-  {#if editing !== null}
+{#snippet ro(label: string, on: boolean, type: "checkbox" | "radio")}
+  <!-- Read only, yet reached with Tab and read as such: a click changes nothing. -->
+  <label class="choice"
+    ><input
+      {type}
+      checked={on}
+      aria-readonly="true"
+      onclick={(e) => e.preventDefault()}
+      onkeydown={(e) => {
+        if (e.key.startsWith("Arrow") || e.key === " ") e.preventDefault();
+      }}
+    />
+    {label}</label
+  >
+{/snippet}
+
+<div
+  class="backdrop"
+  role="dialog"
+  aria-modal="true"
+  aria-label={viewing !== null ? "View rule" : editing === null ? "Rules" : editing === -1 ? "New rule" : "Edit rule"}
+>
+  {#if viewing !== null && list[viewing]}
+    {@const item = list[viewing]!}
+    {@const p = item.parts}
+    {@const strip = roStrip(item.reason, item.canToggle)}
+    <div class="dialog narrow" data-rule-view={item.name}>
+      <h2>View rule</h2>
+      <div class="rs-strip" data-ro-strip>
+        <Icon name="lock" size={14} />
+        <div><b>{strip.title}</b><span>{strip.text}</span></div>
+      </div>
+      <div class="ro">
+        <label>
+          Rule name
+          <input value={item.name} readonly aria-readonly="true" />
+        </label>
+        {#if !p || p.whole !== null}
+          <fieldset>
+            <legend>This rule<span class="tag">Set up in webmail</span></legend>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
+<pre class="sieve" data-sieve tabindex="0" aria-label="Sieve text of the rule, read only">{p?.whole ?? item.summary}</pre>
+            <p class="hint">nomailer cannot show this as settings. It is kept exactly as written.</p>
+          </fieldset>
+        {:else}
+          <fieldset>
+            <legend>When a message arrives and</legend>
+            {#each p.rule.conditions as condition, i (i)}
+              <div class="row">
+                <input class="kind" value={KINDS.find((k) => k.kind === condition.kind)?.label ?? condition.kind} readonly aria-readonly="true" aria-label="Condition" />
+                {#if condition.kind !== "attachment"}
+                  <input value={condition.text} readonly aria-readonly="true" aria-label="Text" />
+                {/if}
+              </div>
+            {/each}
+            {#if p.otherConditions.length > 0}
+              <div class="lg">Also in this rule<span class="tag">Set up in webmail</span></div>
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
+<pre class="sieve" data-sieve="conditions" tabindex="0" aria-label="Sieve text of the conditions nomailer cannot show as settings, read only">{p.otherConditions.join("\n")}</pre>
+              <p class="hint">nomailer cannot show this as a setting. It is kept exactly as written.</p>
+            {:else}
+              <p class="hint">{p.rule.conditions.length > 0 ? "All conditions must hold." : "The rule applies to every message."}</p>
+            {/if}
+          </fieldset>
+          <fieldset>
+            <legend>Do the following</legend>
+            {@render ro("Mark as read", p.rule.markRead, "checkbox")}
+            {@render ro("Flag the message", p.rule.flag, "checkbox")}
+            {@render ro("Leave it where it is", p.rule.action === "keep", "radio")}
+            {@render ro(p.rule.action === "move" ? `Move to folder: ${p.rule.folder}` : "Move to folder", p.rule.action === "move", "radio")}
+            {@render ro("Delete (move to Trash)", p.rule.action === "delete", "radio")}
+            {@render ro("Stop processing more rules", p.rule.stop, "checkbox")}
+            {#if p.otherActions.length > 0}
+              <div class="lg">Also in this rule<span class="tag">Set up in webmail</span></div>
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
+<pre class="sieve" data-sieve="actions" tabindex="0" aria-label="Sieve text of the actions nomailer cannot show as settings, read only">{p.otherActions.join("\n")}</pre>
+              <p class="hint">nomailer cannot show this as a setting. It is kept exactly as written.</p>
+            {/if}
+          </fieldset>
+        {/if}
+      </div>
+      <div class="buttons">
+        {#if p?.copyable}
+          <button type="button" data-duplicate-rule onclick={() => duplicate(item)}><Icon name="plus" size={14} /> Duplicate as new rule</button>
+        {/if}
+        <span class="grow"></span>
+        <button class="primary" type="button" data-close-view onclick={() => (viewing = null)}>Close</button>
+      </div>
+    </div>
+  {:else if editing !== null}
     <div class="dialog narrow">
       <h2>{editing === -1 ? "New rule" : "Edit rule"}</h2>
       {#if draftWebmail}
         <div class="sync">
           <Icon name="info" size={14} /><span>Created in webmail</span><HelpTip label="About this rule" text={EDIT_HELP} />
         </div>
+      {/if}
+      {#if copyNote}
+        <p class="hint" data-not-copied>{copyNote}</p>
       {/if}
       <label>
         Rule name
@@ -487,7 +612,7 @@
         {:else}
           <ol class="list" aria-label="Rules">
             {#each list as item, i (item.key)}
-              <li class:off={!item.enabled} class:chg={item.changed} data-rule={item.name}>
+              <li class:off={!item.enabled} class:chg={item.changed} data-rule={item.name} ondblclick={() => (item.rule ? edit(i) : view(i))}>
                 <input
                   type="checkbox"
                   checked={item.enabled}
@@ -518,7 +643,9 @@
                   {#if item.rule}
                     <button type="button" class="sm" onclick={() => edit(i)} aria-label="Edit {item.name}">Edit…</button>
                   {:else}
-                    <span title="Edit this rule in webmail"><button type="button" class="sm" disabled aria-label="Edit {item.name}">Edit…</button></span>
+                    <button type="button" class="sm" data-view-rule onclick={() => view(i)} aria-label="View {item.name}" title="Read only. Edit this rule in webmail."
+                      >View…</button
+                    >
                   {/if}
                   <button type="button" class="sm quiet" onclick={() => remove(i)} aria-label="Delete {item.name}">Delete</button>
                 </span>
@@ -738,9 +865,6 @@
   .ib:disabled {
     opacity: 0.4;
   }
-  .a > span {
-    display: inline-flex;
-  }
   .up {
     display: grid;
     transform: rotate(180deg);
@@ -784,6 +908,80 @@
   }
   .confirm {
     z-index: 60;
+  }
+  /* View rule (card ux-68, settings-rule-view-webmail): the edit form locked. */
+  .rs-strip {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+    color: var(--text);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .rs-strip :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--text-secondary);
+  }
+  .rs-strip b {
+    display: block;
+    font-size: var(--text-md);
+    font-weight: 650;
+  }
+  .rs-strip span {
+    color: var(--text-secondary);
+  }
+  .ro {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .ro input:not([type="checkbox"], [type="radio"]) {
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+    border-color: var(--line);
+  }
+  .ro input.kind {
+    flex: none;
+    width: 12rem;
+  }
+  .ro label.choice {
+    color: var(--text-secondary);
+  }
+  .ro input[type="checkbox"],
+  .ro input[type="radio"] {
+    opacity: 0.55;
+  }
+  .ro legend .tag,
+  .lg .tag {
+    margin-left: 6px;
+  }
+  .lg {
+    font-size: var(--text-md);
+    margin-top: var(--space-2);
+  }
+  .sieve {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 96px;
+    overflow: auto;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--line);
+    font:
+      12px/1.5 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
   }
   button.sm {
     height: 26px;
