@@ -5,6 +5,8 @@
   import RoleIcon from "./RoleIcon.svelte";
   import { mailboxTree } from "./format";
   import { filterTree, firstChoosable, stepChoice } from "./moveTargets";
+  import TreeTwisty from "./TreeTwisty.svelte";
+  import { descendantIds, revealFolder, saveOpenFolders, setOpen, treeKey, visibleRows, type OpenFolders } from "./folderTree";
 
   /**
    * The Move to folder dialog (⇧⌘V; card p2-22): a search box over the folder
@@ -32,6 +34,7 @@
     topLevel = false,
     onmovetop,
     goTo = false,
+    openFolders = $bindable(),
   }: {
     bridge: CoreBridge;
     /** The account the message is in. */
@@ -55,6 +58,8 @@
     onmovetop?: () => void;
     /** Go to folder instead of Move: `onmove` opens the folder. */
     goTo?: boolean;
+    /** The open folders of the folder pane (card ux-69), shared with it. */
+    openFolders: OpenFolders;
   } = $props();
 
   /** The top of the folder list, as a choice. */
@@ -70,13 +75,25 @@
   let search = $state<HTMLInputElement | null>(null);
   let nameBox = $state<HTMLInputElement | null>(null);
 
+  // Typing in the search box shows every match, with the arrows out of the way.
   const tree = $derived(mailboxTree(mailboxes));
-  const shown = $derived(filterTree(tree, text));
+  const searching = $derived(text.trim() !== "");
+  const shownRows = $derived(visibleRows(filterTree(tree, text), openFolders, searching));
+  const shown = $derived(shownRows);
   const disabled = $derived(new Set([...(from === null ? [] : [from]), ...exclude]));
   const chosenFolder = $derived(mailboxes.find((m) => m.id === chosen) ?? null);
   const fromName = $derived(mailboxes.find((m) => m.id === from)?.name ?? null);
 
+  /** Opens or closes a folder; a choice inside a folder being closed moves to that folder. */
+  function toggle(id: number, value: boolean) {
+    openFolders = setOpen(openFolders, id, value);
+    saveOpenFolders(() => localStorage, openFolders);
+    if (!value && chosen !== null && descendantIds(mailboxes, id).has(chosen)) chosen = id;
+  }
+
   onMount(() => {
+    // The folders above the current folder are open, as the pane shows it.
+    if (from !== null) openFolders = revealFolder(openFolders, mailboxes, from);
     search?.focus();
     chosen = firstChoosable(shown, disabled);
     // Other accounts are listed, switched off, so the user sees why they cannot be chosen.
@@ -104,6 +121,16 @@
       e.preventDefault();
       chosen = stepChoice(shown, disabled, chosen, e.key === "ArrowDown" ? 1 : -1);
       void tick().then(() => document.getElementById(`move-${chosen}`)?.scrollIntoView({ block: "nearest" }));
+    } else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !creating && !searching && chosen !== null && chosen !== TOP && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      // Right and Left open, close and walk the tree, as in the folder pane.
+      const k = treeKey(shownRows, mailboxes, chosen, e.key);
+      if (k) {
+        e.preventDefault();
+        if (k.do === "focus") {
+          chosen = k.id;
+          void tick().then(() => document.getElementById(`move-${chosen}`)?.scrollIntoView({ block: "nearest" }));
+        } else toggle(chosen, k.do === "open");
+      }
     } else if (e.key === "Enter" && !creating) {
       e.preventDefault();
       move();
@@ -213,6 +240,7 @@
           ondblclick={() => !off && onmove(node.mailbox.id)}
           onkeydown={() => {}}
         >
+          <TreeTwisty hasChildren={node.hasChildren && !searching} open={node.open} ontoggle={() => toggle(node.mailbox.id, !node.open)} />
           <RoleIcon role={node.mailbox.role} />
           <span class="name">{node.mailbox.name}</span>
           {#if off}<span class="note">Current folder</span>{/if}
@@ -225,7 +253,7 @@
           <span class="account-name">{other.account.name}</span>
           <span class="muted">Other account</span>
         </div>
-        {#each mailboxTree(other.mailboxes) as node (node.mailbox.id)}
+        {#each visibleRows(mailboxTree(other.mailboxes), openFolders) as node (node.mailbox.id)}
           <div
             class="option off"
             role="option"
@@ -233,6 +261,7 @@
             aria-disabled="true"
             style:padding-left="{0.7 + node.depth * 1.1}rem"
           >
+            <TreeTwisty hasChildren={node.hasChildren} open={node.open} ontoggle={() => toggle(node.mailbox.id, !node.open)} />
             <RoleIcon role={node.mailbox.role} />
             <span class="name">{node.mailbox.name}</span>
           </div>

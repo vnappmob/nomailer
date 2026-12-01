@@ -181,6 +181,20 @@
   } from "./lib/housekeeping";
   import Icon from "./lib/Icon.svelte";
   import RoleIcon from "./lib/RoleIcon.svelte";
+  import TreeTwisty from "./lib/TreeTwisty.svelte";
+  import {
+    combinedUnread,
+    descendantIds,
+    isOpen,
+    loadOpenFolders,
+    revealFolder,
+    saveOpenFolders,
+    setOpen,
+    treeKey,
+    visibleRows,
+    type OpenFolders,
+    type TreeRow,
+  } from "./lib/folderTree";
   import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
@@ -240,6 +254,8 @@
   const inboxCounts = $derived(inboxUnreadOf(folderSets));
   /** The account sections of the folder pane the user collapsed or expanded (D50), a preference of the device. */
   let sections = $state<Sections>(loadSections(() => localStorage));
+  /** The folders with subfolders the user opened (card ux-69), a preference of the device. */
+  let openFolders = $state<OpenFolders>(loadOpenFolders(() => localStorage));
   /**
    * The account the rail filters Mail on, or null for every account (card
    * ux-47, D53). Kept for the app run, through Calendar and Contacts; `filter`
@@ -734,6 +750,53 @@
     await selectFolder(a, made.id);
   }
 
+  /**
+   * Opens or closes a folder and remembers it (card ux-69). When the open
+   * folder is inside one being closed, the closed folder becomes the open one.
+   */
+  function toggleFolder(m: Mailbox, value: boolean, owner: Account | null = account) {
+    openFolders = setOpen(openFolders, m.id, value);
+    saveOpenFolders(() => localStorage, openFolders);
+    if (!value && owner && owner.id === account?.id && descendantIds(mailboxes, m.id).has(mailboxId ?? -1)) void selectMailbox(m.id);
+  }
+
+  // Choosing a folder from a search, Go to folder or a notice opens the folders above it.
+  $effect(() => {
+    const id = mailboxId;
+    const list = mailboxes;
+    if (id === null) return;
+    untrack(() => {
+      const next = revealFolder(openFolders, list, id);
+      if (next !== openFolders) {
+        openFolders = next;
+        saveOpenFolders(() => localStorage, openFolders);
+      }
+    });
+  });
+
+  /** A closed folder under the pointer during a drag opens after a second, to drop into a subfolder. */
+  const DWELL_MS = 1000;
+  let dwell: { id: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  function dwellOver(id: number | null) {
+    if (dwell !== null && dwell.id === id) return;
+    if (dwell !== null) clearTimeout(dwell.timer);
+    dwell = null;
+    if (id === null) return;
+    const owner = ownerOf(id);
+    if (owner === null) return;
+    const boxes = foldersOf(owner);
+    const m = boxes.find((x) => x.id === id);
+    if (!m || isOpen(openFolders, id) || !boxes.some((x) => x.parentId === id)) return;
+    dwell = {
+      id,
+      timer: setTimeout(() => {
+        dwell = null;
+        openFolders = setOpen(openFolders, id, true);
+        saveOpenFolders(() => localStorage, openFolders);
+      }, DWELL_MS),
+    };
+  }
+
   /** Collapses or expands an account's section and remembers it. */
   function toggleSection(a: Account, collapsed = !isCollapsed(sections, a)) {
     sections = setCollapsed(sections, a.id, collapsed);
@@ -913,6 +976,7 @@
       over: (t) => {
         dropTarget = null;
         dropCopyAccount = null;
+        dwellOver(t !== null && t.startsWith("f:") ? Number(t.slice(2)) : null);
         if (t === null) return;
         const copy = copyDrop(t);
         if (copy) {
@@ -938,6 +1002,7 @@
         } else if (t.startsWith("f:")) dropOn(Number(t.slice(2)));
       },
       end: () => {
+        dwellOver(null);
         draggingFolder = null;
         dropTarget = null;
         dropCopyAccount = null;
@@ -2850,6 +2915,25 @@
       }
       return;
     }
+    // Right and Left on a folder of an account section open and close it, or move to its
+    // first subfolder or its parent, as in Outlook (card ux-69).
+    if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.target instanceof HTMLElement && e.target.matches("[data-folder]")) {
+      const id = Number(e.target.dataset.folder);
+      const owner = Number.isFinite(id) ? ownerOf(id) : null;
+      const a = accounts.find((x) => x.id === owner);
+      const boxes = a ? foldersOf(a.id) : [];
+      const hit = !!a && e.target.closest("ul.account-folders") !== null;
+      const k = hit ? treeKey(visibleRows(mailboxTree(boxes), openFolders), boxes, id, e.key) : null;
+      if (k) {
+        e.preventDefault();
+        e.stopPropagation();
+        const m = boxes.find((x) => x.id === id);
+        if (k.do === "open" && m) toggleFolder(m, true, a);
+        else if (k.do === "close" && m) toggleFolder(m, false, a);
+        else if (k.do === "focus") document.querySelector<HTMLElement>(`#pane-folders ul.account-folders [data-folder="${k.id}"]`)?.focus();
+      }
+      return;
+    }
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.metaKey || e.ctrlKey) return;
     // The account headers are stops too, so a collapsed account is reached (D50).
     const stops = "[data-folder], [data-account]";
@@ -3232,11 +3316,13 @@
       },
       over: (id) => {
         dropTarget = id !== null && accepts(id) ? id : null;
+        dwellOver(id);
       },
       drop: (id) => {
         if (id !== null) dropOn(id);
       },
       end: () => {
+        dwellOver(null);
         dragging = null;
         draggingRows = [];
         dropTarget = null;
@@ -4057,8 +4143,9 @@
   {/if}
 {/snippet}
 
-{#snippet folder(m: Mailbox, depth: number, owner: Account | null = account, tag = false)}
+{#snippet folder(m: Mailbox, depth: number, owner: Account | null = account, tag = false, row: TreeRow | null = null)}
   {@const mine = owner !== null && owner.id === account?.id}
+  {@const closedSum = row !== null && row.hasChildren && !row.open && owner !== null ? combinedUnread(foldersOf(owner.id), m.id) : 0}
   {@const mark = tag && markRows && owner !== null}
   <button
     data-folder={m.id}
@@ -4069,6 +4156,8 @@
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
     style:padding-left="{0.8 + depth * 0.9}rem"
+    aria-expanded={row?.hasChildren ? row.open : undefined}
+    ondblclick={() => row?.hasChildren && owner && toggleFolder(m, !row.open, owner)}
     onpointerdown={(e) => mine && (canEditFolder(m) || (!!bridge?.copyFolders && canCopyFolder(accounts, owner))) && folderPress(m, e)}
     onclick={() => (owner && !mine ? selectFolder(owner, m.id) : selectMailbox(m.id))}
     oncontextmenu={async (e) => {
@@ -4080,12 +4169,14 @@
     }}
   >
     <span class="label"
-      >{#if m.local && m.parentId === null}<span class="computer" data-on-computer><Icon name="computer" size={14} /></span>{:else}<RoleIcon role={m.role} />{/if}<span class="name">{m.name}</span
+      >{#if row}<TreeTwisty hasChildren={row.hasChildren} open={row.open} ontoggle={() => owner && toggleFolder(m, !row.open, owner)} />{/if}{#if m.local && m.parentId === null}<span class="computer" data-on-computer><Icon name="computer" size={14} /></span>{:else}<RoleIcon role={m.role} />{/if}<span class="name">{m.name}</span
       >{#if mark && owner}<span class="of-account" data-of-account>{owner.name}</span>{/if}{#if m.readOnly}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}</span
     >
     {#if m.local && m.parentId === null}
       {@const n = mailboxes.filter((x) => x.local).reduce((sum, x) => sum + (x.total ?? 0), 0)}
       {#if n > 0}<span class="count plain" title="Messages on this computer">{n}</span>{/if}
+    {:else if closedSum > 0}
+      <span class="count" title={closedSum > (m.unread ?? 0) ? `${closedSum - (m.unread ?? 0)} unread in subfolders` : undefined}>{closedSum}</span>
     {:else if m.unread}
       <span class="count">{m.unread}</span>
     {/if}
@@ -4325,8 +4416,8 @@
                 >
                 {#if !collapsed}
                   <ul class="account-folders" aria-label={a.name}>
-                    {#each mailboxTree(boxes) as node (node.mailbox.id)}
-                      <li>{@render folder(node.mailbox, node.depth, a)}</li>
+                    {#each visibleRows(mailboxTree(boxes), openFolders) as node (node.mailbox.id)}
+                      <li>{@render folder(node.mailbox, node.depth, a, false, node)}</li>
                     {/each}
                   </ul>
                 {/if}
@@ -4871,6 +4962,7 @@
 {#if folderMoveDialog && bridge && account}
   {@const moving = folderMoveDialog}
   <MoveDialog
+    bind:openFolders
     {bridge}
     {account}
     accounts={[account]}
@@ -4953,6 +5045,7 @@
 {/if}
 {#if goToDialog && bridge && account}
   <MoveDialog
+    bind:openFolders
     {bridge}
     {account}
     {accounts}
@@ -4972,6 +5065,7 @@
 {#if moveDialog && bridge && account}
   {@const row = moveDialog}
   <MoveDialog
+    bind:openFolders
     {bridge}
     {account}
     {accounts}

@@ -564,6 +564,13 @@ mod mac {
             include_str!("shell_ui/account-drag.init.js"),
             include_str!("shell_ui/account-drag.js"),
         );
+        check(
+            handle,
+            "folder tree: the arrow opens and closes a folder with subfolders, the name selects, Right and Left walk the tree (ux-69)",
+            "index.html",
+            include_str!("shell_ui/folder-tree.init.js"),
+            include_str!("shell_ui/folder-tree.js"),
+        );
         images_policy();
         remote_images(handle);
 
