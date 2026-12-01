@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-01
+
 ### Added
 
 - **Rules for POP accounts.** POP accounts get the Rules dialog too. Their rules run on this computer when nomailer downloads mail, so a message lands in its folder, read or flagged, before it shows in the Inbox. They are not synced to webmail or other devices. If webmail filters on the server move mail out of the Inbox, which POP never downloads, the Rules page lists them so you know why that mail is missing.
@@ -17,6 +19,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Version and updates in the title bar.** The version and the Update button promised in 0.1.5 did not appear in the main window, which was not allowed to read the update state. They now show, and the Update button appears when a newer version is available.
+- **Help tips in dialogs.** A [?] near the bottom of a dialog showed its tip cut off; tips now float above the dialog and open upwards or leftwards when there is no room.
+- **Rules list.** The move, Edit… and Delete buttons of each rule are the same height and line up with its switch.
 
 ## [0.1.5] - 2026-11-30
 
@@ -110,7 +114,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/vnappmob/nomailer/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/vnappmob/nomailer/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/vnappmob/nomailer/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/vnappmob/nomailer/compare/v0.1.2...v0.1.3
