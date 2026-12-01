@@ -1,11 +1,11 @@
 ---
 title: Privacy
-description: What nomailer stores, where, and what it sends.
+description: What NoMailer stores, where, and what it sends.
 sidebar:
   order: 5
 ---
 
-nomailer has no accounts of its own, no ads and no analytics. It talks to the mail servers you add, and to nothing else unless you ask it to.
+NoMailer has no accounts of its own, no ads and no analytics. It talks to the mail servers you add, and to nothing else unless you ask it to.
 
 ## What goes over the network
 
@@ -18,7 +18,7 @@ nomailer has no accounts of its own, no ads and no analytics. It talks to the ma
 
 ## Remote images
 
-Senders can put pictures in a message that load from their own servers. Loading one tells the sender that you opened the message, when, and roughly from where. So nomailer holds them back by default:
+Senders can put pictures in a message that load from their own servers. Loading one tells the sender that you opened the message, when, and roughly from where. So NoMailer holds them back by default:
 
 - A notice above the message says how many were blocked and offers **Show images** (remembered for that message), **Always from** the sender's address, or **Always from** their domain. Public mail providers can't be trusted as a whole domain.
 - Messages in Junk never load remote pictures.
