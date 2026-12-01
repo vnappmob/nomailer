@@ -128,6 +128,8 @@ mod notify;
 mod platform;
 mod push;
 mod receipts;
+#[cfg(target_os = "macos")]
+mod relaunch;
 mod reminders;
 mod report;
 mod runner;

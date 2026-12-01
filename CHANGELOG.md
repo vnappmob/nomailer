@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **One Dock icon after an update on macOS.** After installing an update, nomailer reopened as a second copy while the old one was still quitting, so a second icon could appear in the Dock instead of the one you keep there. nomailer now waits until the old version has quit and then opens the new one normally, in front of other windows.
+
 ## [0.1.6] - 2026-12-01
 
 ### Added

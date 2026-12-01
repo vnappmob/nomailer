@@ -260,7 +260,7 @@ pub async fn check_for_update(
 }
 
 /// Downloads the update found by the last check, verifies its signature,
-/// replaces the app and restarts it.
+/// replaces the app and starts the new version.
 #[tauri::command]
 pub async fn install_update(handle: AppHandle, pending: State<'_, Pending>) -> Result<(), String> {
     let update = pending
@@ -282,6 +282,29 @@ pub async fn install_update(handle: AppHandle, pending: State<'_, Pending>) -> R
         .await
         .map_err(|e| failure("install", &e))?;
     logging::info("updates", &format!("update {} installed", update.version));
+    relaunch(&handle)
+}
+
+/// Starts the installed version. On macOS a helper opens the bundle once this
+/// process has exited, and the app quits normally (card rel-04, see
+/// `relaunch`); if the helper cannot start, and on other systems, Tauri's
+/// restart does it.
+fn relaunch(handle: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let started = tauri::process::current_binary(&handle.env())
+            .map_err(|e| format!("the app's path is unknown: {e}"))
+            .and_then(|exe| crate::relaunch::spawn_for(&exe));
+        match started {
+            Ok(()) => {
+                logging::info("updates", "relaunching once this process has exited");
+                handle.exit(0);
+                return Ok(());
+            }
+            Err(e) => logging::warn("updates", &format!("{e}; restarting directly")),
+        }
+    }
     handle.restart()
 }
 
