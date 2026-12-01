@@ -4,6 +4,16 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-01
+
+### Added
+
+- **Mailbox space for IMAP and POP accounts.** NoMailer now reads the mailbox quota from IMAP servers that offer it, the same figure webmail such as Roundcube shows, so Account details and the line under the account name work for IMAP accounts as they do for JMAP. A POP account asks the IMAP server on the same host for the quota only, with the account's own sign-in, every few hours; if that does not work, nothing is shown and the account is not affected.
+
+### Changed
+
+- **"No limit set" for mailboxes without a quota.** When the server reports mailbox space but your mailbox has no limit, Account details now says "No limit set on the server" instead of "Not reported by the server", which is kept for servers that do not report it at all.
+
 ## [0.1.7] - 2026-12-01
 
 ### Added
@@ -132,7 +142,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/vnappmob/nomailer/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/vnappmob/nomailer/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/vnappmob/nomailer/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/vnappmob/nomailer/compare/v0.1.4...v0.1.5
