@@ -4,10 +4,19 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-01
+
+### Added
+
+- **Collapse and expand folders.** Folders with subfolders have an arrow in the folder pane and in Move to folder. Click it, or press Left and Right, to close or open the folder; NoMailer remembers which folders are closed. Hold a dragged message over a closed folder and it opens.
+- **View webmail rules.** A rule made in webmail that NoMailer cannot edit, such as forwarding, can now be opened read-only to see what it does, with its Sieve text. Duplicate as new rule copies the parts NoMailer can edit into a new rule and says what was not copied; the original stays as it is.
+
 ### Changed
 
 - **Mailbox space under each account name.** The folder pane shows a thin bar and the size of the mailbox under the account name, in place of the meter at the foot of the pane. Hover over it, or tab to it, for how much is used; click it for the account's details. It turns orange above 80 percent and red above 99, and stays visible when the account is collapsed from orange on. Turn it off per account in Account details, General, or from the account's context menu.
 - **The name is written NoMailer.** The app, its installers, the website and the documents now write the name as NoMailer. Nothing changes for an installed copy: your accounts, passwords and settings stay where they are, and updates arrive as before. On a Mac the app you installed earlier keeps its file name in Applications.
+- **Account details in one form.** The General tab now holds the offline mail settings, which no longer have a tab of their own. The Server, Sharing, Subscription and Remove tabs use the same form layout. On the Server tab, the result of Test, and the reason an account cannot sign in, are shown at the foot of the tab, where they stay visible while you scroll, with the field to fix outlined in red.
+- **Sync button.** The Sync command no longer gets a background while it syncs or when you point at it.
 
 ### Fixed
 
@@ -123,7 +132,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/vnappmob/nomailer/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/vnappmob/nomailer/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/vnappmob/nomailer/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/vnappmob/nomailer/compare/v0.1.3...v0.1.4
