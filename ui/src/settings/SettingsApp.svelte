@@ -329,6 +329,10 @@
   /** A subscription being refreshed (Refresh now). */
   let refreshingSub = $state<number | null>(null);
   let subscriptionNote = $state<string | null>(null);
+  /** The address typed after Change address… (card ux-68: the field in place, Save address in the footer). */
+  let addressDraft = $state("");
+  let addressError = $state<string | null>(null);
+  let addressBusy = $state(false);
   /** The messages in the Outbox of the account whose Remove tab is showing. */
   let removingOutbox = $state<{ id: number; count: number } | null>(null);
 
@@ -700,6 +704,36 @@
       subscriptionNote = `${a.name}: ${errorText(e)}`;
     } finally {
       refreshingSub = null;
+    }
+  }
+
+  function startAddress(a: Account) {
+    addressDraft = "";
+    addressError = null;
+    subscriptionNote = null;
+    changingAddress = a.id;
+    void focusAfter("#ad-sub-address");
+  }
+
+  function cancelAddress(a: Account) {
+    changingAddress = null;
+    addressError = null;
+    void focusAfter(`[data-change-address="${a.id}"]`);
+  }
+
+  /** Save address: the shell fetches the new address first and keeps it only if it is a calendar. */
+  async function saveAddress(a: Account) {
+    const typed = addressDraft.trim();
+    if (!bridge || addressBusy || typed === "") return;
+    addressBusy = true;
+    addressError = null;
+    try {
+      await bridge.changeSubscriptionAddress(a.id, typed);
+      await addressChanged(a);
+    } catch (e) {
+      addressError = errorText(e);
+    } finally {
+      addressBusy = false;
     }
   }
 
@@ -1583,50 +1617,93 @@
                         </div>
                       {/if}
                     {:else if tab === "sharing"}
-                      <div class="ad-sec" data-shared-with-me={a.id}>
-                        {#each shared[a.id] ?? [] as s (s.accountId)}
-                          <span class="desc">
-                            <strong>{s.name}</strong>{s.ownerEmail && s.ownerEmail !== s.name ? ` (${s.ownerEmail})` : ""}: {summaryText(s)}
-                          </span>
-                          {#each [...s.folders.map((f) => ["Folder", f] as const), ...s.calendars.map((f) => ["Calendar", f] as const), ...s.addressBooks.map((f) => ["Address book", f] as const)] as [what, item], i (i)}
-                            <span class="desc shared-item">{what} “{item.name}”: {presetLabel(item.preset)}</span>
+                      <!-- The form pattern of the sheet (card ux-68, settings-acct-sheet-sharing). -->
+                      <div class="af" data-shared-with-me={a.id}>
+                        <div class="af-g">
+                          <div class="af-h">Shared with you</div>
+                          {#each shared[a.id] ?? [] as s (s.accountId)}
+                            <div class="af-l">{s.folders.length > 0 ? "Mailbox" : "Shared by"}</div>
+                            <div class="af-c">
+                              <span class="af-v" data-shared-owner
+                                ><span><strong>{s.name}</strong>{s.ownerEmail && s.ownerEmail !== s.name ? ` · ${s.ownerEmail}` : ""}</span></span
+                              >
+                              <span class="af-help">{summaryText(s)}</span>
+                            </div>
+                            {#each [...s.folders.map((f) => ["Folder", f] as const), ...s.calendars.map((f) => ["Calendar", f] as const), ...s.addressBooks.map((f) => ["Address book", f] as const)] as [what, item], i (i)}
+                              <div class="af-l">{what} “{item.name}”</div>
+                              <div class="af-c"><span class="af-v shared-item">{presetLabel(item.preset)}</span></div>
+                            {/each}
                           {/each}
-                        {/each}
-                        <span class="desc">The owner manages access; it appears in the folder pane under this account.</span>
-                        <span class="desc" data-shared-offline={a.id}>Offline mail uses the settings of {a.name}.</span>
-                      </div>
-                    {:else if tab === "subscription"}
-                      <div class="ad-sec">
-                        <div class="ad-line">
-                          <Icon name="calendar" />
-                          <div>
-                            <b>{a.host ?? "Calendar subscription"}</b>
-                            <span class="desc">Read-only calendar. The full address is kept in the system keychain.</span>
+                          <div></div>
+                          <div class="af-c">
+                            <span class="af-help" data-shared-offline={a.id}
+                              >The owner manages access. It appears in the folder pane under this account, and Offline mail uses the settings of {a.name}.</span
+                            >
                           </div>
                         </div>
-                        <div class="ad-f">
-                          <span>Calendar address</span>
-                          <span class="ad-q"
-                            ><Icon name="lock" size={12} />Saved in the system keychain
-                            <button type="button" data-change-address={a.id} disabled={changingAddress === a.id} onclick={() => (changingAddress = a.id)}>Change address…</button></span
-                          >
-                        </div>
-                        <div class="ad-f">
-                          <span>Refresh</span>
-                          <button type="button" data-refresh-subscription={a.id} title="Read the calendar again now" disabled={refreshingSub !== null} onclick={() => void refreshNow(a)}
-                            ><Icon name="sync" size={14} />{refreshingSub === a.id ? "Refreshing…" : "Refresh now"}</button
-                          >
-                        </div>
-                        {#if subscriptionNote}
-                          <p class="desc" role="status" data-subscription-note>{subscriptionNote}</p>
-                        {/if}
                       </div>
-                      {#if changingAddress === a.id && bridge}
-                        <div class="ad-sec sub-form change-address">
-                          <div class="ad-h">Change address</div>
-                          <SubscribeForm {bridge} change={a} onchanged={() => void addressChanged(a)} oncancel={() => (changingAddress = null)} />
+                    {:else if tab === "subscription"}
+                      <!-- The form pattern of the sheet (card ux-68, settings-acct-sheet-subscription). -->
+                      {@const editingAddress = changingAddress === a.id}
+                      <div class="af" data-subscription-form={a.id}>
+                        <div class="af-g">
+                          <div class="af-h">Calendar</div>
+                          <div class="af-l">Source</div>
+                          <div class="af-c"><span class="af-v">{a.host ?? "Calendar subscription"} · read-only calendar</span></div>
+                          <div class="af-l">{#if editingAddress}<label for="ad-sub-address">Address</label>{:else}Address{/if}</div>
+                          <div class="af-c">
+                            {#if editingAddress}
+                              <input
+                                id="ad-sub-address"
+                                type="url"
+                                inputmode="url"
+                                autocomplete="off"
+                                spellcheck="false"
+                                placeholder="https://… or webcal://…"
+                                aria-label="Calendar address"
+                                aria-invalid={addressError !== null}
+                                aria-describedby="ad-sub-address-help"
+                                bind:value={addressDraft}
+                                disabled={addressBusy}
+                                data-autofocus
+                                onkeydown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void saveAddress(a);
+                                  } else if (e.key === "Escape" && !addressBusy) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    cancelAddress(a);
+                                  }
+                                }}
+                              />
+                              <span class="af-help" class:error={addressError !== null} id="ad-sub-address-help" role={addressError ? "alert" : undefined}
+                                >{addressError ?? "nomailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain."}</span
+                              >
+                            {:else}
+                              <span class="af-v"
+                                ><span class="ad-q"><Icon name="lock" size={12} />Saved in the system keychain</span>
+                                <button type="button" data-change-address={a.id} onclick={() => startAddress(a)}>Change address…</button></span
+                              >
+                            {/if}
+                          </div>
+                          <div class="af-l">Refresh</div>
+                          <div class="af-c">
+                            <span class="af-v"
+                              ><button
+                                type="button"
+                                data-refresh-subscription={a.id}
+                                title="Read the calendar again now"
+                                disabled={refreshingSub !== null || editingAddress}
+                                onclick={() => void refreshNow(a)}><Icon name="sync" size={14} />{refreshingSub === a.id ? "Refreshing…" : "Refresh now"}</button
+                              ></span
+                            >
+                            {#if subscriptionNote}
+                              <span class="af-help" role="status" data-subscription-note>{subscriptionNote}</span>
+                            {/if}
+                          </div>
                         </div>
-                      {/if}
+                      </div>
                     {:else if tab === "remove"}
                       {@const outbox = removingOutbox?.id === a.id ? removingOutbox.count : 0}
                       <div class="ad-rm" data-remove-tab={a.id}>
@@ -1659,19 +1736,29 @@
                             <li data-next-default={nextDef.id}>{a.name} is your default account. The next account in the list, {nextDef.name}, becomes the default.</li>
                           </ul>
                         {/if}
-                        <div class="ad-go">
-                          <small>{mail ? "You can add the account again later; its mail is downloaded again." : "You can subscribe to the calendar again later."}</small>
-                          <button type="button" class="primary danger" data-remove-account={a.id} onclick={() => void remove(a)}
-                            ><Icon name="trash" size={14} />Remove {a.name}</button
-                          >
-                        </div>
+                        <p class="af-help later">{mail ? "You can add the account again later; its mail is downloaded again." : "You can subscribe to the calendar again later."}</p>
                       </div>
                     {/if}
                   </div>
                 </div>
+                <!-- Buttons that commit sit only here, on the right (card ux-68, the form pattern). -->
                 <div class="as-foot">
-                  <span class="as-hint">{tab === "remove" ? `Nothing is removed until you press Remove ${a.name}.` : "Changes on this tab are saved as you make them."}</span>
-                  <button type="button" class="primary" data-details-done onclick={requestClose}>Done</button>
+                  {#if tab === "remove"}
+                    <span class="as-hint">Nothing is removed until you press Remove {a.name}.</span>
+                    <button type="button" data-details-done onclick={requestClose}>Done</button>
+                    <button type="button" class="primary danger" data-remove-account={a.id} onclick={() => void remove(a)}
+                      ><Icon name="trash" size={14} />Remove {a.name}</button
+                    >
+                  {:else if tab === "subscription" && changingAddress === a.id}
+                    <span class="as-hint">The current address stays until the new one is saved.</span>
+                    <button type="button" class="quiet" data-cancel-address onclick={() => cancelAddress(a)} disabled={addressBusy}>Cancel</button>
+                    <button type="button" class="primary" data-save-address onclick={() => void saveAddress(a)} disabled={addressBusy || addressDraft.trim() === ""}
+                      >{addressBusy ? "Checking…" : "Save address"}</button
+                    >
+                  {:else}
+                    <span class="as-hint">Changes on this tab are saved as you make them.</span>
+                    <button type="button" class="primary" data-details-done onclick={requestClose}>Done</button>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -2863,6 +2950,9 @@
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
   }
+  .ad-rm .later {
+    margin-top: var(--space-4);
+  }
   .ad-rm ul {
     margin: 0;
     padding-left: calc(var(--space-5) + 6px);
@@ -2870,41 +2960,6 @@
     gap: 2px;
     color: var(--text-secondary);
     font-size: var(--text-sm);
-  }
-  .ad-go {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    margin-top: var(--space-4);
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--danger);
-    border-radius: var(--radius-md);
-    background: var(--danger-soft);
-  }
-  .ad-go small {
-    flex: 1;
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-  }
-  .ad-go button {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .ad-line {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-3);
-    padding: var(--space-1) 0;
-    color: var(--text-secondary);
-  }
-  .ad-line > div {
-    display: grid;
-    gap: 2px;
-  }
-  .ad-line b {
-    color: var(--text);
-    font-weight: var(--weight-strong);
   }
   .ad-q {
     display: flex;

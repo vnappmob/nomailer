@@ -6,7 +6,8 @@
    * that are not made there; for a POP3 account on another POP3 server,
    * whether to download only new mail. A step of the Server tab of Account
    * details (card ux-65): Back and Switch are in the sheet's footer, which
-   * reads the choices made here.
+   * reads the choices made here. The choices use the sheet's form pattern
+   * (card ux-68, approved screen settings-acct-sheet-server-switch).
    */
   import type { SettingsTestReport } from "../bridge";
   import Icon from "../lib/Icon.svelte";
@@ -33,15 +34,17 @@
   {#if report.restartDownloads}
     <h3 tabindex="-1">Switch to the new POP3 server?</h3>
     <p>The mail on this computer stays as it is. Choose what to download from the new server.</p>
-    <fieldset>
-      <legend class="sr">Download from the new server</legend>
-      <label class="choice"><input type="radio" bind:group={downloads} value="new" />Download only new mail
-        <small>Mail already on the new server is taken to be the mail already downloaded.</small></label
-      >
-      <label class="choice"><input type="radio" bind:group={downloads} value="all" />Download everything on the server again
-        <small>A message this computer already has is not stored twice.</small></label
-      >
-    </fieldset>
+    <div class="af" role="group" aria-labelledby="sc-dl">
+      <div class="af-g">
+        <div class="af-l" id="sc-dl">Download from the new server</div>
+        <div class="af-c">
+          <label class="af-choice"><input type="radio" bind:group={downloads} value="new" />Download only new mail</label>
+          <span class="af-help">Mail already on the new server is taken to be the mail already downloaded.</span>
+          <label class="af-choice"><input type="radio" bind:group={downloads} value="all" />Download everything on the server again</label>
+          <span class="af-help">A message this computer already has is not stored twice.</span>
+        </div>
+      </div>
+    </div>
   {:else}
     <h3 tabindex="-1">Switch this account to the new server?</h3>
     <div class="groups">
@@ -69,11 +72,15 @@
       {/if}
     </div>
     {#if hasLocal}
-      <fieldset>
-        <legend>Mail on this computer</legend>
-        <label class="choice"><input type="radio" bind:group={local} value="keep" />Keep it apart, in "On this computer"</label>
-        <label class="choice"><input type="radio" bind:group={local} value="upload" />Upload it to the server once the account has synced</label>
-      </fieldset>
+      <div class="af" role="group" aria-labelledby="sc-local" data-local-choice>
+        <div class="af-g">
+          <div class="af-l" id="sc-local">Mail on this computer</div>
+          <div class="af-c">
+            <label class="af-choice"><input type="radio" bind:group={local} value="keep" />Keep it apart, in "On this computer"</label>
+            <label class="af-choice"><input type="radio" bind:group={local} value="upload" />Upload it to the server once the account has synced</label>
+          </div>
+        </div>
+      </div>
     {/if}
     {#each switchWarnings(report) as line (line)}
       <p class="warn"><Icon name="info" size={14} /><span>{line}</span></p>
@@ -109,7 +116,7 @@
     align-items: center;
     gap: var(--space-2);
     margin: 0 0 var(--space-1);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     font-weight: var(--weight-strong);
     color: var(--text);
   }
@@ -119,37 +126,6 @@
     display: grid;
     gap: 2px;
     overflow-wrap: anywhere;
-  }
-  fieldset {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    padding: var(--space-2) var(--space-3);
-    margin: 0;
-    display: grid;
-    gap: var(--space-2);
-  }
-  legend {
-    font-weight: var(--weight-strong);
-    color: var(--text);
-    padding: 0 var(--space-1);
-  }
-  .sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-  }
-  .choice {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    column-gap: var(--space-2);
-    align-items: baseline;
-    color: var(--text);
-  }
-  .choice small {
-    grid-column: 2;
-    color: var(--text-tertiary);
   }
   .warn {
     display: flex;
