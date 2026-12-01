@@ -18,6 +18,7 @@ use nomailer_core::backend::mail::{
 };
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
+use nomailer_core::model::QuotaStatus;
 use nomailer_core::shell::HttpClient;
 use nomailer_core::shell::http::{HttpError, HttpRequest, HttpResponse};
 use serde_json::Value;
@@ -1960,11 +1961,12 @@ fn a_released_message_cannot_be_cancelled() {
 }
 
 #[test]
-fn the_quota_of_an_account_without_a_limit_is_none() {
+fn the_quota_of_an_account_without_a_limit_is_unlimited() {
     let http = Scripted::default();
     let mut backend = connect(&http);
     http.push(200, fixture!("quota-get-empty.json"));
-    assert_eq!(now(backend.quota()).unwrap(), None);
+    // The server offers quota; the account has no limit (card p5-11, D77).
+    assert_eq!(now(backend.quota()).unwrap(), QuotaStatus::Unlimited);
     let body = http.body(1);
     assert_eq!(body["methodCalls"][0][0], "Quota/get");
     assert_eq!(body["methodCalls"][0][1]["ids"], Value::Null);
@@ -1978,11 +1980,27 @@ fn the_quota_of_an_account_without_a_limit_is_none() {
 }
 
 #[test]
+fn a_quota_list_without_a_byte_quota_for_mail_is_unlimited() {
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    // Only a count quota: nothing limits the bytes of mail.
+    http.push(200, fixture!("quota-get-count-only.json"));
+    assert_eq!(now(backend.quota()).unwrap(), QuotaStatus::Unlimited);
+}
+
+#[test]
+fn an_account_whose_server_offers_no_quota_is_unsupported_and_sends_nothing() {
+    let http = Scripted::default();
+    let mut backend = connect_shared(&http).for_account("c").unwrap();
+    assert_eq!(now(backend.quota()).unwrap(), QuotaStatus::Unsupported);
+}
+
+#[test]
 fn the_quota_shown_counts_bytes_of_mail_with_the_least_room_left() {
     let http = Scripted::default();
     let mut backend = connect(&http);
     http.push(200, fixture!("quota-get.json"));
-    let quota = now(backend.quota()).unwrap().unwrap();
+    let quota = now(backend.quota()).unwrap().limited().unwrap();
     // The count quota is ignored; the mailbox quota has 1,000 bytes left,
     // the domain quota 491,000.
     assert_eq!(

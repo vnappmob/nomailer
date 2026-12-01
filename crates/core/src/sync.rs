@@ -819,8 +819,8 @@ pub(crate) fn store_body<S: Store>(
 }
 
 /// Reads the account's mailbox quota and stores it (card p4-15): the shell
-/// calls this after a sync. A server without a quota removes the stored
-/// one; a failed read keeps what is stored, since a quota is advice and a
+/// calls this after a sync. A server without quota support removes the
+/// stored one, one that sets no limit stores that (D77); a failed read keeps what is stored, since a quota is advice and a
 /// sync that just succeeded is the better report on the connection.
 ///
 /// # Errors

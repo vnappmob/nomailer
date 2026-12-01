@@ -33,8 +33,8 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
     AccountId, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
     LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind, OperationState, PendingReport,
-    QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesSave, RulesScript,
-    SearchFilters, SortKey,
+    QuotaStatus, QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesSave,
+    RulesScript, SearchFilters, SortKey,
 };
 use nomailer_core::pim::PimStore;
 use nomailer_core::prefetch::{Background, PauseReason, Step};
@@ -3451,21 +3451,29 @@ pub fn quota_is_stored_per_account<S: Store>(store: &S) {
             username: "bob@example.test".into(),
         })
         .unwrap();
-    assert_eq!(store.quota(first).unwrap(), None);
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Unsupported);
     let quota = QuotaUsage {
         used: 900,
         hard_limit: 1000,
         soft_limit: Some(950),
         warn_limit: None,
     };
-    store.set_quota(first, Some(quota)).unwrap();
-    assert_eq!(store.quota(first).unwrap(), Some(quota));
-    assert_eq!(store.quota(second).unwrap(), None);
+    store.set_quota(first, QuotaStatus::Limited(quota)).unwrap();
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Limited(quota));
+    assert_eq!(store.quota(second).unwrap(), QuotaStatus::Unsupported);
     let newer = QuotaUsage { used: 10, ..quota };
-    store.set_quota(first, Some(newer)).unwrap();
-    assert_eq!(store.quota(first).unwrap(), Some(newer));
-    store.set_quota(first, None).unwrap();
-    assert_eq!(store.quota(first).unwrap(), None);
+    store.set_quota(first, QuotaStatus::Limited(newer)).unwrap();
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Limited(newer));
+    // "No limit" is kept apart from "not reported" (card p5-11, D77), and a
+    // limit stored afterwards replaces it.
+    store.set_quota(first, QuotaStatus::Unlimited).unwrap();
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Unlimited);
+    assert_eq!(store.quota(second).unwrap(), QuotaStatus::Unsupported);
+    store.set_quota(first, QuotaStatus::Limited(quota)).unwrap();
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Limited(quota));
+    store.set_quota(first, QuotaStatus::Unlimited).unwrap();
+    store.set_quota(first, QuotaStatus::Unsupported).unwrap();
+    assert_eq!(store.quota(first).unwrap(), QuotaStatus::Unsupported);
 }
 
 pub fn a_failed_send_can_be_reopened<S: Store>(store: &S) {
@@ -7409,7 +7417,7 @@ pub fn a_rebuild_keeps_exactly_what_stays<S: Store + PimStore>(store: &S) {
     store
         .set_quota(
             account,
-            Some(QuotaUsage {
+            QuotaStatus::Limited(QuotaUsage {
                 used: 1,
                 hard_limit: 10,
                 soft_limit: None,
@@ -7517,7 +7525,7 @@ pub fn a_rebuild_keeps_exactly_what_stays<S: Store + PimStore>(store: &S) {
     assert_eq!(after.colour, Some(4));
     assert_eq!(after.mail_state, None);
     assert_eq!(store.server_fingerprint(account).unwrap(), None);
-    assert_eq!(store.quota(account).unwrap(), None);
+    assert_eq!(store.quota(account).unwrap(), QuotaStatus::Unsupported);
     assert!(
         store
             .accounts()

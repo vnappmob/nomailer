@@ -14,9 +14,9 @@ use nomailer_core::backend::mail::{
     MailBackend, MailCapabilities, MailError, MailboxRole, PageRequest, RemoteEmailId,
     RemoteMailbox, RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
-use nomailer_core::model::{AccountId, NewAccount};
+use nomailer_core::model::{AccountId, NewAccount, QuotaStatus, QuotaUsage};
 use nomailer_core::shell::Store;
-use nomailer_core::sync::{SyncError, raw_message, sync_account};
+use nomailer_core::sync::{SyncError, raw_message, refresh_quota, sync_account};
 use nomailer_store_sqlite::SqliteStore;
 
 fn now<F: Future>(future: F) -> F::Output {
@@ -88,6 +88,7 @@ struct Scripted {
     /// the server during a sync.
     created_later: Vec<RemoteMailbox>,
     listings: usize,
+    quota: Result<QuotaStatus, MailError>,
 }
 
 impl Scripted {
@@ -119,6 +120,7 @@ impl Scripted {
             fetched: Vec::new(),
             created_later: Vec::new(),
             listings: 0,
+            quota: Ok(QuotaStatus::Unsupported),
         }
     }
 }
@@ -126,6 +128,10 @@ impl Scripted {
 impl MailBackend for Scripted {
     fn capabilities(&self) -> &MailCapabilities {
         &self.caps
+    }
+
+    async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
+        self.quota.clone()
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {
@@ -507,4 +513,37 @@ fn the_templates_folder_and_its_messages_stay_out_of_the_mail_store() {
         .map(|m| m.name)
         .collect();
     assert_eq!(names, ["Inbox", "Projects"]);
+}
+
+#[test]
+fn the_quota_is_stored_as_limited_unlimited_or_unsupported_and_a_failed_read_keeps_it() {
+    let (store, account) = setup();
+    let mut backend = Scripted::new();
+    backend.quota = Ok(QuotaStatus::Unlimited);
+    assert_eq!(store.quota(account).unwrap(), QuotaStatus::Unsupported);
+
+    now(refresh_quota(&mut backend, &store, account)).unwrap();
+    assert_eq!(store.quota(account).unwrap(), QuotaStatus::Unlimited);
+
+    backend.quota = Err(MailError::Network("offline".into()));
+    now(refresh_quota(&mut backend, &store, account)).unwrap();
+    assert_eq!(
+        store.quota(account).unwrap(),
+        QuotaStatus::Unlimited,
+        "a failed read keeps what is stored"
+    );
+
+    let limited = QuotaStatus::Limited(QuotaUsage {
+        used: 1,
+        hard_limit: 10,
+        soft_limit: None,
+        warn_limit: None,
+    });
+    backend.quota = Ok(limited);
+    now(refresh_quota(&mut backend, &store, account)).unwrap();
+    assert_eq!(store.quota(account).unwrap(), limited);
+
+    backend.quota = Ok(QuotaStatus::Unsupported);
+    now(refresh_quota(&mut backend, &store, account)).unwrap();
+    assert_eq!(store.quota(account).unwrap(), QuotaStatus::Unsupported);
 }

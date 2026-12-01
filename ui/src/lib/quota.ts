@@ -1,5 +1,5 @@
 /** The words about a nearly full or full mailbox (card p4-15). */
-import type { Quota } from "../bridge";
+import type { Quota, QuotaUnlimited } from "../bridge";
 
 /** What to tell the user at this level; null while there is room. */
 export function quotaAdvice(quota: Pick<Quota, "level">): string | null {
@@ -45,4 +45,21 @@ export function quotaAccessibleName(quota: Quota, size: (bytes: number) => strin
   const tone = quotaTone(quota);
   const warning = tone === "over" ? ", full" : tone === "warn" ? ", almost full" : "";
   return `Mailbox space: ${quotaTooltip(quota, size)}${warning}. Opens account details.`;
+}
+
+/** Whether the server set a limit (card p5-11): false for `{ unlimited: true }`, which is no usage to show. */
+export function isLimited(quota: Quota | QuotaUnlimited): quota is Quota {
+  return "percent" in quota;
+}
+
+/** What Settings says for the stored quota; `undefined` quota means the server does not report one. */
+export function quotaStatusText(quota: Quota | QuotaUnlimited | undefined): string {
+  if (quota && !isLimited(quota)) return "No limit set on the server";
+  return "Not reported by the server";
+}
+
+/** Help under the disabled "Show mailbox space" switch when there is no meter to show. */
+export function quotaLineHelp(quota: Quota | QuotaUnlimited | undefined): string | null {
+  if (quota === undefined) return "The server does not report mailbox space.";
+  return isLimited(quota) ? null : "This mailbox has no limit on the server.";
 }

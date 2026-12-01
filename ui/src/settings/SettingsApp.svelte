@@ -19,6 +19,7 @@
     type Mailbox,
     type OfflineMail,
     type Quota,
+    type QuotaUnlimited,
     type RemoteImagesPolicy,
     type RuleEdit,
     type Rules as RulesState,
@@ -59,7 +60,7 @@
   import type { CategoryDef } from "../bridge";
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
-  import { quotaAdvice } from "../lib/quota";
+  import { isLimited, quotaAdvice, quotaLineHelp, quotaStatusText } from "../lib/quota";
   import { loadQuotaLine, saveQuotaLine } from "../lib/quotaPref";
   import { LIMITS, WINDOWS, limitNotice, searchIndexText, statusLine, usagePercent, usageText } from "../lib/offlineMail";
   import { longDate } from "../lib/format";
@@ -164,7 +165,7 @@
   /** Why the last change of an account's body window or limit failed. */
   let offlineError = $state<Record<number, string>>({});
   /** The mailbox quota of each account the server reports one for (card p4-15). */
-  let quotas = $state<Record<number, Quota>>({});
+  let quotas = $state<Record<number, Quota | QuotaUnlimited>>({});
   /** Whether each account's mailbox space shows in the folder pane; per installation, off by default (card ux-70). */
   let quotaLine = $state<Record<number, boolean>>({});
   /** Mail on this computer and held changes of each account (card ux-41, D51). */
@@ -682,7 +683,7 @@
    */
   function attention(a: Account): { level: "ok" | "warn" | "err"; text: string; short?: string } {
     if (signInErrors[a.id] !== undefined) return { level: "err", text: `Can't sign in · ${signInErrors[a.id]}`, short: "Can't sign in" };
-    if (quotas[a.id]?.level === "full") return { level: "warn", text: "The mailbox is full" };
+    if (isFull(quotas[a.id])) return { level: "warn", text: "The mailbox is full" };
     if ((locals[a.id]?.heldDropped ?? 0) > 0) return { level: "warn", text: "Some changes were not made; open the details" };
     return { level: "ok", text: "No problems reported" };
   }
@@ -891,6 +892,11 @@
     await loadOffline();
   }
 
+  /** A stored quota that is full (not "no limit", which has no usage). */
+  function isFull(q: Quota | QuotaUnlimited | undefined): boolean {
+    return q !== undefined && isLimited(q) && q.level === "full";
+  }
+
   function setQuotaLine(id: number, on: boolean) {
     quotaLine[id] = on;
     saveQuotaLine(() => localStorage, id, on);
@@ -908,7 +914,7 @@
     // Settings are about the user's own accounts; what others share is
     // listed under the account it comes through (cards p4-16, p4-17).
     accounts = (await bridge.listAccounts()).filter((a) => !isLinked(a));
-    const read: Record<number, Quota> = {};
+    const read: Record<number, Quota | QuotaUnlimited> = {};
     const sharedRead: Record<number, LinkedSummary[]> = {};
     const localRead: Record<number, LocalMailStatus> = {};
     for (const a of withMail(accounts)) {
@@ -1419,7 +1425,8 @@
         </section>
         {#if detailsAccount}
           {@const a = detailsAccount}
-          {@const q = quotas[a.id]}
+          {@const qs = quotas[a.id]}
+          {@const q = qs && isLimited(qs) ? qs : undefined}
           {@const several = accounts.length > 1}
           {@const colour = accountColour(accounts, a.id)}
           {@const health = attention(a)}
@@ -1567,7 +1574,7 @@
                                   <span class="af-help" class:error={q.level === "full"}>{quotaAdvice(q)}</span>
                                 {/if}
                               {:else}
-                                <span class="af-v" data-quota-account={a.id} data-quota="none">Not reported by the server</span>
+                                <span class="af-v" data-quota-account={a.id} data-quota={qs ? "unlimited" : "none"}>{quotaStatusText(qs)}</span>
                               {/if}
                             </div>
                             <div class="af-l">Folder pane</div>
@@ -1580,6 +1587,9 @@
                                   onchange={(on) => setQuotaLine(a.id, on)}
                                 />Show mailbox space under the account name
                               </span>
+                              {#if quotaLineHelp(qs)}
+                                <span class="af-help" data-quota-line-help={a.id}>{quotaLineHelp(qs)}</span>
+                              {/if}
                             </div>
                             {#if l}
                               {#if l.count > 0}

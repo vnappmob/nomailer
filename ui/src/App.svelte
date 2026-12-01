@@ -102,7 +102,7 @@
     type UnifiedName,
   } from "./lib/unified";
   import Outbox from "./lib/Outbox.svelte";
-  import { quotaAccessibleName, quotaStaysVisible, quotaTone, quotaTooltip } from "./lib/quota";
+  import { isLimited, quotaAccessibleName, quotaStaysVisible, quotaTone, quotaTooltip } from "./lib/quota";
   import { loadQuotaLine, saveQuotaLine } from "./lib/quotaPref";
   import { describeWhen, isScheduled } from "./lib/sendLater";
   import Reader from "./lib/Reader.svelte";
@@ -1733,7 +1733,8 @@
     const read: Record<number, Quota> = {};
     for (const a of [...accounts]) {
       const q = await b.accountQuota(a.id).catch(() => null);
-      if (q) read[a.id] = q;
+      // A server that sets no limit shows no line, like one that reports none (card p5-11).
+      if (q && isLimited(q)) read[a.id] = q;
     }
     quotas = read;
     quotaLineOn = Object.fromEntries(accounts.map((a) => [a.id, loadQuotaLine(() => localStorage, a.id)]));

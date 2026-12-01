@@ -22,7 +22,7 @@ use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
+    PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
     SearchFilters, SortKey, UnifiedView, ViewEmail,
 };
 use nomailer_core::share::{Principal, PrincipalKind};
@@ -505,6 +505,13 @@ ALTER TABLE mailboxes ADD COLUMN repaired_total INTEGER;
     r"
 ALTER TABLE emails ADD COLUMN importance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE drafts ADD COLUMN importance INTEGER NOT NULL DEFAULT 0;
+",
+    // Schema 29 (card p5-11, D77): a stored quota of an account whose server
+    // offers quota but sets no limit on the mailbox. Such a row keeps
+    // `unlimited = 1` and zeros in the other columns; earlier rows are
+    // limited.
+    r"
+ALTER TABLE account_quota ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0;
 ",
 ];
 
@@ -2182,11 +2189,11 @@ impl Store for SqliteStore {
         queue::queue_cancel_scheduled(&mut *self.conn()?, draft, now)
     }
 
-    fn quota(&self, account: AccountId) -> Result<Option<QuotaUsage>, StoreError> {
+    fn quota(&self, account: AccountId) -> Result<QuotaStatus, StoreError> {
         queue::quota(&*self.conn()?, account)
     }
 
-    fn set_quota(&self, account: AccountId, quota: Option<QuotaUsage>) -> Result<(), StoreError> {
+    fn set_quota(&self, account: AccountId, quota: QuotaStatus) -> Result<(), StoreError> {
         queue::set_quota(&*self.conn()?, account, quota)
     }
 

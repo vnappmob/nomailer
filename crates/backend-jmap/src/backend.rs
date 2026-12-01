@@ -11,7 +11,7 @@ use nomailer_core::backend::mail::{
     MailboxRole, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed,
     SyncScope, SyncScopeKind, SyncToken,
 };
-use nomailer_core::model::QuotaUsage;
+use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use nomailer_core::shell::HttpClient;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -742,9 +742,9 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
         )))
     }
 
-    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+    async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
         if !self.client().session().can_quota {
-            return Ok(None);
+            return Ok(QuotaStatus::Unsupported);
         }
         let args = json!({ "accountId": self.client().session().account_id, "ids": null });
         let mut results = self
@@ -757,7 +757,9 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        Ok(pick_quota(&list))
+        // The server offers quota; no object that counts mail bytes means
+        // no limit on this mailbox (card p5-11, D77).
+        Ok(pick_quota(&list).map_or(QuotaStatus::Unlimited, QuotaStatus::Limited))
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {

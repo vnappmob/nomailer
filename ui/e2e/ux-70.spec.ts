@@ -166,6 +166,8 @@ test("ux-70: no quota from the server says so; POP3 keeps everything; a subscrip
   await page.goto("/?window=settings&page=accounts");
   const sheet = await openDetails(page, "Work");
   await expect(sheet.locator("[data-quota-account]")).toHaveText("Not reported by the server");
+  await expect(sheet.getByRole("switch", { name: "Show mailbox space under the account name" })).toBeDisabled();
+  await expect(sheet.locator("[data-quota-line-help]")).toHaveText("The server does not report mailbox space.");
   await page.keyboard.press("Escape");
 
   // A calendar subscription: Name and Colour only.
@@ -173,6 +175,18 @@ test("ux-70: no quota from the server says so; POP3 keeps everything; a subscrip
   await expect(sub.locator("[data-general-form] .af-h")).toHaveCount(0);
   await expect(sub.getByRole("tab")).toHaveText(["General", "Subscription", "Remove"]);
   await page.keyboard.press("Escape");
+});
+
+test("p5-11: a server that offers quota but sets no limit says so; the switch is off with its own help", async ({ page }) => {
+  await withAccounts(page, { accountQuota: { unlimited: true } });
+  await page.goto("/?window=settings&page=accounts");
+  const sheet = await openDetails(page, "Work");
+  const row = sheet.locator("[data-quota-account]");
+  await expect(row).toHaveText("No limit set on the server");
+  await expect(row).toHaveAttribute("data-quota", "unlimited");
+  await expect(sheet.getByRole("switch", { name: "Show mailbox space under the account name" })).toBeDisabled();
+  await expect(sheet.locator("[data-quota-line-help]")).toHaveText("This mailbox has no limit on the server.");
+  await shot(page, "no-limit");
 });
 
 test("ux-70: a POP3 account's Offline mail group is one line", async ({ page }) => {

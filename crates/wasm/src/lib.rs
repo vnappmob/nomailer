@@ -492,7 +492,7 @@ pub fn account_quota(account_id: f64) -> Answer {
         .store
         .quota(AccountId(id(account_id)))
         .map_err(|e| fail(store_error(&e)))?;
-    json(&quota.map(dto::QuotaDto::from))
+    json(&dto::QuotaStateDto::from_status(quota))
 }
 
 #[wasm_bindgen(js_name = discardDraft)]

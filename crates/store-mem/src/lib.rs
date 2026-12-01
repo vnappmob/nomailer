@@ -25,7 +25,7 @@ use nomailer_core::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
     ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    OperationKind, OperationState, PendingReport, QuotaUsage, ReadFilter, ReplySignature,
+    OperationKind, OperationState, PendingReport, QuotaStatus, ReadFilter, ReplySignature,
     RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
     on_computer,
 };
@@ -171,7 +171,7 @@ struct State {
     /// Rules that run on this computer (card p6-02, D73).
     local_rules: HashMap<AccountId, String>,
     operations: BTreeMap<OperationId, Operation>,
-    quotas: HashMap<AccountId, QuotaUsage>,
+    quotas: HashMap<AccountId, QuotaStatus>,
     /// Principals the server reported, per account (cards p4-16, p4-17).
     principals: HashMap<AccountId, BTreeMap<String, Principal>>,
     /// Ids of the principals in the directory listing (card p4-21).
@@ -2251,17 +2251,22 @@ impl Store for MemStore {
         })
     }
 
-    fn quota(&self, account: AccountId) -> Result<Option<QuotaUsage>, StoreError> {
-        self.with(|s| s.quotas.get(&account).copied())
+    fn quota(&self, account: AccountId) -> Result<QuotaStatus, StoreError> {
+        self.with(|s| {
+            s.quotas
+                .get(&account)
+                .copied()
+                .unwrap_or(QuotaStatus::Unsupported)
+        })
     }
 
-    fn set_quota(&self, account: AccountId, quota: Option<QuotaUsage>) -> Result<(), StoreError> {
+    fn set_quota(&self, account: AccountId, quota: QuotaStatus) -> Result<(), StoreError> {
         self.with(|s| match quota {
-            Some(q) => {
-                s.quotas.insert(account, q);
-            }
-            None => {
+            QuotaStatus::Unsupported => {
                 s.quotas.remove(&account);
+            }
+            q => {
+                s.quotas.insert(account, q);
             }
         })
     }
