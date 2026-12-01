@@ -138,6 +138,15 @@ impl AccountBackend {
         }
     }
 
+    /// Lets a POP3 account ask the IMAP server on its host for the mailbox
+    /// quota in this sync (card p5-10, D76). Other accounts read it
+    /// through their own protocol.
+    pub(crate) fn allow_quota_read(&mut self) {
+        if let Self::Pop3(backend) = self {
+            backend.allow_quota_read();
+        }
+    }
+
     pub(crate) async fn probe_sieve(
         &mut self,
     ) -> Option<Result<nomailer_backend_imap::SieveProbe, MailError>> {

@@ -15,6 +15,7 @@ use nomailer_core::backend::mail::{
     IdPage, MailBackend, MailCapabilities, MailError, MailboxRole, PageCursor, PageRequest,
     RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
+use nomailer_core::model::QuotaUsage;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::flags::map_flags;
@@ -44,6 +45,8 @@ pub(crate) struct ServerFeatures {
     pub list_status: bool,
     /// `UNSELECT` (RFC 3691).
     pub unselect: bool,
+    /// `QUOTA` (RFC 2087, RFC 9208), or a `QUOTA=RES-` capability.
+    pub quota: bool,
 }
 
 impl ServerFeatures {
@@ -115,6 +118,14 @@ impl ServerFeatures {
                     "IDLE on a second connection"
                 } else {
                     "polling"
+                },
+            ),
+            (
+                "mailbox quota",
+                if self.quota {
+                    "GETQUOTAROOT INBOX, STORAGE resource"
+                } else {
+                    "not offered"
                 },
             ),
             (
@@ -383,6 +394,10 @@ where
             gmail: caps.has_str("X-GM-EXT-1"),
             list_status: caps.has_str("LIST-STATUS"),
             unselect: caps.has_str("UNSELECT"),
+            quota: advertised.iter().any(|c| {
+                let c = c.to_ascii_uppercase();
+                c == "QUOTA" || c.starts_with("QUOTA=RES-")
+            }),
         };
         if features.qresync {
             session
@@ -678,6 +693,26 @@ impl Status {
         }
         status
     }
+}
+
+/// The quota that counts: the `STORAGE` resource (RFC 9208 section 5.1, in
+/// units of 1024 octets) of the quota root with the least space left.
+/// Resources not listed are not limited (section 4.2.1). A limit of zero is
+/// taken as no limit: servers that cannot tell say it so, and a false
+/// "mailbox full" is worse than no meter.
+pub(crate) fn storage_quota(quotas: &[async_imap::types::Quota]) -> Option<QuotaUsage> {
+    use async_imap::types::QuotaResourceName;
+    quotas
+        .iter()
+        .flat_map(|q| q.resources.iter())
+        .filter(|r| r.name == QuotaResourceName::Storage && r.limit > 0)
+        .map(|r| QuotaUsage {
+            used: r.usage.saturating_mul(1024),
+            hard_limit: r.limit.saturating_mul(1024),
+            soft_limit: None,
+            warn_limit: None,
+        })
+        .min_by_key(|q| q.hard_limit.saturating_sub(q.used))
 }
 
 fn lossy(bytes: Option<&[u8]>) -> Option<String> {
@@ -1050,6 +1085,19 @@ where
             next,
             total: Some(selected.exists),
         })
+    }
+
+    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+        if !self.features.quota {
+            return Ok(None);
+        }
+        match self.session.get_quota_root("INBOX").await {
+            Ok((_, quotas)) => Ok(storage_quota(&quotas)),
+            // A refusal (no permission, or no quota for this mailbox) is
+            // "no quota", not a fault of the connection.
+            Err(async_imap::error::Error::No(_)) => Ok(None),
+            Err(e) => Err(imap_error(e)),
+        }
     }
 
     async fn fingerprint(&mut self) -> Result<Option<String>, MailError> {
@@ -1757,6 +1805,125 @@ mod tests {
         // Nothing but the new state: no created, updated or removed ids.
         assert_eq!(outcome, ChangesOutcome::Reset { new_state: fresh });
         assert!(stream.remaining().is_empty());
+    }
+
+    /// A login transcript with the given capabilities, then `GETQUOTAROOT
+    /// INBOX` answered with `answer` (server lines, tag placeholders as in
+    /// the fixtures).
+    fn quota_transcript(capabilities: &str, answer: &str) -> String {
+        let mut t = format!(
+            "S: * OK Test server ready\nC: LOGIN \"{USER}\" \"{PASSWORD}\"\n\
+             S: {{tag}} OK Logged in\nC: CAPABILITY\nS: * CAPABILITY {capabilities}\n\
+             S: {{tag}} OK CAPABILITY completed\n"
+        );
+        t.push_str("C: GETQUOTAROOT \"INBOX\"\n");
+        t.push_str(answer);
+        t
+    }
+
+    async fn quota_of(capabilities: &str, answer: &str) -> Result<Option<QuotaUsage>, MailError> {
+        let (mut b, stream) = open(&quota_transcript(capabilities, answer)).await;
+        let q = b.quota().await;
+        assert!(stream.remaining().is_empty());
+        q
+    }
+
+    fn usage(used_kib: u64, limit_kib: u64) -> Option<QuotaUsage> {
+        Some(QuotaUsage {
+            used: used_kib * 1024,
+            hard_limit: limit_kib * 1024,
+            soft_limit: None,
+            warn_limit: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn quota_reads_the_storage_resource_in_kibibytes() {
+        // RFC 9208 section 4.1.2: both resources listed, only STORAGE counts.
+        let answer = "S: * QUOTAROOT INBOX \"#user/alice\"\n\
+                      S: * QUOTA \"#user/alice\" (MESSAGE 42 1000 STORAGE 104 10923847)\n\
+                      S: {tag} OK Getquotaroot complete\n";
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA QUOTA=RES-STORAGE", answer)
+                .await
+                .unwrap(),
+            usage(104, 10_923_847)
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_without_the_capability_sends_nothing() {
+        let (mut b, stream) = open(&quota_transcript("IMAP4rev1", "")).await;
+        // The transcript expects GETQUOTAROOT; it must stay unsent.
+        assert_eq!(b.quota().await.unwrap(), None);
+        assert_eq!(stream.remaining().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn quota_is_offered_by_the_resource_capability_alone() {
+        let answer = "S: * QUOTAROOT INBOX \"\"\nS: * QUOTA \"\" (STORAGE 10 512)\n\
+                      S: {tag} OK done\n";
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA=RES-STORAGE", answer)
+                .await
+                .unwrap(),
+            usage(10, 512)
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_with_no_root_or_no_limits_is_none() {
+        let no_root = "S: * QUOTAROOT INBOX\nS: {tag} OK done\n";
+        assert_eq!(quota_of("IMAP4rev1 QUOTA", no_root).await.unwrap(), None);
+        // An empty list means no limit in the root (section 4.2.1).
+        let empty = "S: * QUOTAROOT INBOX \"\"\nS: * QUOTA \"\" ()\nS: {tag} OK done\n";
+        assert_eq!(quota_of("IMAP4rev1 QUOTA", empty).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn quota_with_messages_only_is_none() {
+        let answer = "S: * QUOTAROOT INBOX \"\"\nS: * QUOTA \"\" (MESSAGE 42 1000)\n\
+                      S: {tag} OK done\n";
+        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn quota_takes_the_root_with_the_least_space_left() {
+        let answer = "S: * QUOTAROOT INBOX \"user\" \"partition\"\n\
+                      S: * QUOTA \"user\" (STORAGE 500 10000)\n\
+                      S: * QUOTA \"partition\" (STORAGE 9000 9500)\n\
+                      S: {tag} OK done\n";
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(),
+            usage(9000, 9500)
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_reads_quoted_unquoted_and_literal_root_names() {
+        let answer = "S: * QUOTAROOT \"INBOX\" Plain \"with space\" {#}\n\
+                      L: lit\n\
+                      S: \n\
+                      S: * QUOTA Plain (storage 1 100)\n\
+                      S: * QUOTA \"with space\" (STORAGE 70 100)\n\
+                      S: {tag} OK done\n";
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(),
+            usage(70, 100)
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_ignores_a_zero_limit_and_other_resources() {
+        let answer = "S: * QUOTAROOT INBOX \"\"\n\
+                      S: * QUOTA \"\" (ANNOTATION-STORAGE 1 2 STORAGE 5 0)\nS: {tag} OK done\n";
+        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_quota_command_is_no_quota() {
+        let answer = "S: {tag} NO [NOPERM] Permission denied\n";
+        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ mod flags;
 mod headers;
 pub mod managesieve;
 mod pool;
+mod quota;
 mod refs;
 pub mod smtp;
 mod submit;
@@ -54,6 +55,7 @@ pub use account::{ImapAccount, ImapSettings, SieveProbe};
 pub use address::{AccountAddress, AddressError};
 pub use backend::{ImapMailBackend, ServerReport};
 pub use pool::{PoolLimits, SessionPool};
+pub use quota::read_quota_beside;
 pub use watch::{InboxWatch, WatchEvent};
 
 /// How a connection is encrypted. There is no unencrypted mode.

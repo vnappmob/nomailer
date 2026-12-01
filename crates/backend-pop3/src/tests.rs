@@ -754,6 +754,26 @@ async fn the_server_filters_are_read_only_when_the_shell_allows_it() {
     ));
 }
 
+#[tokio::test]
+async fn the_quota_is_asked_of_the_imap_server_only_when_the_shell_allows_it() {
+    let server = three();
+    let days = Days::default();
+    let mut backend = connect(&server, &days, Leave::Forever).await;
+    assert!(matches!(
+        backend.quota().await,
+        Err(MailError::Unsupported(_))
+    ));
+    // Allowed: the scripted POP3 server is not an IMAP server, so nothing
+    // is read; the answer is never a panic, and the next call is "not now".
+    backend.allow_quota_read();
+    let first = backend.quota().await;
+    assert!(!matches!(first, Ok(Some(_))));
+    assert!(matches!(
+        backend.quota().await,
+        Err(MailError::Unsupported(_))
+    ));
+}
+
 // ---- folders created by the user (card p6-03, D74) ---------------------------
 
 /// Runs the queue on a fresh connection, as the shell does after a change.
