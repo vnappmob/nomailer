@@ -17,7 +17,7 @@ const cases: Record<string, string> = {
   "inline code without spaces": `<p>Run <code>${token}</code> now.</p>`,
   "a fixed-width table holding preformatted text":
     `<table width="420" cellpadding="0"><tr><td><pre>${line}</pre></td></tr></table>`,
-  "inline code in a full-width table": `<table width="100%"><tr><td>See <code>${token}</code></td></tr></table>`,
+  "inline code in a fixed-width table": `<table width="420"><tr><td>See <code>${line}</code></td></tr></table>`,
   "a Gmail quote": `<div dir="ltr">Reply</div><div class="gmail_quote"><div class="gmail_attr">On Monday, a.sender@example.test wrote:</div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><pre>${line}</pre><code>${token}</code></blockquote></div>`,
   "an Apple Mail or Outlook quote": `<blockquote type="cite"><div><code>${token}</code></div><pre>${token}</pre></blockquote>`,
   "the message's sheet sets white-space: pre":
@@ -59,6 +59,19 @@ for (const width of [1280, 900]) {
     });
   }
 }
+
+test("ux-75: short code in a table column is not broken mid-word", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const prose = "A long explanation of the setting that fills the rest of the row. ".repeat(12);
+  const frame = await open(
+    page,
+    `<table width="100%"><tr><td><code>max_retries</code></td><td>${prose}</td></tr></table>`,
+  );
+  const lines = await frame.evaluate(
+    (f) => (f as HTMLIFrameElement).contentDocument!.querySelector("code")!.getClientRects().length,
+  );
+  expect(lines).toBe(1);
+});
 
 test("ux-75: ordinary mail keeps its layout", async ({ page }) => {
   const frame = await open(

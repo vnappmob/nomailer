@@ -225,7 +225,9 @@ const frameStyle = (margin: string) =>
   "font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}" +
   ":where(pre,blockquote){max-width:100%;box-sizing:border-box}" +
   "pre{white-space:pre-wrap!important}" +
-  "pre,code,kbd,samp,tt{overflow-wrap:anywhere!important;text-wrap-mode:wrap!important}";
+  "pre{overflow-wrap:anywhere!important}" +
+  "pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}" +
+  "code,kbd,samp,tt{overflow-wrap:break-word!important}";
 const FRAME_STYLE = frameStyle("24px 28px");
 /** `QUOTE_FRAME_STYLE`, used by `quote_document`. */
 const QUOTE_FRAME_STYLE = frameStyle("12px 16px");

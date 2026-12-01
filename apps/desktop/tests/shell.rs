@@ -200,7 +200,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
 
     /// Synthetic messages whose code or quotes made a message wider than the
     /// reading pane before card ux-75: a long preformatted line in nested
-    /// quotes, unbreakable inline code in a table, Gmail's and Apple Mail's
+    /// quotes, inline code in a table, Gmail's and Apple Mail's
     /// quotes, and a message style or attribute that sets `white-space: pre`
     /// or `nowrap`.
     fn wide_bodies() -> Vec<String> {
@@ -212,7 +212,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             ),
             format!("<p>Run <code>{token}</code> now.</p>"),
             format!("<table width=\"420\"><tr><td><pre>{line}</pre></td></tr></table>"),
-            format!("<table width=\"100%\"><tr><td>See <code>{token}</code></td></tr></table>"),
+            format!("<table width=\"420\"><tr><td>See <code>{line}</code></td></tr></table>"),
             format!(
                 "<div class=\"gmail_quote\"><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\"><pre>{line}</pre><code>{token}</code></blockquote></div>"
             ),

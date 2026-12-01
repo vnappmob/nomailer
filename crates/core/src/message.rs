@@ -337,19 +337,26 @@ pub const FRAME_STYLE: &str = frame_style!("24px 28px");
 /// `overscroll-behavior`.
 pub const QUOTE_FRAME_STYLE: &str = frame_style!("12px 16px");
 
-/// The one part of the frame style that a message cannot override (card
-/// ux-75): code and preformatted text wrap inside the reading pane. A
-/// message's own `pre{white-space:pre}`, a `nowrap` on `code` or an
-/// unbreakable string in a table cell otherwise made the whole message wider
-/// than the pane, so it had to be scrolled sideways. `pre` keeps its spaces
-/// and line breaks (`pre-wrap`); `text-wrap-mode` lets inline code wrap
-/// without changing how it collapses spaces, where the engine knows the
-/// property (older WebKit ignores it, and `nowrap` code then still
-/// overflows); `overflow-wrap: anywhere` also narrows a table cell that
-/// holds a long string, which `break-word` does not. It changes wrapping
-/// only: nothing is hidden, clipped or moved.
+/// The part of the frame style that a message's ordinary rules and
+/// attributes do not override (card ux-75): code and preformatted text wrap
+/// inside the reading pane. A message's own `pre{white-space:pre}` or a
+/// `nowrap` on `code` otherwise made the whole message wider than the pane,
+/// so it had to be scrolled sideways. A message's own `!important` rule of
+/// higher specificity, or an inline `!important`, still wins. `pre` keeps its
+/// spaces and line breaks (`pre-wrap`) and breaks anywhere, which also
+/// narrows a table cell holding a long preformatted line; a wide ASCII
+/// drawing in `pre` now wraps instead of scrolling. `text-wrap-mode` lets
+/// inline code wrap without changing how it collapses spaces, where the
+/// engine knows the property (older WebKit ignores it, and `nowrap` code then
+/// still overflows). Inline code breaks a long string only where it would
+/// overflow (`break-word`, not `anywhere`): `anywhere` would let a table
+/// shrink a column of short code until the code broke mid-word, so a long
+/// unbreakable string of inline code in a table cell still widens the table.
+/// It changes wrapping only: nothing is hidden, clipped or moved.
 pub const WRAP_GUARD: &str = "pre{white-space:pre-wrap!important}\
-pre,code,kbd,samp,tt{overflow-wrap:anywhere!important;text-wrap-mode:wrap!important}";
+pre{overflow-wrap:anywhere!important}\
+pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
+code,kbd,samp,tt{overflow-wrap:break-word!important}";
 
 /// The frame style with a given body margin; one source for both variants.
 /// It ends with [`WRAP_GUARD`]; keep the two literals in step.
@@ -362,7 +369,9 @@ macro_rules! frame_style {
 font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}\
 :where(pre,blockquote){max-width:100%;box-sizing:border-box}\
 pre{white-space:pre-wrap!important}\
-pre,code,kbd,samp,tt{overflow-wrap:anywhere!important;text-wrap-mode:wrap!important}"
+pre{overflow-wrap:anywhere!important}\
+pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
+code,kbd,samp,tt{overflow-wrap:break-word!important}"
         )
     };
 }
@@ -922,9 +931,12 @@ mod tests {
         // Wrapping only: the guard never hides, clips or moves content and
         // never fetches.
         assert!(WRAP_GUARD.starts_with("pre{white-space:pre-wrap!important}"));
-        assert!(WRAP_GUARD.contains("pre,code,kbd,samp,tt{"));
-        assert!(WRAP_GUARD.contains("overflow-wrap:anywhere!important"));
-        assert!(WRAP_GUARD.contains("text-wrap-mode:wrap!important"));
+        assert!(WRAP_GUARD.contains("pre{overflow-wrap:anywhere!important}"));
+        assert!(WRAP_GUARD.contains("pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}"));
+        // Inline code never breaks mid-word just because a table column
+        // could be narrower (qa of ux-75).
+        assert!(WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:break-word!important}"));
+        assert!(!WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:anywhere"));
         for property in [
             "display",
             "overflow:",
