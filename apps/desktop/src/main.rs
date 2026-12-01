@@ -58,6 +58,8 @@ mod dev_server_imap_bench_test;
 #[cfg(test)]
 mod dev_server_imap_compat_test;
 #[cfg(test)]
+mod dev_server_imap_quota_test;
+#[cfg(test)]
 mod dev_server_imap_sieve_test;
 #[cfg(test)]
 mod dev_server_imap_test;

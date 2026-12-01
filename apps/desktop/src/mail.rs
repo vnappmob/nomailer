@@ -1022,6 +1022,11 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     // IMAP account probes ManageSieve (card p6-02, D73); in between the
     // stored answer stands.
     let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
+    // The same throttle covers the POP3 quota, which dials the IMAP ports
+    // of the host (card p5-10, D76).
+    if reading {
+        backend.allow_quota_read();
+    }
     let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
     if reading {
         app.imap_pools

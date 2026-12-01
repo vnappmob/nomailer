@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use nomailer_backend_imap::{StreamConnector, managesieve, smtp};
+use nomailer_backend_imap::{StreamConnector, managesieve, read_quota_beside, smtp};
 use nomailer_core::backend::import::MailImport;
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailChange, EmailPage, EmailSummary, MailBackend,
@@ -25,6 +25,7 @@ use nomailer_core::backend::submit::{
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
 use nomailer_core::mime::{self, Copy};
 use nomailer_core::model::HERE;
+use nomailer_core::model::QuotaUsage;
 use nomailer_core::shell::{Clock, Random};
 use serde_json::{Map, Value};
 
@@ -108,6 +109,9 @@ where
     sieve_read: bool,
     /// The ManageSieve session for that read.
     sieve_session: Option<managesieve::Client<C::Stream>>,
+    /// The shell allows asking the IMAP server on the same host for the
+    /// quota in this run (card p5-10, D76); see [`Self::allow_quota_read`].
+    quota_read: bool,
 }
 
 impl<C: StreamConnector, R, K> fmt::Debug for Pop3Account<C, R, K> {
@@ -171,6 +175,7 @@ where
             delivery_receipts: false,
             sieve_read: false,
             sieve_session: None,
+            quota_read: false,
         })
     }
 
@@ -182,6 +187,15 @@ where
     /// time; the shell allows it at most every few hours.
     pub fn allow_sieve_read(&mut self) {
         self.sieve_read = true;
+    }
+
+    /// Lets [`MailBackend::quota`] ask the IMAP server on the POP3 host for
+    /// the mailbox quota, with the account's own credentials (card p5-10,
+    /// D76). Without it the answer is [`MailError::Unsupported`], so a sync
+    /// does not dial the IMAP ports each time; the shell allows it at most
+    /// every few hours, and one attempt is made per allowance.
+    pub fn allow_quota_read(&mut self) {
+        self.quota_read = true;
     }
 
     /// The ManageSieve session, opened when there is none.
@@ -373,6 +387,20 @@ where
 
     fn downloads_mail(&self) -> bool {
         true
+    }
+
+    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+        if !self.quota_read {
+            return Err(MailError::Unsupported("reading the quota now"));
+        }
+        self.quota_read = false;
+        read_quota_beside(
+            &self.connector,
+            &self.settings.address.pop.host,
+            &self.settings.user,
+            &self.settings.password,
+        )
+        .await
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {
