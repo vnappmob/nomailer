@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { ImageChoice } from "./lib/remoteImages";
+  import { createScheduler, type Scheduler } from "./lib/updateSchedule";
   import {
     getBridge,
     type Account,
@@ -616,7 +617,7 @@
   let stopMenuCommand: (() => void) | undefined;
   let stopSyncError: (() => void) | undefined;
   let stopUpdateProgress: (() => void) | undefined;
-  let updateTimer: ReturnType<typeof setInterval> | undefined;
+  let updateSchedule: Scheduler | undefined;
   let stopSettingsChanged: (() => void) | undefined;
   let stopComposerClosed: (() => void) | undefined;
   let stopReminderOpen: (() => void) | undefined;
@@ -1342,7 +1343,7 @@
     }
   }
 
-  /** The version of this build and, where the build can update itself, a check at start-up and every six hours. */
+  /** The version of this build and, where the build can update itself, a check at start-up, every hour and when the window regains focus (card rel-06). */
   async function watchUpdates(b: CoreBridge) {
     try {
       const state = await b.getUpdateState();
@@ -1351,17 +1352,23 @@
       stopUpdateProgress = await b.onUpdateProgress((p) => {
         if (updateInstalling !== null) updateInstalling = p;
       });
-      const check = async () => {
-        try {
-          const offer = await b.checkForUpdate();
-          if (offer?.version !== updateOffer?.version) updateLater = false;
-          updateOffer = offer;
-        } catch {
-          // The button stays as it was; Settings › About shows the reason.
-        }
-      };
-      await check();
-      updateTimer = setInterval(() => void check(), 6 * 60 * 60 * 1000);
+      updateSchedule = createScheduler({
+        check: async () => {
+          try {
+            const offer = await b.checkForUpdate();
+            if (offer?.version !== updateOffer?.version) updateLater = false;
+            updateOffer = offer;
+            return true;
+          } catch {
+            // The button stays as it was; Settings › About shows the reason.
+            return false;
+          }
+        },
+        now: () => Date.now(),
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      });
+      await updateSchedule.start();
     } catch {
       // No version to show.
     }
@@ -1501,7 +1508,7 @@
     stopMenuCommand?.();
     stopSyncError?.();
     stopUpdateProgress?.();
-    clearInterval(updateTimer);
+    updateSchedule?.stop();
     stopSettingsChanged?.();
     stopComposerClosed?.();
     stopReminderOpen?.();
@@ -4215,6 +4222,7 @@
   bind:innerWidth={windowWidth}
   onkeydown={keydown}
   ononline={connectivity}
+  onfocus={() => void updateSchedule?.nudge()}
   onoffline={connectivity}
 />
 

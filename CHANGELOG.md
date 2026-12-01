@@ -8,6 +8,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Window size and position are remembered.** The main window and Settings reopen where you left them, at the same size and, if you had it so, maximized or full screen. Message and composer windows reopen at the size you last used. If the display a window was on is no longer connected, it opens centred on the main display instead of off-screen.
 
+### Fixed
+
+- **A new version is found sooner.** The update check now always asks GitHub for a fresh copy of the release information instead of accepting an older cached one, runs every hour (it was every six hours) and when you come back to the window, and tries once more a minute after a failed attempt. Installing is still your choice.
+
 ## [0.1.8] - 2026-12-01
 
 ### Added
