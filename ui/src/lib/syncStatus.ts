@@ -57,6 +57,17 @@ export function serverTarget(page: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** The Settings page that opens the account's details on the General tab (card ux-71). */
+export function detailsPage(accountId: number): SettingsPage {
+  return `details-${accountId}`;
+}
+
+/** The account whose details a Settings page opens on General, or null. */
+export function detailsTarget(page: string): number | null {
+  const m = /^details-(\d{1,15})$/.exec(page);
+  return m ? Number(m[1]) : null;
+}
+
 /** The Settings pages that act on one account's mail and can be opened on a given account (D50). */
 export type AccountMailPage = "rules" | "auto-replies";
 

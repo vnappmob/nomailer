@@ -4,8 +4,7 @@
  * `settings-acct-sheet-general`, `-server`, `-password`, `-unsaved`; the
  * test, test-fail and sign-in-error states keep what they looked like). The
  * Offline mail tab is gone: its settings are a group of General. The
- * quota toggle is built and stored per account but hidden until the folder
- * pane's quota line ships.
+ * quota toggle is covered by ux-71.spec.ts.
  *
  * `NOMAILER_E2E_SHOTS=<dir>` keeps a screenshot of each screen there.
  */
@@ -128,12 +127,13 @@ test("ux-70: General is a form with Name, Colour, Default, Mailbox and Offline m
     "Colour",
     "Default account",
     "Space on the server",
+    "Folder pane",
     "Message contents",
     "Storage limit",
     "Message list",
   ]);
   // One label column: every control starts at the same x, to the right of the 148 px labels.
-  const name = await box(sheet.getByLabel("Account name"));
+  const name = await box(sheet.getByLabel("Account name", { exact: true }));
   const limit = await box(sheet.getByLabel("Storage limit"));
   const label = await box(form.locator(".af-l").first());
   expect(Math.round(label.width)).toBe(148);
@@ -159,17 +159,6 @@ test("ux-70: General is a form with Name, Colour, Default, Mailbox and Offline m
     // The stub answers with the same offline mail each time, so the window shown is still 3 months.
     [1, 3, null],
   ]);
-});
-
-test("ux-70: the quota toggle is hidden and nothing is stored for it", async ({ page }) => {
-  await withAccounts(page);
-  await page.goto("/?window=settings&page=accounts");
-  const sheet = await openDetails(page, "Work");
-  await expect(sheet.locator("[data-general-form]")).toBeVisible();
-  await expect(sheet.getByText("Folder pane")).toHaveCount(0);
-  await expect(sheet.getByRole("switch")).toHaveCount(0);
-  const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("quotaLine")));
-  expect(keys).toEqual([]);
 });
 
 test("ux-70: no quota from the server says so; POP3 keeps everything; a subscription has neither group", async ({ page }) => {

@@ -60,7 +60,7 @@
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
   import { quotaAdvice } from "../lib/quota";
-  import { QUOTA_TOGGLE_SHOWN, loadQuotaLine, saveQuotaLine } from "../lib/quotaPref";
+  import { loadQuotaLine, saveQuotaLine } from "../lib/quotaPref";
   import { LIMITS, WINDOWS, limitNotice, searchIndexText, statusLine, usagePercent, usageText } from "../lib/offlineMail";
   import { longDate } from "../lib/format";
   import {
@@ -79,7 +79,7 @@
   import { CHANNELS, channelNote, progressText } from "./updates";
   import { searchSettings } from "./search";
   import { rovingToolbar } from "../lib/roving";
-  import { accountPageTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
+  import { accountPageTarget, detailsTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
   import AccountServer from "./AccountServer.svelte";
   import NewFolderDialog from "../lib/NewFolderDialog.svelte";
   import { folderNotFound, folderPath } from "../lib/popFolders";
@@ -151,7 +151,7 @@
 
   function pageFromHash(): Page {
     const hash = window.location.hash.slice(1);
-    if (passwordTarget(hash) !== null || serverTarget(hash) !== null || accountPageTarget(hash) !== null) return hash as Page;
+    if (passwordTarget(hash) !== null || serverTarget(hash) !== null || detailsTarget(hash) !== null || accountPageTarget(hash) !== null) return hash as Page;
     return PAGES.has(hash) ? (hash as Page) : "accounts";
   }
 
@@ -514,6 +514,12 @@
         checkFor = server;
         openDetails(server, "server");
       }
+    }
+    // "details-<id>": the account's details on General (the folder pane's mailbox space line, ux-71).
+    const details = detailsTarget(next);
+    if (details !== null) {
+      next = "accounts";
+      if (accounts.some((x) => x.id === details)) openDetails(details, "general");
     }
     // "rules-<id>", "auto-replies-<id>": the page for the main window's selected folder's account (D50).
     const mail = accountPageTarget(next);
@@ -888,7 +894,7 @@
   function setQuotaLine(id: number, on: boolean) {
     quotaLine[id] = on;
     saveQuotaLine(() => localStorage, id, on);
-    // The main window reads the value when it shows the quota line (not built yet).
+    // The main window reads the value from localStorage (a storage event) for the line under the account name.
     void notifyChanged("mail");
   }
 
@@ -1564,19 +1570,17 @@
                                 <span class="af-v" data-quota-account={a.id} data-quota="none">Not reported by the server</span>
                               {/if}
                             </div>
-                            {#if QUOTA_TOGGLE_SHOWN}
-                              <div class="af-l">Folder pane</div>
-                              <div class="af-c">
-                                <span class="af-choice">
-                                  <Switch
-                                    label="Show mailbox space under the account name"
-                                    checked={q !== undefined && quotaLine[a.id] === true}
-                                    disabled={q === undefined}
-                                    onchange={(on) => setQuotaLine(a.id, on)}
-                                  />Show mailbox space under the account name
-                                </span>
-                              </div>
-                            {/if}
+                            <div class="af-l">Folder pane</div>
+                            <div class="af-c">
+                              <span class="af-choice">
+                                <Switch
+                                  label="Show mailbox space under the account name"
+                                  checked={q !== undefined && quotaLine[a.id] !== false}
+                                  disabled={q === undefined}
+                                  onchange={(on) => setQuotaLine(a.id, on)}
+                                />Show mailbox space under the account name
+                              </span>
+                            </div>
                             {#if l}
                               {#if l.count > 0}
                                 <div class="af-l">On this computer</div>

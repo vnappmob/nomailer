@@ -272,7 +272,7 @@ test("K5: Escape cancels removing, renaming and adding an account in Settings", 
 
   // A name typed in the sheet goes back with Escape; the next Escape closes the sheet.
   await page.keyboard.press("Enter");
-  const name = page.getByLabel("Account name");
+  const name = page.getByLabel("Account name", { exact: true });
   await expect(name).toBeFocused();
   await name.fill("Another name");
   await page.keyboard.press("Escape");

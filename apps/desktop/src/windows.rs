@@ -46,9 +46,15 @@ fn page_of(page: Option<String>) -> Option<String> {
     // Accounts with one account's password field (card ux-05) or "Change
     // account settings" (card ux-41) open, or a mail page of one account,
     // the selected folder's (D50).
-    let id = ["password-", "server-", "auto-replies-", "rules-"]
-        .iter()
-        .find_map(|prefix| page.strip_prefix(prefix))?;
+    let id = [
+        "password-",
+        "server-",
+        "details-",
+        "auto-replies-",
+        "rules-",
+    ]
+    .iter()
+    .find_map(|prefix| page.strip_prefix(prefix))?;
     (!id.is_empty() && id.len() <= 15 && id.bytes().all(|b| b.is_ascii_digit())).then_some(page)
 }
 
@@ -268,6 +274,12 @@ mod tests {
             Some("server-7")
         );
         assert_eq!(page_of(Some("server-x".into())), None);
+        // The account's details on General (card ux-71).
+        assert_eq!(
+            page_of(Some("details-5".into())).as_deref(),
+            Some("details-5")
+        );
+        assert_eq!(page_of(Some("details-".into())), None);
         // A mail page for one account (D50): the selected folder's account.
         assert_eq!(page_of(Some("rules-3".into())).as_deref(), Some("rules-3"));
         assert_eq!(

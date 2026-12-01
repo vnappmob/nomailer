@@ -142,33 +142,21 @@ test("a send kept by the app says so, and Edit opens the draft at once", async (
   await expect.poll(() => argsOf(page, "loadDraft")).not.toHaveLength(0);
 });
 
-test("the quota shows near the limit and says what to do; none shows nothing", async ({ page }) => {
-  await page.addInitScript(() => {
-    window.__nomailerStubOverrides = {
-      accountQuota: { used: 9_500_000_000, limit: 10_000_000_000, percent: 95, level: "near" },
-    };
-  });
-  await page.goto("/");
-  const meter = page.locator("[data-quota]").first();
-  await expect(meter).toHaveAttribute("data-quota", "near");
-  await expect(meter).toContainText("of 9.3 GB used");
-  await expect(meter).toContainText("almost full");
-});
-
-test("a full mailbox is an error", async ({ page }) => {
+test("the folder pane foot has no quota meter any more (ux-71)", async ({ page }) => {
   await page.addInitScript(() => {
     window.__nomailerStubOverrides = {
       accountQuota: { used: 10_000, limit: 10_000, percent: 100, level: "full" },
     };
   });
   await page.goto("/");
-  await expect(page.getByRole("alert").filter({ hasText: "The mailbox is full" })).toBeVisible();
+  await expect(page.locator("[data-quota-line]").first()).toBeVisible();
+  await expect(page.locator("[data-quota]")).toHaveCount(0);
 });
 
 test("without a quota nothing is shown", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "New message" }).first()).toBeVisible();
-  await expect(page.locator("[data-quota]")).toHaveCount(0);
+  await expect(page.locator("[data-quota-line]")).toHaveCount(0);
 });
 
 test("Settings shows the quota of an account and the undo send choice", async ({ page }) => {

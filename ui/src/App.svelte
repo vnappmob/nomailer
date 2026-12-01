@@ -65,7 +65,7 @@
   import { exportProgressText } from "./lib/filesInOut";
   import SignInBanner from "./lib/SignInBanner.svelte";
   import UnsavedNotice from "./lib/UnsavedNotice.svelte";
-  import { accountPage, errorKindOf, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
+  import { accountPage, detailsPage, errorKindOf, passwordPage, serverPage, signInNeeded, syncFailure, unsavedChanges, type AccountMailPage, type SyncFailure, type UnsavedChange } from "./lib/syncStatus";
   import ModuleRail, { type Module, type RailAccount } from "./lib/ModuleRail.svelte";
   import {
     accountColour,
@@ -102,7 +102,8 @@
     type UnifiedName,
   } from "./lib/unified";
   import Outbox from "./lib/Outbox.svelte";
-  import QuotaMeter from "./lib/QuotaMeter.svelte";
+  import { quotaAccessibleName, quotaStaysVisible, quotaTone, quotaTooltip } from "./lib/quota";
+  import { loadQuotaLine, saveQuotaLine } from "./lib/quotaPref";
   import { describeWhen, isScheduled } from "./lib/sendLater";
   import Reader from "./lib/Reader.svelte";
   import SelectionSummary from "./lib/SelectionSummary.svelte";
@@ -195,7 +196,7 @@
     type OpenFolders,
     type TreeRow,
   } from "./lib/folderTree";
-  import { addressLabel, initials, mailboxTree, readingDate } from "./lib/format";
+  import { addressLabel, fileSize, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
@@ -894,7 +895,14 @@
       ...(a.downloadsMail
         ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
         : []),
-      { label: "Account settings…", separator: true, onselect: done(() => openSettings("accounts")) },
+      {
+        label: "Show mailbox space",
+        separator: true,
+        checked: quotas[a.id] !== undefined && quotaLineOn[a.id] !== false,
+        disabled: quotas[a.id] === undefined,
+        onselect: done(() => setQuotaLine(a.id, quotaLineOn[a.id] === false)),
+      },
+      { label: "Account settings…", onselect: done(() => openSettings("accounts")) },
     ];
   });
 
@@ -1295,7 +1303,6 @@
     if (!a) return;
     account = a;
     mailboxes = folderSets[a.id] ?? [];
-    quota = null;
     autoReplies = null;
     rulesState = null;
     signatureState = { pending: [], error: null };
@@ -1523,7 +1530,7 @@
         editWhenBack.delete(id);
         openDraft(id);
       }
-      quota = await bridge.accountQuota(account.id).then((q) => q ?? null).catch(() => null);
+      await loadQuotas();
       const failed = mergeByAccount(await Promise.all(listed.map(async (a) => [a.id, await b.listFailedChanges(a.id)] as const)));
       const refused = failed.some((f) => !failedChanges.some((o) => o.operationId === f.operationId));
       failedChanges = failed;
@@ -1714,8 +1721,29 @@
   let outboxRead = false;
   /** Scheduled sends being taken back to edit: opened when the server has confirmed. */
   const editWhenBack = new Set<number>();
-  /** The mailbox quota of the open account; null when the server reports none (card p4-15). */
-  let quota = $state<Quota | null>(null);
+  /** The mailbox quota of each account the server reports one for (cards p4-15 and ux-71). */
+  let quotas = $state<Record<number, Quota>>({});
+  /** Whether each account's folder pane section shows its mailbox space line (card ux-71); on unless turned off. */
+  let quotaLineOn = $state<Record<number, boolean>>({});
+
+  /** Reads the stored quota and the line's choice of every account; the quota is stored by each sync. */
+  async function loadQuotas() {
+    const b = bridge;
+    if (!b) return;
+    const read: Record<number, Quota> = {};
+    for (const a of [...accounts]) {
+      const q = await b.accountQuota(a.id).catch(() => null);
+      if (q) read[a.id] = q;
+    }
+    quotas = read;
+    quotaLineOn = Object.fromEntries(accounts.map((a) => [a.id, loadQuotaLine(() => localStorage, a.id)]));
+  }
+
+  function setQuotaLine(id: number, on: boolean) {
+    quotaLineOn[id] = on;
+    saveQuotaLine(() => localStorage, id, on);
+    void bridge?.settingsChanged("mail");
+  }
 
   /** Says what happened to a message just sent with a delay or a time: "Message sent. Undo", or when it will go. */
   function noticeScheduled(next: OutboxItem[]) {
@@ -1790,7 +1818,6 @@
     selected = null;
     message = null;
     composing = null;
-    quota = null;
     autoReplies = null;
     signatureState = { pending: [], error: null };
     rulesState = null;
@@ -4380,6 +4407,7 @@
                 {@const boxes = foldersOf(a.id)}
                 {@const unreadHere = boxes.find((m) => m.role === "inbox")?.unread ?? 0}
                 {@const colour = accountColourStyle(accounts, a.id)}
+                {@const q = quotas[a.id]}
                 <button
                   class="account"
                   class:linked={isLinked(a)}
@@ -4414,6 +4442,20 @@
                       aria-label="{unreadHere} unread in the Inbox">{unreadHere}</span
                     >{/if}</button
                 >
+                {#if q && quotaLineOn[a.id] !== false && (!collapsed || quotaStaysVisible(q))}
+                  <button
+                    class="aq"
+                    class:linked={isLinked(a)}
+                    class:warn={quotaTone(q) === "warn"}
+                    class:over={quotaTone(q) === "over"}
+                    data-quota-line={a.id}
+                    data-quota-tone={quotaTone(q)}
+                    aria-label={quotaAccessibleName(q, fileSize)}
+                    onclick={() => openSettings(detailsPage(a.id))}
+                    ><span class="aq-bar"><i style:width="{q.percent}%"></i></span><span class="aq-total">{fileSize(q.limit)}</span
+                    ><span class="aq-tip" role="tooltip" aria-hidden="true">{quotaTooltip(q, fileSize)}</span></button
+                  >
+                {/if}
                 {#if !collapsed}
                   <ul class="account-folders" aria-label={a.name}>
                     {#each visibleRows(mailboxTree(boxes), openFolders) as node (node.mailbox.id)}
@@ -4438,7 +4480,6 @@
               onunschedule={(id, edit) => void unschedule(id, edit)}
               ondiscard={(id) => void act(async () => { await bridge!.discardDraft(id); await refreshOutbox(); })}
             />
-            <QuotaMeter quota={view === null ? quota : null} account={accounts.length > 1 ? (account?.name ?? null) : null} />
             {#if actionError}
               <p role="alert" class="error pane-note">{actionError}</p>
             {/if}
@@ -5484,6 +5525,91 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* The mailbox space line under an account name (card ux-71, mockup mail-quota): a 4 px bar, the total right-aligned. */
+  .aq {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+    padding: 0 var(--space-3) var(--space-1) 28px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-align: left;
+    cursor: pointer;
+  }
+  .aq.linked {
+    margin-left: 14px;
+    width: calc(100% - 14px);
+  }
+  .aq-bar {
+    flex: 1 1 auto;
+    min-width: 24px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .aq-bar i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .aq-total {
+    flex: none;
+    min-width: 38px;
+    text-align: right;
+  }
+  .aq:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 0;
+  }
+  .aq-tip {
+    display: none;
+    position: absolute;
+    z-index: 40;
+    top: calc(100% + 2px);
+    right: var(--space-2);
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-2);
+    color: var(--text);
+    font-weight: 400;
+    line-height: 1.3;
+  }
+  .aq:hover .aq-tip,
+  .aq:focus-visible .aq-tip {
+    display: block;
+  }
+  .aq.warn {
+    color: var(--sun-text);
+    font-weight: var(--weight-strong);
+  }
+  .aq.warn .aq-bar i {
+    background: #d29a00;
+  }
+  :global([data-theme="dark"]) .aq.warn .aq-bar i {
+    background: var(--sun);
+  }
+  .aq.over {
+    color: var(--danger);
+    font-weight: var(--weight-strong);
+  }
+  .aq.over .aq-bar i {
+    background: var(--danger);
   }
   /* A mailbox another user shares (cards p4-16, p4-17). */
   .shared-pill {

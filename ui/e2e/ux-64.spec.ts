@@ -88,7 +88,7 @@ test("ux-64: a click on a row opens the details sheet; Done and Escape close it"
   const sheet = await openDetails(page, "Personal");
   await expect(sheet.getByRole("heading", { name: "Personal" })).toBeVisible();
   await expect(sheet).toContainText("minh@home.example.test");
-  await expect(sheet.getByLabel("Account name")).toHaveValue("Personal");
+  await expect(sheet.getByLabel("Account name", { exact: true })).toHaveValue("Personal");
   await expect(sheet.getByRole("group", { name: "Colour of Personal" }).getByRole("button")).toHaveCount(8);
   await expect(sheet.locator("[data-quota-account]")).toContainText("of 8.7 GB (74%)");
   await expect(sheet.getByRole("button", { name: "Set as default" })).toBeEnabled();
@@ -116,8 +116,8 @@ test("ux-64: the name saves from the sheet; Set as default and Remove work there
   await withAccounts(page);
   await page.goto("/?window=settings&page=accounts");
   const sheet = await openDetails(page, "Shop");
-  await sheet.getByLabel("Account name").fill("Harbor Shop");
-  await sheet.getByLabel("Account name").press("Enter");
+  await sheet.getByLabel("Account name", { exact: true }).fill("Harbor Shop");
+  await sheet.getByLabel("Account name", { exact: true }).press("Enter");
   await expect.poll(() => argsOf(page, "renameAccount")).toEqual([[4, "Harbor Shop"]]);
   await expect(page.locator("[data-account-row='4']")).toContainText("Harbor Shop");
   await sheet.getByRole("button", { name: "Set as default" }).click();
@@ -206,7 +206,7 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   await expect(general).toHaveAttribute("aria-selected", "true");
   const panel = sheet.getByRole("tabpanel");
   await expect(panel).toHaveAttribute("aria-labelledby", "ad-tab-general");
-  await expect(panel.getByLabel("Account name")).toBeVisible();
+  await expect(panel.getByLabel("Account name", { exact: true })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Check against published settings" })).toHaveCount(0);
   // Right selects and focuses the next tab, wrapping at the end; the others are out of the Tab order.
   await general.focus();
@@ -216,7 +216,7 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   await expect(server).toHaveAttribute("aria-selected", "true");
   await expect(general).toHaveAttribute("tabindex", "-1");
   await expect(panel.getByRole("button", { name: "Check against published settings" })).toBeVisible();
-  await expect(panel.getByLabel("Account name")).toHaveCount(0);
+  await expect(panel.getByLabel("Account name", { exact: true })).toHaveCount(0);
   await page.keyboard.press("ArrowRight");
   await expect(tabs.getByRole("tab", { name: "Remove" })).toBeFocused();
   await page.keyboard.press("ArrowRight");
