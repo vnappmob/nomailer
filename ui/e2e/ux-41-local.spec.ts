@@ -170,7 +170,7 @@ test("the account card names the mail on this computer and changes that were not
   });
   await page.goto("/?window=settings#accounts");
   await openDetails(page);
-  await expect(page.locator("[data-local-mail='1']")).toHaveText("On this computer: 4,212 messages, 1.3 GB. Only on this Mac.");
+  await expect(page.locator("[data-local-mail='1']")).toHaveText("4,212 messages, 1.3 GB. Only on this Mac.");
   await expect(page.locator("[data-held-waiting='1']")).toContainText("One change waits for its message");
   const dropped = page.locator("[data-held-dropped='1']");
   await expect(dropped).toContainText("2 changes were not made: the messages are not on the new server.");

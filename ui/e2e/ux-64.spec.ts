@@ -90,7 +90,7 @@ test("ux-64: a click on a row opens the details sheet; Done and Escape close it"
   await expect(sheet).toContainText("minh@home.example.test");
   await expect(sheet.getByLabel("Account name")).toHaveValue("Personal");
   await expect(sheet.getByRole("group", { name: "Colour of Personal" }).getByRole("button")).toHaveCount(8);
-  await expect(sheet.locator("[data-quota-account]")).toContainText("of 8.7 GB used (74%)");
+  await expect(sheet.locator("[data-quota-account]")).toContainText("of 8.7 GB (74%)");
   await expect(sheet.getByRole("button", { name: "Set as default" })).toBeEnabled();
   // The footer holds Done only.
   await expect(sheet.locator(".as-foot").getByRole("button")).toHaveText(["Done"]);
@@ -131,13 +131,13 @@ test("ux-64: the name saves from the sheet; Set as default and Remove work there
 test("ux-64: Offline mail is edited in the sheet", async ({ page }) => {
   await withAccounts(page);
   await page.goto("/?window=settings&page=accounts");
-  const sheet = await openDetails(page, "Work", "Offline mail");
+  const sheet = await openDetails(page, "Work");
   const group = sheet.getByRole("group", { name: /^Offline mail/ });
-  await expect(group.getByLabel("Download message contents")).toHaveValue("3");
+  await expect(group.getByLabel("Message contents")).toHaveValue("3");
   await expect(group.getByLabel("Storage limit")).toHaveValue("2048");
   await expect(group.getByRole("progressbar", { name: "Storage used" })).toHaveAttribute("aria-valuenow", "31");
   await expect(group.locator("[data-offline-status]")).toContainText("Message list: 12,340 of 48,200 messages.");
-  await group.getByLabel("Download message contents").selectOption("6");
+  await group.getByLabel("Message contents").selectOption("6");
   await group.getByLabel("Storage limit").selectOption("none");
   expect(await argsOf(page, "setBodyPolicy")).toEqual([
     [1, 6, 2048],
@@ -200,8 +200,8 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   await page.goto("/?window=settings&page=accounts");
   const sheet = await openDetails(page, "Work");
   const tabs = sheet.getByRole("tablist", { name: "Account details" });
-  // A mail account that offers Offline mail and has nothing shared: no Sharing tab.
-  await expect(tabs.getByRole("tab")).toHaveText(["General", "Server", "Offline mail", "Remove"]);
+  // A mail account with nothing shared: no Sharing tab.
+  await expect(tabs.getByRole("tab")).toHaveText(["General", "Server", "Remove"]);
   const general = tabs.getByRole("tab", { name: "General" });
   await expect(general).toHaveAttribute("aria-selected", "true");
   const panel = sheet.getByRole("tabpanel");
@@ -217,9 +217,6 @@ test("ux-64: the sheet has tabs with arrow-key navigation; only the tabs that ap
   await expect(general).toHaveAttribute("tabindex", "-1");
   await expect(panel.getByRole("button", { name: "Check against published settings" })).toBeVisible();
   await expect(panel.getByLabel("Account name")).toHaveCount(0);
-  await page.keyboard.press("ArrowRight");
-  await expect(tabs.getByRole("tab", { name: "Offline mail" })).toBeFocused();
-  await expect(panel.getByLabel("Storage limit")).toBeVisible();
   await page.keyboard.press("ArrowRight");
   await expect(tabs.getByRole("tab", { name: "Remove" })).toBeFocused();
   await page.keyboard.press("ArrowRight");

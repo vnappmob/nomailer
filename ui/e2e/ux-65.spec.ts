@@ -96,7 +96,7 @@ test("ux-65: the tabs of each kind of account; General holds name, colour, defau
   await withAccounts(page);
   await page.goto("/?window=settings&page=accounts");
   const sheet = await open(page, "Work");
-  await expect(sheet.getByRole("tab")).toHaveText(["General", "Server", "Offline mail", "Remove"]);
+  await expect(sheet.getByRole("tab")).toHaveText(["General", "Server", "Remove"]);
   await expect(sheet.getByLabel("Account name")).toHaveValue("Work");
   await expect(sheet.getByRole("group", { name: "Colour of Work" }).getByRole("button")).toHaveCount(8);
   await expect(sheet).toContainText("New messages are sent from this account.");
@@ -104,7 +104,7 @@ test("ux-65: the tabs of each kind of account; General holds name, colour, defau
   await expect(sheet.locator(".as-foot").getByRole("button")).toHaveText(["Done"]);
   await page.screenshot({ animations: "disabled", path: "test-results/ux-65-general.png" });
 
-  await sheet.getByRole("tab", { name: "Offline mail" }).click();
+  // Offline mail is a group of General (card ux-70).
   await expect(sheet.getByLabel("Storage limit")).toHaveValue("2048");
   await sheet.getByRole("tab", { name: "Server" }).click();
   await expect(host(page, "Incoming")).toHaveValue("imap.example.test");

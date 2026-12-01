@@ -734,6 +734,50 @@
   font-size: var(--text-sm);
   line-height: 1.4;
 }
+/* Host, port and security of a server on one row (card ux-70). */
+.af-srv {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 440px;
+}
+.af-srv > input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h);
+}
+.af-srv > input.port {
+  flex: none;
+  width: 64px;
+  appearance: textfield;
+}
+.af-srv > input.port::-webkit-inner-spin-button,
+.af-srv > input.port::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.af-srv > select {
+  flex: none;
+  width: 116px;
+}
+/* A control and a short value on one line, such as a select with its meter. */
+.af-v > select {
+  width: 200px;
+}
+.af-meter {
+  flex: none;
+  display: block;
+  width: 96px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.af-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
 .af-help.error {
   color: var(--danger);
 }
