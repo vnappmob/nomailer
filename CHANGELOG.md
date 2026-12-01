@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Window size and position are remembered.** The main window and Settings reopen where you left them, at the same size and, if you had it so, maximized or full screen. Message and composer windows reopen at the size you last used. If the display a window was on is no longer connected, it opens centred on the main display instead of off-screen.
+
 ## [0.1.8] - 2026-12-01
 
 ### Added
