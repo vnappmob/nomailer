@@ -156,6 +156,19 @@ mod mac {
         let frame = format!(
             r#"<section class="card"><iframe class="body" sandbox="allow-same-origin" referrerpolicy="no-referrer" scrolling="no" srcdoc="{srcdoc}"></iframe></section>"#
         );
+        let wide: String = wide_bodies()
+            .iter()
+            .map(|body| {
+                let (clean, _) = nomailer_core::message::sanitize_html(body);
+                let srcdoc = nomailer_core::message::html_document(&clean)
+                    .replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;");
+                format!(
+                    r#"<section class="card"><iframe class="wide" sandbox="allow-same-origin" scrolling="no" srcdoc="{srcdoc}"></iframe></section>"#
+                )
+            })
+            .collect();
         format!(
             r#"<!doctype html>
 <html data-native><head><meta charset="utf-8"><title>thread</title>
@@ -165,8 +178,9 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
 .head {{ flex: none; height: 60px; }}
 .card {{ flex: none; position: relative; overflow: hidden; overscroll-behavior: auto; }}
 .body {{ display: block; border: 0; width: 100%; height: 120px; }}
+.wide {{ display: block; border: 0; width: 520px; height: 120px; }}
 </style></head><body>
-<div class="thread"><div class="head">Conversation</div>{frame}{frame}</div>
+<div class="thread"><div class="head">Conversation</div>{frame}{frame}{wide}</div>
 <script>
   for (const frame of document.querySelectorAll('iframe')) {{
     frame.addEventListener('load', () => {{
@@ -182,6 +196,35 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
 </body></html>"#,
             css = include_str!("../../../ui/src/app.css"),
         )
+    }
+
+    /// Synthetic messages whose code or quotes made a message wider than the
+    /// reading pane before card ux-75: a long preformatted line in nested
+    /// quotes, unbreakable inline code in a table, Gmail's and Apple Mail's
+    /// quotes, and a message style or attribute that sets `white-space: pre`
+    /// or `nowrap`.
+    fn wide_bodies() -> Vec<String> {
+        let token = format!("{}/{}", "x".repeat(40), "abcdefghij".repeat(30));
+        let line = format!("const value = someFunction({});", "argument, ".repeat(30));
+        vec![
+            format!(
+                "<blockquote><blockquote><blockquote><pre>{line}\n{token}</pre></blockquote></blockquote></blockquote>"
+            ),
+            format!("<p>Run <code>{token}</code> now.</p>"),
+            format!("<table width=\"420\"><tr><td><pre>{line}</pre></td></tr></table>"),
+            format!("<table width=\"100%\"><tr><td>See <code>{token}</code></td></tr></table>"),
+            format!(
+                "<div class=\"gmail_quote\"><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\"><pre>{line}</pre><code>{token}</code></blockquote></div>"
+            ),
+            format!(
+                "<blockquote type=\"cite\"><div><code>{token}</code></div><pre>{token}</pre></blockquote>"
+            ),
+            format!(
+                "<style>pre{{white-space:pre}}</style><blockquote><pre>{line}</pre></blockquote>"
+            ),
+            format!("<blockquote><pre style=\"white-space:pre\">{line}</pre></blockquote>"),
+            format!("<style>code{{white-space:nowrap}}</style><p><code>{line}</code></p>"),
+        ]
     }
 
     /// Serves the check pages, and the built UI from `ui/dist` when present.
@@ -775,6 +818,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         navigation(check, opens, &marker);
         keys(handle, check, &marker);
         thread_frames(thread);
+        wide_frames(thread);
         window_buttons(handle);
         if let Some(ui) = ui {
             built_ui(ui);
@@ -1636,7 +1680,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
     fn thread_frames(thread: &WebviewWindow) {
         let ready = wait_for(
             thread,
-            "window.marker === 'thread' && [...document.querySelectorAll('iframe')].every((f) => f.offsetHeight > 1000)",
+            "window.marker === 'thread' && [...document.querySelectorAll('iframe.body')].every((f) => f.offsetHeight > 1000)",
             Duration::from_secs(10),
         );
         verify("thread page: frames grow to their messages", ready, || {
@@ -1644,7 +1688,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                 "{}",
                 eval(
                     thread,
-                    "[...document.querySelectorAll('iframe')].map((f) => f.offsetHeight)"
+                    "[...document.querySelectorAll('iframe.body')].map((f) => f.offsetHeight)"
                 )
             )
         });
@@ -1653,7 +1697,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         }
         let styles = eval(
             thread,
-            r#"[...document.querySelectorAll('iframe')].map((f) => {
+            r#"[...document.querySelectorAll('iframe.body')].map((f) => {
                 const root = f.contentDocument.documentElement;
                 const s = getComputedStyle(root);
                 return [s.overflowY, s.overscrollBehaviorY];
@@ -1666,6 +1710,36 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             "thread page: a message frame passes the wheel on (no vertical scroll, overscroll not contained)",
             ok,
             || format!("[overflowY, overscroll-behavior-y] of each frame's root: {styles}"),
+        );
+    }
+
+    /// Code and quotes stay inside the reading pane (ux-75): each frame of
+    /// [`wide_bodies`], 520 px wide and holding the core's sanitized message
+    /// in its own document, does not scroll sideways.
+    fn wide_frames(thread: &WebviewWindow) {
+        let script = r#"[...document.querySelectorAll('iframe.wide')].map((f) => {
+                const d = f.contentDocument;
+                return d && d.readyState === 'complete' ? [d.documentElement.scrollWidth, d.documentElement.clientWidth] : null;
+              })"#;
+        let ready = wait_for(
+            thread,
+            &format!("{script}.every((w) => w !== null)"),
+            Duration::from_secs(10),
+        );
+        let widths = eval(thread, script);
+        let ok = ready
+            && widths.as_array().is_some_and(|frames| {
+                frames.len() == wide_bodies().len()
+                    && frames.iter().all(|w| {
+                        let scroll = w[0].as_f64().unwrap_or(f64::MAX);
+                        let client = w[1].as_f64().unwrap_or(0.0);
+                        client > 400.0 && scroll <= client
+                    })
+            });
+        verify(
+            "thread page: code and quotes stay inside a 520 px frame (no sideways scroll)",
+            ok,
+            || format!("[scrollWidth, clientWidth] of each frame's root: {widths}"),
         );
     }
 

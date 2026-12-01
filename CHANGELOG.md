@@ -8,6 +8,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **New folder on every account.** "New folder…" on an account's header menu, "New subfolder…" on a folder's menu and the shortcut (Cmd+Shift+N on macOS, Ctrl+Shift+E on Windows and Linux) now work on JMAP and IMAP accounts as well as POP. The folder appears at once and is created on the server when you are online. The "On this computer only" note is shown only for POP accounts.
 
+### Fixed
+
+- **Code and quotes no longer make a message wider than the reading pane.** Code blocks, inline code and long strings without spaces now wrap inside the pane, also in quoted replies, in tables and when the message's own formatting asks for them not to wrap, so you no longer have to scroll a whole message sideways. Ordinary messages look as before.
+
 ## [0.1.9] - 2026-12-01
 
 ### Added

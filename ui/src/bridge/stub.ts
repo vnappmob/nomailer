@@ -61,6 +61,12 @@ declare global {
      * different lengths. For the conversation view's tests (ux-03).
      */
     __nomailerStubConversation?: { size: number; unread?: number[] };
+    /**
+     * The HTML body of every message the stub opens that is not part of the
+     * synthetic conversation, wrapped in the stub's frame document. For the
+     * reading pane's layout tests (ux-75).
+     */
+    __nomailerStubBody?: string;
   }
 }
 
@@ -217,7 +223,9 @@ const frameStyle = (margin: string) =>
   `:where(body){margin:${margin};` +
   'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;' +
   "font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}" +
-  ":where(pre){white-space:pre-wrap}";
+  ":where(pre,blockquote){max-width:100%;box-sizing:border-box}" +
+  "pre{white-space:pre-wrap!important}" +
+  "pre,code,kbd,samp,tt{overflow-wrap:anywhere!important;text-wrap-mode:wrap!important}";
 const FRAME_STYLE = frameStyle("24px 28px");
 /** `QUOTE_FRAME_STYLE`, used by `quote_document`. */
 const QUOTE_FRAME_STYLE = frameStyle("12px 16px");
@@ -270,6 +278,7 @@ function message(id: number): Message {
   const synthetic = conversationMessage(id);
   if (synthetic) return synthetic;
   const row = [...inbox, ...sent, ...draftRows].find((r) => r.id === id) ?? inbox[0]!;
+  const body = typeof window !== "undefined" ? window.__nomailerStubBody : undefined;
   return {
     subject: row.subject,
     from: row.from,
@@ -278,6 +287,7 @@ function message(id: number): Message {
     date: row.receivedAt,
     text: row.preview,
     html: htmlDocument(
+      body ??
       `<p>${row.preview ?? ""}</p>` +
         `<p><a href="https://example.test/agenda">Agenda</a></p>` +
         `<p><img alt="chart" src="${PIXEL}" width="40" height="40"></p>` +
