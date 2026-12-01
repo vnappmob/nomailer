@@ -545,6 +545,13 @@ mod mac {
         );
         check(
             handle,
+            "command bar: New message is 40 px high in the Ribbon; a narrow window has no scroll and More holds the hidden commands (ux-67)",
+            "index.html",
+            "",
+            include_str!("shell_ui/command-bar.js"),
+        );
+        check(
+            handle,
             "accounts: dragging a rail icon and a folder pane header reorders them, with no file-drop overlay (pointer events, ux-51)",
             "index.html",
             include_str!("shell_ui/account-drag.init.js"),

@@ -11,6 +11,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Changed
 
+- **A bigger New message button, and a command bar that no longer scrolls.** In the Ribbon, New message (and New event in Calendar, New contact in Contacts) is now 40 px high with a 14 px label, so it stands up to the 52 px commands beside it; the Simplified bar keeps its smaller button. When the window is too narrow, the command bar no longer scrolls or cuts a button in half: the commands that do not fit move into More, from the right end one at a time, and come back as the window widens. More shows how many are inside and lists them first, with their icons and shortcuts. Their shortcuts keep working. Contacts gets a More button for the same purpose, shown only when commands have moved into it.
 - **Rules stay in step with webmail.** nomailer now edits the rules webmail uses instead of keeping its own set, so rules made in nomailer show up in Roundcube by name and the other way round. Webmail rules nomailer cannot edit, such as forwarding, are kept exactly as they are; you can move them, switch most of them on or off, or delete them after confirming. If the rules changed in webmail while you were editing, nothing is overwritten: you choose to apply your changes again or keep the webmail version.
 
 ### Fixed

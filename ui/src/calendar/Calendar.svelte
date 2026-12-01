@@ -70,7 +70,7 @@
     /** The module is shown; keys are handled only then. */
     active: boolean;
     /** Opens the More menu under the button. */
-    onmore: (anchor: HTMLElement) => void;
+    onmore: (anchor: HTMLElement, hidden?: Command[]) => void;
     /** An event another window asked to show (a reminder's Open item). */
     eventToShow?: { eventId: number; recurrenceId: string | null; at: number } | null;
     /** Bumped when Settings changed the work hours or week numbers (the web client's dialog shares the page, so no `storage` event fires). */
@@ -678,6 +678,7 @@
       label,
       icon: "calendar",
       title: `${label} (${hint(a)})`,
+      hint: hint(a),
       pressed: view === v,
       run: () => setView(v),
     });
@@ -689,13 +690,14 @@
           label: "Delete",
           icon: "trash",
           title: `Delete (${hint("delete")})`,
+          hint: hint("delete"),
           disabled: selected === null || !mayWrite(selected),
           run: () => selected && remove(selected),
         },
       ],
     ];
     const trailing: Command[] = [
-      { id: "print", label: "Print", icon: "print", title: `Print this view (${hint("print")})`, run: () => void printView() },
+      { id: "print", label: "Print", icon: "print", title: `Print this view (${hint("print")})`, hint: hint("print"), run: () => void printView() },
       { id: "export", label: "Export", icon: "import", title: "Save the calendars' events as an .ics file", disabled: none, run: () => void exportEvents() },
       { id: "reminders", label: "Reminders", icon: "bell", title: "Show the Reminders window", run: () => void showReminders() },
       { id: "more", label: "More", icon: "more", title: "More commands", run: onmore },
@@ -705,6 +707,7 @@
       label: syncing ? "Syncing…" : "Sync",
       icon: "sync",
       title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${hint("sync")}): check every account now`,
+      hint: hint("sync"),
       pressed: syncing,
       busy: syncing,
       run: () => void onsync?.().then(refresh, (err) => (notice = err instanceof Error ? err.message : String(err))),
