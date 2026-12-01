@@ -139,6 +139,17 @@ test("Mail: More lists the hidden commands in bar order, then its own items", as
   expect(labels.filter((t) => t === "Sync" || t === "Syncing…").length).toBe(gone.includes("Sync") ? 1 : 1);
   // Each hidden command has its icon.
   expect(await menu.locator(".glyph svg").count()).toBe(hiddenCount);
+  // Every label starts at the same x, with or without an icon or a check mark.
+  const lefts = await menu.locator("button .text").evaluateAll((els) =>
+    els.map((el) => {
+      const node = [...el.childNodes].reverse().find((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+      const range = document.createRange();
+      range.selectNodeContents(node!);
+      return range.getBoundingClientRect().left;
+    }),
+  );
+  expect(lefts.length).toBeGreaterThan(hiddenCount);
+  expect(Math.max(...lefts) - Math.min(...lefts), `label edges ${lefts}`).toBeLessThanOrEqual(1);
 });
 
 test("Mail: a hidden command's shortcut still works, and its menu line runs it", async ({ page }) => {
