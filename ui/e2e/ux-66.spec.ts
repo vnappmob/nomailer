@@ -221,3 +221,28 @@ for (const density of ["compact", "comfortable"] as const) {
     expect(Math.abs(sort!.y + sort!.height / 2 - mid)).toBeLessThanOrEqual(1);
   });
 }
+
+for (const layout of ["ribbon", "simplified"] as const) {
+  test(`Sync has no background while syncing and on hover (${layout})`, async ({ page }) => {
+    await slowSync(page);
+    await page.goto("/");
+    await expect(page.locator("button.row").first()).toBeVisible();
+    if (layout === "simplified") await simplified(page);
+    const bar = toolbar(page, "Mail commands");
+    const clear = (c: string) => c === "rgba(0, 0, 0, 0)" || c === "transparent";
+    const bg = (b: ReturnType<typeof bar.getByRole>) => b.evaluate((e) => getComputedStyle(e).backgroundColor);
+    const idle = bar.getByRole("button", { name: "Sync" });
+    await idle.hover();
+    expect(clear(await bg(idle))).toBe(true);
+    await idle.click();
+    const busy = bar.getByRole("button", { name: "Syncing…" });
+    await expect(busy).toHaveAttribute("aria-pressed", "true");
+    expect(clear(await bg(busy))).toBe(true);
+    await busy.hover();
+    expect(clear(await bg(busy))).toBe(true);
+    await page.mouse.move(600, 400);
+    expect(clear(await bg(busy))).toBe(true);
+    await page.evaluate(() => (window as unknown as { __release: () => void }).__release());
+    await page.evaluate(() => (window as unknown as { __release: () => void }).__release());
+  });
+}

@@ -116,6 +116,8 @@ const RULES = {
 };
 
 async function start(page: Page, leaves = true, inTrash = false) {
+  // Subfolders start closed (card ux-69); these folders are opened so the test sees them.
+  await page.addInitScript(() => localStorage.setItem("nomailer.folderTree", JSON.stringify(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, true])))));
   await page.addInitScript(popAccount, { leaves, rules: RULES, inTrash });
   await page.goto("/");
   await expect(page.locator("button.row").first()).toBeVisible();
