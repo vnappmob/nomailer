@@ -15,13 +15,13 @@ function condition(c: RuleCondition): string {
 /** The line about rules of a POP account (card p6-02, D73; approved screen settings-rules-pop). */
 export const LOCAL_LINE = "Rules run on this computer · not synced";
 export const LOCAL_HELP =
-  "This is a POP account, so rules run here when nomailer downloads mail, from top to bottom. They are not synced to webmail or to other devices. Mail already in folders is not touched; use Run now in Mail for that.";
+  "This is a POP account, so rules run here when NoMailer downloads mail, from top to bottom. They are not synced to webmail or to other devices. Mail already in folders is not touched; use Run now in Mail for that.";
 
 /** The warning about webmail filters that keep mail from a POP account, and its [?]. */
-export const MISSING_TITLE = "Some mail will not reach nomailer";
+export const MISSING_TITLE = "Some mail will not reach NoMailer";
 export const MISSING_HELP =
-  "Webmail filters on the server move these messages out of the Inbox before nomailer downloads it. POP only downloads the Inbox, so they stay on the server.";
-export const MISSING_FOOT = "Change or remove these filters in webmail. nomailer only reads them.";
+  "Webmail filters on the server move these messages out of the Inbox before NoMailer downloads it. POP only downloads the Inbox, so they stay on the server.";
+export const MISSING_FOOT = "Change or remove these filters in webmail. NoMailer only reads them.";
 
 /** One line for the rules list in Settings, worded like the rule editor: "Sender contains "x" · move to Vendors, flag". `folders`, when given, marks a local rule whose folder is not among them. */
 export function ruleSummary(rule: Rule, local = false, folders?: readonly string[]): string {

@@ -1678,7 +1678,7 @@
                                 }}
                               />
                               <span class="af-help" class:error={addressError !== null} id="ad-sub-address-help" role={addressError ? "alert" : undefined}
-                                >{addressError ?? "nomailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain."}</span
+                                >{addressError ?? "NoMailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain."}</span
                               >
                             {:else}
                               <span class="af-v"

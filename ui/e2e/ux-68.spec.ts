@@ -79,7 +79,7 @@ const ROWS = [
     enabled: true,
     rule: null,
     summary: 'Sender matches a pattern, or Subject contains "customs" · move to Warehouse',
-    reason: "It uses “any of these conditions” and a pattern, which nomailer cannot edit.",
+    reason: "It uses “any of these conditions” and a pattern, which NoMailer cannot edit.",
     canToggle: false,
     parts: {
       rule: rule("Customs notices", { action: "move", folder: "Warehouse" }),
@@ -96,7 +96,7 @@ const ROWS = [
     enabled: true,
     rule: null,
     summary: "Between two dates · reply automatically",
-    reason: "It uses dates and an automatic reply, which nomailer cannot edit.",
+    reason: "It uses dates and an automatic reply, which NoMailer cannot edit.",
     parts: {
       rule: rule("Away in December"),
       otherConditions: ['currentdate :value "ge" "date" "2026-12-20"', 'currentdate :value "le" "date" "2026-12-31"'],
@@ -375,7 +375,7 @@ test("Subscription: Change address… edits the field in place, Save address is 
   expect(Math.round(box.height)).toBe(30);
   expect(box.width).toBeLessThanOrEqual(360);
   await expect(form.locator(".af-help").first()).toHaveText(
-    "nomailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain.",
+    "NoMailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain.",
   );
   await expectFooterButtons(sheet, ["Cancel", "Save address"]);
   await expectLabelColumn(form);

@@ -59,7 +59,7 @@ test("the form is prefilled, marks changes, and Save waits for a passed test of 
   await expect(result).toContainText("mail.example.test:993 · SSL/TLS");
   await expect(result).toContainText("Outgoing (SMTP)");
   await expect(result).toContainText("smtp.example.test:587 · STARTTLS");
-  await expect(result).toContainText("Same mailbox. nomailer reconnects; nothing is downloaded again.");
+  await expect(result).toContainText("Same mailbox. NoMailer reconnects; nothing is downloaded again.");
   await expect(save).toBeEnabled();
 
   // Any edit clears the result: Save needs a new test.

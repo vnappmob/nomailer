@@ -55,10 +55,10 @@
   ];
 
   const SYNC_HELP =
-    "The server runs these rules on new mail from top to bottom, even when nomailer is closed. Changes made here or in webmail show up in both. Rules nomailer cannot edit are marked “Created in webmail” and kept as they are.";
-  const KEEP_HELP = "nomailer keeps this rule as it is: you can move, turn off or delete it here, and edit it in webmail.";
+    "The server runs these rules on new mail from top to bottom, even when NoMailer is closed. Changes made here or in webmail show up in both. Rules NoMailer cannot edit are marked “Created in webmail” and kept as they are.";
+  const KEEP_HELP = "NoMailer keeps this rule as it is: you can move, turn off or delete it here, and edit it in webmail.";
   const EDIT_HELP =
-    "Saving here changes it in webmail too. It only uses conditions and actions nomailer can edit, so it works the same in both.";
+    "Saving here changes it in webmail too. It only uses conditions and actions NoMailer can edit, so it works the same in both.";
 
   /** A row of the dialog's own copy of the list. */
   interface Item {
@@ -415,7 +415,7 @@
             <legend>This rule<span class="tag">Set up in webmail</span></legend>
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
 <pre class="sieve" data-sieve tabindex="0" aria-label="Sieve text of the rule, read only">{p?.whole ?? item.summary}</pre>
-            <p class="hint">nomailer cannot show this as settings. It is kept exactly as written.</p>
+            <p class="hint">NoMailer cannot show this as settings. It is kept exactly as written.</p>
           </fieldset>
         {:else}
           <fieldset>
@@ -431,8 +431,8 @@
             {#if p.otherConditions.length > 0}
               <div class="lg">Also in this rule<span class="tag">Set up in webmail</span></div>
               <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
-<pre class="sieve" data-sieve="conditions" tabindex="0" aria-label="Sieve text of the conditions nomailer cannot show as settings, read only">{p.otherConditions.join("\n")}</pre>
-              <p class="hint">nomailer cannot show this as a setting. It is kept exactly as written.</p>
+<pre class="sieve" data-sieve="conditions" tabindex="0" aria-label="Sieve text of the conditions NoMailer cannot show as settings, read only">{p.otherConditions.join("\n")}</pre>
+              <p class="hint">NoMailer cannot show this as a setting. It is kept exactly as written.</p>
             {:else}
               <p class="hint">{p.rule.conditions.length > 0 ? "All conditions must hold." : "The rule applies to every message."}</p>
             {/if}
@@ -448,8 +448,8 @@
             {#if p.otherActions.length > 0}
               <div class="lg">Also in this rule<span class="tag">Set up in webmail</span></div>
               <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls; Tab reaches it so the keys can) -->
-<pre class="sieve" data-sieve="actions" tabindex="0" aria-label="Sieve text of the actions nomailer cannot show as settings, read only">{p.otherActions.join("\n")}</pre>
-              <p class="hint">nomailer cannot show this as a setting. It is kept exactly as written.</p>
+<pre class="sieve" data-sieve="actions" tabindex="0" aria-label="Sieve text of the actions NoMailer cannot show as settings, read only">{p.otherActions.join("\n")}</pre>
+              <p class="hint">NoMailer cannot show this as a setting. It is kept exactly as written.</p>
             {/if}
           </fieldset>
         {/if}
@@ -579,7 +579,7 @@
 
       {#if shown.unreadable}
         <p class="warn">
-          nomailer cannot read the rules script “{shown.unreadable.name}” on the server, so it cannot change it. It is shown
+          NoMailer cannot read the rules script “{shown.unreadable.name}” on the server, so it cannot change it. It is shown
           below, read-only. Change the rules in webmail.
         </p>
         <pre class="script">{shown.unreadable.text}</pre>

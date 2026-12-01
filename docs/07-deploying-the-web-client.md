@@ -110,7 +110,7 @@ The client does not register itself. The server's administrator registers it onc
 
 ```json
 {
-  "client_name": "nomailer web",
+  "client_name": "NoMailer web",
   "redirect_uris": ["https://mail.example.test/oauth/callback"],
   "token_endpoint_auth_method": "none",
   "grant_types": ["authorization_code", "refresh_token"],
