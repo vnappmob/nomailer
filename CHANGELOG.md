@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **New folder on every account.** "New folder…" on an account's header menu, "New subfolder…" on a folder's menu and the shortcut (Cmd+Shift+N on macOS, Ctrl+Shift+E on Windows and Linux) now work on JMAP and IMAP accounts as well as POP. The folder appears at once and is created on the server when you are online. The "On this computer only" note is shown only for POP accounts.
+
 ## [0.1.9] - 2026-12-01
 
 ### Added

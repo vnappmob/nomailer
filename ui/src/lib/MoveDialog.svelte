@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Account, CoreBridge, Mailbox } from "../bridge";
   import Icon from "./Icon.svelte";
+  import { accountCreatesFolders } from "./folderCreate";
   import RoleIcon from "./RoleIcon.svelte";
   import { mailboxTree } from "./format";
   import { filterTree, firstChoosable, stepChoice } from "./moveTargets";
@@ -17,7 +18,9 @@
    * created under the chosen one through the operation queue and chosen at
    * once. With `goTo` it is the Go to folder dialog (Ctrl+Y, card ux-23):
    * choosing a folder opens it, every folder of the account can be chosen and
-   * there is no New folder.
+   * there is no New folder. New folder is offered when the account can
+   * create folders (card ux-74) and acts on the account whose folders the
+   * dialog shows.
    */
   let {
     bridge,
@@ -293,7 +296,7 @@
       </form>
     {/if}
     <div class="buttons">
-      {#if !goTo}
+      {#if !goTo && accountCreatesFolders(account)}
         <button type="button" class="newfolder" onclick={openCreate} disabled={creating}>
           <Icon name="plus" /> New folder…
         </button>

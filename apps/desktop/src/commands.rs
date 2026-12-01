@@ -62,6 +62,10 @@ pub struct AccountDto {
     /// The account's backend downloads mail (`downloads_mail()`), so its
     /// folders and mail are on this computer only (card p6-03, D74).
     downloads_mail: bool,
+    /// The user can create folders on the account (card ux-74): every
+    /// account that provides mail; a calendar subscription has none. For a
+    /// linked account the folder's own rights decide below the top level.
+    can_create_folders: bool,
     /// For such an account: copies of downloaded mail may be left on the
     /// server ("Leave messages on the server").
     leaves_on_server: bool,
@@ -94,6 +98,7 @@ impl From<Account> for AccountDto {
             colour: a.colour,
             mail: crate::subscription::provides_mail(&a.session_url),
             downloads_mail: downloads_mail(&a.session_url),
+            can_create_folders: crate::subscription::provides_mail(&a.session_url),
             leaves_on_server: downloads_mail(&a.session_url) && leaves_on_server(&a.session_url),
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
                 a.session_url
