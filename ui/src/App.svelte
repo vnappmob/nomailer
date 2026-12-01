@@ -5595,18 +5595,13 @@
     display: block;
   }
   .aq.warn {
-    color: var(--sun-text);
-    font-weight: var(--weight-strong);
+    color: var(--orange-text);
   }
   .aq.warn .aq-bar i {
-    background: #d29a00;
-  }
-  :global([data-theme="dark"]) .aq.warn .aq-bar i {
-    background: var(--sun);
+    background: var(--orange);
   }
   .aq.over {
     color: var(--danger);
-    font-weight: var(--weight-strong);
   }
   .aq.over .aq-bar i {
     background: var(--danger);
