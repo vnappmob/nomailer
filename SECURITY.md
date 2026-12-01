@@ -33,7 +33,7 @@ The project is maintained by a small team. The following are targets, not guaran
 
 ## Scope
 
-Vulnerabilities in nomailer's own code, its release packages and its website. Vulnerabilities in third-party servers or libraries should be reported to their maintainers; tell us as well if nomailer is affected.
+Vulnerabilities in NoMailer's own code, its release packages and its website. Vulnerabilities in third-party servers or libraries should be reported to their maintainers; tell us as well if NoMailer is affected.
 
 Notes on the security model:
 

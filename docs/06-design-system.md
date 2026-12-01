@@ -1,6 +1,6 @@
 # 6. Design system
 
-This document describes the visual language of the nomailer user interface: the design tokens, the components built from them, density and theming. The tokens are implemented as CSS custom properties in `ui/src/app.css`; that file and this document change together.
+This document describes the visual language of the NoMailer user interface: the design tokens, the components built from them, density and theming. The tokens are implemented as CSS custom properties in `ui/src/app.css`; that file and this document change together.
 
 ## Principles
 
@@ -11,6 +11,8 @@ This document describes the visual language of the nomailer user interface: the 
 5. **Mail is shown as its sender made it.** HTML mail is rendered on white "paper" in both themes, because senders design for a white page. Only the frame around it follows the theme.
 
 ## Identity
+
+The product name is written NoMailer in everything people read: titles, labels, messages and documents. Identifiers such as the bundle identifier, package names and file names stay lowercase (`nomailer`) (D75).
 
 The identity comes from the app icon (`apps/desktop/icons/icon.svg`): a teal tile with a white "n" and a soft yellow dot.
 
@@ -455,7 +457,7 @@ Each message is a card on the canvas (`--surface`, `--radius-lg`, `--shadow-1`).
 ### Send menu, Scheduled and the quota meter (cards p4-13, p4-15)
 
 - **Send menu.** The composer's Send button has an arrow beside it (a split button; the arrow takes the primary fill, a hairline apart). Its menu follows "Menus" and has one item, "Send later…", with a clock icon. The dialog follows "Dialogs": a radio list of presets (each with its day and time in `--text-tertiary`), a date and time field for a time of the user's own, an explanation in `--text-tertiary` of who sends the message, and "Schedule send" as the primary button.
-- **Scheduled.** A section above the Outbox in the folder pane, in the same list style: the subject, "Scheduled for <time> · <recipient>", one line saying whether the server holds the message or nomailer sends it, and quiet buttons Edit and Cancel send. It is shown only while something is scheduled.
+- **Scheduled.** A section above the Outbox in the folder pane, in the same list style: the subject, "Scheduled for <time> · <recipient>", one line saying whether the server holds the message or NoMailer sends it, and quiet buttons Edit and Cancel send. It is shown only while something is scheduled.
 - **Notices.** After a send with an undo delay or a time, the Toast names it ("Message sent." for the delay, "Scheduled for <time>.") with Undo.
 - **Quota meter.** At the foot of the folder pane: "<used> of <limit> used", the percent on the right and a 4 px bar. At 90 percent the line and bar take the warning colour (`--sun-text`) and a sentence says what to do; at the limit they take `--danger` and the sentence is an alert. It is not shown when the server reports no quota. With several accounts it shows the selected folder's account, whose name starts the line ("Personal · 1.9 GB of 5 GB used", D50).
 
@@ -591,7 +593,7 @@ Designed and approved 2026-11-24. Slices 1 to 5 are built (the form, Test passed
 
 - **Settings, Accounts.** Each own account gets "Change account settings…" and "Repair…" beside Rename and Update password; Remove stays last and apart. A linked account has neither. As built, the button reads "Change settings…" and Rename, Update password and Remove are in the row's ⋯ menu ("Settings, Accounts as built" under "Multiple accounts"). The card's server line reads "imap.example.test:993 · smtp.example.test:465" (or the JMAP server's host) with the server type in `--text-tertiary`.
 - **The form** is a sheet over the Accounts page, the add-account sheet's frame (500 to 540 px, icon tile, step label "Change account settings · Work", title "Server settings", one line of help). Under the title, a read-only row names the account (colour dot, name, address). Then Server type (select), and the manual form's fields in two columns (host and port, security under them), prefilled; a changed field keeps the usual field style and gains, under it, "Was imap.old.example.test" in `--text-tertiary`. The password field is empty with the placeholder "Leave empty to keep the saved password". The footer: "Test" (secondary, with the sync icon) on the left, then Cancel and the primary Save, disabled until a test passed, with the line "Test the new settings before saving." in `--text-tertiary` above the footer while it is disabled.
-- **Test passed.** The bordered result box of "Mail server found" (`--line`, `--radius-md`): a check in an `--accent-soft` circle and "Signed in to both servers", one row per server (role, host:port, security, "Signed in" in `--success`), and under a hairline the verdict: "Same mailbox. nomailer reconnects; nothing is downloaded again." Capability changes follow as the add sheet's capability list (check for gained, cross in `--text-tertiary` for lost).
+- **Test passed.** The bordered result box of "Mail server found" (`--line`, `--radius-md`): a check in an `--accent-soft` circle and "Signed in to both servers", one row per server (role, host:port, security, "Signed in" in `--success`), and under a hairline the verdict: "Same mailbox. NoMailer reconnects; nothing is downloaded again." Capability changes follow as the add sheet's capability list (check for gained, cross in `--text-tertiary` for lost).
 - **Test failed.** The same box with the `--danger` border and `--danger-soft` header: a cross, "Couldn't sign in to the SMTP server", the row of the failing server marked in `--danger` and the passing ones as above, and what to do in `--text-secondary`. The field the error points at gets the error border. Save stays disabled; the line under it reads "Your account keeps its current settings."
 - **Repair** is a sheet with the result of signing in with the current settings (a pill: "Signed in" `.ok` or the failure `.err`), then a three-column table (Setting, Set now, Found), `--text-sm`, labels in `--text-tertiary`; a row that differs has the Found cell on `--sun-soft` with `--sun-text` and a dot before it. Under the table the one-sentence outcome and its action: "Use these settings" (primary) or "Switch to JMAP…" (primary), or only Close when they match. "Found through" is the last row.
 - **Different mailbox (confirmation).** A dialog 560 px wide, title "Switch Work to a different mailbox?", the old and new server in `--text-tertiary` under it, then three columns as in the Remove dialog: "Kept" (checks), "Downloaded again" (the sync icon), "Not made on the new server" (a cross, one line per change, at most five, then "and 3 more"). A notice under them for a held send-later message or for mail that may exist only on the old server. Buttons: Cancel (focused) and the primary "Switch and download". No danger colour: nothing local is deleted.

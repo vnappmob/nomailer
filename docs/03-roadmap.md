@@ -24,7 +24,7 @@ Early start (D27): from 2026-11-21, work from P2 to P5 that does not depend on u
 | Date | Milestone |
 |---|---|
 | 2026-12-06 | Architecture confirmed by spikes |
-| 2026-12-20 | A maintainer uses nomailer as their main mail client |
+| 2026-12-20 | A maintainer uses NoMailer as their main mail client |
 | 2026-12-20 | Mail MVP complete |
 | 2027-01-10 | Signed macOS installer and PST import |
 | 2027-02-07 | Calendar, contacts and meeting invitations; Windows build; pilot users on Windows |
@@ -81,7 +81,7 @@ Work, in order (from 2026-11-20 the first items are built as the mail MVP slices
 9. Conversation view. Built, grouped by JMAP thread id.
 10. Multiple accounts, system notifications. Built.
 
-Mid-phase milestone, 2026-12-20 (D45; first planned for 2027-01-17): a maintainer switches to nomailer for daily use, even with items 8–10 outstanding. Not yet reached.
+Mid-phase milestone, 2026-12-20 (D45; first planned for 2027-01-17): a maintainer switches to NoMailer for daily use, even with items 8–10 outstanding. Not yet reached.
 
 Exit criteria:
 - Used as a maintainer's main client for two consecutive weeks.
@@ -143,7 +143,7 @@ Work:
 
 Exit criteria:
 - Installation on a clean Windows machine is not blocked by SmartScreen.
-- Two or three pilot users are using nomailer daily on Windows.
+- Two or three pilot users are using NoMailer daily on Windows.
 - A pilot user who depends on their current calendar client switches completely.
 - Invitations round-trip correctly with Outlook and Google Calendar.
 - Recurring events across a daylight-saving change display at the right local time.
@@ -183,7 +183,7 @@ Work:
   4. Change the protocol (L): IMAP or POP3 to JMAP, POP3 to IMAP, JMAP to IMAP; POP3 mail kept as local folders "On this computer"; copies also on the server counted and removable. Built 2026-11-28 on desktop, with the POP3 choice between new mail and everything for a POP3 account on another POP3 server.
   5. Upload local mail to the server (M): an upload job on the PST import job (D30), from "Upload to server…" or a drag onto a server folder. Built 2026-11-28 on desktop, to JMAP and (through `APPEND`) IMAP servers.
   6. Reuse downloaded message contents during a rebuild (M, if time allows).
-- Snooze and pin for mail (card ux-56, D61), on desktop and web: Snooze (Later today, Tomorrow, This weekend, Next week, Choose a date…) moves a message to the Snoozed folder with its wake-up time as a keyword, and a running nomailer client brings it back to the Inbox unread; Pin keeps a message or conversation first in its folders. Built 2026-11-28 (see [Architecture: snooze and pin](02-architecture.md#snooze-and-pin-card-ux-56-d61)); checked against the pre-production reference server, not against IMAP or POP3 servers.
+- Snooze and pin for mail (card ux-56, D61), on desktop and web: Snooze (Later today, Tomorrow, This weekend, Next week, Choose a date…) moves a message to the Snoozed folder with its wake-up time as a keyword, and a running NoMailer client brings it back to the Inbox unread; Pin keeps a message or conversation first in its folders. Built 2026-11-28 (see [Architecture: snooze and pin](02-architecture.md#snooze-and-pin-card-ux-56-d61)); checked against the pre-production reference server, not against IMAP or POP3 servers.
 - Unsubscribe for mailing-list mail (card ux-59, D65), on desktop and web: a quiet Unsubscribe after the sender, confirmed in a dialog, that sends the list's one-click request (desktop only), queues a message to the list, or opens its page; never for junk mail. Built 2026-11-29 (see [Architecture: unsubscribe](02-architecture.md#unsubscribe-card-ux-59-d63)); checked with synthetic messages and a local test server only; DKIM is not verified.
 - Copy a folder to another account (card ux-61, D66), on desktop: "Copy to account…" on a folder, or a drag onto another account's folder, copies its mail (optionally with its subfolders) into another of the user's accounts with the import job, keeping read state, flags and dates and skipping messages the target folder already has. Built 2026-11-29 (see [Architecture: copying a folder to another account](02-architecture.md#copying-a-folder-to-another-account-card-ux-61-d66)).
 - Message importance (card ux-21, D67), on desktop and web: a red exclamation mark (High) or a down arrow (Low) in the message list and the message header, read from `Importance`, `X-Priority` or `Priority`; the composer's Options set it and keep it on the draft. Built 2026-11-29 (see [Architecture: message importance](02-architecture.md#message-importance-card-ux-21-d67)); sorting and filtering by importance are not built.
@@ -193,7 +193,7 @@ Work:
 
 Exit criteria:
 - Every everyday action from the desktop app works on the web, except PST import and offline use.
-- Pilot users have replaced their previous webmail with the nomailer web client.
+- Pilot users have replaced their previous webmail with the NoMailer web client.
 - 1.0 release notes and user documentation are published.
 
 ## P5 — IMAP + SMTP adapter (8 weeks)

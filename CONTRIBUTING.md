@@ -1,6 +1,6 @@
-# Contributing to nomailer
+# Contributing to NoMailer
 
-Thank you for your interest in nomailer.
+Thank you for your interest in NoMailer.
 
 ## Current stage
 
@@ -79,7 +79,7 @@ gh release create v0.2.0 --draft --verify-tag --title "nomailer v0.2.0" --notes 
 The organization does not let the workflow's token create releases, so the draft is created by hand; the workflow uploads into it. Then:
 
 1. **Actions > Release** builds on macOS (one universal build; the app and the disk image are signed, notarized and stapled), Windows and Linux. Notarization is the slow part.
-2. The draft "nomailer v0.2.0" holds `nomailer_0.2.0_universal.dmg`, the Windows installers (`_x64-setup.exe`, `_x64_en-US.msi`), the Linux packages (`.AppImage`, `.deb`, `.rpm`), the update archives with their `.sig` files, and `latest.json`.
+2. The draft "NoMailer v0.2.0" holds `NoMailer_0.2.0_universal.dmg`, the Windows installers (`NoMailer_0.2.0_x64-setup.exe`, `NoMailer_0.2.0_x64_en-US.msi`), the Linux packages (`nomailer_0.2.0_amd64.AppImage`, `.deb`, `.rpm`; lowercase, see D75), the update archives with their `.sig` files, and `latest.json`.
 3. Open the disk image on a Mac: it must open without a Gatekeeper warning. Check that `latest.json` is among the assets. Paste the CHANGELOG section into the release notes, say that the Windows and Linux builds are previews, and publish.
 4. Installed apps see the release as soon as it is published: they ask for `releases/latest/download/latest.json`, which ignores drafts.
 
@@ -88,9 +88,9 @@ If a build fails, delete the draft, fix the problem on `main`, move the tag (`gi
 To check a downloaded macOS build:
 
 ```bash
-spctl -a -vvv -t exec /Applications/nomailer.app
-spctl -a -vvv -t open --context context:primary-signature nomailer_X.Y.Z_universal.dmg
-xcrun stapler validate nomailer_X.Y.Z_universal.dmg
+spctl -a -vvv -t exec /Applications/NoMailer.app
+spctl -a -vvv -t open --context context:primary-signature NoMailer_X.Y.Z_universal.dmg
+xcrun stapler validate NoMailer_X.Y.Z_universal.dmg
 ```
 
 ### One-time setup: repository secrets
@@ -128,7 +128,7 @@ AI coding agents are welcome as tools. The rules they must follow are in [AGENTS
 
 ## Licensing of contributions
 
-nomailer is licensed under the [Apache License, Version 2.0](LICENSE). Unless you state otherwise, any contribution you intentionally submit for inclusion in the project is licensed under the same terms, as described in section 5 of the license, without any additional terms or conditions.
+NoMailer is licensed under the [Apache License, Version 2.0](LICENSE). Unless you state otherwise, any contribution you intentionally submit for inclusion in the project is licensed under the same terms, as described in section 5 of the license, without any additional terms or conditions.
 
 ## Sign-off (Developer Certificate of Origin)
 
