@@ -144,6 +144,7 @@ mod templates;
 mod unsubscribe;
 mod updates;
 mod upload;
+mod window_state;
 mod windows;
 
 use std::sync::mpsc::{self, Receiver};
@@ -227,6 +228,7 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Star
     let location = config::locate_from_env(default_dir);
     let dir = location.dir;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    handle.manage(window_state::WindowStates::load(&dir));
     logging::init(&dir);
     logging::info(
         "app",
@@ -278,11 +280,21 @@ fn main() {
             // download handler ("Save Image…") and title bar as the windows
             // opened later.
             if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") {
-                chrome::overlay(
-                    tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
-                        .on_download(native::on_download),
-                )
-                .build()?;
+                let min = (
+                    config.min_width.unwrap_or(0.0),
+                    config.min_height.unwrap_or(0.0),
+                );
+                let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .on_download(native::on_download);
+                let builder = window_state::restore(
+                    app.handle(),
+                    builder,
+                    "main",
+                    min,
+                    window_state::Scope::Full,
+                );
+                let window = chrome::overlay(builder).build()?;
+                window_state::track(&window, "main", window_state::Scope::Full);
             }
             let _ = state.handle.set(app.handle().clone());
             // A password change interrupted by a stop is finished before
@@ -518,9 +530,22 @@ fn main() {
             updates::check_for_update,
             updates::install_update,
         ])
-        .run(tauri::generate_context!());
-    if let Err(error) = result {
-        eprintln!("NoMailer could not start: {error}");
-        std::process::exit(1);
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|handle, event| {
+            // Windows that are still open when the app quits are not closed
+            // one by one, so their state is written here as well.
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) && let Some(states) = handle.try_state::<window_state::WindowStates>()
+            {
+                states.flush();
+            }
+        }),
+        Err(error) => {
+            eprintln!("NoMailer could not start: {error}");
+            std::process::exit(1);
+        }
     }
 }

@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
+use crate::window_state::{Scope, restore, track};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -90,9 +91,11 @@ pub async fn open_settings(handle: AppHandle, page: Option<String>) -> Result<()
         .inner_size(1040.0, 680.0)
         .min_inner_size(760.0, 480.0)
         .on_download(crate::native::on_download);
-    crate::chrome::overlay(builder)
+    let builder = restore(&handle, builder, SETTINGS, (760.0, 480.0), Scope::Full);
+    let window = crate::chrome::overlay(builder)
         .build()
         .map_err(|e| e.to_string())?;
+    track(&window, SETTINGS, Scope::Full);
     Ok(())
 }
 
@@ -156,9 +159,17 @@ pub async fn open_composer(handle: AppHandle, draft_id: i64) -> Result<(), Strin
         .inner_size(820.0, 680.0)
         .min_inner_size(560.0, 420.0)
         .on_download(crate::native::on_download);
+    let builder = restore(
+        &handle,
+        builder,
+        "composer",
+        (560.0, 420.0),
+        Scope::SizeOnly,
+    );
     let window = crate::chrome::overlay(builder)
         .build()
         .map_err(|e| e.to_string())?;
+    track(&window, "composer", Scope::SizeOnly);
     let closer = handle.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -209,9 +220,11 @@ pub async fn open_message(handle: AppHandle, email_id: i64) -> Result<(), String
         .inner_size(860.0, 720.0)
         .min_inner_size(520.0, 360.0)
         .on_download(crate::native::on_download);
-    crate::chrome::overlay(builder)
+    let builder = restore(&handle, builder, "message", (520.0, 360.0), Scope::SizeOnly);
+    let window = crate::chrome::overlay(builder)
         .build()
         .map_err(|e| e.to_string())?;
+    track(&window, "message", Scope::SizeOnly);
     Ok(())
 }
 
