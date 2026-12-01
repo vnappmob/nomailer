@@ -237,6 +237,15 @@
     background: var(--surface-selected);
     color: var(--text);
   }
+  /* Sync never has a background, while syncing or on hover, so it cannot look taller than New message; the turning icon and "Syncing…" show the state. */
+  .cmd.sync,
+  .cmd.sync:hover,
+  .cmd.sync:hover:not(:disabled),
+  .cmd.sync[aria-pressed="true"],
+  .cmd.sync[aria-pressed="true"]:hover {
+    background: transparent;
+    box-shadow: none;
+  }
   .cmd.danger:not(:disabled) :global(.icon) {
     color: var(--danger);
   }
