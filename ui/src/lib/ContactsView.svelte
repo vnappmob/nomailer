@@ -22,6 +22,7 @@
     EventHit,
   } from "../bridge";
   import CommandBar, { type Command } from "./CommandBar.svelte";
+  import { overflowItems } from "./commandFit";
   import ContactForm from "./ContactForm.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
   import ShareDialog from "./ShareDialog.svelte";
@@ -105,7 +106,7 @@
   let memberQuery = $state("");
   let memberChoices = $state<ContactRow[]>([]);
   let groupEmails = $state<Map<number, string>>(new Map());
-  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let menu = $state<{ x: number; y: number; items: MenuItem[]; label?: string } | null>(null);
   /** The address book in the Share dialog (cards p4-16, p4-17). */
   let shareBook = $state<{ id: number; name: string; accountId: number } | null>(null);
   let toast = $state<{ text: string; undo?: () => void } | null>(null);
@@ -574,11 +575,24 @@
         disabled: !hasOne || c?.isGroup === true,
         run: () => c && void exportCards([c.id]),
       },
+      // Nothing of its own: it appears when commands no longer fit the bar and lists them (card ux-67).
+      {
+        id: "more",
+        label: "More",
+        icon: "more",
+        title: "More commands",
+        overflowOnly: true,
+        run: (anchor, hidden) => {
+          const box = anchor.getBoundingClientRect();
+          menu = { x: box.left, y: box.bottom, items: overflowItems(hidden ?? [], anchor, () => (menu = null)), label: "More commands" };
+        },
+      },
     ];
     const sync: Command = {
       id: "sync",
       label: syncing ? "Syncing…" : "Sync",
       icon: "sync",
+      hint: shortcutLabel("sync", IS_MAC),
       title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${shortcutLabel("sync", IS_MAC)}): check every account now`,
       pressed: syncing,
       busy: syncing,
@@ -966,7 +980,7 @@
   <div class="toast" role="status">{toast.text}{#if toast.undo}<button class="link" onclick={toast.undo}>Undo</button>{/if}</div>
 {/if}
 {#if menu}
-  <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Add to group" onclose={() => (menu = null)} />
+  <ContextMenu x={menu.x} y={menu.y} items={menu.items} label={menu.label ?? "Add to group"} onclose={() => (menu = null)} />
 {/if}
 {#if shareBook}
   <ShareDialog

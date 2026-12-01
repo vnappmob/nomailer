@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
   import { focusOrigin } from "./focusOrigin";
+  import Icon, { type IconName } from "./Icon.svelte";
 
   export interface MenuItem {
     label: string;
@@ -15,6 +16,8 @@
     radio?: boolean;
     /** Custom properties of a colour dot before the label (`--c`), for a category. */
     dot?: string;
+    /** A command's icon before the label (commands moved into More, card ux-67). */
+    icon?: IconName;
     /** A line above the item. */
     separator?: boolean;
     /** An item that deletes or removes something, in the danger colour (Remove… of an account). */
@@ -38,6 +41,10 @@
 
   // Escape or Tab gives the focus back to the button that opened the menu.
   onDestroy(focusOrigin());
+  /** When any item has an icon, the others keep the column. */
+  const anyIcon = $derived(items.some((i) => i.icon !== undefined));
+  /** In such a menu every row keeps the check column too, so all labels start at the same x. */
+  const keepCheck = $derived(anyIcon && items.some((i) => i.checked !== undefined));
   let menu = $state<HTMLUListElement | null>(null);
   let left = $state(0);
   let top = $state(0);
@@ -136,7 +143,7 @@
         }}
       >
         <span class="text"
-          >{#if item.checked !== undefined}<span class="check" aria-hidden="true">{item.checked ? "✓" : ""}</span>{/if}{#if item.dot}<span
+          >{#if item.checked !== undefined || keepCheck}<span class="check" aria-hidden="true">{item.checked ? "✓" : ""}</span>{/if}{#if anyIcon}<span class="glyph" aria-hidden="true">{#if item.icon}<Icon name={item.icon} size={16} />{/if}</span>{/if}{#if item.dot}<span
               class="dot"
               style={item.dot}
               aria-hidden="true"
@@ -218,6 +225,12 @@
     display: inline-block;
     width: 1em;
     text-align: center;
+  }
+  .glyph {
+    display: inline-flex;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
   }
   .dot {
     width: 8px;

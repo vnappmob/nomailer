@@ -45,6 +45,7 @@
   import { FOLLOW_UP_CHOICES, dateContext } from "./lib/followup";
   import AddAccount from "./lib/AddAccount.svelte";
   import CommandBar, { type Command } from "./lib/CommandBar.svelte";
+  import { overflowItems, withOverflow } from "./lib/commandFit";
   import Composer from "./lib/Composer.svelte";
   import FloatingComposers from "./lib/FloatingComposers.svelte";
   import SettingsApp from "./settings/SettingsApp.svelte";
@@ -438,7 +439,7 @@
   /** The Snooze menu's "Choose a date…" dialog, for these rows (card ux-56). */
   let snoozeDialog = $state<EmailRow[] | null>(null);
   /** The menu of the More command. */
-  let moreMenu = $state<{ x: number; y: number } | null>(null);
+  let moreMenu = $state<{ x: number; y: number; anchor: HTMLElement; hidden: Command[] } | null>(null);
   /** The message being dragged to a folder, and the folder it is over. */
   /** The device's favourites, in the order added (card p2-18; across accounts since ux-42, D56). */
   let favouriteList = $state<Favourite[]>([]);
@@ -3283,13 +3284,14 @@
       label: syncing ? "Syncing…" : "Sync",
       icon: "sync",
       title: syncing ? "Syncing every account… Press Esc to stop" : `Sync (${hint("sync")}): check every account now`,
+      hint: hint("sync"),
       pressed: syncing,
       busy: syncing,
       run: () => void sync(),
     };
     const groups: Command[][] = [
       [
-        { id: "delete", label: "Delete", icon: "trash", title: locked(t("Delete", "delete")), disabled: none || readOnly, run: () => row && void deleteRow(row) },
+        { id: "delete", label: "Delete", icon: "trash", title: locked(t("Delete", "delete")), hint: hint("delete"), disabled: none || readOnly, run: () => row && void deleteRow(row) },
         {
           id: "archive",
           label: "Archive",
@@ -3303,14 +3305,15 @@
           label: "Move to",
           icon: "move",
           title: acrossAccounts ? MOVE_ONE_ACCOUNT : locked(t("Move to", "moveTo")),
+          hint: hint("moveTo"),
           disabled: none || readOnly || acrossAccounts,
           run: (a) => row && openMoveMenu(row, a),
         },
       ],
       [
-        { id: "reply", label: "Reply", icon: "reply", title: t("Reply", "reply"), disabled: none || acrossAccounts, run: () => reply("reply") },
-        { id: "replyAll", label: "Reply all", icon: "replyAll", title: t("Reply all", "replyAll"), disabled: none || acrossAccounts, run: () => reply("replyAll") },
-        { id: "forward", label: "Forward", icon: "forward", title: t("Forward", "forward"), disabled: none || acrossAccounts, run: () => reply("forward") },
+        { id: "reply", label: "Reply", icon: "reply", title: t("Reply", "reply"), hint: hint("reply"), disabled: none || acrossAccounts, run: () => reply("reply") },
+        { id: "replyAll", label: "Reply all", icon: "replyAll", title: t("Reply all", "replyAll"), hint: hint("replyAll"), disabled: none || acrossAccounts, run: () => reply("replyAll") },
+        { id: "forward", label: "Forward", icon: "forward", title: t("Forward", "forward"), hint: hint("forward"), disabled: none || acrossAccounts, run: () => reply("forward") },
       ],
       [
         {
@@ -3318,6 +3321,7 @@
           label: selectedUnread ? "Read" : "Unread",
           icon: selectedUnread ? "read" : "unread",
           title: locked(selectedUnread ? t("Mark as read", "markRead") : t("Mark as unread", "markUnread")),
+          hint: hint(selectedUnread ? "markRead" : "markUnread"),
           disabled: none || (readOnly && !(currentMailbox?.rights ?? []).includes("maySetSeen")),
           run: () => row && void readRows([row], selectedUnread),
         },
@@ -3326,6 +3330,7 @@
           label: "Flag",
           icon: "flag",
           title: locked(t(row?.flagged ? "Clear flag" : "Flag", "flag")),
+          hint: hint("flag"),
           disabled: none || readOnly,
           pressed: row?.flagged ?? false,
           run: () => row && void flagRows([row], !row.flagged),
@@ -3369,7 +3374,7 @@
       ],
     ];
     const trailing: Command[] = [
-      { id: "more", label: "More", icon: "more", title: "More commands", run: (a) => (moreMenu = below(a)) },
+      { id: "more", label: "More", icon: "more", title: "More commands", run: (a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] }) },
     ];
     return { primary, sync: syncCommand, groups, trailing };
   });
@@ -3420,6 +3425,13 @@
       { label: "Settings…", hint: IS_MAC ? "⌘," : "Ctrl+,", onselect: choose(() => openSettings()) },
     ];
   });
+
+  /** The hidden commands of the bar first (card ux-67), then More's own items; Sync is not listed twice. */
+  function moreMenuItems(open: NonNullable<typeof moreMenu>): MenuItem[] {
+    const listed = overflowItems(open.hidden, open.anchor, () => (moreMenu = null));
+    const own = open.hidden.some((c) => c.id === "sync") ? moreItems.slice(1) : moreItems;
+    return withOverflow(listed, own);
+  }
 
   function closeMenu() {
     const row = menu?.row;
@@ -4658,7 +4670,7 @@
             accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
-            active={module === "calendar"} onmore={(a) => (moreMenu = below(a))} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={sync} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={sync} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -4769,7 +4781,7 @@
   />
 {/if}
 {#if moreMenu}
-  <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreItems} label="More commands" onclose={() => (moreMenu = null)} />
+  <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreMenuItems(moreMenu)} label="More commands" onclose={() => (moreMenu = null)} />
 {/if}
 {#if folderMenu}
   <ContextMenu x={folderMenu.x} y={folderMenu.y} items={folderMenuItems} label="Folder actions" onclose={() => (folderMenu = null)} />
