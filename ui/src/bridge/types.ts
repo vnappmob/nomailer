@@ -1441,6 +1441,12 @@ export interface Account {
    * (card p6-03, D74). Missing means no.
    */
   downloadsMail?: boolean;
+  /**
+   * The user can create folders on the account (card ux-74): New folder and
+   * New subfolder are offered. Missing means every account that provides
+   * mail; see `canCreateFolders` in `lib/folderCreate.ts`.
+   */
+  canCreateFolders?: boolean;
   /** For such an account: copies may be left on the mail server ("Leave messages on the server"). */
   leavesOnServer?: boolean;
 }

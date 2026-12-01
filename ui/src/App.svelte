@@ -122,6 +122,7 @@
   import { NOT_DOWNLOADED, searchHint, updatingText } from "./lib/offlineMail";
   import MoveDialog from "./lib/MoveDialog.svelte";
   import UploadDialog from "./lib/UploadDialog.svelte";
+  import { accountCreatesFolders, canCreateSubfolder, canCreateTopLevel } from "./lib/folderCreate";
   import NewFolderDialog from "./lib/NewFolderDialog.svelte";
   import { POP_FOLDER_SLASH, folderPath, popDeleteQuestion, popEmptyQuestion, popForeverQuestion, rulesInto, rulesNotice } from "./lib/popFolders";
   import CopyDialog from "./lib/CopyDialog.svelte";
@@ -738,7 +739,7 @@
 
   /** New folder (card p6-03): opens the dialog for the account, under `parentId` or at the top. */
   async function openNewFolder(a: Account, parentId: number | null) {
-    if (!a.downloadsMail) return;
+    if (parentId === null ? !canCreateTopLevel(a) : !accountCreatesFolders(a)) return;
     if (a.id !== account?.id) await openAccount(a, parentId);
     newFolder = { accountId: a.id, parentId };
   }
@@ -892,8 +893,8 @@
         disabled: (unreadByAccount[a.id] ?? 0) === 0,
         onselect: done(() => askMarkAccountRead(a)),
       },
-      // Folders of an account whose folders are on this computer (card p6-03).
-      ...(a.downloadsMail
+      // Folders can be created on the account (cards p6-03 and ux-74).
+      ...(canCreateTopLevel(a)
         ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
         : []),
       {
@@ -2983,21 +2984,24 @@
   /**
    * New folder from the keyboard (card p6-03): under the focused folder, at
    * the top on a focused account header, else under the open folder; only
-   * for an account whose folders are on this computer. True when it opened.
+   * for an account that can create folders (card ux-74). True when it opened.
    */
   function newFolderKey(): boolean {
     const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const header = el?.closest<HTMLElement>("[data-account]");
     if (header) {
       const a = accounts.find((x) => String(x.id) === header.dataset.account);
-      if (!a?.downloadsMail) return false;
+      if (!a || !canCreateTopLevel(a)) return false;
       void openNewFolder(a, null);
       return true;
     }
-    if (!account?.downloadsMail) return false;
+    if (!account || !accountCreatesFolders(account)) return false;
     const focused = el?.closest<HTMLElement>("[data-folder]")?.dataset.folder;
     const at = mailboxes.find((x) => String(x.id) === (focused ?? String(mailboxId)));
-    void openNewFolder(account, at && !at.local ? at.id : null);
+    const parent = at && canCreateSubfolder(account, at) ? at.id : null;
+    // Another user's account has no top level to put a folder in.
+    if (parent === null && !canCreateTopLevel(account)) return false;
+    void openNewFolder(account, parent);
     return true;
   }
 
@@ -3710,15 +3714,17 @@
       folderMenu = null;
       work();
     };
-    // Folders the user makes on an account whose folders are on this computer (card p6-03).
+    // Folders the user makes (cards p6-03 and ux-74).
+    const canNew = !!account && canCreateSubfolder(account, m);
+    // The keys and hints of folders on this computer stay with POP accounts (card p6-03).
     const here = !!account?.downloadsMail && !m.local;
     return [
-      ...(here && account
+      ...(canNew && account
         ? [{ label: "New subfolder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: choose(() => void openNewFolder(account!, m.id)) }]
         : []),
       {
         label: pinned ? "Remove from Favourites" : "Add to Favourites",
-        separator: here,
+        separator: canNew,
         onselect: choose(() => toggleFolderFavourite(m.id)),
       },
       { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },

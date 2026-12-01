@@ -6,10 +6,11 @@
   import { LOCAL_FOLDER_HELP, newFolderPlaces, newFolderProblem } from "./popFolders";
 
   /**
-   * New folder on an account whose folders are on this computer (card
-   * p6-03, D74; approved screen mail-pop-new-folder): a name, where to put
-   * it (the place the command was opened from by default), and the line
-   * "On this computer only" with its [?]. Create is off while the name is
+   * New folder (card p6-03, D74; approved screen mail-pop-new-folder; on
+   * every account that can create folders, card ux-74): a name, where to put
+   * it (the place the command was opened from by default), and, for an
+   * account whose folders are on this computer, the line "On this computer
+   * only" with its [?]. Create is off while the name is
    * empty; a sibling with the same name is shown under the field. Enter
    * creates, Escape cancels. The folder is created through the queue by
    * `oncreate`, which resolves with the new folder or rejects with the
