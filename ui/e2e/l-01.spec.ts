@@ -197,13 +197,14 @@ test("Settings, Accounts: a subscription's row, Refresh now, Change address… a
   await expect(page.locator("[data-subscription-note]")).toContainText("Team Holidays was refreshed.");
   await expect(sheet.getByRole("tab")).toHaveText(["General", "Subscription", "Remove"]);
   await expect(sheet.getByRole("button", { name: /Update password|Repair|Set as default|Sign in again|Check against/ })).toHaveCount(0);
+  // Change address… opens the field in place; Save address in the footer fetches it before keeping it (card ux-68).
   await sheet.getByRole("button", { name: "Change address…" }).click();
-  const form = page.locator("[data-subscribe-form]");
-  await form.getByLabel("Calendar address").fill("https://cal.example.test/new.ics");
-  await form.getByRole("button", { name: "Check" }).click();
-  await expect(form.locator("[data-subscribe-found]")).toContainText("12 events");
-  await form.getByRole("button", { name: "Change address" }).click();
+  await expect(sheet.getByLabel("Calendar address")).toBeFocused();
+  await expect(sheet.locator(".as-foot")).toContainText("The current address stays until the new one is saved.");
+  await sheet.getByLabel("Calendar address").fill("https://cal.example.test/new.ics");
+  await sheet.locator(".as-foot").getByRole("button", { name: "Save address" }).click();
   await expect.poll(() => argsOf(page, "changeSubscriptionAddress")).toEqual([[50, "https://cal.example.test/new.ics"]]);
+  await expect(page.locator("[data-subscription-note]")).toContainText("The address of Team Holidays was changed.");
   // Only accounts with mail send messages.
   const picker = page.getByLabel("Send new messages from");
   await expect(picker.locator("option")).toHaveText(["Work (minh@example.test)", "Personal (minh@home.example.test)"]);

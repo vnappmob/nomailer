@@ -730,3 +730,96 @@ fn a_script_with_too_many_commands_is_read_only() {
     let over = "keep;\n".repeat(MAX_COMMANDS + 1);
     assert_eq!(Script::parse(&over), Err(SyntaxError::TooLarge));
 }
+
+#[test]
+fn a_read_only_rule_is_split_into_settings_and_its_sieve_text() {
+    let s = Script::parse(FIXTURES[0].1).unwrap();
+
+    let (_, fwd) = named(&s, "Forward deliveries to Duc");
+    let p = fwd.parts.as_ref().unwrap();
+    assert_eq!(
+        p.rule.conditions,
+        [Condition::Contains {
+            field: Field::Subject,
+            text: "delivery".into()
+        }]
+    );
+    assert_eq!(p.rule.disposition, Disposition::Keep);
+    assert!(p.other_conditions.is_empty());
+    assert_eq!(
+        p.other_actions,
+        ["redirect :copy \"duc.pham@example.test\";"]
+    );
+    assert!(p.whole.is_none());
+    assert_eq!(p.not_copied, ["forwarding to duc.pham@example.test"]);
+    assert!(p.copyable());
+
+    let (_, customs) = named(&s, "Customs notices");
+    let p = customs.parts.as_ref().unwrap();
+    assert!(
+        p.rule.conditions.is_empty(),
+        "any of: no condition is shown as a setting"
+    );
+    assert_eq!(p.other_conditions.len(), 1);
+    assert!(p.other_conditions[0].starts_with("anyof (header :regex"));
+    assert_eq!(p.rule.disposition, Disposition::MoveTo("Warehouse".into()));
+    assert!(p.other_actions.is_empty());
+    assert!(p.copyable(), "the move can be copied");
+
+    let (_, harbor) = named(&s, "Harbor Supplies invoices");
+    assert!(harbor.parts.is_none(), "editable rules have no parts");
+}
+
+#[test]
+fn other_parts_keep_their_sieve_text_verbatim() {
+    let s = Script::parse(FIXTURES[1].1).unwrap();
+    let (_, big) = named(&s, "Big mail");
+    let p = big.parts.as_ref().unwrap();
+    assert_eq!(p.other_conditions, ["size :over 10M"]);
+    assert_eq!(p.other_actions, ["discard;"]);
+    assert!(p.rule.stop);
+    assert!(!p.copyable(), "stop alone is not worth a copy");
+    assert!(p.not_copied.iter().any(|x| x.contains("message size")));
+
+    let (_, away) = named(&s, "Away in December");
+    let p = away.parts.as_ref().unwrap();
+    assert_eq!(p.other_conditions.len(), 2);
+    assert!(p.other_conditions[0].starts_with("currentdate"));
+    assert_eq!(p.other_actions.len(), 1);
+    assert!(p.other_actions[0].starts_with("vacation :days 1"));
+    assert!(p.other_actions[0].contains("..A line that starts with a dot."));
+    assert!(p.other_actions[0].ends_with(';'));
+    assert!(!p.copyable());
+
+    let (_, all) = named(&s, "Everything to Archive");
+    let p = all.parts.as_ref().unwrap();
+    assert_eq!(p.whole.as_deref(), Some("fileinto \"Archive\";"));
+    assert!(!p.copyable());
+}
+
+#[test]
+fn the_sieve_text_of_a_switched_off_rule_comes_from_its_comment() {
+    let text = "require [\"copy\"];\n# rule:[Off]\nif false # anyof (size :over 1M, header :contains \"subject\" \"x\")\n{\n\tredirect :copy \"a@example.test\";\n}\n";
+    let s = Script::parse(text).unwrap();
+    let (_, off) = named(&s, "Off");
+    assert!(!off.enabled);
+    let p = off.parts.as_ref().unwrap();
+    assert_eq!(
+        p.other_conditions,
+        ["anyof (size :over 1M, header :contains \"subject\" \"x\")"]
+    );
+    assert_eq!(p.other_actions, ["redirect :copy \"a@example.test\";"]);
+    assert!(!p.copyable());
+}
+
+#[test]
+fn an_if_with_otherwise_branches_is_shown_whole() {
+    let text = "# rule:[Branches]\nif header :contains \"subject\" \"a\" {\n  fileinto \"A\";\n} else {\n  fileinto \"B\";\n}\n";
+    let s = Script::parse(text).unwrap();
+    let (_, r) = named(&s, "Branches");
+    let p = r.parts.as_ref().unwrap();
+    let whole = p.whole.as_deref().unwrap();
+    assert!(whole.starts_with("if header") && whole.ends_with('}'));
+    assert!(whole.contains("else"));
+    assert!(!p.copyable());
+}

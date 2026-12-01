@@ -162,8 +162,11 @@ test("Settings, Accounts lists what others share and hides the linked account", 
   await openDetails(page, undefined, "Sharing");
   const shared = page.locator("[data-shared-with-me='1']");
   await expect(page.getByRole("tab", { name: "Sharing" })).toHaveAttribute("aria-selected", "true");
-  await expect(shared).toContainText("Team Mailbox (team@example.test): 2 folders, 1 calendar");
-  await expect(shared).toContainText("Folder “Team inbox”: Custom");
-  await expect(shared).toContainText("Folder “Requests”: Editor");
+  // The form pattern of the sheet (card ux-68): a label column and the value.
+  await expect(shared.locator("[data-shared-owner]")).toHaveText("Team Mailbox · team@example.test");
+  await expect(shared).toContainText("2 folders, 1 calendar");
+  await expect(shared.locator(".af-l", { hasText: "Folder “Team inbox”" })).toHaveCount(1);
+  await expect(shared.locator(".af-l", { hasText: "Folder “Team inbox”" }).locator("+ .af-c")).toHaveText("Custom");
+  await expect(shared.locator(".af-l", { hasText: "Folder “Requests”" }).locator("+ .af-c")).toHaveText("Editor");
   await expect(page.locator("[data-remove='7']")).toHaveCount(0);
 });
