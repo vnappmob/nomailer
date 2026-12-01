@@ -713,6 +713,28 @@ impl From<nomailer_core::model::QuotaUsage> for QuotaDto {
     }
 }
 
+/// What the bridge reports about an account's mailbox space (card p5-11,
+/// D77): the usage when a limit is set, `{ "unlimited": true }` when the
+/// server offers quota but sets no limit, and null when it does not report
+/// quota.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum QuotaStateDto {
+    Limited(QuotaDto),
+    Unlimited { unlimited: bool },
+}
+
+impl QuotaStateDto {
+    pub fn from_status(status: nomailer_core::model::QuotaStatus) -> Option<Self> {
+        use nomailer_core::model::QuotaStatus;
+        match status {
+            QuotaStatus::Limited(q) => Some(Self::Limited(q.into())),
+            QuotaStatus::Unlimited => Some(Self::Unlimited { unlimited: true }),
+            QuotaStatus::Unsupported => None,
+        }
+    }
+}
+
 impl From<OutboxEntry> for OutboxDto {
     fn from(o: OutboxEntry) -> Self {
         Self {

@@ -14,7 +14,7 @@ use nomailer_core::mime::{base64, base64_decode};
 use nomailer_core::model::{
     AccountId, Draft, DraftContent, DraftId, DraftSource, DraftStatus, EmailId, Identity,
     IdentityId, NewDraft, Operation, OperationId, OperationKind, OperationState, PendingReport,
-    QuotaUsage, Quote, ReceiptRequests,
+    QuotaStatus, QuotaUsage, Quote, ReceiptRequests,
 };
 use nomailer_core::shell::persistence::StoreError;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -477,47 +477,65 @@ pub fn queue_cancel_scheduled(
     Ok(true)
 }
 
-pub fn quota(conn: &Connection, account: AccountId) -> Result<Option<QuotaUsage>, StoreError> {
-    conn.query_row(
-        "SELECT used, hard_limit, soft_limit, warn_limit FROM account_quota WHERE account_id = ?1",
+pub fn quota(conn: &Connection, account: AccountId) -> Result<QuotaStatus, StoreError> {
+    let row = conn.query_row(
+        "SELECT used, hard_limit, soft_limit, warn_limit, unlimited FROM account_quota WHERE account_id = ?1",
         [account.0],
         |r| {
             let n = |i: usize| -> rusqlite::Result<Option<u64>> {
                 Ok(r.get::<_, Option<i64>>(i)?
                     .and_then(|v| u64::try_from(v).ok()))
             };
-            Ok(QuotaUsage {
+            if r.get::<_, i64>(4)? != 0 {
+                return Ok(QuotaStatus::Unlimited);
+            }
+            Ok(QuotaStatus::Limited(QuotaUsage {
                 used: n(0)?.unwrap_or(0),
                 hard_limit: n(1)?.unwrap_or(0),
                 soft_limit: n(2)?,
                 warn_limit: n(3)?,
-            })
+            }))
         },
     )
     .optional()
-    .map_err(err)
+    .map_err(err)?;
+    Ok(row.unwrap_or(QuotaStatus::Unsupported))
 }
 
 pub fn set_quota(
     conn: &Connection,
     account: AccountId,
-    quota: Option<QuotaUsage>,
+    quota: QuotaStatus,
 ) -> Result<(), StoreError> {
-    let Some(q) = quota else {
-        conn.execute(
-            "DELETE FROM account_quota WHERE account_id = ?1",
-            [account.0],
-        )
-        .map_err(err)?;
-        return Ok(());
+    let q = match quota {
+        QuotaStatus::Limited(q) => q,
+        QuotaStatus::Unlimited => {
+            conn.execute(
+                "INSERT INTO account_quota (account_id, used, hard_limit, soft_limit, warn_limit, unlimited)
+                 VALUES (?1, 0, 0, NULL, NULL, 1)
+                 ON CONFLICT(account_id) DO UPDATE SET used = 0, hard_limit = 0,
+                    soft_limit = NULL, warn_limit = NULL, unlimited = 1",
+                [account.0],
+            )
+            .map_err(err)?;
+            return Ok(());
+        }
+        QuotaStatus::Unsupported => {
+            conn.execute(
+                "DELETE FROM account_quota WHERE account_id = ?1",
+                [account.0],
+            )
+            .map_err(err)?;
+            return Ok(());
+        }
     };
     // SQLite integers are signed 64-bit; a limit beyond that is capped.
     let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
     conn.execute(
-        "INSERT INTO account_quota (account_id, used, hard_limit, soft_limit, warn_limit)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO account_quota (account_id, used, hard_limit, soft_limit, warn_limit, unlimited)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0)
          ON CONFLICT(account_id) DO UPDATE SET used = ?2, hard_limit = ?3,
-            soft_limit = ?4, warn_limit = ?5",
+            soft_limit = ?4, warn_limit = ?5, unlimited = 0",
         params![
             account.0,
             n(q.used),

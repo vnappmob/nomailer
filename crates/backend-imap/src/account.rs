@@ -28,7 +28,7 @@ use nomailer_core::backend::submit::{
 };
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
 use nomailer_core::mime::{self, Copy};
-use nomailer_core::model::QuotaUsage;
+use nomailer_core::model::QuotaStatus;
 use nomailer_core::shell::{Clock, Random};
 use serde_json::{Map, Value};
 
@@ -495,7 +495,7 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
         read!(self, |b| b.fingerprint().await)
     }
 
-    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+    async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
         read!(self, |b| b.quota().await)
     }
 

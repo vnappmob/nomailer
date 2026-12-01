@@ -14,7 +14,7 @@ const argsOf = (page: Page, method: string) =>
     method,
   );
 
-type Q = { used: number; limit: number; percent: number; level: "ok" | "near" | "full" } | null;
+type Q = { used: number; limit: number; percent: number; level: "ok" | "near" | "full" } | { unlimited: true } | null;
 // Sizes are read in binary units (KB = 1024): 6.9 GB of 9.3 GB.
 const GB = 1024 ** 3;
 const OK: Q = { used: Math.round(6.9 * GB), limit: Math.round(9.3 * GB), percent: 74, level: "ok" };
@@ -160,4 +160,13 @@ test("ux-71: the Settings toggle is shown, on by default, and writes the same va
   await toggle.click();
   await expect(toggle).not.toBeChecked();
   expect(await page.evaluate(() => localStorage.getItem("quotaLine:1"))).toBe("0");
+});
+
+test("p5-11: a mailbox with no limit shows no line, and the header's menu item is disabled", async ({ page }) => {
+  await withQuotas(page, { 1: { unlimited: true }, 2: OK });
+  await page.goto("/");
+  await expect(line(page, 2)).toBeVisible();
+  await expect(line(page, 1)).toHaveCount(0);
+  await page.locator('[data-account="1"]').click({ button: "right" });
+  await expect(page.getByRole("menuitemcheckbox", { name: "Show mailbox space" })).toBeDisabled();
 });

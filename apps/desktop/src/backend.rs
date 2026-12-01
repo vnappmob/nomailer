@@ -248,7 +248,7 @@ impl MailBackend for AccountBackend {
         forward!(self, b => b.search(text, limit).await)
     }
 
-    async fn quota(&mut self) -> Result<Option<nomailer_core::model::QuotaUsage>, MailError> {
+    async fn quota(&mut self) -> Result<nomailer_core::model::QuotaStatus, MailError> {
         forward!(self, b => b.quota().await)
     }
 

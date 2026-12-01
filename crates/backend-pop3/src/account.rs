@@ -25,7 +25,7 @@ use nomailer_core::backend::submit::{
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
 use nomailer_core::mime::{self, Copy};
 use nomailer_core::model::HERE;
-use nomailer_core::model::QuotaUsage;
+use nomailer_core::model::QuotaStatus;
 use nomailer_core::shell::{Clock, Random};
 use serde_json::{Map, Value};
 
@@ -389,7 +389,7 @@ where
         true
     }
 
-    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+    async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
         if !self.quota_read {
             return Err(MailError::Unsupported("reading the quota now"));
         }

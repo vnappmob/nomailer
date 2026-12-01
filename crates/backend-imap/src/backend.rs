@@ -15,7 +15,7 @@ use nomailer_core::backend::mail::{
     IdPage, MailBackend, MailCapabilities, MailError, MailboxRole, PageCursor, PageRequest,
     RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
-use nomailer_core::model::QuotaUsage;
+use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::flags::map_flags;
@@ -1087,15 +1087,19 @@ where
         })
     }
 
-    async fn quota(&mut self) -> Result<Option<QuotaUsage>, MailError> {
+    async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
         if !self.features.quota {
-            return Ok(None);
+            return Ok(QuotaStatus::Unsupported);
         }
         match self.session.get_quota_root("INBOX").await {
-            Ok((_, quotas)) => Ok(storage_quota(&quotas)),
+            // No root, no `STORAGE` resource or a limit of zero: the server
+            // offers quota but this mailbox has none (card p5-11, D77).
+            Ok((_, quotas)) => {
+                Ok(storage_quota(&quotas).map_or(QuotaStatus::Unlimited, QuotaStatus::Limited))
+            }
             // A refusal (no permission, or no quota for this mailbox) is
-            // "no quota", not a fault of the connection.
-            Err(async_imap::error::Error::No(_)) => Ok(None),
+            // "no limit", not a fault of the connection.
+            Err(async_imap::error::Error::No(_)) => Ok(QuotaStatus::Unlimited),
             Err(e) => Err(imap_error(e)),
         }
     }
@@ -1821,15 +1825,15 @@ mod tests {
         t
     }
 
-    async fn quota_of(capabilities: &str, answer: &str) -> Result<Option<QuotaUsage>, MailError> {
+    async fn quota_of(capabilities: &str, answer: &str) -> Result<QuotaStatus, MailError> {
         let (mut b, stream) = open(&quota_transcript(capabilities, answer)).await;
         let q = b.quota().await;
         assert!(stream.remaining().is_empty());
         q
     }
 
-    fn usage(used_kib: u64, limit_kib: u64) -> Option<QuotaUsage> {
-        Some(QuotaUsage {
+    fn usage(used_kib: u64, limit_kib: u64) -> QuotaStatus {
+        QuotaStatus::Limited(QuotaUsage {
             used: used_kib * 1024,
             hard_limit: limit_kib * 1024,
             soft_limit: None,
@@ -1855,7 +1859,7 @@ mod tests {
     async fn quota_without_the_capability_sends_nothing() {
         let (mut b, stream) = open(&quota_transcript("IMAP4rev1", "")).await;
         // The transcript expects GETQUOTAROOT; it must stay unsent.
-        assert_eq!(b.quota().await.unwrap(), None);
+        assert_eq!(b.quota().await.unwrap(), QuotaStatus::Unsupported);
         assert_eq!(stream.remaining().len(), 1);
     }
 
@@ -1872,19 +1876,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quota_with_no_root_or_no_limits_is_none() {
+    async fn quota_with_no_root_or_no_limits_is_unlimited() {
         let no_root = "S: * QUOTAROOT INBOX\nS: {tag} OK done\n";
-        assert_eq!(quota_of("IMAP4rev1 QUOTA", no_root).await.unwrap(), None);
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", no_root).await.unwrap(),
+            QuotaStatus::Unlimited
+        );
         // An empty list means no limit in the root (section 4.2.1).
         let empty = "S: * QUOTAROOT INBOX \"\"\nS: * QUOTA \"\" ()\nS: {tag} OK done\n";
-        assert_eq!(quota_of("IMAP4rev1 QUOTA", empty).await.unwrap(), None);
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", empty).await.unwrap(),
+            QuotaStatus::Unlimited
+        );
     }
 
     #[tokio::test]
-    async fn quota_with_messages_only_is_none() {
+    async fn quota_with_messages_only_is_unlimited() {
         let answer = "S: * QUOTAROOT INBOX \"\"\nS: * QUOTA \"\" (MESSAGE 42 1000)\n\
                       S: {tag} OK done\n";
-        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(),
+            QuotaStatus::Unlimited
+        );
     }
 
     #[tokio::test]
@@ -1917,13 +1930,19 @@ mod tests {
     async fn quota_ignores_a_zero_limit_and_other_resources() {
         let answer = "S: * QUOTAROOT INBOX \"\"\n\
                       S: * QUOTA \"\" (ANNOTATION-STORAGE 1 2 STORAGE 5 0)\nS: {tag} OK done\n";
-        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(),
+            QuotaStatus::Unlimited
+        );
     }
 
     #[tokio::test]
-    async fn a_refused_quota_command_is_no_quota() {
+    async fn a_refused_quota_command_is_no_limit() {
         let answer = "S: {tag} NO [NOPERM] Permission denied\n";
-        assert_eq!(quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(), None);
+        assert_eq!(
+            quota_of("IMAP4rev1 QUOTA", answer).await.unwrap(),
+            QuotaStatus::Unlimited
+        );
     }
 
     #[tokio::test]

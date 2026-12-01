@@ -438,13 +438,12 @@ pub trait MailBackend {
         }
     }
 
-    /// The account's mailbox quota, or `None` when the server reports none
-    /// (no such capability, or no limit set). Called after a sync; a
-    /// failure is ignored by the caller.
-    fn quota(
-        &mut self,
-    ) -> impl Future<Output = Result<Option<crate::model::QuotaUsage>, MailError>> {
-        async { Ok(None) }
+    /// The account's mailbox quota: `Limited`, `Unlimited` when the server
+    /// offers quota but sets no limit on this mailbox, or `Unsupported`
+    /// when it does not report quota (card p5-11, D77). Called after a
+    /// sync; a failure is ignored by the caller.
+    fn quota(&mut self) -> impl Future<Output = Result<crate::model::QuotaStatus, MailError>> {
+        async { Ok(crate::model::QuotaStatus::Unsupported) }
     }
 
     /// An opaque fingerprint of the server mailbox this connection

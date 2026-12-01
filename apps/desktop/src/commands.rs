@@ -1881,6 +1881,28 @@ impl From<nomailer_core::model::QuotaUsage> for QuotaDto {
     }
 }
 
+/// What the bridge reports about an account's mailbox space (card p5-11,
+/// D77): the usage when a limit is set, `{ "unlimited": true }` when the
+/// server offers quota but sets no limit, and null when it does not report
+/// quota.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum QuotaStateDto {
+    Limited(QuotaDto),
+    Unlimited { unlimited: bool },
+}
+
+impl QuotaStateDto {
+    pub fn from_status(status: nomailer_core::model::QuotaStatus) -> Option<Self> {
+        use nomailer_core::model::QuotaStatus;
+        match status {
+            QuotaStatus::Limited(q) => Some(Self::Limited(q.into())),
+            QuotaStatus::Unlimited => Some(Self::Unlimited { unlimited: true }),
+            QuotaStatus::Unsupported => None,
+        }
+    }
+}
+
 fn draft_dto(app: &App, id: DraftId) -> Result<DraftDto, String> {
     app.store
         .draft(id)
@@ -2081,12 +2103,12 @@ pub fn delayed_send_limit(app: AppState<'_>, account_id: i64) -> Option<u64> {
 
 /// The mailbox quota last read from the account's server (card p4-15).
 #[tauri::command]
-pub fn account_quota(app: AppState<'_>, account_id: i64) -> Result<Option<QuotaDto>, String> {
-    Ok(app
-        .store
-        .quota(AccountId(account_id))
-        .map_err(|e| store_error(&e))?
-        .map(QuotaDto::from))
+pub fn account_quota(app: AppState<'_>, account_id: i64) -> Result<Option<QuotaStateDto>, String> {
+    Ok(QuotaStateDto::from_status(
+        app.store
+            .quota(AccountId(account_id))
+            .map_err(|e| store_error(&e))?,
+    ))
 }
 
 #[tauri::command]

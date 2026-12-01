@@ -9,7 +9,7 @@ use nomailer_core::backend::mail::{
     EmailChange, MailBackend, MailChanges, MailError, RemoteEmailId, SyncScope,
 };
 use nomailer_core::backend::submit::MailSubmission;
-use nomailer_core::model::{AccountId, EmailId, NewAccount};
+use nomailer_core::model::{AccountId, EmailId, NewAccount, QuotaStatus};
 use nomailer_core::shell::{Clock, Random, Store};
 use nomailer_core::sync::sync_account;
 use nomailer_store_mem::MemStore;
@@ -767,7 +767,7 @@ async fn the_quota_is_asked_of_the_imap_server_only_when_the_shell_allows_it() {
     // is read; the answer is never a panic, and the next call is "not now".
     backend.allow_quota_read();
     let first = backend.quota().await;
-    assert!(!matches!(first, Ok(Some(_))));
+    assert!(!matches!(first, Ok(QuotaStatus::Limited(_))));
     assert!(matches!(
         backend.quota().await,
         Err(MailError::Unsupported(_))

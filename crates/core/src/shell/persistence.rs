@@ -17,7 +17,7 @@ use crate::model::{
     Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
     DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
     LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaUsage, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
+    PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
     SearchFilters, UnifiedView, ViewEmail,
 };
 use crate::rules::Candidate;
@@ -657,11 +657,12 @@ pub trait Store {
     /// Returns false if the draft is not held.
     fn queue_cancel_scheduled(&self, draft: DraftId, now: i64) -> Result<bool, StoreError>;
 
-    /// The mailbox quota last read from the account's server, or `None`.
-    fn quota(&self, account: AccountId) -> Result<Option<QuotaUsage>, StoreError>;
+    /// The mailbox quota last read from the account's server;
+    /// `Unsupported` when none was stored.
+    fn quota(&self, account: AccountId) -> Result<QuotaStatus, StoreError>;
 
-    /// Replaces the account's stored quota; `None` removes it.
-    fn set_quota(&self, account: AccountId, quota: Option<QuotaUsage>) -> Result<(), StoreError>;
+    /// Replaces the account's stored quota; `Unsupported` removes it.
+    fn set_quota(&self, account: AccountId, quota: QuotaStatus) -> Result<(), StoreError>;
 
     /// Makes a draft whose send failed or is still waiting editable again
     /// and drops that send. A send that is in flight cannot be taken back.

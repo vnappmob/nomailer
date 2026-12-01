@@ -2,7 +2,7 @@
 //! POP3 account asks the IMAP server on the same host (card p5-10, D76).
 
 use nomailer_core::backend::mail::{MailBackend, MailError};
-use nomailer_core::model::QuotaUsage;
+use nomailer_core::model::QuotaStatus;
 
 use crate::{Endpoint, ImapMailBackend, Security, StreamConnector};
 
@@ -13,9 +13,10 @@ const ENDPOINTS: [(u16, Security); 2] = [(993, Security::Tls), (143, Security::S
 /// Signs in to the IMAP server on `host` with the given credentials, reads
 /// the quota of `INBOX` and signs out. Nothing else is read or written.
 ///
-/// `Ok(None)` when the server answers but reports no quota, and when it
-/// refuses the credentials (the account's POP3 login need not work on its
-/// IMAP service); a network error, which may be temporary, is returned so
+/// `Unlimited` when the server offers quota but sets no limit,
+/// `Unsupported` when it reports no quota, and when it refuses the
+/// credentials (the account's POP3 login need not work on its IMAP
+/// service); a network error, which may be temporary, is returned so
 /// that the caller keeps what it stored.
 ///
 /// # Errors
@@ -27,7 +28,7 @@ pub async fn read_quota_beside<C: StreamConnector>(
     host: &str,
     user: &str,
     password: &str,
-) -> Result<Option<QuotaUsage>, MailError> {
+) -> Result<QuotaStatus, MailError> {
     let mut last = MailError::Network("no IMAP server".into());
     for (port, security) in ENDPOINTS {
         let endpoint = Endpoint {
@@ -43,7 +44,7 @@ pub async fn read_quota_beside<C: StreamConnector>(
             }
             Err(e @ MailError::Network(_)) => last = e,
             // Refused, or unusable: there is no quota to show.
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(QuotaStatus::Unsupported),
         }
     }
     Err(last)
@@ -91,6 +92,7 @@ mod tests {
         )
         .await
         .unwrap()
+        .limited()
         .unwrap();
         assert_eq!((q.used, q.hard_limit), (2048 * 1024, 10240 * 1024));
         assert!(imap.remaining().is_empty());
@@ -109,7 +111,7 @@ mod tests {
             "synthetic-password",
         )
         .await;
-        assert_eq!(q.unwrap(), None);
+        assert_eq!(q.unwrap(), QuotaStatus::Unsupported);
     }
 
     #[tokio::test]

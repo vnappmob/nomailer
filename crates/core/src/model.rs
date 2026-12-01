@@ -834,6 +834,28 @@ pub struct QuotaUsage {
     pub warn_limit: Option<u64>,
 }
 
+/// What an account's server says about mailbox space (card p5-11, D77).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaStatus {
+    /// The server sets a limit on mail bytes.
+    Limited(QuotaUsage),
+    /// The server offers quota but this mailbox has no limit.
+    Unlimited,
+    /// The server does not report quota, or it was never read.
+    Unsupported,
+}
+
+impl QuotaStatus {
+    /// The usage when a limit is set.
+    #[must_use]
+    pub fn limited(self) -> Option<QuotaUsage> {
+        match self {
+            Self::Limited(q) => Some(q),
+            _ => None,
+        }
+    }
+}
+
 impl QuotaUsage {
     /// Percent of the hard limit in use, rounded down; 100 when the limit
     /// is zero.
@@ -874,6 +896,14 @@ pub enum QuotaLevel {
 #[cfg(test)]
 mod quota_tests {
     use super::*;
+
+    #[test]
+    fn the_status_gives_the_usage_only_when_limited() {
+        let q = quota(1, 2);
+        assert_eq!(QuotaStatus::Limited(q).limited(), Some(q));
+        assert_eq!(QuotaStatus::Unlimited.limited(), None);
+        assert_eq!(QuotaStatus::Unsupported.limited(), None);
+    }
 
     fn quota(used: u64, hard: u64) -> QuotaUsage {
         QuotaUsage {

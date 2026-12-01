@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use nomailer_core::backend::mail::{MailBackend, MailboxRole};
 use nomailer_core::backend::submit::MailSubmission;
+use nomailer_core::model::QuotaStatus;
 use nomailer_core::queue;
 use nomailer_core::shell::{Clock, Store};
 use nomailer_core::sync::refresh_quota;
@@ -169,8 +170,9 @@ fn dev_server_quota() {
         let stored = env.store.quota(env.account).unwrap();
         assert_eq!(stored, read, "what was read is what is stored");
         match read {
-            None => eprintln!("quota: the server reports none for this account"),
-            Some(q) => {
+            QuotaStatus::Unsupported => eprintln!("quota: the server does not report quota"),
+            QuotaStatus::Unlimited => eprintln!("quota: the account has no limit set"),
+            QuotaStatus::Limited(q) => {
                 assert!(q.hard_limit > 0);
                 eprintln!("quota: {} percent of the limit used", q.percent());
             }

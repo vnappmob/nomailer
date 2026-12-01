@@ -246,8 +246,12 @@ export interface CoreBridge {
   unscheduleDraft(draftId: number): Promise<"editable" | "queued">;
   /** The longest delay in seconds the account's server holds a message for sending later; null when it cannot (the send then waits in this app). */
   delayedSendLimit(accountId: number): Promise<number | null>;
-  /** The mailbox quota last read from the account's server; null when it reports none (card p4-15). */
-  accountQuota(accountId: number): Promise<Quota | null>;
+  /**
+   * The mailbox quota last read from the account's server (card p4-15): the usage when a limit is
+   * set, `{ unlimited: true }` when the server offers quota but sets no limit, null when it does
+   * not report quota or nothing was read yet (card p5-11).
+   */
+  accountQuota(accountId: number): Promise<Quota | QuotaUnlimited | null>;
   /**
    * What the reading pane does about a message's read-receipt request under
    * the user's policy (card p4-14). Called after the message was opened;
@@ -1206,6 +1210,11 @@ export interface Quota {
   percent: number;
   /** "near" from 90 percent (or the server's own warning limit); "full" at the limit. */
   level: "ok" | "near" | "full";
+}
+
+/** A server that offers quota but sets no limit on the mailbox (card p5-11). */
+export interface QuotaUnlimited {
+  unlimited: true;
 }
 
 export interface DiscoveredServer {

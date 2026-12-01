@@ -1,0 +1,1 @@
+{"methodResponses":[["Quota/get",{"accountId":"c","state":"n","list":[{"id":"q1","resourceType":"count","used":3,"hardLimit":10,"scope":"account","name":"example.test","types":["Email"]}],"notFound":[]},"0"]],"sessionState":"51ee9c23"}
