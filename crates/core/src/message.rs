@@ -320,9 +320,9 @@ pub fn html_document(body: &str) -> String {
 /// font with a margin around it instead of the browser's serif font edge to
 /// edge (design system, "Message list and reading pane").
 ///
-/// Every selector is wrapped in `:where()`, which has no specificity, so
-/// any rule of the message's own, even a bare `body` or `*` selector, wins;
-/// inline styles win anyway. The fonts are local system fonts, so the
+/// Every selector but those of [`WRAP_GUARD`] is wrapped in `:where()`,
+/// which has no specificity, so any rule of the message's own, even a bare
+/// `body` or `*` selector, wins; inline styles win anyway. The fonts are local system fonts, so the
 /// policy's `font-src data:` still blocks every font fetch.
 ///
 /// It sets no `overscroll-behavior`: the frame is as tall as its message and
@@ -337,7 +337,29 @@ pub const FRAME_STYLE: &str = frame_style!("24px 28px");
 /// `overscroll-behavior`.
 pub const QUOTE_FRAME_STYLE: &str = frame_style!("12px 16px");
 
+/// The part of the frame style that a message's ordinary rules and
+/// attributes do not override (card ux-75): code and preformatted text wrap
+/// inside the reading pane. A message's own `pre{white-space:pre}` or a
+/// `nowrap` on `code` otherwise made the whole message wider than the pane,
+/// so it had to be scrolled sideways. A message's own `!important` rule of
+/// higher specificity, or an inline `!important`, still wins. `pre` keeps its
+/// spaces and line breaks (`pre-wrap`) and breaks anywhere, which also
+/// narrows a table cell holding a long preformatted line; a wide ASCII
+/// drawing in `pre` now wraps instead of scrolling. `text-wrap-mode` lets
+/// inline code wrap without changing how it collapses spaces, where the
+/// engine knows the property (older WebKit ignores it, and `nowrap` code then
+/// still overflows). Inline code breaks a long string only where it would
+/// overflow (`break-word`, not `anywhere`): `anywhere` would let a table
+/// shrink a column of short code until the code broke mid-word, so a long
+/// unbreakable string of inline code in a table cell still widens the table.
+/// It changes wrapping only: nothing is hidden, clipped or moved.
+pub const WRAP_GUARD: &str = "pre{white-space:pre-wrap!important}\
+pre{overflow-wrap:anywhere!important}\
+pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
+code,kbd,samp,tt{overflow-wrap:break-word!important}";
+
 /// The frame style with a given body margin; one source for both variants.
+/// It ends with [`WRAP_GUARD`]; keep the two literals in step.
 macro_rules! frame_style {
     ($margin:literal) => {
         concat!(
@@ -345,7 +367,11 @@ macro_rules! frame_style {
             $margin,
             ";font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif;\
 font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}\
-:where(pre){white-space:pre-wrap}"
+:where(pre,blockquote){max-width:100%;box-sizing:border-box}\
+pre{white-space:pre-wrap!important}\
+pre{overflow-wrap:anywhere!important}\
+pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
+code,kbd,samp,tt{overflow-wrap:break-word!important}"
         )
     };
 }
@@ -872,7 +898,9 @@ mod tests {
         // Zero specificity, so a message's own `body` rule always wins.
         assert!(FRAME_STYLE.contains(":where(body)"));
         assert!(!FRAME_STYLE.contains("}body"));
-        assert!(!FRAME_STYLE.contains("!important"));
+        // The only `!important` rules are the wrapping guard of ux-75.
+        let rest = FRAME_STYLE.replace(WRAP_GUARD, "");
+        assert!(!rest.contains("!important"), "{rest}");
         // Nothing that could fetch: no URLs, imports or font faces.
         for remote in REMOTE_CSS {
             assert!(!FRAME_STYLE.to_ascii_lowercase().contains(remote));
@@ -889,6 +917,45 @@ mod tests {
         assert!(html.contains(MESSAGE_CSP));
     }
 
+    /// ux-75: code and preformatted text wrap inside the reading pane, also
+    /// when the message's own style or attribute says `white-space: pre` or
+    /// `nowrap`, and quotes never get wider than their container. Layout is
+    /// measured in WebKit by `ui/e2e/ux-75.spec.ts` and in WKWebView by the
+    /// shell checks; this pins the rules both rely on.
+    #[test]
+    fn frame_style_keeps_code_and_quotes_inside_the_pane() {
+        for style in [FRAME_STYLE, QUOTE_FRAME_STYLE] {
+            assert!(style.ends_with(WRAP_GUARD), "{style}");
+            assert!(style.contains(":where(pre,blockquote){max-width:100%;box-sizing:border-box}"));
+        }
+        // Wrapping only: the guard never hides, clips or moves content and
+        // never fetches.
+        assert!(WRAP_GUARD.starts_with("pre{white-space:pre-wrap!important}"));
+        assert!(WRAP_GUARD.contains("pre{overflow-wrap:anywhere!important}"));
+        assert!(WRAP_GUARD.contains("pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}"));
+        // Inline code never breaks mid-word just because a table column
+        // could be narrower (qa of ux-75).
+        assert!(WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:break-word!important}"));
+        assert!(!WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:anywhere"));
+        for property in [
+            "display",
+            "overflow:",
+            "position",
+            "visibility",
+            "content",
+            "url(",
+        ] {
+            assert!(!WRAP_GUARD.contains(property), "{property}");
+        }
+        // The message's sheet that forces long lines is kept (scoped), so the
+        // guard is what keeps the line inside the pane.
+        let (clean, _) = sanitize_html(
+            "<style>pre{white-space:pre}</style><blockquote type=\"cite\"><pre>x</pre></blockquote>",
+        );
+        assert!(clean.contains(".nm-mail pre{white-space:pre}"), "{clean}");
+        assert!(clean.contains("<blockquote"), "{clean}");
+    }
+
     #[test]
     fn quote_frame_style_differs_only_in_its_margin() {
         // ux-08: the quote sits inside the composer's padding.
@@ -900,7 +967,11 @@ mod tests {
         );
         assert!(QUOTE_FRAME_STYLE.contains(":where(body)"));
         assert!(!QUOTE_FRAME_STYLE.contains("overscroll-behavior"));
-        assert!(!QUOTE_FRAME_STYLE.contains("!important"));
+        assert!(
+            !QUOTE_FRAME_STYLE
+                .replace(WRAP_GUARD, "")
+                .contains("!important")
+        );
     }
 
     #[test]
