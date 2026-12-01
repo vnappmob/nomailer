@@ -43,6 +43,33 @@ pub struct RuleBlock {
     /// ("move to Quotes", "delete for good", "forward to …"), whether it
     /// is on or off (card p6-02, D73).
     pub leaves_inbox: Option<String>,
+    /// For a read-only rule, what the view shows (card ux-68).
+    pub parts: Option<Box<RuleParts>>,
+}
+
+/// A read-only rule split for the view (card ux-68): what the editor can
+/// show as settings, and the rest as the Sieve text of that part, verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleParts {
+    /// The conditions and actions the editor can show; empty when none.
+    pub rule: Rule,
+    /// Tests the editor cannot show, each as written.
+    pub other_conditions: Vec<String>,
+    /// Actions the editor cannot show, each as written.
+    pub other_actions: Vec<String>,
+    /// The whole command, when it is not one `if` with one block.
+    pub whole: Option<String>,
+    /// What a copy leaves out, in phrases ("forwarding to …").
+    pub not_copied: Vec<String>,
+}
+
+impl RuleParts {
+    /// The rule has a condition or an action a copy can keep.
+    #[must_use]
+    pub fn copyable(&self) -> bool {
+        let r = &self.rule;
+        !r.conditions.is_empty() || r.mark_read || r.flag || r.disposition != Disposition::Keep
+    }
 }
 
 /// What a block is.
@@ -1143,6 +1170,41 @@ fn classify(
         .as_ref()
         .is_some_and(|r| block_text.trim_start() != render_rule(r, eol).trim_start());
     let reason = rule.is_none().then(|| reason(&feats));
+    let parts = rule.is_none().then(|| {
+        if !single_if {
+            let whole = text[toks[c.first].start..block_end].trim_end().to_owned();
+            let mut f = BTreeSet::new();
+            if let Some(t) = &test {
+                let _ = conditions(t, &mut f);
+            }
+            let _ = actions(std::slice::from_ref(c), &mut f);
+            for b in &c.branches {
+                let _ = actions(b.block.as_deref().unwrap_or_default(), &mut f);
+            }
+            f.extend(feats.iter().copied());
+            return RuleParts {
+                rule: empty_rule(name.clone(), enabled),
+                other_conditions: Vec::new(),
+                other_actions: Vec::new(),
+                whole: Some(whole),
+                not_copied: f.iter().map(|x| x.phrase().to_owned()).collect(),
+            };
+        }
+        let (src, src_toks) = match &disabled {
+            Some((_, comment, _)) => (comment.as_str(), sieve::lex(comment).unwrap_or_default()),
+            None => (text, toks.to_vec()),
+        };
+        split_parts(
+            name.clone(),
+            enabled,
+            test.as_ref(),
+            src,
+            &src_toks,
+            c.block.as_deref().unwrap_or_default(),
+            text,
+            toks,
+        )
+    });
     Kind::Rule(RuleBlock {
         name,
         enabled,
@@ -1152,7 +1214,135 @@ fn classify(
         toggled,
         foreign_text,
         leaves_inbox: leaves_inbox(std::slice::from_ref(c)),
+        parts: parts.map(Box::new),
     })
+}
+
+fn empty_rule(name: Option<String>, enabled: bool) -> Rule {
+    Rule {
+        name: name.unwrap_or_default(),
+        enabled,
+        conditions: Vec::new(),
+        mark_read: false,
+        flag: false,
+        disposition: Disposition::Keep,
+        stop: false,
+    }
+}
+
+/// The source text of tokens `first..=last`; empty when out of range (a
+/// test read from a comment that did not lex the same).
+fn source(src: &str, toks: &[Token], first: usize, last: usize) -> String {
+    match (toks.get(first), toks.get(last)) {
+        (Some(a), Some(b)) => src.get(a.start..b.end).unwrap_or_default().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Splits one `if` rule the editor cannot represent into what it can show
+/// and the Sieve text of the rest. `src`/`src_toks` hold the test (the
+/// comment of a rule switched off), `text`/`toks` the block.
+#[allow(clippy::too_many_arguments)]
+fn split_parts(
+    name: Option<String>,
+    enabled: bool,
+    test: Option<&Test>,
+    src: &str,
+    src_toks: &[Token],
+    block: &[Command],
+    text: &str,
+    toks: &[Token],
+) -> RuleParts {
+    let mut rule = empty_rule(name, enabled);
+    let (mut other_conditions, mut other_actions) = (Vec::new(), Vec::new());
+    let mut missing = BTreeSet::new();
+    let mut phrases = Vec::new();
+    let mut other_test = |t: &Test, missing: &mut BTreeSet<Feature>| {
+        let mut f = BTreeSet::new();
+        if condition(t, &mut f).is_none() && f.is_empty() {
+            f.insert(Feature::Other);
+        }
+        missing.extend(f);
+        other_conditions.push(source(src, src_toks, t.first, t.last));
+    };
+    if let Some(t) = test {
+        let trivial = |t: &Test| t.name == "true" && t.args.is_empty() && t.tests.is_empty();
+        if t.name == "allof" && t.args.is_empty() {
+            for x in t.tests.iter().filter(|x| !trivial(x)) {
+                match condition(x, &mut BTreeSet::new()) {
+                    Some(cond) => rule.conditions.push(cond),
+                    None => other_test(x, &mut missing),
+                }
+            }
+        } else if !trivial(t) {
+            match condition(t, &mut BTreeSet::new()) {
+                Some(cond) => rule.conditions.push(cond),
+                None => other_test(t, &mut missing),
+            }
+        }
+    }
+    for c in block {
+        let simple = c.test.is_none() && c.block.is_none();
+        let shown = match c.name.as_str() {
+            "addflag" if simple && c.args.len() == 1 => {
+                let flags = c.args[0].strings().unwrap_or_default();
+                let known = |f: &&str| {
+                    f.eq_ignore_ascii_case("\\seen") || f.eq_ignore_ascii_case("\\flagged")
+                };
+                let ok = !flags.is_empty() && flags.iter().all(known);
+                if ok {
+                    rule.mark_read |= flags.iter().any(|f| f.eq_ignore_ascii_case("\\seen"));
+                    rule.flag |= flags.iter().any(|f| f.eq_ignore_ascii_case("\\flagged"));
+                }
+                ok
+            }
+            "fileinto" if simple && rule.disposition == Disposition::Keep => {
+                match c.args.as_slice() {
+                    [Arg::Str(f)] if check_line("folder", f).is_ok() => {
+                        rule.disposition = Disposition::MoveTo(f.clone());
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "stop" if simple && c.args.is_empty() => {
+                rule.stop = true;
+                true
+            }
+            _ => false,
+        };
+        if shown {
+            continue;
+        }
+        other_actions.push(source(text, toks, c.first, c.last));
+        match (
+            c.name.as_str(),
+            c.args.iter().rev().find_map(|a| match a {
+                Arg::Str(s) => Some(s),
+                _ => None,
+            }),
+        ) {
+            ("redirect", Some(to)) => phrases.push(format!("forwarding to {to}")),
+            _ => {
+                let mut f = BTreeSet::new();
+                let _ = actions(std::slice::from_ref(c), &mut f);
+                f.remove(&Feature::NoAction);
+                if f.is_empty() {
+                    f.insert(Feature::Other);
+                }
+                missing.extend(f);
+            }
+        }
+    }
+    phrases.extend(missing.iter().map(|f| f.phrase().to_owned()));
+    phrases.dedup();
+    RuleParts {
+        rule,
+        other_conditions,
+        other_actions,
+        whole: None,
+        not_copied: phrases,
+    }
 }
 
 /// The blocked-senders rule nomailer writes, in any of the forms it or

@@ -142,10 +142,9 @@ test("the list mixes rules nomailer edits with read-only rules from webmail", as
   await expect(dialog.getByText("Created in webmail", { exact: true })).toHaveCount(2);
   await expect(row(page, "Harbor Supplies invoices")).toContainText('Sender contains "harbor-supplies.example.test" · move to Projects, flag');
   await expect(row(page, "Forward deliveries to Duc")).toContainText("forward to duc.pham@example.test, keep a copy");
-  // Edit is disabled for them, with the tooltip of the design.
-  const fwdEdit = row(page, "Forward deliveries to Duc").getByRole("button", { name: "Edit Forward deliveries to Duc" });
-  await expect(fwdEdit).toBeDisabled();
-  await expect(row(page, "Forward deliveries to Duc").locator('[title="Edit this rule in webmail"]')).toHaveCount(1);
+  // They offer View… instead of Edit… (card ux-68).
+  await expect(row(page, "Forward deliveries to Duc").getByRole("button", { name: "Edit Forward deliveries to Duc" })).toHaveCount(0);
+  await expect(row(page, "Forward deliveries to Duc").getByRole("button", { name: "View Forward deliveries to Duc" })).toBeEnabled();
   // A rule that is not one `if` cannot be switched; one that is can.
   await expect(row(page, "Customs notices").getByRole("checkbox")).toBeDisabled();
   await expect(row(page, "Forward deliveries to Duc").getByRole("checkbox")).toBeEnabled();

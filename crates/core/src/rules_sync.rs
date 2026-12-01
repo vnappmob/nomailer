@@ -14,7 +14,7 @@ use crate::model::{
 use crate::queue::{QueueError, describe};
 use crate::rules::local::LOCAL_EXTENSIONS;
 use crate::rules::rebase::{self, ChangeSummary};
-use crate::rules::script::{self, Loaded, RulesEdit, Script};
+use crate::rules::script::{self, Loaded, RuleParts, RulesEdit, Script};
 use crate::rules::webmail::{self, WebmailFilter};
 use crate::rules::{self, Disposition, Rule};
 use crate::shell::persistence::StoreError;
@@ -43,6 +43,8 @@ pub struct RuleRow {
     pub webmail: bool,
     /// The server changed or added it while the user was editing.
     pub changed: bool,
+    /// For a read-only rule, what its view shows (card ux-68).
+    pub parts: Option<RuleParts>,
 }
 
 /// "Apply my changes again" (D72): the server's new script with the
@@ -177,6 +179,14 @@ fn rows(script: &Script, trash: Option<&str>, changed: &[usize]) -> Vec<RuleRow>
                 }
                 rule
             });
+            let parts = r.parts.as_deref().cloned().map(|mut p| {
+                if let Disposition::MoveTo(f) = &p.rule.disposition
+                    && Some(f.as_str()) == trash
+                {
+                    p.rule.disposition = Disposition::Delete(f.clone());
+                }
+                p
+            });
             RuleRow {
                 block: i,
                 name: r.name.clone().unwrap_or_else(|| "Unnamed rule".into()),
@@ -187,6 +197,7 @@ fn rows(script: &Script, trash: Option<&str>, changed: &[usize]) -> Vec<RuleRow>
                 can_toggle: r.toggled.is_some(),
                 webmail: r.rule.is_none() || r.foreign_text,
                 changed: changed.contains(&i),
+                parts,
             }
         })
         .collect()
