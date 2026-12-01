@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **A new version is found sooner.** The update check now always asks GitHub for a fresh copy of the release information instead of accepting an older cached one, runs every hour (it was every six hours) and when you come back to the window, and tries once more a minute after a failed attempt. Installing is still your choice.
+
 ## [0.1.8] - 2026-12-01
 
 ### Added

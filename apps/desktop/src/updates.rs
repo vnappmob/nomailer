@@ -94,6 +94,42 @@ fn endpoint(template: Option<&str>, channel: Channel) -> Result<Option<Url>, Str
     }
 }
 
+/// The address with a `t=<unix seconds>` query parameter, so that no cache
+/// between the app and GitHub can answer a check with an older manifest. An
+/// existing `t` parameter is replaced.
+fn with_cache_buster(mut url: Url, unix_seconds: u64) -> Url {
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "t")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    {
+        let mut query = url.query_pairs_mut();
+        query.clear();
+        query.extend_pairs(kept);
+        query.append_pair("t", &unix_seconds.to_string());
+    }
+    url
+}
+
+/// The addresses configured in `tauri.conf.json` (`plugins.updater.endpoints`).
+fn configured_endpoints(handle: &AppHandle) -> Vec<Url> {
+    handle
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("endpoints"))
+        .and_then(|e| e.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(|s| s.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn pubkey() -> Option<&'static str> {
     PUBKEY.map(str::trim).filter(|k| !k.is_empty())
 }
@@ -228,10 +264,27 @@ pub async fn check_for_update(
         return Err(reason);
     }
     let channel = effective_channel(app.settings.get().update_channel);
-    let mut builder = handle.updater_builder();
-    if let Some(url) = endpoint(template(), channel)? {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let urls = match endpoint(template(), channel)? {
+        Some(url) => vec![url],
+        None => configured_endpoints(&handle),
+    };
+    // Every check asks for a fresh manifest: GitHub's "latest" address is
+    // redirected and cached, and a stale answer hides a new release for hours.
+    let mut builder = handle
+        .updater_builder()
+        .header("Cache-Control", "no-cache")
+        .and_then(|b| b.header("Pragma", "no-cache"))
+        .map_err(|e| failure("prepare", &e))?;
+    if !urls.is_empty() {
         builder = builder
-            .endpoints(vec![url])
+            .endpoints(
+                urls.into_iter()
+                    .map(|u| with_cache_buster(u, now))
+                    .collect(),
+            )
             .map_err(|e| failure("prepare", &e))?;
     }
     let updater = builder.build().map_err(|e| failure("prepare", &e))?;
@@ -356,6 +409,20 @@ mod tests {
         assert_eq!(endpoint(None, Channel::Stable), Ok(None));
         assert!(endpoint(None, Channel::Beta).is_err());
         assert_eq!(channels(None), &[Channel::Stable]);
+    }
+
+    #[test]
+    fn the_cache_buster_adds_or_replaces_the_t_parameter() {
+        let plain: Url = "https://example.test/latest.json".parse().unwrap();
+        assert_eq!(
+            with_cache_buster(plain, 42).as_str(),
+            "https://example.test/latest.json?t=42"
+        );
+        let other: Url = "https://example.test/x.json?a=1&t=7".parse().unwrap();
+        assert_eq!(
+            with_cache_buster(other, 43).as_str(),
+            "https://example.test/x.json?a=1&t=43"
+        );
     }
 
     /// The release manifest is the `latest.json` of GitHub's latest published
