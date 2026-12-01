@@ -58,8 +58,8 @@ if [ "$(uname -s)" = "Darwin" ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>nomailer</string>
-  <key>CFBundleDisplayName</key><string>nomailer</string>
+  <key>CFBundleName</key><string>NoMailer</string>
+  <key>CFBundleDisplayName</key><string>NoMailer</string>
   <key>CFBundleExecutable</key><string>nomailer-desktop</string>
   <key>CFBundleIdentifier</key><string>$IDENTIFIER</string>
   <key>CFBundleIconFile</key><string>icon</string>

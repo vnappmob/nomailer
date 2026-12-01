@@ -42,7 +42,7 @@ use crate::shell::{BrowserClock, BrowserRandom};
 type Answer = Result<String, JsValue>;
 
 fn json(value: &impl Serialize) -> Answer {
-    serde_json::to_string(value).map_err(|_| JsValue::from_str("nomailer hit an internal error."))
+    serde_json::to_string(value).map_err(|_| JsValue::from_str("NoMailer hit an internal error."))
 }
 
 fn fail(message: String) -> JsValue {
@@ -1314,7 +1314,7 @@ pub fn set_page_visible(visible: bool) {
 // ---- calendar and contacts ---------------------------------------------------------
 
 fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, JsValue> {
-    serde_json::from_str(text).map_err(|_| fail("nomailer could not read the form.".into()))
+    serde_json::from_str(text).map_err(|_| fail("NoMailer could not read the form.".into()))
 }
 
 fn opt(value: Option<String>) -> Option<String> {

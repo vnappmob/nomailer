@@ -133,7 +133,7 @@ pub fn pick(imports: &Imports, kind: &str) -> Result<Option<FileDto>, String> {
     };
     let format = format_of(&path).ok_or("Choose a .ics, .vcf or .csv file.")?;
     let size = std::fs::metadata(&path)
-        .map_err(|_| "nomailer cannot read this file.")?
+        .map_err(|_| "NoMailer cannot read this file.")?
         .len();
     if size > MAX_FILE {
         return Err("This file is too large to be a calendar or an address book.".into());
@@ -192,7 +192,7 @@ fn parse(
     mapping: Option<&[MappingDto]>,
 ) -> Result<Parsed, String> {
     let format = format_of(path).ok_or("Choose a .ics, .vcf or .csv file.")?;
-    let bytes = std::fs::read(path).map_err(|_| "nomailer cannot read this file any more.")?;
+    let bytes = std::fs::read(path).map_err(|_| "NoMailer cannot read this file any more.")?;
     if bytes.len() as u64 > MAX_FILE {
         return Err("This file is too large to be a calendar or an address book.".into());
     }

@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-backend-ics"
-description = "Read-only calendar subscriptions (published iCalendar files) for nomailer."
+description = "Read-only calendar subscriptions (published iCalendar files) for NoMailer."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

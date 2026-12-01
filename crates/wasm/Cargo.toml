@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-wasm"
-description = "nomailer core packaged for the web: the browser shell."
+description = "NoMailer core packaged for the web: the browser shell."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

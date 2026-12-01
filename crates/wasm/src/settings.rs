@@ -122,7 +122,7 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
             "to" => Field::To,
             "cc" => Field::Cc,
             "subject" => Field::Subject,
-            _ => return Err("A rule has a condition nomailer does not know.".to_owned()),
+            _ => return Err("A rule has a condition NoMailer does not know.".to_owned()),
         };
         Ok(Condition::Contains {
             field,
@@ -137,7 +137,7 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
                 .ok_or("This account has no Trash folder to delete into.")?
                 .to_owned(),
         ),
-        _ => return Err("A rule has an action nomailer does not know.".into()),
+        _ => return Err("A rule has an action NoMailer does not know.".into()),
     };
     Ok(Rule {
         name: dto.name.trim().to_owned(),

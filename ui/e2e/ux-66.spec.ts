@@ -131,7 +131,7 @@ test("the version sits at the right of the title bar and opens Settings > About"
   await page.goto("/");
   const version = page.locator(".titlebar .title-actions").getByRole("button", { name: "v0.1.4" });
   await expect(version).toBeVisible();
-  await expect(version).toHaveAttribute("title", "nomailer 0.1.4 · About nomailer");
+  await expect(version).toHaveAttribute("title", "NoMailer 0.1.4 · About NoMailer");
   await expect(page.locator(".titlebar").getByRole("button", { name: /^Update to/ })).toHaveCount(0);
   await expect(page.locator(".titlebar .me")).toHaveCount(0);
   await version.click();
@@ -148,7 +148,7 @@ test("a newer version shows Update to X, whose popover installs it", async ({ pa
   await expect(page.getByRole("dialog", { name: "Update available" })).toHaveCount(0);
   await update.click();
   const pop = page.getByRole("dialog", { name: "Update available" });
-  await expect(pop).toContainText("nomailer 0.1.5 is available");
+  await expect(pop).toContainText("NoMailer 0.1.5 is available");
   await expect(pop).toContainText("You have 0.1.4");
   await expect(pop).toContainText("Sync button next to New message");
   await page.keyboard.press("Escape");

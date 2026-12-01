@@ -4139,7 +4139,7 @@
       </div>
       <div class="title-actions">
         {#if appVersion !== null && /^\d/.test(appVersion)}
-          <button class="ver" title="nomailer {appVersion} · About nomailer" onclick={() => openSettings("about")}>v{appVersion}</button>
+          <button class="ver" title="NoMailer {appVersion} · About NoMailer" onclick={() => openSettings("about")}>v{appVersion}</button>
         {/if}
         {#if updateOffer && !updateLater}
           {#if updateInstalling !== null}
@@ -4156,8 +4156,8 @@
     {#if updatePop && updateOffer}
       <button class="scrim-clear" aria-label="Close" tabindex="-1" onclick={() => (updatePop = false)}></button>
       <div class="uppop" role="dialog" aria-label="Update available">
-        <h4>nomailer {updateOffer.version} is available</h4>
-        <p>You have {appVersion}. nomailer restarts when the update is installed.</p>
+        <h4>NoMailer {updateOffer.version} is available</h4>
+        <p>You have {appVersion}. NoMailer restarts when the update is installed.</p>
         {#if updateOffer.notes}<pre class="notes">{updateOffer.notes}</pre>{/if}
         <div class="acts">
           <button onclick={() => { updateLater = true; updatePop = false; }}>Later</button>

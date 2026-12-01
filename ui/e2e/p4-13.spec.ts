@@ -29,7 +29,7 @@ test("Send later offers presets and sends with the time chosen", async ({ page }
   await page.getByRole("button", { name: "More ways to send" }).click();
   await page.getByRole("menuitem", { name: "Send later…" }).click();
   const dialog = page.getByRole("dialog", { name: "Send later" });
-  await expect(dialog).toContainText("even if nomailer is closed");
+  await expect(dialog).toContainText("even if NoMailer is closed");
   await dialog.locator('[data-preset="tomorrow-morning"]').click();
   const before = Date.now();
   await dialog.getByRole("button", { name: "Schedule send" }).click();
@@ -136,7 +136,7 @@ test("a send kept by the app says so, and Edit opens the draft at once", async (
   });
   await page.goto("/");
   const section = page.getByRole("region", { name: "Scheduled" });
-  await expect(section).toContainText("nomailer sends it, so it must be running");
+  await expect(section).toContainText("NoMailer sends it, so it must be running");
   await section.getByRole("button", { name: "Edit" }).click();
   await expect.poll(() => argsOf(page, "unscheduleDraft")).toEqual([[7]]);
   await expect.poll(() => argsOf(page, "loadDraft")).not.toHaveLength(0);

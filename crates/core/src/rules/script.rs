@@ -697,7 +697,7 @@ impl Feature {
             Self::Pattern => "a pattern",
             Self::Exact => "an exact match",
             Self::Not => "\u{201c}does not\u{201d}",
-            Self::OtherHeader => "a header nomailer does not offer",
+            Self::OtherHeader => "a header NoMailer does not offer",
             Self::Address => "a part of an address",
             Self::Several => "several values in one condition",
             Self::Size => "the message size",
@@ -708,10 +708,10 @@ impl Feature {
             Self::Discard => "deleting mail for good",
             Self::Reject => "rejecting mail",
             Self::Branches => "\u{201c}otherwise\u{201d} branches",
-            Self::Order => "actions in an order nomailer does not use",
+            Self::Order => "actions in an order NoMailer does not use",
             Self::Copy => "copying mail to a folder",
             Self::NoAction => "a rule without actions",
-            Self::Other => "Sieve commands nomailer does not edit",
+            Self::Other => "Sieve commands NoMailer does not edit",
         }
     }
 }
@@ -722,11 +722,11 @@ fn reason(features: &BTreeSet<Feature>) -> String {
     }
     let phrases: Vec<&str> = features.iter().map(|f| f.phrase()).collect();
     let list = match phrases.as_slice() {
-        [] => "Sieve commands nomailer does not edit".to_owned(),
+        [] => "Sieve commands NoMailer does not edit".to_owned(),
         [one] => (*one).to_owned(),
         [init @ .., last] => format!("{} and {last}", init.join(", ")),
     };
-    format!("It uses {list}, which nomailer cannot edit.")
+    format!("It uses {list}, which NoMailer cannot edit.")
 }
 
 /// The single strings of a test's positional arguments; `Several` when one

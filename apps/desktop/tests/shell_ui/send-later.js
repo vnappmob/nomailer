@@ -6,7 +6,7 @@ qa.type(qa.q("#compose-subject"), "Quarterly numbers");
 await qa.press("More ways to send");
 await qa.press(/^Send later/);
 const dialog = await qa.waitDialog("Send later");
-qa.expect(/even if nomailer is closed/.test(dialog.textContent), `dialog text: ${dialog.textContent.slice(0, 120)}`);
+qa.expect(/even if NoMailer is closed/.test(dialog.textContent), `dialog text: ${dialog.textContent.slice(0, 120)}`);
 (await qa.wait(() => dialog.querySelector('[data-preset="tomorrow-morning"]'), "the preset")).click();
 const before = Date.now();
 await qa.press("Schedule send", dialog);

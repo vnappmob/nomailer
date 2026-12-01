@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-store-tests"
-description = "Conformance tests shared by the nomailer store implementations. Not shipped."
+description = "Conformance tests shared by the NoMailer store implementations. Not shipped."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

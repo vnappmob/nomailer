@@ -1,4 +1,4 @@
-# nomailer documentation
+# NoMailer documentation
 
 An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring.
 
@@ -8,10 +8,10 @@ An open-source, offline-first client for mail, calendar and contacts, built on J
 
 | # | Document | What it covers |
 |---|---|---|
-| 1 | [Vision and scope](01-vision-and-scope.md) | What nomailer is, who it is for, what is in and out of scope, how success is measured |
+| 1 | [Vision and scope](01-vision-and-scope.md) | What NoMailer is, who it is for, what is in and out of scope, how success is measured |
 | 2 | [Architecture](02-architecture.md) | Technology choices, system components, data model, design constraints |
 | 3 | [Roadmap](03-roadmap.md) | Phases, target dates, deliverables and exit criteria |
-| 4 | [Moving to nomailer](04-moving-from-outlook.md) | How existing users, Outlook and webmail users among them, are expected to adopt nomailer |
+| 4 | [Moving to NoMailer](04-moving-from-outlook.md) | How existing users, Outlook and webmail users among them, are expected to adopt NoMailer |
 | 5 | [Risks and decisions](05-risks-and-decisions.md) | Risk register, decision log, open questions |
 | 6 | [Design system](06-design-system.md) | Design tokens, components, density and theming of the user interface |
 
@@ -31,4 +31,4 @@ An open-source, offline-first client for mail, calendar and contacts, built on J
 
 ## Trademarks
 
-Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. nomailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.
+Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. NoMailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.

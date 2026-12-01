@@ -6,16 +6,16 @@ Mail, calendars and contacts are among the last everyday tools that many organiz
 
 JMAP (RFC 8620 for the protocol, RFC 8621 for mail) changes that for mail, and its calendar and contacts specifications aim to do the same for the rest (their status as standards is unverified here). Servers such as Stalwart serve them today and are simple to host. A survey of open-source clients on 2026-11-28 found no complete desktop client built on JMAP for mail, calendars and contacts together (D60). That gap is the opportunity.
 
-nomailer is that client: an open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3 for servers that lack it. It is a self-hostable, open-standards alternative to Exchange-based mail and calendaring: an organization runs its own server, keeps its data, and gives its people a desktop and web client that is fast and easy to pick up. nomailer is a client only; it does not include a server.
+NoMailer is that client: an open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3 for servers that lack it. It is a self-hostable, open-standards alternative to Exchange-based mail and calendaring: an organization runs its own server, keeps its data, and gives its people a desktop and web client that is fast and easy to pick up. NoMailer is a client only; it does not include a server.
 
 ## Product goal
 
-An organization that wants to run its own mail, calendar and contacts on open standards can move to nomailer and a JMAP server, and its people can work in an afternoon without losing old mail and without relearning everyday actions.
+An organization that wants to run its own mail, calendar and contacts on open standards can move to NoMailer and a JMAP server, and its people can work in an afternoon without losing old mail and without relearning everyday actions.
 
 Four commitments:
 
 1. **Open standards.** JMAP first. Calendars and contacts are exchanged as JSCalendar, JSContact, iCalendar and vCard, rules as Sieve. No private formats, no lock-in.
-2. **Your server, your data.** Mail, calendars and contacts live on a server the user or their organization chooses, and the local copy is a cache. Passwords stay in the operating system's secret store; nomailer collects no telemetry.
+2. **Your server, your data.** Mail, calendars and contacts live on a server the user or their organization chooses, and the local copy is a cache. Passwords stay in the operating system's secret store; NoMailer collects no telemetry.
 3. **Nothing is lost when you move.** Mail in PST data files (the file format Outlook writes) can be imported to the server with its folder structure intact. Calendars and contacts come across too, from PST files and from `.ics`, `.vcf` and CSV files.
 4. **It is fast, and familiar to business users.** The UI reads from local data, so the mailbox appears immediately, and reading and composing keep working on a slow or absent connection. The layout is a plain three-pane one with drag and drop, separate compose windows, signatures, rules and the keyboard shortcuts business users already know.
 
@@ -74,7 +74,7 @@ Four commitments:
 
 - Exchange protocols (MAPI, EWS, ActiveSync).
 - Add-ins or macros of other mail clients.
-- A mail server. nomailer is a client only.
+- A mail server. NoMailer is a client only.
 - AI features, for now.
 
 ## Design principles
@@ -90,10 +90,10 @@ Four commitments:
 
 | Milestone | Measured by |
 |---|---|
-| Daily driver | A maintainer uses nomailer as their only client for two consecutive weeks |
+| Daily driver | A maintainer uses NoMailer as their only client for two consecutive weeks |
 | Pilot | Two or three pilot users rely on it daily for a month, with no one returning to their previous client because of a blocking defect |
 | Calendar parity | A pilot user who depends on their current calendar client switches completely |
-| Web client | Pilot users replace their existing webmail with the nomailer web client |
+| Web client | Pilot users replace their existing webmail with the NoMailer web client |
 
 Performance targets, measured on a 50,000-message mailbox:
 

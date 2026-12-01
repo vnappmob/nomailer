@@ -146,7 +146,7 @@ test("N2: the manual server form reads as titled sections with plain copy", asyn
     window.__nomailerStubOverrides = { listAccounts: [] };
   });
   await page.goto("/");
-  await expect(page.getByText("nomailer finds the server for you.")).toBeVisible();
+  await expect(page.getByText("NoMailer finds the server for you.")).toBeVisible();
   await page.getByText("Advanced").first().click();
   await page.getByText("IMAP and SMTP servers").click();
   await expect(page.getByText("then your provider's server settings.")).toBeVisible();

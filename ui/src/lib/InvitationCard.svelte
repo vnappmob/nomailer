@@ -177,7 +177,7 @@
             {/if}
           </p>
         {:else}
-          <p class="hint">You are not on the list of people invited, or this account has no calendar that can be changed, so nomailer cannot answer here.</p>
+          <p class="hint">You are not on the list of people invited, or this account has no calendar that can be changed, so NoMailer cannot answer here.</p>
         {/if}
       {:else if i.method === "CANCEL"}
         {#if inCalendar}

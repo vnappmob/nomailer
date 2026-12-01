@@ -416,10 +416,10 @@ fn best(entries: &[ServerEntry], protocol: Protocol) -> Option<(Server, &ServerE
 
 /// Why a well-formed file gave no settings.
 pub const NO_INCOMING: &str =
-    "offers no IMAP or POP3 server that nomailer can use (encrypted, with a password)";
+    "offers no IMAP or POP3 server that NoMailer can use (encrypted, with a password)";
 /// Why a well-formed file gave no settings.
 pub const NO_OUTGOING: &str =
-    "offers no SMTP server that nomailer can use (encrypted, with a password)";
+    "offers no SMTP server that NoMailer can use (encrypted, with a password)";
 
 /// Chooses the servers of a file: IMAP before POP3, implicit TLS before
 /// STARTTLS, then the provider's order; servers without encryption or

@@ -118,7 +118,7 @@ test("an import the server refuses shows the reason and keeps the viewer open", 
 
 test("a file that is not a message is named in a notice", async ({ page }) => {
   await start(page);
-  await page.evaluate(() => window.__nomailerStub?.emit("onFileDrop", { type: "error", message: "nomailer opens message files with the extension .eml." }));
+  await page.evaluate(() => window.__nomailerStub?.emit("onFileDrop", { type: "error", message: "NoMailer opens message files with the extension .eml." }));
   await expect(page.getByRole("status").filter({ hasText: "extension .eml" })).toBeVisible();
 });
 

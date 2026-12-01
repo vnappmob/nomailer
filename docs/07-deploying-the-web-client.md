@@ -1,6 +1,6 @@
 # 7. Deploying the web client
 
-This guide describes how to host the nomailer web client next to a JMAP server. It covers the layout (one origin behind a reverse proxy), the OAuth client registration, the Content Security Policy and other headers, and updating. It is written for the person who runs the mail server.
+This guide describes how to host the NoMailer web client next to a JMAP server. It covers the layout (one origin behind a reverse proxy), the OAuth client registration, the Content Security Policy and other headers, and updating. It is written for the person who runs the mail server.
 
 **Status of this guide.** Nothing here has been run in a production deployment. The facts about the web client come from this repository and are cited. Facts about a server's behaviour come from the reference server the project tests against (checked on 2026-11-21, see [Architecture: web sign-in](02-architecture.md#p4-web-sign-in-calendar-and-contacts-shared-search)) and are marked as such. The configuration snippets are examples that have not been run; every item marked **Unverified** needs a check on your own setup. All hostnames are placeholders in the reserved `example.test` domain.
 
@@ -110,7 +110,7 @@ The client does not register itself. The server's administrator registers it onc
 
 ```json
 {
-  "client_name": "nomailer web",
+  "client_name": "NoMailer web",
   "redirect_uris": ["https://mail.example.test/oauth/callback"],
   "token_endpoint_auth_method": "none",
   "grant_types": ["authorization_code", "refresh_token"],
@@ -163,7 +163,7 @@ Content-Security-Policy:
 - Mail is shown in `<iframe sandbox="allow-same-origin" srcdoc=…>` (no `allow-scripts`, so no script runs; same origin only lets the page read the message's height, see D36) with its own policy inside the document (`default-src 'none'`, no scripts, no remote images by default; invariant 7). A frame made from `srcdoc` inherits the page's policy, and both policies apply to it (D48). The page's policy must therefore allow what the message's policy allows: `style-src-elem 'unsafe-inline'` for the message's `<style>` blocks (also used for the text size and the print layout) and `font-src data:` for fonts the message embeds. Without them messages show without their styles; this was found in the desktop app's own WKWebView (card qa-1.0) and applies to every browser that follows the specification. `style-src` itself keeps `'self'` only. The web client loads a message's remote images only after the reader presses Show images on it (not remembered, no trust list; D52), so `img-src` includes `https:` as the desktop app's does; the message's own policy admits `https:` images only after that choice, and the main page shows no remote image (`safeImageSrc`).
 - Send the policy as an HTTP header, not a `<meta>` element.
 
-Other headers worth sending on every response of the static site (all standard; none specific to nomailer):
+Other headers worth sending on every response of the static site (all standard; none specific to NoMailer):
 
 | Header | Value | Why |
 |---|---|---|

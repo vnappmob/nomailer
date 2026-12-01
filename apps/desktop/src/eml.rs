@@ -62,18 +62,18 @@ fn is_eml(path: &Path) -> bool {
 /// nothing that is not a message (it must have a header block).
 fn read_eml(path: &Path) -> Result<Vec<u8>, String> {
     if !is_eml(path) {
-        return Err("nomailer opens message files with the extension .eml.".into());
+        return Err("NoMailer opens message files with the extension .eml.".into());
     }
     let size = std::fs::metadata(path)
-        .map_err(|_| "nomailer cannot read this file.".to_owned())?
+        .map_err(|_| "NoMailer cannot read this file.".to_owned())?
         .len();
     if size > MAX_EML_BYTES {
         return Err(format!(
-            "This file is larger than {} MB, which is more than nomailer opens as a message.",
+            "This file is larger than {} MB, which is more than NoMailer opens as a message.",
             MAX_EML_BYTES / (1024 * 1024)
         ));
     }
-    let raw = std::fs::read(path).map_err(|_| "nomailer cannot read this file.".to_owned())?;
+    let raw = std::fs::read(path).map_err(|_| "NoMailer cannot read this file.".to_owned())?;
     if !looks_like_message(&raw) {
         return Err("This file does not look like an email message.".into());
     }
@@ -102,7 +102,7 @@ impl EmlFiles {
         let mut files = self
             .files
             .lock()
-            .map_err(|_| "nomailer hit an internal error; restart it.".to_owned())?;
+            .map_err(|_| "NoMailer hit an internal error; restart it.".to_owned())?;
         while files.len() >= MAX_OPEN {
             let Some(oldest) = files
                 .iter()
@@ -132,7 +132,7 @@ impl EmlFiles {
         let files = self
             .files
             .lock()
-            .map_err(|_| "nomailer hit an internal error; restart it.".to_owned())?;
+            .map_err(|_| "NoMailer hit an internal error; restart it.".to_owned())?;
         files
             .get(token)
             .map(|o| (o.name.clone(), o.path.clone(), Arc::clone(&o.raw)))

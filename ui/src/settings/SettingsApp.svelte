@@ -86,7 +86,7 @@
   /** How often the mail pages read the state of a save from the store; a local query. */
   /** The trademark notice; the site footer, the docs and the README carry the same text. */
   const TRADEMARKS =
-    "Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. nomailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.";
+    "Microsoft, Outlook, Exchange, Microsoft 365 and Windows are trademarks of the Microsoft group of companies. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Gmail is a trademark of Google LLC. Other names are trademarks of their respective owners. NoMailer is an independent project and is not affiliated with, sponsored or endorsed by any of them.";
   const POLL_MS = 3000;
   /** localStorage key: the account the mail pages show. A convenience only. */
   const ACCOUNT_KEY = "settingsAccount";
@@ -142,7 +142,7 @@
         { page: "privacy", label: "Privacy", icon: "shield" },
         { page: "import", label: "Import data files", icon: "import" },
         { page: "diagnostics", label: "Diagnostics", icon: "pulse" },
-        { page: "about", label: "About nomailer", icon: "info" },
+        { page: "about", label: "About NoMailer", icon: "info" },
       ],
     },
   ];
@@ -1166,7 +1166,7 @@
     updateBusy = "checking";
     try {
       updateOffer = await bridge!.checkForUpdate();
-      if (!updateOffer) updateNote = "nomailer is up to date.";
+      if (!updateOffer) updateNote = "NoMailer is up to date.";
     } catch (e) {
       updateNote = errorText(e);
     } finally {
@@ -1678,7 +1678,7 @@
                                 }}
                               />
                               <span class="af-help" class:error={addressError !== null} id="ad-sub-address-help" role={addressError ? "alert" : undefined}
-                                >{addressError ?? "nomailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain."}</span
+                                >{addressError ?? "NoMailer fetches it first and keeps it only if it is a calendar. The address is kept in the system keychain."}</span
                               >
                             {:else}
                               <span class="af-v"
@@ -1857,7 +1857,7 @@
         </section>
       {:else if page === "appearance"}
         <h1>Appearance</h1>
-        <p class="lead">How nomailer looks. Changes apply right away.</p>
+        <p class="lead">How NoMailer looks. Changes apply right away.</p>
         <section class="section">
           <h2>Theme</h2>
           <div class="themes" role="radiogroup" aria-label="Theme">
@@ -2127,13 +2127,13 @@
           <p class="hint">{group.hint}</p>
         {/each}
         <p class="hint">
-          They are stored as messages in a folder named Templates on the server, which nomailer does not show with your mail. An account that keeps no mail on a server (POP3) keeps them on this computer only.
+          They are stored as messages in a folder named Templates on the server, which NoMailer does not show with your mail. An account that keeps no mail on a server (POP3) keeps them on this computer only.
         </p>
       {:else if page === "auto-replies"}
         <div class="head">
           <div>
             <h1>Automatic replies</h1>
-            <p class="lead">Replies the server sends while you are away, even when nomailer is closed.</p>
+            <p class="lead">Replies the server sends while you are away, even when NoMailer is closed.</p>
           </div>
           <button class="primary" disabled={!autoReplies?.supported} onclick={() => (editingAutoReplies = true)}>Change…</button>
         </div>
@@ -2181,7 +2181,7 @@
             {#if rulesState?.local}
               <p class="lead" data-local-rules>{LOCAL_LINE}<HelpTip label="About rules for this account" text={LOCAL_HELP} /></p>
             {:else}
-              <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when nomailer is closed, and stay in step with webmail." /></p>
+              <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when NoMailer is closed, and stay in step with webmail." /></p>
             {/if}
           </div>
           <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
@@ -2206,7 +2206,7 @@
             <p class="notice note">The server's script for automatic replies ("{rulesState.reserved.name}") is active, so these rules do not run until Automatic replies are switched off.</p>
           {/if}
           {#if rulesState.unreadable}
-            <p class="notice note">nomailer cannot read the rules script ("{rulesState.unreadable.name}") on the server. Change the rules in webmail.</p>
+            <p class="notice note">NoMailer cannot read the rules script ("{rulesState.unreadable.name}") on the server. Change the rules in webmail.</p>
           {/if}
           {#if rulesState.local && rulesState.webmailFilters.length > 0}
             <div class="missing-mail" role="note" data-webmail-filters>
@@ -2252,8 +2252,8 @@
         {/if}
       {:else if page === "notifications"}
         <h1>Notifications</h1>
-        <p class="lead">What nomailer tells you about while you work in other apps.</p>
-        <p class="notice note">The system decides whether notifications appear. If you do not see them, allow nomailer in the system's notification settings.</p>
+        <p class="lead">What NoMailer tells you about while you work in other apps.</p>
+        <p class="notice note">The system decides whether notifications appear. If you do not see them, allow NoMailer in the system's notification settings.</p>
         <section class="section">
           <h2>New mail</h2>
           <div class="row">
@@ -2301,7 +2301,7 @@
         </section>
       {:else if page === "privacy"}
         <h1>Privacy</h1>
-        <p class="lead">nomailer never tells senders when you open their messages.</p>
+        <p class="lead">NoMailer never tells senders when you open their messages.</p>
         <section class="section">
           <h2>Pictures</h2>
           <div class="row">
@@ -2378,7 +2378,7 @@
           </div>
         </section>
       {:else if page === "about"}
-        <h1>About nomailer</h1>
+        <h1>About NoMailer</h1>
         <p class="lead">An open-source client for mail, calendar and contacts, built on JMAP and licensed under Apache-2.0.</p>
         <section class="section">
           <div class="row">
@@ -2397,7 +2397,7 @@
                 {:else if !updateState.configured}
                   This build does not update itself. Download a new version from the project's release page.
                 {:else if updateBusy === "installing"}
-                  {progressText(updateProgress)} nomailer restarts when it is done.
+                  {progressText(updateProgress)} NoMailer restarts when it is done.
                 {:else if updateOffer}
                   Version {updateOffer.version} is available.
                 {:else}
@@ -2438,7 +2438,7 @@
           <div class="row">
             <div class="text">
               <span class="label">Open-source Licences</span>
-              <span class="desc">The licences of the third-party software nomailer includes.</span>
+              <span class="desc">The licences of the third-party software NoMailer includes.</span>
             </div>
             <button onclick={() => void openLicences()}>Open-source Licences</button>
           </div>

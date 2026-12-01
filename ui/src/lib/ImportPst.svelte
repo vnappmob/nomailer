@@ -209,7 +209,7 @@
         </p>
         {#if progress.waiting}
           <p class="muted">
-            The server is busy or is limiting uploads. nomailer waits and tries again; you can
+            The server is busy or is limiting uploads. NoMailer waits and tries again; you can
             leave this running.
           </p>
         {/if}
@@ -273,7 +273,7 @@
             </p>
           {:else}
             <p class="muted">
-              Skipped items are tasks, notes, distribution lists and other items nomailer does not
+              Skipped items are tasks, notes, distribution lists and other items NoMailer does not
               keep. Events and contacts are saved here first and sent to the server in the
               background, so “On server” counts only mail.
             </p>

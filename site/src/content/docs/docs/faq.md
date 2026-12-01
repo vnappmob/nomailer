@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-## Is nomailer free?
+## Is NoMailer free?
 
 Yes. It is open source under the [Apache License 2.0](https://github.com/vnappmob/nomailer/blob/main/LICENSE), with no paid tier and no account to create.
 
@@ -21,9 +21,9 @@ Over IMAP, if your provider lets you use an app password. Signing in with OAuth 
 
 Today, yes: calendars and contacts sync with JMAP accounts. CalDAV and CardDAV are planned.
 
-## Is nomailer a mail server?
+## Is NoMailer a mail server?
 
-No. It is a client only. It works well with [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3, so another client and nomailer can run side by side during a switch.
+No. It is a client only. It works well with [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3, so another client and NoMailer can run side by side during a switch.
 
 ## Does it work offline?
 

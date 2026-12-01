@@ -571,7 +571,7 @@ pub fn runnable_on_stored(rule: &Rule) -> Result<(), String> {
         )
     }) {
         return Err(
-            "This rule looks at Cc, which nomailer does not keep with stored messages, so it cannot be run on them. The server still applies it to new mail."
+            "This rule looks at Cc, which NoMailer does not keep with stored messages, so it cannot be run on them. The server still applies it to new mail."
                 .into(),
         );
     }

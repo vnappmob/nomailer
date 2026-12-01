@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-backend-jmap"
-description = "Thin JMAP layer and the JMAP mail backend of nomailer."
+description = "Thin JMAP layer and the JMAP mail backend of NoMailer."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

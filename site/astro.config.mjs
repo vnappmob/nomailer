@@ -11,9 +11,9 @@ export default defineConfig({
   prefetch: { prefetchAll: true, defaultStrategy: "hover" },
   integrations: [
     starlight({
-      title: "nomailer",
-      description: "Docs for nomailer, an open-standards, open-source client for mail, calendar and contacts.",
-      logo: { src: "./src/assets/icon.svg", alt: "nomailer" },
+      title: "NoMailer",
+      description: "Docs for NoMailer, an open-standards, open-source client for mail, calendar and contacts.",
+      logo: { src: "./src/assets/icon.svg", alt: "NoMailer" },
       favicon: "/favicon.png",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/vnappmob/nomailer" }],
       editLink: { baseUrl: "https://github.com/vnappmob/nomailer/edit/main/site/" },

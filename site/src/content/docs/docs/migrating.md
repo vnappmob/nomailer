@@ -1,11 +1,11 @@
 ---
-title: Migrating to nomailer
+title: Migrating to NoMailer
 description: Bring your mail, calendar and contacts across, and what works the same.
 sidebar:
   order: 3
 ---
 
-This page is for people who want to switch to nomailer from another client without losing old mail or relearning everyday actions. It is written for Outlook users first, because most of them have old mail in PST data files. nomailer is a client only: it needs a mail server, and works best with one that offers JMAP (for example [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3 at once).
+This page is for people who want to switch to NoMailer from another client without losing old mail or relearning everyday actions. It is written for Outlook users first, because most of them have old mail in PST data files. NoMailer is a client only: it needs a mail server, and works best with one that offers JMAP (for example [Stalwart](https://stalw.art), which serves the same mailbox over JMAP, IMAP and POP3 at once).
 
 ## From Outlook
 
@@ -13,7 +13,7 @@ This page is for people who want to switch to nomailer from another client witho
 
 Your mail is already on the server.
 
-1. Add the same account to nomailer ([Adding accounts](/docs/accounts/)).
+1. Add the same account to NoMailer ([Adding accounts](/docs/accounts/)).
 2. Use both side by side on the same mailbox. There's no cut-over date.
 3. Recreate your signatures, and your rules as server-side rules (they then run on every device).
 4. Import calendars and contacts if Outlook keeps them on your computer (below).
@@ -24,7 +24,7 @@ Your mail is already on the server.
 Your history is in a PST file on your computer, not on the server.
 
 1. Check your mailbox quota: a PST that has grown for years can be large.
-2. Add your account to nomailer. New mail arrives as before.
+2. Add your account to NoMailer. New mail arrives as before.
 3. Import the PST (below). Messages are uploaded to the server with their folders.
 4. Compare the per-folder counts in the import report.
 
@@ -53,9 +53,9 @@ Settings → Import → **Import a file…**
 
 Importing the same file again adds nothing twice. Importing never sends invitations or updates to meeting attendees.
 
-## What works the same in nomailer, and what doesn't
+## What works the same in NoMailer, and what doesn't
 
-| In Outlook | In nomailer |
+| In Outlook | In NoMailer |
 | --- | --- |
 | Three panes, reading pane right or bottom | The same |
 | Keyboard shortcuts | The familiar set ([list](/docs/shortcuts/)) |

@@ -41,7 +41,7 @@ pub struct ReportInput {
 #[must_use]
 pub fn render(input: &ReportInput, redactor: &Redactor) -> String {
     let mut out = String::new();
-    out.push_str("nomailer problem report\n");
+    out.push_str("NoMailer problem report\n");
     out.push_str(
         "This file holds counts and technical state only. It contains no email\n\
          addresses, server names, subjects, message text or passwords; lines that\n\
@@ -49,7 +49,7 @@ pub fn render(input: &ReportInput, redactor: &Redactor) -> String {
     );
     out.push_str("== Application ==\n");
     out.push_str(&format!("Created: {}\n", iso_utc(input.generated_at)));
-    out.push_str(&format!("nomailer: {}\n", input.app_version));
+    out.push_str(&format!("NoMailer: {}\n", input.app_version));
     out.push_str(&format!("Core: {}\n", input.core_version));
     out.push_str(&format!("System: {} {}\n\n", input.os, input.arch));
 
@@ -213,7 +213,7 @@ mod tests {
         let text = render(&input(), &r);
         for part in [
             "== Application ==",
-            "nomailer: 1.2.3",
+            "NoMailer: 1.2.3",
             "== Accounts (1) ==",
             "Automatic replies: supported",
             "1 waiting, 0 in progress, 1 failed",

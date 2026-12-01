@@ -4,9 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **The name is written NoMailer.** The app, its installers, the website and the documents now write the name as NoMailer. Nothing changes for an installed copy: your accounts, passwords and settings stay where they are, and updates arrive as before. On a Mac the app you installed earlier keeps its file name in Applications.
+
 ### Fixed
 
-- **One Dock icon after an update on macOS.** After installing an update, nomailer reopened as a second copy while the old one was still quitting, so a second icon could appear in the Dock instead of the one you keep there. nomailer now waits until the old version has quit and then opens the new one normally, in front of other windows.
+- **One Dock icon after an update on macOS.** After installing an update, NoMailer reopened as a second copy while the old one was still quitting, so a second icon could appear in the Dock instead of the one you keep there. NoMailer now waits until the old version has quit and then opens the new one normally, in front of other windows.
 
 ## [0.1.6] - 2026-12-01
 

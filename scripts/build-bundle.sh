@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds an unsigned macOS bundle (nomailer.app) and disk image (nomailer.dmg).
+# Builds an unsigned macOS bundle (NoMailer.app) and disk image (NoMailer.dmg).
 #
 #   scripts/build-bundle.sh [--app-only] [output-dir]     default output: target/bundle
 #
-# --app-only stops after assembling nomailer.app (no signature, no disk image).
+# --app-only stops after assembling NoMailer.app (no signature, no disk image).
 #
 # This is for local testing. Signed, notarized releases for macOS, Windows and
 # Linux are built by .github/workflows/release.yml with the Tauri CLI (D54).
@@ -27,7 +27,10 @@ if [ "${1:-}" = "--app-only" ]; then
   shift
 fi
 OUT="${1:-target/bundle}"
-NAME=nomailer
+# The product name (D75); keep in step with "productName" in apps/desktop/tauri.conf.json.
+NAME=NoMailer
+# The executable keeps the binary name, as in the bundles the Tauri CLI makes.
+EXECUTABLE=nomailer-desktop
 # Keep in step with "identifier" in apps/desktop/tauri.conf.json.
 IDENTIFIER=com.vnappmob.nomailer
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -42,7 +45,7 @@ TARGET_DIR=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_d
 APP="$OUT/$NAME.app"
 rm -rf "$APP" "$OUT/$NAME.dmg" "$OUT/dmg-staging"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$TARGET_DIR/release/nomailer-desktop" "$APP/Contents/MacOS/$NAME"
+cp "$TARGET_DIR/release/nomailer-desktop" "$APP/Contents/MacOS/$EXECUTABLE"
 cp apps/desktop/icons/icon.icns "$APP/Contents/Resources/icon.icns"
 # Licence texts of every bundled dependency; Help > Open-source Licences opens it (D19, D25).
 node scripts/third-party-notices.mjs "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
@@ -54,7 +57,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>$NAME</string>
   <key>CFBundleDisplayName</key><string>$NAME</string>
-  <key>CFBundleExecutable</key><string>$NAME</string>
+  <key>CFBundleExecutable</key><string>$EXECUTABLE</string>
   <key>CFBundleIdentifier</key><string>$IDENTIFIER</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

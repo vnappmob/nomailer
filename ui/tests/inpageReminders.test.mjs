@@ -66,8 +66,8 @@ test("a notification says when the event starts and where", () => {
 });
 
 test("the tab title shows the number of alerts that are due", () => {
-  assert.equal(tabTitle("nomailer", 0), "nomailer");
-  assert.equal(tabTitle("nomailer", 3), "(3) nomailer");
+  assert.equal(tabTitle("NoMailer", 0), "NoMailer");
+  assert.equal(tabTitle("NoMailer", 3), "(3) NoMailer");
 });
 
 test("notifications need both the user's choice and the browser's permission", () => {

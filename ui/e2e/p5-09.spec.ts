@@ -71,7 +71,7 @@ const ROWS = [
     enabled: true,
     rule: null,
     summary: 'Sender matches a pattern, or Subject contains "customs" · move to Warehouse',
-    reason: "It uses “any of these conditions” and a pattern, which nomailer cannot edit.",
+    reason: "It uses “any of these conditions” and a pattern, which NoMailer cannot edit.",
     canToggle: false,
     webmail: true,
     changed: false,
@@ -134,7 +134,7 @@ async function openRules(page: Page, answers: Record<string, unknown>) {
 
 const row = (page: Page, name: string) => page.locator(`li[data-rule="${name}"]`);
 
-test("the list mixes rules nomailer edits with read-only rules from webmail", async ({ page }) => {
+test("the list mixes rules NoMailer edits with read-only rules from webmail", async ({ page }) => {
   const dialog = await openRules(page, { getRules: [VIEW] });
   await expect(dialog.getByText("Runs on the server · synced with webmail")).toBeVisible();
   await expect(dialog.locator("li[data-rule]")).toHaveCount(4);
@@ -185,11 +185,11 @@ test("the [?] opens on hover, Tab and click, and Escape closes it", async ({ pag
   const why = row(page, "Customs notices").getByRole("button", { name: "Why this rule is read-only" });
   await why.hover();
   await expect(row(page, "Customs notices").getByRole("tooltip")).toContainText(
-    "It uses “any of these conditions” and a pattern, which nomailer cannot edit. nomailer keeps this rule as it is",
+    "It uses “any of these conditions” and a pattern, which NoMailer cannot edit. NoMailer keeps this rule as it is",
   );
 });
 
-test("a rule written in webmail that nomailer understands is edited with the same form", async ({ page }) => {
+test("a rule written in webmail that NoMailer understands is edited with the same form", async ({ page }) => {
   await openRules(page, { getRules: [VIEW] });
   await row(page, "Pilot Users Group").getByRole("button", { name: "Edit Pilot Users Group" }).click();
   const form = page.getByRole("dialog", { name: "Edit rule" });

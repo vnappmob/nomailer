@@ -369,7 +369,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|_| "nomailer hit an internal error; try again.".to_owned())?
+        .map_err(|_| "NoMailer hit an internal error; try again.".to_owned())?
 }
 
 pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -1490,7 +1490,7 @@ pub(crate) async fn blocking_checked<T: Send + 'static>(
 ) -> Result<T, FailureDto> {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|_| FailureDto::from("nomailer hit an internal error; try again.".to_owned()))?
+        .map_err(|_| FailureDto::from("NoMailer hit an internal error; try again.".to_owned()))?
         .map_err(FailureDto::from)
 }
 
@@ -2706,7 +2706,7 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
             },
             text: c.text.trim().to_owned(),
         }),
-        _ => Err("A rule has a condition nomailer does not know.".to_owned()),
+        _ => Err("A rule has a condition NoMailer does not know.".to_owned()),
     };
     let disposition = match dto.action.as_str() {
         "keep" => Disposition::Keep,
@@ -2716,7 +2716,7 @@ fn rule_from_dto(dto: RuleDto, trash: Option<&str>) -> Result<Rule, String> {
                 .ok_or("This account has no Trash folder to delete into.")?
                 .to_owned(),
         ),
-        _ => return Err("A rule has an action nomailer does not know.".into()),
+        _ => return Err("A rule has an action NoMailer does not know.".into()),
     };
     Ok(Rule {
         name: dto.name.trim().to_owned(),

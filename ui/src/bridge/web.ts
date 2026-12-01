@@ -125,9 +125,9 @@ let emlCount = 0;
 const MAX_EML_BYTES = 50 * 1024 * 1024;
 
 async function openEmlBytes(name: string, data: Uint8Array): Promise<EmlFile> {
-  if (!/\.eml$/i.test(name)) throw new Error("nomailer opens message files with the extension .eml.");
+  if (!/\.eml$/i.test(name)) throw new Error("NoMailer opens message files with the extension .eml.");
   if (data.length > MAX_EML_BYTES) {
-    throw new Error("This file is larger than 50 MB, which is more than nomailer opens as a message.");
+    throw new Error("This file is larger than 50 MB, which is more than NoMailer opens as a message.");
   }
   const message = await call<Message>(() => core.renderRaw(data));
   // A file with no header block is not a message (the desktop checks the same).
@@ -498,7 +498,7 @@ export const bridge: CoreBridge = {
       const file = files.find((f) => /\.eml$/i.test(f.name));
       if (!file) {
         if (files.length > 0) {
-          handler({ type: "error", message: "nomailer opens message files with the extension .eml." });
+          handler({ type: "error", message: "NoMailer opens message files with the extension .eml." });
         }
         return;
       }

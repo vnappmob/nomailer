@@ -115,7 +115,7 @@ impl ImportSource for CopySource<'_> {
     async fn prepare(&mut self, items: &[String]) -> Result<(), SourceError> {
         let store_failed = |_| {
             SourceError::Fatal(
-                "nomailer could not read its local copy of the account the folder is copied from. Resume the copy; if this repeats, save a problem report.".into(),
+                "NoMailer could not read its local copy of the account the folder is copied from. Resume the copy; if this repeats, save a problem report.".into(),
             )
         };
         self.fetched.retain(|k, _| items.contains(k));

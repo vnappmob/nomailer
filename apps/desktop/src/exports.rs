@@ -305,7 +305,7 @@ pub async fn export_mailbox(
             let mut running = exports
                 .running
                 .lock()
-                .map_err(|_| "nomailer hit an internal error; restart it.".to_owned())?;
+                .map_err(|_| "NoMailer hit an internal error; restart it.".to_owned())?;
             if running.is_some() {
                 return Err("Another export is running. Wait for it to finish.".into());
             }
@@ -358,7 +358,7 @@ pub async fn export_mailbox(
             });
         if spawned.is_err() {
             release(&exports);
-            return Err("nomailer could not start the export; try again.".into());
+            return Err("NoMailer could not start the export; try again.".into());
         }
         Ok(Some(started_name))
     })

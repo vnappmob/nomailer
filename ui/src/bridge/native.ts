@@ -92,7 +92,7 @@ async function listenForFileDrops(handler: (event: FileDropEvent) => void): Prom
       const path = paths.find((p) => /\.eml$/i.test(p));
       if (!path) {
         if (paths.length > 0) {
-          handler({ type: "error", message: "nomailer opens message files with the extension .eml." });
+          handler({ type: "error", message: "NoMailer opens message files with the extension .eml." });
         }
         return;
       }

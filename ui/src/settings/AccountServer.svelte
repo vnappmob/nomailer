@@ -235,7 +235,7 @@
         await load();
         note = choices
           ? `${account.name} now uses ${host}. Its mail is downloading.`
-          : `The server settings of ${account.name} were saved. nomailer is reconnecting; nothing is downloaded again.`;
+          : `The server settings of ${account.name} were saved. NoMailer is reconnecting; nothing is downloaded again.`;
         onsaved();
         // The buttons that were pressed are gone with the changes.
         void focus("[data-details-done]");
@@ -384,7 +384,7 @@
         <div class="signin" role="group" aria-label="Sign in again as {account.username}">
           <span class="kc" class:error={passwordError !== null} role={passwordError ? "alert" : undefined}
             >{passwordError ??
-              "nomailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}</span
+              "NoMailer leaves this page to sign in and comes back; changes that have not reached the server yet are lost."}</span
           >
           <div class="row-acts">
             <button type="button" onclick={() => (signingIn = false)} disabled={busy === "signin"}>Cancel</button>
@@ -664,7 +664,7 @@
     </div>
   {:else if mode === "repair"}
     <div class="as-foot">
-      <span class="as-hint">nomailer changes nothing by itself.</span>
+      <span class="as-hint">NoMailer changes nothing by itself.</span>
       <button type="button" onclick={() => void repair?.run()} disabled={repairBusy}>Check again</button>
       {#if repairReport?.found && repairReport.canUse && repairVerdictNow?.action}
         {@const found = repairReport.found.settings}

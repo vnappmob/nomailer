@@ -37,7 +37,7 @@ export function imageNotice(m: Message, failed: number, canChoose: boolean, canO
     };
   }
   if (m.blockedRemote === 0) return { kind: "none" };
-  const text = `nomailer blocked ${plural(m.blockedRemote, "remote image or style", "remote images or styles")} in this message to protect your privacy.`;
+  const text = `NoMailer blocked ${plural(m.blockedRemote, "remote image or style", "remote images or styles")} in this message to protect your privacy.`;
   const choices: { choice: ImageChoice | "settings"; label: string }[] = [];
   if (canChoose && m.remotePolicy !== "block") {
     choices.push({ choice: "message", label: "Show images" });

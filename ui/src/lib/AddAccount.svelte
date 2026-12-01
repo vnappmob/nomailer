@@ -223,13 +223,13 @@
       Sign in with your mail server
     </button>
     <p class="hint">
-      You sign in on your server's own page; nomailer never sees your password. Or use an app
+      You sign in on your server's own page; NoMailer never sees your password. Or use an app
       password below.
     </p>
   {/if}
   <p class="hint">
     {kind === "auto"
-      ? "Enter your email address and password. nomailer finds the server for you."
+      ? "Enter your email address and password. NoMailer finds the server for you."
       : "Enter your email address and password, then your provider's server settings."}
     Use an app password if your provider offers them.
   </p>
@@ -432,7 +432,7 @@
   <p class="hint">
     {bridge.oauth
       ? "The password stays in this tab and is gone when you close it."
-      : "The password is stored in the macOS Keychain, not in nomailer's database."}
+      : "The password is stored in the macOS Keychain, not in NoMailer's database."}
   </p>
 {/snippet}
 

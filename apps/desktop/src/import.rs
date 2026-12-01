@@ -110,7 +110,7 @@ fn file_name(path: &Path) -> String {
 
 fn open_error(e: &nomailer_import_pst::ReadError) -> String {
     logging::warn("import", &format!("cannot open a PST file: {e}"));
-    "nomailer cannot read this file. It may not be an Outlook data file (.pst), or it may be damaged. OST files cannot be imported.".into()
+    "NoMailer cannot read this file. It may not be an Outlook data file (.pst), or it may be damaged. OST files cannot be imported.".into()
 }
 
 /// Lets the user pick a PST file and returns its folder tree. `None` when
@@ -181,7 +181,7 @@ pub fn start(
     let pst = PstFile::open(&path).map_err(|e| open_error(&e))?;
     let folders = pst.folders().map_err(|e| open_error(&e))?;
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let print = fingerprint(&path).map_err(|_| "nomailer cannot read this file any more.")?;
+    let print = fingerprint(&path).map_err(|_| "NoMailer cannot read this file any more.")?;
     let source: Vec<SourceFolder> = folders
         .iter()
         .map(|f| SourceFolder {
@@ -689,7 +689,7 @@ pub(crate) fn spawn(
         let mut running = imports
             .running
             .lock()
-            .map_err(|_| "nomailer hit an internal error; restart it.".to_owned())?;
+            .map_err(|_| "NoMailer hit an internal error; restart it.".to_owned())?;
         if running.is_some() {
             return Err("Another import is running.".into());
         }
@@ -755,7 +755,7 @@ pub(crate) fn spawn(
         if let Ok(mut running) = imports.running.lock() {
             *running = None;
         }
-        return Err("nomailer could not start the import; try again.".into());
+        return Err("NoMailer could not start the import; try again.".into());
     }
     Ok(())
 }
