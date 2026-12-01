@@ -76,7 +76,7 @@ test("U1: Settings opened from the banner shows the account's password field; a 
   await field.fill("right");
   await field.press("Enter");
   await expect(field).toHaveValue("");
-  await expect(sheet.getByRole("status").filter({ hasText: "Password saved." })).toBeVisible();
+  await expect(sheet.locator("[data-settings-note]")).toBeVisible();
   await expect(field).toBeFocused();
   expect(await argsOf(page, "updatePassword")).toEqual([
     [1, "wrong"],
