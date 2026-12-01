@@ -80,7 +80,7 @@
   <form class="dialog" onsubmit={submit}>
     <h2>Automatic replies</h2>
     <p class="hint">
-      The server answers people who write to you while you are away, even when nomailer is closed.
+      The server answers people who write to you while you are away, even when NoMailer is closed.
     </p>
     {#if current.error}
       <p role="alert" class="error">

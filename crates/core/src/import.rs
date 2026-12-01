@@ -605,7 +605,7 @@ pub fn describe(e: &MailError) -> String {
         MailError::Unsupported(_) => "This account cannot import mail.".into(),
         MailError::Rejected(kind) => format!("The server refused the import ({kind})."),
         MailError::Protocol(_) | MailError::InvalidReference(_) => {
-            "The server gave an answer nomailer cannot use. Save a problem report and send it to the maintainers.".into()
+            "The server gave an answer NoMailer cannot use. Save a problem report and send it to the maintainers.".into()
         }
         _ => format!("The server could not be used: {e}."),
     }

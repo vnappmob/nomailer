@@ -55,7 +55,7 @@ test("Settings open in a dialog with only the pages the web client backs, and Es
 
   const dialog = await openSettings(page);
   const nav = dialog.getByRole("navigation", { name: "Settings" });
-  for (const shown of ["Accounts", "Appearance", "Signatures", "Automatic replies", "Rules", "Diagnostics", "About nomailer"]) {
+  for (const shown of ["Accounts", "Appearance", "Signatures", "Automatic replies", "Rules", "Diagnostics", "About NoMailer"]) {
     await expect(nav.getByRole("button", { name: shown, exact: true })).toBeVisible();
   }
   for (const hidden of ["General", "Notifications", "Privacy", "Import data files"]) {
@@ -77,7 +77,7 @@ test("Settings open in a dialog with only the pages the web client backs, and Es
   await expect(details).toContainText("kept in this tab's memory only");
   await page.keyboard.press("Escape");
   await expect(details).toHaveCount(0);
-  await dialog.getByRole("button", { name: "About nomailer", exact: true }).click();
+  await dialog.getByRole("button", { name: "About NoMailer", exact: true }).click();
   await expect(dialog.getByText("Core version")).toBeVisible();
   await expect(dialog.getByText("Updates", { exact: true })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Open-source Licences" })).toHaveCount(0);

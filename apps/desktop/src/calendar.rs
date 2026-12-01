@@ -1225,7 +1225,7 @@ pub fn respond_invitation(
         return Err("Only an invitation can be accepted.".into());
     }
     let key = edit::my_participant(&r.invitation.body, &r.me)
-        .ok_or("You are not on the list of people invited, so nomailer cannot answer for you.")?;
+        .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
     let body: Map<String, Value> = edit::with_participation(&r.invitation.body, &key, &status)
         .ok_or("You are not on the list of people invited.")?;
     let result = match stored {

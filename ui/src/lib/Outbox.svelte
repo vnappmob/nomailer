@@ -67,7 +67,7 @@
             {/if}{item.to[0] ? ` · ${addressLabel(item.to[0])}` : ""}
           </div>
           <div class="meta">
-            {item.held ? "The server holds it; nomailer need not be running." : "nomailer sends it, so it must be running then."}
+            {item.held ? "The server holds it; NoMailer need not be running." : "NoMailer sends it, so it must be running then."}
           </div>
           {#if item.failed && item.error}<div class="error">{item.error}</div>{/if}
           {#if !item.cancelling}

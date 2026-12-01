@@ -47,7 +47,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   privacy: "Privacy",
   import: "Import data files",
   diagnostics: "Diagnostics",
-  about: "About nomailer",
+  about: "About NoMailer",
 };
 
 const page = (id: SettingsPageId, words: string): SearchEntry => ({ page: id, title: PAGE_TITLE[id], within: "", words });

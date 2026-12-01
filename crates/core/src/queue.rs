@@ -1747,7 +1747,7 @@ pub const NETWORK_FAILED: &str = "Could not reach the server";
 /// text this does not recognise is [`ErrorKind::Other`].
 #[must_use]
 pub fn error_kind(text: &str) -> ErrorKind {
-    const SERVER: [&str; 8] = [
+    const SERVER: [&str; 9] = [
         "The server ",
         "The rules ",
         "Another Sieve script ",
@@ -1755,7 +1755,10 @@ pub fn error_kind(text: &str) -> ErrorKind {
         "The mailbox is full",
         "The message ",
         "The folder could not be created",
-        "nomailer could not c",
+        "NoMailer could not c",
+        // Written before the product name was capitalised (D75) and still in
+        // databases of earlier versions.
+        "NoMailer could not c",
     ];
     if text.starts_with(AUTH_REFUSED) {
         ErrorKind::Auth
@@ -1787,7 +1790,7 @@ pub fn describe(e: &MailError) -> String {
             _ => "The server refused the message.".into(),
         },
         MailError::Unconfirmed => {
-            "nomailer could not confirm whether this message was already sent. \
+            "NoMailer could not confirm whether this message was already sent. \
              Check Sent Items; choose Retry only if it is not there."
                 .into()
         }
@@ -2003,7 +2006,7 @@ pub async fn run_due<
                 }
                 let text = match (&op.kind, &e) {
                     (OperationKind::SaveDraft(_), MailError::Unconfirmed) => {
-                        "nomailer could not check for earlier copies of this draft. \
+                        "NoMailer could not check for earlier copies of this draft. \
                          Retry saves it again; an extra copy may stay in Drafts."
                             .to_owned()
                     }
@@ -2723,7 +2726,7 @@ pub fn describe_change(e: &MailError) -> String {
         },
         MailError::Network(_) => format!("{NETWORK_FAILED}."),
         MailError::Protocol(_) | MailError::InvalidReference(_) => {
-            "The server gave an answer nomailer could not use.".into()
+            "The server gave an answer NoMailer could not use.".into()
         }
         other => describe(other),
     }
@@ -3232,6 +3235,11 @@ mod tests {
             (
                 "Could not read the password from the Keychain (x).",
                 ErrorKind::Other,
+            ),
+            // Stored by a version before D75, when the name was written in lowercase.
+            (
+                "NoMailer could not confirm whether this message was already sent. x",
+                ErrorKind::Server,
             ),
         ] {
             assert_eq!(error_kind(text), kind, "{text}");

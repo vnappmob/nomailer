@@ -63,7 +63,7 @@ export function unsupported(meta: ServerMetadata): string | null {
   }
   const methods = meta.code_challenge_methods_supported;
   if (methods && !methods.includes("S256")) {
-    return "The server does not support the sign-in method nomailer needs (PKCE with S256).";
+    return "The server does not support the sign-in method NoMailer needs (PKCE with S256).";
   }
   const grants = meta.grant_types_supported;
   if (grants && !grants.includes("authorization_code")) {

@@ -202,7 +202,7 @@ fn invalid(e: impl std::fmt::Display) -> QueueError {
 
 fn unreadable_text() -> QueueError {
     QueueError::Invalid(
-        "nomailer cannot read the rules script on the server, so it cannot change it. Change the rules in webmail."
+        "NoMailer cannot read the rules script on the server, so it cannot change it. Change the rules in webmail."
             .into(),
     )
 }

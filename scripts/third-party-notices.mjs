@@ -227,7 +227,7 @@ function build() {
 
   const rule = "=".repeat(78);
   const lines = [];
-  lines.push("THIRD-PARTY NOTICES", "", "nomailer is licensed under the Apache License 2.0. It includes the third-party");
+  lines.push("THIRD-PARTY NOTICES", "", "NoMailer is licensed under the Apache License 2.0. It includes the third-party");
   lines.push("software listed below. Each licence text follows the packages it applies to.", "");
   const mpl = all.filter((p) => p.ecosystem === "Rust" && MPL_CRATES.has(p.name));
   if (mpl.length > 0) {
@@ -242,7 +242,7 @@ function build() {
   if (vendored.length > 0) {
     lines.push("Patched copies", "");
     lines.push("These MIT-licensed crates are included from the vendor/ directory of the");
-    lines.push("nomailer source tree with the changes recorded in vendor/outlook-pst/VENDORED.md:", "");
+    lines.push("NoMailer source tree with the changes recorded in vendor/outlook-pst/VENDORED.md:", "");
     for (const p of vendored) lines.push(`  ${p.name} ${p.version}  ${p.homepage}`);
     lines.push("");
   }

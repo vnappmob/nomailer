@@ -247,7 +247,7 @@ fn rules_are_read_as_roundcube_reads_them() {
     assert_eq!(
         customs.reason.as_deref(),
         Some(
-            "It uses \u{201c}any of these conditions\u{201d} and a pattern, which nomailer cannot edit."
+            "It uses \u{201c}any of these conditions\u{201d} and a pattern, which NoMailer cannot edit."
         )
     );
     assert!(
@@ -333,7 +333,7 @@ fn the_server_vacation_script_is_one_read_only_rule() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].1.reason.as_deref(),
-        Some("It uses an automatic reply, which nomailer cannot edit.")
+        Some("It uses an automatic reply, which NoMailer cannot edit.")
     );
 }
 

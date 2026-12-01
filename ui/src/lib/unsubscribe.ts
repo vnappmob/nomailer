@@ -33,14 +33,14 @@ export function unsubscribeQuestion(offer: Unsubscribe, senderDomain: string | n
     case "oneClick":
       return {
         title,
-        text: `nomailer sends an unsubscribe request to ${offer.domain} now. No cookies or sign-in details are sent with it.${elsewhere}`,
+        text: `NoMailer sends an unsubscribe request to ${offer.domain} now. No cookies or sign-in details are sent with it.${elsewhere}`,
         detail: null,
         action: "Unsubscribe",
       };
     case "mail":
       return {
         title,
-        text: `nomailer sends a message with the subject "${offer.subject ?? "unsubscribe"}" to ${offer.to ?? offer.domain} from this account${offer.body ? ", with the text below" : ""}. It goes through the Outbox like any other message.${elsewhere}`,
+        text: `NoMailer sends a message with the subject "${offer.subject ?? "unsubscribe"}" to ${offer.to ?? offer.domain} from this account${offer.body ? ", with the text below" : ""}. It goes through the Outbox like any other message.${elsewhere}`,
         detail: offer.body ? offer.body : null,
         action: "Send message",
       };

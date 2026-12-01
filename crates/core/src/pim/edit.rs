@@ -708,7 +708,7 @@ pub fn end_before(
         || body.get("recurrenceDates").is_some_and(|d| !d.is_null())
     {
         return Err(EditError(
-            "this series has a repeat pattern nomailer cannot split; change all events instead",
+            "this series has a repeat pattern NoMailer cannot split; change all events instead",
         ));
     }
     let Some(Value::Object(rule)) = body.get("recurrenceRule") else {

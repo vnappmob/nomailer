@@ -539,7 +539,7 @@ pub async fn change_address(app: &App, id: AccountId, input: &str) -> Result<Pre
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let account = app
         .store
         .account(id)

@@ -657,7 +657,7 @@ pub async fn remove_account(app: &App, id: AccountId) -> Result<(), String> {
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+        .map_err(|_| "An earlier sync failed unexpectedly; restart NoMailer.".to_owned())?;
     remove_account_from(&app.store, &app.secrets, id).await?;
     app.imap_pools.remove(id).await;
     Ok(())
@@ -946,7 +946,7 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let started = Instant::now();
     let account = account(app, id)?;
     if !crate::subscription::provides_mail(&account.session_url) {
@@ -1118,7 +1118,7 @@ pub async fn refresh_subscription(app: &App, id: AccountId) -> Result<SyncReport
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let account = account(app, id)?;
     if crate::subscription::provides_mail(&account.session_url) {
         return Err(Failure::other(
@@ -1712,7 +1712,7 @@ pub async fn search_server(
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+        .map_err(|_| "An earlier sync failed unexpectedly; restart NoMailer.".to_owned())?;
     let account = account(app, id)?;
     let mut backend = connect(app, &account).await?;
     search::server(&mut backend, &app.store, id, text, filters)
@@ -1726,7 +1726,7 @@ pub async fn older(app: &App, mailbox: MailboxId) -> Result<(usize, bool), Strin
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| "An earlier sync failed unexpectedly; restart nomailer.".to_owned())?;
+        .map_err(|_| "An earlier sync failed unexpectedly; restart NoMailer.".to_owned())?;
     let stored = app
         .store
         .mailbox(mailbox)

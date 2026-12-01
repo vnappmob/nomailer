@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-store-sqlite"
-description = "The nomailer store on SQLite, for native shells."
+description = "The NoMailer store on SQLite, for native shells."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

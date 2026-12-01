@@ -577,7 +577,7 @@ impl SqliteStore {
         let current = usize::try_from(version).map_err(err)?;
         if current > MIGRATIONS.len() {
             return Err(StoreError(format!(
-                "the database was created by a newer version of nomailer (schema {current})"
+                "the database was created by a newer version of NoMailer (schema {current})"
             )));
         }
         for (index, migration) in MIGRATIONS.iter().enumerate().skip(current) {

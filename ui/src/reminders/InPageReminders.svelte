@@ -111,7 +111,7 @@
     <RemindersApp embedded onempty={() => (open = false)} />
     <footer>
       {#if notify === "unsupported"}
-        <p>This browser cannot show notifications. Reminders appear here while nomailer is open.</p>
+        <p>This browser cannot show notifications. Reminders appear here while NoMailer is open.</p>
       {:else if notify === "blocked"}
         <p>
           Notifications are blocked for this site. Allow them in the browser's site settings to be told
@@ -123,7 +123,7 @@
           <Switch checked={notify === "on"} label="Browser notifications for reminders" onchange={(on) => void turnOn(on)} />
         </label>
         <p>
-          Reminders appear only while nomailer is open in a browser tab. A tab that is closed, or asleep in the
+          Reminders appear only while NoMailer is open in a browser tab. A tab that is closed, or asleep in the
           background, cannot remind you.
         </p>
       {/if}

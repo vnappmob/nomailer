@@ -178,7 +178,7 @@ export async function begin(loginHint?: string): Promise<void> {
   try {
     sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   } catch {
-    throw new Error("The browser does not let nomailer keep the sign-in between pages. Allow site data and try again.");
+    throw new Error("The browser does not let NoMailer keep the sign-in between pages. Allow site data and try again.");
   }
   window.location.assign(
     authorizationUrl(meta, {

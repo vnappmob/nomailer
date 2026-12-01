@@ -71,7 +71,7 @@ test("a due reminder opens the panel, which says its limits, and Dismiss closes 
   await expect(panel).toBeVisible();
   await expect(panel.getByText("1 Reminder", { exact: true })).toBeVisible();
   await expect(panel.getByText("Team meeting")).toBeVisible();
-  await expect(panel.getByText(/only while nomailer is open/)).toBeVisible();
+  await expect(panel.getByText(/only while NoMailer is open/)).toBeVisible();
   await expect(page).toHaveTitle(/^\(1\) /);
   await panel.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(panel).toBeHidden();

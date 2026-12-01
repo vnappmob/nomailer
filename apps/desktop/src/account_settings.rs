@@ -1321,7 +1321,7 @@ pub async fn save(
     let _guard = app
         .sync_lock
         .lock()
-        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let account = own_account(&app.store, id)?;
     let mut tested = run_test(app, &account, form, password, true).await?;
     let moved = tested.report.verdict == Some("moved");
@@ -1397,7 +1397,7 @@ async fn restart_downloads(
     use nomailer_core::backend::mail::{ChangesOutcome, MailBackend as _, SyncScope};
     let _queue = crate::runner::QUEUE_LOCK
         .lock()
-        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart NoMailer."))?;
     let state = if download_all {
         None
     } else {
@@ -1493,7 +1493,7 @@ async fn switch_mailbox(
     let id = account.id;
     let _queue = crate::runner::QUEUE_LOCK
         .lock()
-        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart nomailer."))?;
+        .map_err(|_| Failure::other("The outgoing queue failed unexpectedly; restart NoMailer."))?;
     let reopened = cancel_old_held_sends(app, id).await;
     let current = kind_of(&account.session_url);
     let plan = async {

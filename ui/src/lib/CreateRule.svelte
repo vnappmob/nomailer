@@ -87,7 +87,7 @@
     if (r.reserved) {
       return `The server's script for automatic replies, “${r.reserved.name}”, is active on this account. Open All rules to replace it first.`;
     }
-    if (r.unreadable) return "nomailer cannot read the rules script on the server. Change the rules in webmail.";
+    if (r.unreadable) return "NoMailer cannot read the rules script on the server. Change the rules in webmail.";
     return null;
   }
 
@@ -216,7 +216,7 @@
         <!-- A POP account's rules run here as mail is downloaded (card p6-02, D73). -->
         {LOCAL_LINE}.
       {:else}
-        Rules are saved on the server, so they run for every device, even when nomailer is closed.
+        Rules are saved on the server, so they run for every device, even when NoMailer is closed.
       {/if}
     </p>
     {#if error}<p role="alert" class="error">{error}</p>{/if}

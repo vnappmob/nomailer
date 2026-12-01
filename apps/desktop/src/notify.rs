@@ -107,7 +107,7 @@ pub fn plan(account: AccountId, new: &[(MailboxId, &EmailListItem)]) -> Vec<Show
         .collect();
     if let Some((m, _)) = new.get(INDIVIDUAL) {
         out.push(Shown {
-            title: "nomailer".to_owned(),
+            title: "NoMailer".to_owned(),
             body: format!("{} more new messages", new.len() - INDIVIDUAL),
             target: Target {
                 account_id: account.0,

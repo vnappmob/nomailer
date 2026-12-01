@@ -66,10 +66,10 @@ pub fn rule_from_json(v: &Value, trash: Option<&str>) -> Result<Rule, String> {
                 Some("attachment") => Condition::HasAttachment,
                 Some(kind) => Condition::Contains {
                     field: Field::from_header(kind)
-                        .ok_or("A rule has a condition nomailer does not know.")?,
+                        .ok_or("A rule has a condition NoMailer does not know.")?,
                     text: text.trim().to_owned(),
                 },
-                None => return Err("A rule has a condition nomailer does not know.".to_owned()),
+                None => return Err("A rule has a condition NoMailer does not know.".to_owned()),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -82,7 +82,7 @@ pub fn rule_from_json(v: &Value, trash: Option<&str>) -> Result<Rule, String> {
             None if !folder.is_empty() => folder,
             None => return Err("This account has no Trash folder to delete into.".into()),
         }),
-        _ => return Err("A rule has an action nomailer does not know.".into()),
+        _ => return Err("A rule has an action NoMailer does not know.".into()),
     };
     Ok(Rule {
         name: str_of(v, "name")?.trim().to_owned(),

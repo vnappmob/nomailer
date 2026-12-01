@@ -291,7 +291,7 @@ pub fn save_or_open_bytes(
         }
         if runnable(&name) {
             return Err(
-                "For safety, nomailer does not open programs or scripts. Use Save instead."
+                "For safety, NoMailer does not open programs or scripts. Use Save instead."
                     .to_owned(),
             );
         }

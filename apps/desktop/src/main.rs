@@ -186,9 +186,9 @@ fn report_start_failure(error: &StartError) {
                 &format!("the database has schema {version}, newer than this version knows"),
             );
             let answer = dialog
-                .set_title("nomailer needs to be updated")
+                .set_title("NoMailer needs to be updated")
                 .set_description(
-                    "Your mail data was last opened by a newer version of nomailer, so this \
+                    "Your mail data was last opened by a newer version of NoMailer, so this \
                      version cannot open it. Install the latest version to continue; your \
                      data has not been changed.",
                 )
@@ -206,9 +206,9 @@ fn report_start_failure(error: &StartError) {
         StartError::Other(message) => {
             logging::error("app", &format!("cannot start: {message}"));
             dialog
-                .set_title("nomailer could not start")
+                .set_title("NoMailer could not start")
                 .set_description(format!(
-                    "{message}\n\nQuit and open nomailer again. If this keeps happening, \
+                    "{message}\n\nQuit and open NoMailer again. If this keeps happening, \
                      report the problem."
                 ))
                 .set_buttons(MessageButtons::OkCustom("Quit".to_owned()))
@@ -518,7 +518,7 @@ fn main() {
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {
-        eprintln!("nomailer could not start: {error}");
+        eprintln!("NoMailer could not start: {error}");
         std::process::exit(1);
     }
 }

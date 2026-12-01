@@ -1,6 +1,6 @@
 [package]
 name = "nomailer-core"
-description = "Portable core of nomailer: API, sync engine, operation queue and data model."
+description = "Portable core of NoMailer: API, sync engine, operation queue and data model."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

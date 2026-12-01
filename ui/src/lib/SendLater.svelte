@@ -50,9 +50,9 @@
     <h2 id="send-later-title">Send later</h2>
     <p class="muted">
       {#if limit !== null}
-        The server keeps the message and sends it at that time, even if nomailer is closed.
+        The server keeps the message and sends it at that time, even if NoMailer is closed.
       {:else}
-        This server cannot hold messages. nomailer sends the message at that time, so it must be running then; if it is not, the message goes out the next time it runs.
+        This server cannot hold messages. NoMailer sends the message at that time, so it must be running then; if it is not, the message goes out the next time it runs.
       {/if}
     </p>
     <div class="choices" role="radiogroup" aria-label="Send time">

@@ -96,22 +96,22 @@ test("the Rules page of a POP account says the rules run here and lists the webm
   await expect(settings.getByText("Rules run on the server.")).toHaveCount(0);
   await settings.getByRole("button", { name: "About rules for this account" }).hover();
   await expect(settings.getByRole("tooltip").filter({ hasText: "This is a POP account" })).toContainText(
-    "rules run here when nomailer downloads mail, from top to bottom. They are not synced to webmail or to other devices. Mail already in folders is not touched; use Run now in Mail for that.",
+    "rules run here when NoMailer downloads mail, from top to bottom. They are not synced to webmail or to other devices. Mail already in folders is not touched; use Run now in Mail for that.",
   );
   await page.mouse.move(0, 0);
 
   const warning = settings.locator("[data-webmail-filters]");
-  await expect(warning).toContainText("Some mail will not reach nomailer");
+  await expect(warning).toContainText("Some mail will not reach NoMailer");
   await expect(warning.getByRole("listitem")).toHaveText([
     'Newsletters · Subject contains "newsletter" · move to Newsletters',
     'Supplier quotes · Sender contains "quotes@" · move to Quotes',
   ]);
-  await expect(warning).toContainText("Change or remove these filters in webmail. nomailer only reads them.");
+  await expect(warning).toContainText("Change or remove these filters in webmail. NoMailer only reads them.");
   // Read-only: no buttons besides the [?].
   await expect(warning.getByRole("button")).toHaveCount(1);
   await warning.getByRole("button", { name: "Why mail is missing" }).hover();
   await expect(warning.getByRole("tooltip")).toContainText(
-    "Webmail filters on the server move these messages out of the Inbox before nomailer downloads it. POP only downloads the Inbox, so they stay on the server.",
+    "Webmail filters on the server move these messages out of the Inbox before NoMailer downloads it. POP only downloads the Inbox, so they stay on the server.",
   );
 
   // The rules name their folders as on this computer.
@@ -123,7 +123,7 @@ test("without readable filters that move mail there is no warning", async ({ pag
   const settings = await openPage(page, { ...POP, webmailFilters: [] });
   await expect(settings.getByText("Rules run on this computer · not synced")).toBeVisible();
   await expect(settings.locator("[data-webmail-filters]")).toHaveCount(0);
-  await expect(settings.getByText("Some mail will not reach nomailer")).toHaveCount(0);
+  await expect(settings.getByText("Some mail will not reach NoMailer")).toHaveCount(0);
 });
 
 test("the dialog and form are the usual ones, with the local line and local folders", async ({ page }) => {
