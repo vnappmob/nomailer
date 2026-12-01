@@ -300,12 +300,12 @@ test("ux-70: a failed test, Check against published settings and the unsaved bar
   await expect(host(page, "Incoming")).toBeVisible();
 });
 
-test("ux-70: the sign-in error state keeps its banner and puts the Sign-in group first", async ({ page }) => {
+test("ux-70: the sign-in error state shows the pinned error and puts the Sign-in group first", async ({ page }) => {
   await withAccounts(page);
   await page.goto("/?window=settings#password-2");
   const sheet = sheetOf(page);
   await expect(sheet).toBeVisible();
-  await expect(sheet.locator("[data-signin-banner]")).toContainText("Can't sign in");
+  await expect(sheet.locator("[data-signin-error]")).toContainText("Couldn't sign in to the IMAP server");
   const form = sheet.locator("[data-change-settings]");
   await expect(form.locator(".af-h").first()).toHaveText("Sign-in");
   await expect(sheet.getByLabel("Password")).toBeFocused();

@@ -571,6 +571,20 @@ mod mac {
             include_str!("shell_ui/folder-tree.init.js"),
             include_str!("shell_ui/folder-tree.js"),
         );
+        check(
+            handle,
+            "account details: a failed Test is a red block pinned above the footer and outlines Password (ux-72)",
+            "index.html?window=settings&page=accounts",
+            include_str!("shell_ui/account-server.init.js"),
+            include_str!("shell_ui/account-server.js"),
+        );
+        check(
+            handle,
+            "account details: a sign-in error opens on Server with Password first and the error pinned (ux-72)",
+            "index.html?window=settings#password-2",
+            include_str!("shell_ui/account-server.init.js"),
+            include_str!("shell_ui/account-server-signin.js"),
+        );
         images_policy();
         remote_images(handle);
 

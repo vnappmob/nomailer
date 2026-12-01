@@ -68,7 +68,7 @@
     account: Account;
     /** The shell can change the server settings; else only the password (the web client). */
     canChange: boolean;
-    /** Why the account cannot sign in, when the sheet was opened for that: the banner, and the password first. */
+    /** Why the account cannot sign in, when the sheet was opened for that: the pinned error block, and the password first. */
     signInError?: string | null;
     /** Opened from a network error: "Check against published settings" takes the focus. */
     focusCheck?: boolean;
@@ -102,6 +102,10 @@
   /** The values `report` was made with; a change to any field clears the result. */
   let reportKey = $state<string | null>(null);
   let passwordError = $state<string | null>(null);
+  /** What the pinned block says about the last refused password; it stays until the next test. */
+  let refusal = $state<string | null>(null);
+  /** The password has not been typed since the sheet opened on a sign-in error: its outline is red. */
+  let untouched = $state(true);
   /** What the tab says after a save: the settings or the password. */
   let note = $state<string | null>(null);
   let passwordNote = $state<string | null>(null);
@@ -130,6 +134,9 @@
   let passwordOnly = $derived(!formChanged && password !== "");
   let oauth = $derived(account.signIn === "server");
   let banner = $derived(signInError !== null && !fixed ? signInError : null);
+  /** A refused password is said in the pinned block while the sheet shows a sign-in error, else under the field. */
+  let passwordMarked = $derived(marked.has("password") || passwordError !== null || (banner !== null && !oauth && untouched));
+  let shownError = $derived(banner && !oauth ? null : passwordError);
 
   $effect(() => {
     dirty = formChanged || password !== "" || mode === "confirm";
@@ -173,7 +180,7 @@
   onMount(async () => {
     await load();
     // The password field is part of the form, which exists once the settings are read: it takes the focus
-    // that the sign-in banner asks for, after the sheet's own first focus.
+    // that the sign-in error asks for, after the sheet's own first focus.
     if (banner && !oauth) setTimeout(() => void focus("[data-password-field]"), 0);
     // Opened from a network error: the check is the next step. The summary appears only once the
     // settings are read; after the sheet's own first focus, which runs on the next task.
@@ -238,7 +245,7 @@
         await load();
         note = choices
           ? `${account.name} now uses ${host}. Its mail is downloading.`
-          : `The server settings of ${account.name} were saved. NoMailer is reconnecting; nothing is downloaded again.`;
+          : `The server settings of ${account.name} were saved.`;
         onsaved();
         // The buttons that were pressed are gone with the changes.
         void focus("[data-details-done]");
@@ -265,13 +272,16 @@
     try {
       await bridge.updatePassword(account.id, password);
       password = "";
-      passwordNote = "Password saved.";
+      refusal = null;
+      if (banner) note = `Signed in. The password of ${account.name} was saved.`;
+      else passwordNote = "Password saved.";
       fixed = true;
       onpassword();
       void focus("[data-password-field]");
       return true;
     } catch (e) {
       passwordError = passwordFailure(e);
+      refusal = passwordError;
       return false;
     } finally {
       busy = null;
@@ -364,6 +374,18 @@
     }
   }
 
+  /** The servers as a sign-in error shows them: the incoming one refused, the outgoing one not tried. */
+  let signInRows = $derived.by(() => {
+    if (!stored) return [];
+    const line = (c: { host: string; port: number; security: ConnectionSecurity }) =>
+      `${c.host}:${c.port} · ${c.security === "tls" ? "SSL/TLS" : "STARTTLS"}`;
+    if (stored.kind === "jmap") return [{ label: "Server (JMAP)", line: hostOf(stored.server), word: "Refused" }];
+    const rows = [];
+    if (stored.incoming) rows.push({ label: `Incoming (${KIND_SHORT[stored.kind]})`, line: line(stored.incoming), word: "Refused" });
+    if (stored.outgoing) rows.push({ label: "Outgoing (SMTP)", line: line(stored.outgoing), word: "Not tried" });
+    return rows;
+  });
+
   let summary = $derived.by(() => {
     if (!stored) return null;
     const host = stored.kind === "jmap" ? hostOf(stored.server) : (stored.incoming?.host ?? "");
@@ -423,8 +445,12 @@
           autocomplete="current-password"
           spellcheck="false"
           placeholder={banner ? "Current password" : "Leave empty to keep the saved password"}
-          class:invalid={marked.has("password") || passwordError !== null}
-          aria-invalid={marked.has("password") || passwordError !== null}
+          class:invalid={passwordMarked}
+          aria-invalid={passwordMarked}
+          oninput={() => {
+            untouched = false;
+            passwordError = null;
+          }}
           aria-describedby="as-pw-note"
           data-password-field
           data-autofocus={banner ? true : undefined}
@@ -435,8 +461,8 @@
             }
           }}
         />
-        <span class="af-help" id="as-pw-note" class:error={passwordError !== null} role={passwordError ? "alert" : passwordNote ? "status" : undefined}>
-          {#if !passwordError && !passwordNote}<Icon name="lock" size={12} />{/if}{passwordError ??
+        <span class="af-help" id="as-pw-note" class:error={shownError !== null} role={shownError ? "alert" : passwordNote ? "status" : undefined}>
+          {#if !shownError && !passwordNote}<Icon name="lock" size={12} />{/if}{shownError ??
             passwordNote ??
             (bridge.settings.passwordsKept === "memory"
               ? "The password is kept in this tab's memory only. A new one is kept only if the server accepts it."
@@ -530,15 +556,6 @@
         </div>
         <SwitchConfirm report={current} bind:downloads bind:local />
       {:else}
-        {#if banner}
-          <div class="banner" role="alert" data-signin-banner>
-            <Icon name="lock" />
-            <div>
-              <b>Can't sign in{summary ? ` to ${summary.line.split(" · ")[1]}` : ""}</b>
-              <span>{banner} Type the current password below and save it. If your provider moved your mailbox, check the settings against the published ones.</span>
-            </div>
-          </div>
-        {/if}
         {#if summary}
           <div class="sum" data-server-summary>
             <Icon name="mail" />
@@ -547,9 +564,6 @@
               ><Icon name="sync" size={14} />Check against published settings</button
             >
           </div>
-        {/if}
-        {#if note}
-          <p class="saved" role="status" data-settings-note>{note}</p>
         {/if}
         {#if loadError}
           <p class="error" role="alert">{loadError}</p>
@@ -626,7 +640,38 @@
       {/if}
     </div>
 
-    {#if mode === "form" && current}
+    {#if mode === "form" && !current && note}
+      <div class="pin">
+        <div class="res" role="status" data-settings-note>
+          <div class="r1">
+            <span class="c" aria-hidden="true"><Icon name="check" size={14} /></span>
+            <div><b>{note}</b></div>
+          </div>
+        </div>
+      </div>
+    {:else if mode === "form" && !current && banner && !oauth && stored}
+      <div class="pin">
+        <div class="res bad" role="alert" data-signin-error>
+          <div class="r1">
+            <span class="c" aria-hidden="true"><Icon name="close" size={14} /></span>
+            <div>
+              <b>Couldn't sign in to the {stored.kind === "jmap" ? "JMAP" : KIND_SHORT[stored.kind]} server</b>
+              <small
+                >{refusal ??
+                  `${banner} Type the current password above, then Test and save password. If your provider moved your mailbox, use Check against published settings.`}</small
+              >
+            </div>
+          </div>
+          <dl>
+            {#each signInRows as r (r.label)}
+              <dt>{r.label}</dt>
+              <dd>{r.line}</dd>
+              <dd class={r.word === "Not tried" ? "na" : "no"}>{r.word}</dd>
+            {/each}
+          </dl>
+        </div>
+      </div>
+    {:else if mode === "form" && current}
       <div class="pin">
         <div class="res" class:bad={failed} role={failed ? "alert" : "status"} data-test-result={failed ? "failed" : (current.verdict ?? "")}>
           <div class="r1">
@@ -752,30 +797,6 @@
     letter-spacing: 0;
     text-transform: none;
   }
-  .banner {
-    display: flex;
-    gap: var(--space-3);
-    align-items: flex-start;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--danger);
-    border-radius: var(--radius-md);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-  }
-  .banner :global(svg) {
-    flex: none;
-    margin-top: 1px;
-  }
-  .banner b {
-    display: block;
-    font-size: var(--text-md);
-    font-weight: var(--weight-strong);
-  }
-  .banner span {
-    color: var(--text);
-  }
   .sum {
     display: flex;
     gap: var(--space-3);
@@ -807,11 +828,6 @@
     align-items: center;
     gap: var(--space-1);
   }
-  .saved {
-    margin: 0;
-    color: var(--text-secondary);
-    font-size: var(--text-sm);
-  }
   .invalid {
     border-color: var(--danger) !important;
   }
@@ -834,8 +850,7 @@
     max-width: 440px;
     box-sizing: border-box;
   }
-  /* The form starts a step below the banner, the summary and the note above it. */
-  .banner ~ .af,
+  /* The form starts a step below the summary above it. */
   .sum ~ .af {
     margin-top: var(--space-2);
   }
@@ -871,6 +886,9 @@
     margin: 0;
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
+  }
+  dd.na {
+    color: var(--text-tertiary);
   }
   .pin {
     flex: none;

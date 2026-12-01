@@ -256,7 +256,7 @@ test("ux-65: the unsaved bar asks in the footer; its Save works once Test has pa
   expect(await argsOf(page, "changeAccountSettings")).toHaveLength(1);
 });
 
-test("ux-65: a sign-in error opens the sheet on Server with the banner and the password first", async ({ page }) => {
+test("ux-65: a sign-in error opens the sheet on Server with the pinned error and the password first", async ({ page }) => {
   await withAccounts(page);
   await page.addInitScript(() => {
     const o = window.__nomailerStubOverrides as Record<string, unknown>;
@@ -267,7 +267,7 @@ test("ux-65: a sign-in error opens the sheet on Server with the banner and the p
   await page.goto("/?window=settings#password-2");
   const sheet = sheetOf(page);
   await expect(sheet.getByRole("tab", { name: "Server" })).toHaveAttribute("aria-selected", "true");
-  await expect(sheet.locator("[data-signin-banner]")).toContainText("Can't sign in");
+  await expect(sheet.locator("[data-signin-error]")).toContainText("Couldn't sign in to the IMAP server");
   const field = sheet.getByLabel("Password");
   await expect(field).toBeFocused();
   await expect(row(page, "Personal").locator("[data-status-line]")).toHaveText("Can't sign in");
@@ -279,8 +279,8 @@ test("ux-65: a sign-in error opens the sheet on Server with the banner and the p
   await expect(sheet.getByRole("alert").filter({ hasText: "did not accept this password" })).toBeVisible();
   await field.fill("right");
   await save.click();
-  await expect(sheet.getByText("Password saved.")).toBeVisible();
-  await expect(sheet.locator("[data-signin-banner]")).toHaveCount(0);
+  await expect(sheet.locator("[data-settings-note]")).toHaveText("Signed in. The password of Personal was saved.");
+  await expect(sheet.locator("[data-signin-error]")).toHaveCount(0);
   await expect(row(page, "Personal").locator("[data-status-line]")).toHaveCount(0);
   expect(await argsOf(page, "updatePassword")).toEqual([
     [2, "wrong"],
