@@ -880,6 +880,8 @@ export type SettingsPage =
   | `password-${number}`
   /** Accounts, with "Change account settings" of the account with this id open (ux-41). */
   | `server-${number}`
+  /** Accounts, with the details of the account with this id open on General (ux-71). */
+  | `details-${number}`
   /** Rules or Automatic replies of the account with this id: the selected folder's (D50). */
   | `rules-${number}`
   | `auto-replies-${number}`;

@@ -71,7 +71,7 @@ test("Settings open in a dialog with only the pages the web client backs, and Es
   await expect(dialog.getByText(/stay in the tab's memory only/)).toBeVisible();
   await dialog.locator("[data-open-details]").first().click();
   const details = page.getByRole("dialog", { name: "Account details" });
-  await expect(details.getByLabel("Account name")).toBeDisabled();
+  await expect(details.getByLabel("Account name", { exact: true })).toBeDisabled();
   await details.getByRole("tab", { name: "Server" }).click();
   await expect(details.getByLabel("Password")).toBeVisible();
   await expect(details).toContainText("kept in this tab's memory only");

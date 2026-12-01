@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Changed
 
+- **Mailbox space under each account name.** The folder pane shows a thin bar and the size of the mailbox under the account name, in place of the meter at the foot of the pane. Hover over it, or tab to it, for how much is used; click it for the account's details. It turns orange above 80 percent and red above 99, and stays visible when the account is collapsed from orange on. Turn it off per account in Account details, General, or from the account's context menu.
 - **The name is written NoMailer.** The app, its installers, the website and the documents now write the name as NoMailer. Nothing changes for an installed copy: your accounts, passwords and settings stay where they are, and updates arrive as before. On a Mac the app you installed earlier keeps its file name in Applications.
 
 ### Fixed

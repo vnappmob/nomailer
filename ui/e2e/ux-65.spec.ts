@@ -97,7 +97,7 @@ test("ux-65: the tabs of each kind of account; General holds name, colour, defau
   await page.goto("/?window=settings&page=accounts");
   const sheet = await open(page, "Work");
   await expect(sheet.getByRole("tab")).toHaveText(["General", "Server", "Remove"]);
-  await expect(sheet.getByLabel("Account name")).toHaveValue("Work");
+  await expect(sheet.getByLabel("Account name", { exact: true })).toHaveValue("Work");
   await expect(sheet.getByRole("group", { name: "Colour of Work" }).getByRole("button")).toHaveCount(8);
   await expect(sheet).toContainText("New messages are sent from this account.");
   await expect(sheet.locator("[data-quota-account]")).toContainText("(74%)");
