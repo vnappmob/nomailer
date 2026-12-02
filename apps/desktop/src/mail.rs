@@ -423,6 +423,8 @@ fn from_autoconfig(
 /// Checks the address and credentials with the server, then stores the
 /// account and puts the password in the Keychain. An `imap:` or `imaps:`
 /// address (from discovery) adds an IMAP account.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_account(
     app: &App,
     server: &str,
@@ -592,11 +594,12 @@ async fn check_stored(app: &App, account: &Account, password: &str) -> Result<()
 /// password is never logged; see "Sign-in errors, stored passwords and
 /// refused changes" in the architecture document.
 pub async fn update_password(app: &App, id: AccountId, password: &str) -> Result<(), Failure> {
+    let account = account(app, id)?;
+    let password = &password_for(&account.session_url, password);
+    // After the spaces of an app password are gone: one of only spaces is empty.
     if password.is_empty() {
         return Err(Failure::other("Enter the new password."));
     }
-    let account = account(app, id)?;
-    let password = &password_for(&account.session_url, password);
     check_stored(app, &account, password).await?;
     replace_password(&app.secrets, id, password).await?;
     // A staged password from an interrupted settings change (card ux-41,
@@ -647,6 +650,8 @@ async fn replace_password<S: SecretStore>(
 /// Checks an IMAP account with both servers (IMAP login, then SMTP sign-in)
 /// and stores it. See "Adding the account" under "P5: IMAP account (early,
 /// D33)" in the architecture document.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_imap_account(
     app: &App,
     address: AccountAddress,
@@ -686,6 +691,8 @@ pub async fn add_imap_account_checked(
 /// Checks a POP3 account with both servers (POP3 login, then SMTP sign-in)
 /// and stores it. See "Adding the account" under "P6: POP3 account (early,
 /// D34)" in the architecture document.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_pop3_account(
     app: &App,
     address: Pop3Address,
