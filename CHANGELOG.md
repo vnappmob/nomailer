@@ -6,6 +6,9 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- **Gmail and iCloud Mail accounts with an app password.** When the server found for your address belongs to Google or Apple, adding the account asks for an app password instead of your account password, explains why and links to the provider's page on creating one. If the server refuses it, the sheet stays open and says what to do; a saved app password that stops working is explained the same way in Account details. Spaces pasted with an app password are removed. Not yet checked against real Gmail or iCloud mailboxes.
+- **What the server says about a refused sign-in.** When a mail server explains why it refused a password, its words are shown under the error as "Server says", with web addresses in it opening in your browser.
+
 - **New folder on every account.** "New folder…" on an account's header menu, "New subfolder…" on a folder's menu and the shortcut (Cmd+Shift+N on macOS, Ctrl+Shift+E on Windows and Linux) now work on JMAP and IMAP accounts as well as POP. The folder appears at once and is created on the server when you are online. The "On this computer only" note is shown only for POP accounts.
 
 ### Fixed

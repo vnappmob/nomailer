@@ -3554,3 +3554,75 @@ mod trusted_domain_tests {
         }
     }
 }
+
+/// Card p5-12: links open only when `https:`, failures carry the refusing
+/// server and its words, and accounts on a profile's hosts report it.
+#[cfg(test)]
+mod sign_in_profile_tests {
+    use super::{FailureDto, SignInProfileDto, https_link};
+    use crate::mail::{self, Failure};
+    use nomailer_core::backend::mail::{ErrorKind, MailError};
+
+    #[test]
+    fn only_https_addresses_with_a_host_open() {
+        assert!(https_link("https://support.google.com/accounts/answer/185833").is_some());
+        assert!(https_link(" https://example.test/help ").is_some());
+        for refused in [
+            "http://example.test/",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "mailto:user@example.test",
+            "https://",
+            "not a url",
+        ] {
+            assert!(https_link(refused).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_failure_carries_the_server_and_its_words() {
+        let e = nomailer_backend_imap::SignInError {
+            error: MailError::Authentication,
+            server_says: Some("Application-specific password required".into()),
+        };
+        let mut f = Failure::sign_in(&e);
+        f.server = Some("incoming");
+        let json = serde_json::to_value(FailureDto::from(f)).unwrap();
+        assert_eq!(json["kind"], "auth");
+        assert_eq!(json["server"], "incoming");
+        assert_eq!(json["serverSays"], "Application-specific password required");
+        // Nothing extra for a failure without them.
+        let json =
+            serde_json::to_value(FailureDto::from(Failure::new(ErrorKind::Other, "x"))).unwrap();
+        assert!(json.get("server").is_none() && json.get("serverSays").is_none());
+    }
+
+    #[test]
+    fn accounts_on_a_profiles_hosts_report_it_and_lose_spaces() {
+        let gmail = "imaps://imap.gmail.com:993/?smtp=submission://smtp.gmail.com:587&address=user%40example.test";
+        let apple = "imaps://imap.mail.me.com:993/?smtp=submission://smtp.mail.me.com:587&address=user%40example.test";
+        let other = "imaps://imap.example.test:993/?smtp=submission://smtp.example.test:587&address=user%40example.test";
+        let profile = mail::sign_in_profile(gmail)
+            .map(SignInProfileDto::from)
+            .unwrap();
+        let json = serde_json::to_value(&profile).unwrap();
+        assert_eq!(json["providerName"], "Google");
+        assert_eq!(json["passwordKind"], "app_password");
+        assert_eq!(
+            json["helpUrl"],
+            "https://support.google.com/accounts/answer/185833"
+        );
+        assert_eq!(mail::sign_in_profile(apple).unwrap().provider_name, "Apple");
+        assert!(mail::sign_in_profile(other).is_none());
+        assert!(mail::sign_in_profile("https://mail.example.test/jmap").is_none());
+        assert_eq!(
+            mail::password_for(gmail, "abcd efgh ijkl mnop"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(mail::password_for(other, "with space"), "with space");
+        assert_eq!(
+            mail::password_for("https://mail.example.test/jmap", " a b "),
+            " a b "
+        );
+    }
+}

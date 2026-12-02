@@ -207,6 +207,7 @@ Work:
 - Rules on IMAP accounts. Built early (D71, card p5-08): the rules dialog stores its Sieve script through ManageSieve (RFC 5804) on the IMAP host, port 4190, with `STARTTLS` required; tested against recorded transcripts and once against the Dovecot test mailbox through the opt-in `dev_server_imap_sieve` test, including a message filed by a rule; other servers not yet tested. No setting for another ManageSieve host or port.
 - CalDAV and CardDAV pairing for IMAP accounts, as accounts without mail linked to the mail account (D59); Google needs OAuth sign-in first.
 - Compatibility testing: Dovecot, Gmail (app passwords), Outlook.com, Yahoo and common hosting providers.
+- App passwords for Gmail and iCloud Mail. Built early (D78, card p5-12): a sign-in profile matched on the server's host name names the provider, asks for an app password with a link to the provider's help page, removes the spaces pasted with it, and explains a refused one; every server's own words on a refused sign-in are shown. Tested against hand-written transcripts only; no Gmail or iCloud test mailbox exists.
 
 Exit criteria:
 - A maintainer runs an IMAP mailbox in parallel for two weeks with no sync errors.
