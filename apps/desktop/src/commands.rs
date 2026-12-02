@@ -1572,15 +1572,19 @@ pub(crate) async fn blocking_checked<T: Send + 'static>(
         .map_err(FailureDto::from)
 }
 
+/// Syncs an account. `all` runs every side step too (Sync, F9, start-up;
+/// card p2-35, D79); otherwise they run when due.
 #[tauri::command]
 pub async fn sync_account(
     app: AppState<'_>,
     push: PushState<'_>,
     account_id: i64,
+    all: Option<bool>,
 ) -> Result<SyncReportDto, FailureDto> {
     let app = Arc::clone(&app);
+    let all = all.unwrap_or(true);
     let report = blocking_checked(move || {
-        let report = block_on(mail::sync_checked(&app, AccountId(account_id)))?;
+        let report = block_on(mail::sync_checked(&app, AccountId(account_id), all))?;
         mail::wake_account(&app, AccountId(account_id));
         // Bodies are prefetched by the background thread, which the sync
         // woke (card ux-35, D49).

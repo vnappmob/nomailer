@@ -207,8 +207,11 @@ export interface CoreBridge {
   /** A page of All Inboxes over `accountIds` as conversations, in the order of `sort` as `listConversations` (newest first without it); a conversation never spans accounts. */
   listViewConversations(accountIds: number[], offset: number, limit: number, read?: ReadFilter, sort?: ListSort): Promise<EmailRow[]>;
   /** Brings the local store up to date with the server. Rejects with a
-   * `BridgeError`, whose `kind` says what failed. */
-  syncAccount(accountId: number): Promise<SyncReport>;
+   * `BridgeError`, whose `kind` says what failed. The mail is always
+   * synced; `all` (the default) also reads the identities, automatic
+   * replies, rules, templates, quota, calendars and contacts, which a shell
+   * may otherwise read on a schedule of its own (card p2-35, D79). */
+  syncAccount(accountId: number, options?: { all?: boolean }): Promise<SyncReport>;
   /**
    * Whether opening the account should sync it (card p2-34): false while
    * its push stream is open or within a minute of a successful sync. A

@@ -90,6 +90,17 @@ async fn run_account(app: &App, account: AccountId) {
             return;
         }
     };
+    // What the user changed, so the sync after the run reads it back as the
+    // server holds it (card p2-35, D79).
+    let written = app
+        .store
+        .operations(account)
+        .unwrap_or_default()
+        .iter()
+        .filter(|op| op.state != nomailer_core::model::OperationState::Failed)
+        .fold(crate::side_steps::Steps::NONE, |steps, op| {
+            steps.union(crate::side_steps::Steps::written_by(&op.kind))
+        });
     // Mail operations first, then calendar and contact ones (P3), which
     // share the operations table but run in their own loop.
     let report = match run_due(&mut backend, &app.store, &SystemClock, account).await {
@@ -118,8 +129,10 @@ async fn run_account(app: &App, account: AccountId) {
             drop(backend);
             if report.changed_server() {
                 // Show the result in Drafts and Sent; a failed sync is
-                // reported the next time the user syncs.
-                let _ = mail::sync(app, account).await;
+                // reported the next time the user syncs. Side steps run for
+                // the kinds just written, or when due.
+                crate::side_steps::request(account, written);
+                let _ = mail::sync_checked(app, account, false).await;
             }
             logging::debug(
                 "timing",

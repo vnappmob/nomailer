@@ -15,6 +15,9 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Switching accounts no longer syncs every account.** Opening another account shows its mail from this computer at once and syncs only that account, and only when it has not been brought up to date recently (within a minute, or five minutes while push is connected). Sync (F9) and start-up still sync every account. This saves about a second of network work per switch with three accounts and no longer holds back new-mail updates of the other accounts.
 
+- **Less work in the background between syncs.** A sync that finds nothing new now brings only the mail up to date; identities, automatic replies, rules, templates, the mailbox quota, shared accounts, calendars and contacts are read when the server reports a change to them, after you change them, at Sync (F9) and start-up, and otherwise every 15 minutes. The five-minute check of IMAP folders other than the Inbox only opens folders whose state changed, also on servers without the `QRESYNC` extension. A change made elsewhere that the server does not report, such as a rule edited in webmail on an IMAP account, can take up to 15 minutes to show; press Sync to read it at once.
+- **The outbox is not read while the window is hidden.** It is read again as soon as the window shows.
+
 ### Fixed
 
 - **Code and quotes no longer make a message wider than the reading pane.** Code blocks, inline code and long strings without spaces now wrap inside the pane, also in quoted replies, in tables and when the message's own formatting asks for them not to wrap, so you no longer have to scroll a whole message sideways. Ordinary messages look as before.

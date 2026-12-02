@@ -93,7 +93,9 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// connection is noticed (the scheduler expects to hear from a stream).
 const IDLE_SLICE: Duration = Duration::from_secs(25);
 
-/// While IDLE watches the inbox, the other folders are synced this often.
+/// While IDLE watches the inbox, the other folders are looked at this
+/// often: a mail sync, in which a folder whose status shows no change is
+/// not selected (card p2-35, D79).
 const POLL_MS: i64 = 5 * 60 * 1000;
 
 /// Messages to an account's push thread.
@@ -158,6 +160,7 @@ impl Push {
             threads.remove(&id);
         }
         crate::freshness::forget(id);
+        crate::side_steps::forget(id);
     }
 
     /// Tells the account's thread that its credentials work again.
@@ -174,6 +177,9 @@ pub(crate) trait Host {
     fn exists(&self) -> bool;
     /// Runs the incremental sync of `kinds` and tells the UI.
     fn sync(&self, kinds: SyncKinds);
+    /// The kinds the stream itself named for the sync about to run, as
+    /// opposed to a catch-up or fallback sync (card p2-35).
+    fn signalled(&self, _kinds: SyncKinds) {}
     /// Opens the push stream.
     fn open(&self) -> Result<Stream, OpenError>;
     /// The stream opened or closed (card p2-34).
@@ -211,13 +217,12 @@ impl Host for AppHost<'_> {
             // An account without mail (D59): the account sync refreshes its
             // calendar when the refresh is due; this thread's fallback
             // timer is its clock.
-            let outcome = block_on(mail::sync_checked(self.app, self.id));
+            let outcome = block_on(mail::sync_checked(self.app, self.id, false));
             let changed = matches!(&outcome, Ok(r) if r.full || r.stored + r.removed > 0);
             self.tell(outcome.map(|_| ()));
             let calendar = SyncKinds {
-                mail: false,
                 calendar: true,
-                contacts: false,
+                ..SyncKinds::default()
             };
             if changed && let Some(event) = pim_event(self.id, calendar) {
                 let _ = self.handle.emit(PIM_CHANGED, event);
@@ -225,26 +230,40 @@ impl Host for AppHost<'_> {
             return;
         }
         if !kinds.mail {
-            // Only calendars or contacts changed: their sync alone.
-            if let Err(e) = block_on(mail::sync_pim(self.app, self.id, kinds)) {
-                crate::logging::warn(
-                    "push",
-                    &format!("account {}: calendars and contacts: {e}", self.id.0),
-                );
-            }
-            if let Some(event) = pim_event(self.id, kinds) {
-                let _ = self.handle.emit(PIM_CHANGED, event);
+            // Only calendars, contacts or account settings changed: the
+            // side steps asked for (and any that are due) alone.
+            match block_on(mail::sync_side(self.app, self.id)) {
+                Ok(ran) => {
+                    let pim = SyncKinds {
+                        calendar: ran.calendars,
+                        contacts: ran.contacts,
+                        ..SyncKinds::default()
+                    };
+                    if let Some(event) = pim_event(self.id, pim) {
+                        let _ = self.handle.emit(PIM_CHANGED, event);
+                    }
+                    // The UI reads automatic replies and rules again on
+                    // `mail-changed`.
+                    if ran.identities || ran.auto_replies || ran.rules || ran.templates {
+                        let _ = self.handle.emit(MAIL_CHANGED, self.id.0);
+                    }
+                }
+                Err(e) => {
+                    crate::logging::warn("push", &format!("account {}: side steps: {e}", self.id.0))
+                }
             }
             return;
         }
-        let outcome = block_on(mail::sync_checked(self.app, self.id)).map(|_| ());
+        // A catch-up or fallback sync, a mail change or the IMAP poll: the
+        // mail, and the side steps when due or asked for (card p2-35).
+        let outcome = block_on(mail::sync_checked(self.app, self.id, false)).map(|_| ());
         let synced = outcome.is_ok();
         if synced {
             mail::wake_account(self.app, self.id);
         }
         self.tell(outcome);
-        // The account sync brings calendars and contacts up to date too;
-        // the UI reads `mail-changed` as covering them.
+        // When the account sync ran the calendar and contacts steps, the UI
+        // reads `mail-changed` as covering them.
         // Bodies are prefetched by the background thread, which the sync
         // woke (card ux-35, D49).
         let _ = self.handle.emit(MAIL_CHANGED, self.id.0);
@@ -252,6 +271,10 @@ impl Host for AppHost<'_> {
 
     fn stream_open(&self, open: bool) {
         crate::freshness::stream(self.id, open);
+    }
+
+    fn signalled(&self, kinds: SyncKinds) {
+        crate::side_steps::request(self.id, crate::side_steps::Steps::named_by(kinds));
     }
 
     fn open(&self) -> Result<Stream, OpenError> {
@@ -289,7 +312,7 @@ pub(crate) enum Stream {
         watch: InboxWatch<
             <crate::connector::TcpConnector as nomailer_backend_imap::StreamConnector>::Stream,
         >,
-        /// When the whole account was last synced because of the poll.
+        /// When the account's mail was last synced because of the poll.
         last_poll: i64,
     },
 }
@@ -357,6 +380,7 @@ fn run_stream(host: &impl Host, signals: &Receiver<Signal>) {
         }
         match scheduler.next(now()) {
             PushAction::Sync => {
+                host.signalled(scheduler.signalled());
                 host.sync(scheduler.kinds());
                 scheduler.synced(now());
             }
@@ -415,9 +439,11 @@ fn run_stream(host: &impl Host, signals: &Receiver<Signal>) {
                             let t = now();
                             scheduler.heard(t);
                             // Other folders have no IDLE; they are polled.
+                            // Either way only mail is named: the side steps
+                            // keep their own schedule (card p2-35).
                             if event == WatchEvent::Changed || t - *last_poll >= POLL_MS {
                                 *last_poll = t;
-                                scheduler.changed(t);
+                                scheduler.changed_kinds(t, SyncKinds::MAIL);
                             }
                         }
                         Err(_) => {

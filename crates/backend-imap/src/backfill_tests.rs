@@ -69,7 +69,7 @@ fn synced_store() -> (MemStore, AccountId, MailboxId) {
     let mailbox = store.mailboxes(account).unwrap()[0].id;
     store.upsert_emails(account, &[summary(5)]).unwrap();
     store
-        .set_mailbox_sync_state(mailbox, Some(&format!("imap1:{VALIDITY}:6:20")))
+        .set_mailbox_sync_state(mailbox, Some(&format!("imap2:{VALIDITY}:6:20:4")))
         .unwrap();
     store.set_mailbox_backfill(mailbox, None, false).unwrap();
     store
@@ -122,8 +122,12 @@ async fn an_icloud_like_server_is_backfilled_checked_and_repaired() {
 
     // A fault the changes missed: the store holds UID 4, which the server
     // expunged, and STATUS now says 3.
+    // A sync stored the state with the new count (card p2-35).
     store.upsert_emails(account, &[summary(4)]).unwrap();
     store.replace_mailboxes(account, &[inbox(3)]).unwrap();
+    store
+        .set_mailbox_sync_state(mailbox, Some(&format!("imap2:{VALIDITY}:6:20:3")))
+        .unwrap();
     let check = reconcile::check(&mut b, &store, account, &mut memo)
         .await
         .unwrap();

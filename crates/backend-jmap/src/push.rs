@@ -21,6 +21,15 @@ pub const CALENDAR_TYPES: [&str; 2] = ["Calendar", "CalendarEvent"];
 /// The data types the contacts sync reads (JMAP for Contacts).
 pub const CONTACTS_TYPES: [&str; 2] = ["AddressBook", "ContactCard"];
 
+/// The data type of the identities sync (RFC 8621 section 6).
+pub const IDENTITY_TYPE: &str = "Identity";
+
+/// The data type of the automatic replies sync (RFC 8621 section 8).
+pub const VACATION_TYPE: &str = "VacationResponse";
+
+/// The data type of the rules sync (RFC 9661).
+pub const SIEVE_TYPE: &str = "SieveScript";
+
 /// What one account's push stream asks for, and which sync a state change
 /// calls for. Only types the session supports are asked for: the
 /// reference server refuses the whole stream for a type it does not know.
@@ -30,6 +39,9 @@ pub struct Subscription {
     mail: String,
     calendars: Option<String>,
     contacts: Option<String>,
+    /// Account data types of the mail account the session offers, asked
+    /// for so that a sync reads them only when they change (card p2-35).
+    settings: Vec<&'static str>,
 }
 
 impl Subscription {
@@ -41,7 +53,23 @@ impl Subscription {
             mail: mail.to_owned(),
             calendars: calendars.map(str::to_owned),
             contacts: contacts.map(str::to_owned),
+            settings: Vec::new(),
         }
+    }
+
+    /// Also asks for the identities, automatic replies and Sieve scripts of
+    /// the mail account, each when `true` (the session offers it).
+    #[must_use]
+    pub fn with_settings(mut self, identities: bool, auto_replies: bool, rules: bool) -> Self {
+        self.settings = [
+            (identities, IDENTITY_TYPE),
+            (auto_replies, VACATION_TYPE),
+            (rules, SIEVE_TYPE),
+        ]
+        .into_iter()
+        .filter_map(|(offered, t)| offered.then_some(t))
+        .collect();
+        self
     }
 
     #[must_use]
@@ -50,6 +78,11 @@ impl Subscription {
             &session.account_id,
             session.calendars_account_id.as_deref(),
             session.contacts_account_id.as_deref(),
+        )
+        .with_settings(
+            session.can_submit,
+            session.can_auto_reply,
+            session.can_sieve,
         )
     }
 
@@ -63,6 +96,7 @@ impl Subscription {
         if self.contacts.is_some() {
             types.extend(CONTACTS_TYPES);
         }
+        types.extend(&self.settings);
         types
     }
 
@@ -73,10 +107,14 @@ impl Subscription {
         let touches = |account: Option<&String>, types: &[&str]| {
             account.is_some_and(|a| change.touches(a, types))
         };
+        let setting = |t: &str| self.settings.contains(&t) && change.touches(&self.mail, &[t]);
         SyncKinds {
             mail: touches(Some(&self.mail), &MAIL_TYPES),
             calendar: touches(self.calendars.as_ref(), &CALENDAR_TYPES),
             contacts: touches(self.contacts.as_ref(), &CONTACTS_TYPES),
+            identities: setting(IDENTITY_TYPE),
+            auto_replies: setting(VACATION_TYPE),
+            rules: setting(SIEVE_TYPE),
         }
     }
 }
@@ -277,6 +315,24 @@ mod tests {
             contacts.types(),
             ["Email", "Mailbox", "AddressBook", "ContactCard"]
         );
+    }
+
+    #[test]
+    fn account_settings_are_asked_for_when_offered_and_mapped() {
+        let sub = Subscription::new("m", None, None).with_settings(true, false, true);
+        assert_eq!(sub.types(), ["Email", "Mailbox", "Identity", "SieveScript"]);
+        let change = StateChange::parse(&event(
+            "state",
+            r#"{"@type":"StateChange","changed":{"m":{"Identity":"3","SieveScript":"9","VacationResponse":"2"}}}"#,
+        ))
+        .unwrap();
+        let kinds = sub.kinds(&change);
+        // VacationResponse was not asked for, so its change is not this
+        // subscription's.
+        assert!(kinds.identities && kinds.rules && !kinds.auto_replies);
+        assert!(!kinds.mail && !kinds.calendar && !kinds.contacts);
+        let mail_only = Subscription::new("m", None, None);
+        assert!(mail_only.kinds(&change).is_empty());
     }
 
     #[test]
