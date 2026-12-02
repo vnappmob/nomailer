@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **The main window reopens at the size you left it.** A main window made to fill the screen, or put in full screen, was not remembered unless it had been resized or moved before, so it opened at the default size again. Window sizes and positions are now also written shortly after each change rather than only when the app quits, so they survive a crash or the restart after an update.
+
 ## [0.1.10] - 2026-12-02
 
 ### Added
