@@ -69,6 +69,8 @@ impl ServerFeatures {
                 "unchanged folders",
                 if self.qresync {
                     "skipped by HIGHESTMODSEQ from STATUS"
+                } else if self.condstore {
+                    "skipped by HIGHESTMODSEQ and MESSAGES from STATUS"
                 } else {
                     "selected on every sync"
                 },
@@ -589,10 +591,10 @@ where
         self.selected = None;
     }
 
-    /// The items asked of `STATUS`: the counts, and with QRESYNC the state
-    /// that lets `changes` skip an unchanged mailbox.
+    /// The items asked of `STATUS`: the counts, and with `CONDSTORE` the
+    /// state that lets `changes` skip an unchanged mailbox (card p2-35).
     fn status_items(&self) -> &'static str {
-        if self.features.qresync {
+        if self.features.condstore || self.features.qresync {
             "(MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)"
         } else {
             "(MESSAGES UNSEEN)"
@@ -621,6 +623,7 @@ where
             uid_validity,
             uid_next: mailbox.uid_next.unwrap_or(1),
             highest_modseq: mailbox.highest_modseq.unwrap_or(0),
+            messages: Some(mailbox.exists),
         }
     }
 
@@ -681,15 +684,19 @@ where
     /// The state `changes` may compare with a token, if the status has all
     /// of it.
     fn remember_status(&mut self, mailbox: &str, status: &Status) {
-        if let (Some(uid_validity), Some(uid_next), Some(highest_modseq)) =
-            (status.uid_validity, status.uid_next, status.highest_modseq)
-        {
+        if let (Some(uid_validity), Some(uid_next), Some(highest_modseq), Some(messages)) = (
+            status.uid_validity,
+            status.uid_next,
+            status.highest_modseq,
+            status.messages,
+        ) {
             self.statuses.insert(
                 mailbox.to_owned(),
                 MailboxState {
                     uid_validity,
                     uid_next,
                     highest_modseq,
+                    messages: Some(messages),
                 },
             );
         }
@@ -1263,13 +1270,14 @@ where
             return Err(MailError::Unsupported("account-wide sync state"));
         };
         let old = MailboxState::decode(since)?;
-        // With QRESYNC every change raises HIGHESTMODSEQ, so a mailbox whose
-        // state from this sync's LIST equals the token has none. The status
-        // is used once.
+        // A mailbox whose state from this sync's LIST shows no change since
+        // the token is not selected: with QRESYNC every change raises
+        // HIGHESTMODSEQ; with CONDSTORE alone the message count must match
+        // too (card p2-35). The status is used once. The token it gives
+        // carries the count, as one from `SELECT` would.
         if let Some(status) = self.statuses.remove(&mailbox.0)
-            && self.features.qresync
-            && old.highest_modseq > 0
-            && status == old
+            && (self.features.condstore || self.features.qresync)
+            && status.unchanged_since(&old, self.features.qresync)
             && self
                 .selected
                 .as_ref()
@@ -1279,7 +1287,7 @@ where
                 created: Vec::new(),
                 updated: Vec::new(),
                 removed: Removed::Listed(Vec::new()),
-                new_state: since.clone(),
+                new_state: status.encode(),
             }));
         }
         let (selected, uid_validity) = self.select(&mailbox.0).await?;
@@ -1509,6 +1517,13 @@ mod tests {
 
     fn token(uid_validity: u32, uid_next: u32, modseq: u64) -> SyncToken {
         SyncToken(format!("imap1:{uid_validity}:{uid_next}:{modseq}"))
+    }
+
+    /// A token with the message count (card p2-35).
+    fn counted(uid_validity: u32, uid_next: u32, modseq: u64, messages: u32) -> SyncToken {
+        SyncToken(format!(
+            "imap2:{uid_validity}:{uid_next}:{modseq}:{messages}"
+        ))
     }
 
     #[tokio::test]
@@ -1752,7 +1767,7 @@ mod tests {
                 id(v, 5, "INBOX")
             ])
         );
-        assert_eq!(c.new_state, token(v, 10, 130));
+        assert_eq!(c.new_state, counted(v, 10, 130, 6));
         assert!(stream.remaining().is_empty());
     }
 
@@ -1799,7 +1814,7 @@ mod tests {
                 id(v, 7, "INBOX")
             ])
         );
-        assert_eq!(c.new_state, token(v, 8, 120));
+        assert_eq!(c.new_state, counted(v, 8, 120, 3));
         assert!(stream.remaining().is_empty());
     }
 
@@ -1820,7 +1835,7 @@ mod tests {
             c.removed,
             Removed::AllExcept(vec![id(v, 1, "INBOX"), id(v, 3, "INBOX")])
         );
-        assert_eq!(c.new_state, token(v, 5, 0));
+        assert_eq!(c.new_state, counted(v, 5, 0, 3));
         assert!(stream.remaining().is_empty());
     }
 
@@ -1833,7 +1848,7 @@ mod tests {
             .await
             .unwrap();
         let fresh = b.current_state(&scope).await.unwrap();
-        assert_eq!(fresh, token(1_800_000_000, 2, 0));
+        assert_eq!(fresh, counted(1_800_000_000, 2, 0, 1));
         // Nothing but the new state: no created, updated or removed ids.
         assert_eq!(outcome, ChangesOutcome::Reset { new_state: fresh });
         assert!(stream.remaining().is_empty());
@@ -2062,7 +2077,8 @@ mod tests {
         };
         assert!(c.created.is_empty() && c.updated.is_empty());
         assert_eq!(c.removed, Removed::Listed(Vec::new()));
-        assert_eq!(c.new_state, unchanged);
+        // The token from before the count was kept gains it.
+        assert_eq!(c.new_state, counted(1_700_000_001, 10, 130, 6));
         let archive = RemoteMailboxId("Archive".into());
         let ChangesOutcome::Changes(c) = b
             .changes(&SyncScope::Mailbox(archive), &token(1_700_000_009, 39, 70))
@@ -2077,6 +2093,104 @@ mod tests {
         b.changes(&SyncScope::Mailbox(inbox()), &unchanged)
             .await
             .unwrap();
+        assert!(stream.remaining().is_empty());
+    }
+
+    /// The poll of folders IDLE does not watch (card p2-35): on a server
+    /// with CONDSTORE but not QRESYNC, only folders whose status changed
+    /// are selected, and an expunge that leaves HIGHESTMODSEQ alone is
+    /// seen by the message count.
+    #[tokio::test]
+    async fn condstore_poll_selects_only_changed_folders() {
+        let stream = MockStream::from_transcript(include_str!("../fixtures/poll-condstore.imap"));
+        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
+            .await
+            .unwrap();
+        b.list_mailboxes().await.unwrap();
+        let changes = |name: &str| SyncScope::Mailbox(RemoteMailboxId(name.into()));
+        let get = |outcome: ChangesOutcome| match outcome {
+            ChangesOutcome::Changes(c) => c,
+            ChangesOutcome::Reset { .. } => panic!("expected changes"),
+        };
+        // Unchanged: answered from the status, nothing sent.
+        let left = stream.remaining().len();
+        let inbox = get(b
+            .changes(&changes("INBOX"), &counted(1_700_000_001, 10, 130, 6))
+            .await
+            .unwrap());
+        assert!(inbox.created.is_empty() && inbox.updated.is_empty());
+        assert_eq!(inbox.removed, Removed::Listed(Vec::new()));
+        assert_eq!(inbox.new_state, counted(1_700_000_001, 10, 130, 6));
+        assert_eq!(stream.remaining().len(), left);
+        // UIDNEXT moved: the new message.
+        let archive = get(b
+            .changes(&changes("Archive"), &counted(1_700_000_009, 39, 77, 2))
+            .await
+            .unwrap());
+        assert_eq!(archive.created, [id(1_700_000_009, 39, "Archive")]);
+        // HIGHESTMODSEQ moved: the flagged message.
+        let projects = get(b
+            .changes(&changes("Projects"), &counted(1_700_000_011, 5, 50, 4))
+            .await
+            .unwrap());
+        assert_eq!(projects.updated, [id(1_700_000_011, 2, "Projects")]);
+        // Only MESSAGES moved: the expunged message is gone.
+        let sent = get(b
+            .changes(&changes("Sent"), &counted(1_700_000_010, 3, 5, 2))
+            .await
+            .unwrap());
+        assert_eq!(
+            sent.removed,
+            Removed::AllExcept(vec![id(1_700_000_010, 2, "Sent")])
+        );
+        assert_eq!(sent.new_state, counted(1_700_000_010, 3, 5, 1));
+        assert!(stream.remaining().is_empty());
+    }
+
+    /// A token from before the count was kept is not trusted without
+    /// QRESYNC: the folder is selected once and gets a token with it.
+    #[tokio::test]
+    async fn an_old_token_is_not_trusted_without_qresync() {
+        let stream = MockStream::from_transcript(include_str!("../fixtures/poll-condstore.imap"));
+        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
+            .await
+            .unwrap();
+        b.list_mailboxes().await.unwrap();
+        // Archive's status matches this token in all but the count, which
+        // the token lacks; the transcript's Archive steps follow.
+        let outcome = b
+            .changes(
+                &SyncScope::Mailbox(RemoteMailboxId("Archive".into())),
+                &token(1_700_000_009, 39, 77),
+            )
+            .await
+            .unwrap();
+        let ChangesOutcome::Changes(c) = outcome else {
+            panic!("expected changes");
+        };
+        assert_eq!(c.new_state, counted(1_700_000_009, 40, 78, 3));
+    }
+
+    /// Without CONDSTORE a flag change does not show in STATUS, so every
+    /// folder is selected, also one whose counts are unchanged.
+    #[tokio::test]
+    async fn without_condstore_every_folder_is_selected() {
+        let stream = MockStream::from_transcript(include_str!("../fixtures/poll-nocondstore.imap"));
+        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
+            .await
+            .unwrap();
+        b.list_mailboxes().await.unwrap();
+        let outcome = b
+            .changes(
+                &SyncScope::Mailbox(inbox()),
+                &counted(1_700_000_001, 3, 0, 2),
+            )
+            .await
+            .unwrap();
+        let ChangesOutcome::Changes(c) = outcome else {
+            panic!("expected changes");
+        };
+        assert!(c.created.is_empty());
         assert!(stream.remaining().is_empty());
     }
 
@@ -2154,7 +2268,7 @@ mod tests {
             Removed::AllExcept(vec![id(v, 1, "INBOX"), id(v, 3, "INBOX")])
         );
         // The mailbox has no HIGHESTMODSEQ, so the new state carries 0.
-        assert_eq!(c.new_state, token(v, 5, 0));
+        assert_eq!(c.new_state, counted(v, 5, 0, 3));
         assert!(stream.remaining().is_empty());
     }
 
@@ -2217,7 +2331,7 @@ mod tests {
 
         let counted = b.count_ids(&inbox()).await.unwrap();
         assert_eq!(counted.count, 7);
-        assert_eq!(counted.state, Some(token(v, 13, 40)));
+        assert_eq!(counted.state, Some(self::counted(v, 13, 40, 8)));
 
         let stale = PageCursor("1600000000:9".into());
         let err = b.list_ids(&inbox(), Some(&stale), 3).await.unwrap_err();

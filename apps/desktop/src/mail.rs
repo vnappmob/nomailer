@@ -1040,12 +1040,16 @@ fn account(app: &App, id: AccountId) -> Result<Account, String> {
 // `block_on` on a blocking thread (see `commands::blocking`), never on the
 // async executor, so it cannot stall other tasks.
 pub async fn sync(app: &App, id: AccountId) -> Result<SyncReport, String> {
-    sync_checked(app, id).await.map_err(|f| f.message)
+    sync_checked(app, id, true).await.map_err(|f| f.message)
 }
 
-/// [`sync`], with the kind of a failure (card ux-05).
+/// [`sync`], with the kind of a failure (card ux-05). The mail is always
+/// brought up to date; the side steps (identities, automatic replies, rules,
+/// templates, quota, fingerprint, sharing, directory, calendars and
+/// contacts) all run when `all` is set, and otherwise as
+/// `crate::side_steps` schedules them (card p2-35, D79).
 #[allow(clippy::await_holding_lock)]
-pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failure> {
+pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncReport, Failure> {
     let _guard = app
         .sync_lock
         .lock()
@@ -1113,87 +1117,16 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     // listed.
     crate::account_settings::apply_held(app, id);
     crate::upload::start_pending(app, id);
-    // The mail is in; a missing identity list only delays sending, and the
-    // next sync tries again.
-    let _ = queue::sync_identities(&mut backend, &app.store, id).await;
-    // Likewise for the automatic reply settings.
-    let _ = queue::sync_auto_replies(&mut backend, &app.store, id).await;
-    // And for the rules, after checking an IMAP account's ManageSieve
-    // server when that is due (card p5-08).
-    refresh_sieve(app, id, &mut backend).await;
-    // A POP3 account reads the server's filters at most as often as an
-    // IMAP account probes ManageSieve (card p6-02, D73); in between the
-    // stored answer stands.
-    let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
-    // The same throttle covers the POP3 quota, which dials the IMAP ports
-    // of the host (card p5-10, D76).
-    if reading {
-        backend.allow_quota_read();
-    }
-    let _ = queue::sync_rules(&mut backend, &app.store, &SystemClock, id).await;
-    if reading {
-        app.imap_pools
-            .remember_sieve(id, SieveProbe::default(), false);
-    }
-    // And for templates and quick text (card ux-57).
-    let _ = nomailer_core::templates::sync(&mut backend, &app.store, id).await;
     remember_scheduling(app, id, &backend);
     remember_backfill(app, id, &backend);
     remember_modules(app, id, &backend);
     remember_send_later(app, id, &backend);
     remember_delivery_receipts(app, id, &mut backend).await;
-    // The mailbox quota (card p4-15); a failed read keeps the stored one.
-    let _ = nomailer_core::sync::refresh_quota(&mut backend, &app.store, id).await;
-    // The server fingerprint for the same-mailbox check of card ux-41
-    // (D51); a failed read keeps the stored one.
-    if !account.is_linked()
-        && let Err(e) =
-            nomailer_core::account_change::remember_fingerprint(&mut backend, &app.store, id).await
-    {
-        crate::logging::debug(
-            "sync",
-            &format!("account {}: fingerprint: {:?}", id.0, e.kind()),
-        );
-    }
-    // Accounts others share with the user, and the names of the people the
-    // user shares with (cards p4-16, p4-17).
-    let linked_before = linked_ids(app, id);
-    if let Err(e) = nomailer_core::share::refresh_sharing(&mut backend, &app.store, id).await {
-        crate::logging::warn("sync", &format!("account {}: sharing: {e}", id.0));
-    }
-    // The organization's directory (card p4-21), at most every 12 hours;
-    // a failure keeps the stored listing and the next sync tries again.
-    {
-        use nomailer_core::shell::Clock;
-        if let Err(e) = nomailer_core::directory::refresh(
-            &mut backend,
-            &app.store,
-            id,
-            crate::platform::SystemClock.now_unix_millis(),
-            false,
-        )
-        .await
-        {
-            crate::logging::warn("sync", &format!("account {}: directory: {e}", id.0));
-        }
-    }
-    if linked_ids(app, id) != linked_before {
-        crate::logging::info(
-            "sync",
-            &format!("account {}: shared accounts changed", id.0),
-        );
-        app.note_linked_changed();
-    }
-    // Calendars and contacts (P3); a failure is logged and the next sync
-    // tries again.
-    if let Err(e) =
-        nomailer_core::pim::sync::sync_calendars_and_contacts(&mut backend, &app.store, id).await
-    {
-        crate::logging::warn(
-            "sync",
-            &format!("account {}: calendars and contacts: {e}", id.0),
-        );
-    }
+    // The side steps, when due (card p2-35, D79). A failed one is asked for
+    // again, so the next sync tries it.
+    let steps = crate::side_steps::take(id, SystemClock.now_unix_millis(), all);
+    let failed = side_steps(app, id, &account, &mut backend, steps).await;
+    crate::side_steps::request(id, failed);
     notify::refresh_badge(app);
     crate::logging::debug(
         "timing",
@@ -1215,6 +1148,171 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     // Opening the account soon after needs no sync of its own (card p2-34).
     crate::freshness::synced(id);
     Ok(report)
+}
+
+/// Runs `steps` of an account sync on a connected backend (card p2-35,
+/// D79); returns the steps that failed. Each failure is logged or ignored as
+/// before: the mail is in, and a missing identity list only delays sending.
+async fn side_steps(
+    app: &App,
+    id: AccountId,
+    account: &Account,
+    backend: &mut AccountBackend,
+    steps: crate::side_steps::Steps,
+) -> crate::side_steps::Steps {
+    use crate::side_steps::Steps;
+    let mut failed = Steps::NONE;
+    if steps.identities
+        && queue::sync_identities(backend, &app.store, id)
+            .await
+            .is_err()
+    {
+        failed.identities = true;
+    }
+    if steps.auto_replies
+        && queue::sync_auto_replies(backend, &app.store, id)
+            .await
+            .is_err()
+    {
+        failed.auto_replies = true;
+    }
+    if steps.rules {
+        // The rules, after checking an IMAP account's ManageSieve server
+        // when that is due (card p5-08).
+        refresh_sieve(app, id, backend).await;
+    }
+    if steps.rules || steps.quota {
+        // A POP3 account reads the server's filters at most as often as an
+        // IMAP account probes ManageSieve (card p6-02, D73); in between the
+        // stored answer stands. The same throttle covers the POP3 quota,
+        // which dials the IMAP ports of the host (card p5-10, D76).
+        let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
+        if reading {
+            backend.allow_quota_read();
+        }
+        if steps.rules
+            && queue::sync_rules(backend, &app.store, &SystemClock, id)
+                .await
+                .is_err()
+        {
+            failed.rules = true;
+        }
+        if reading {
+            app.imap_pools
+                .remember_sieve(id, SieveProbe::default(), false);
+        }
+    }
+    // Templates and quick text (card ux-57).
+    if steps.templates
+        && nomailer_core::templates::sync(backend, &app.store, id)
+            .await
+            .is_err()
+    {
+        failed.templates = true;
+    }
+    // The mailbox quota (card p4-15); a failed read keeps the stored one.
+    if steps.quota
+        && nomailer_core::sync::refresh_quota(backend, &app.store, id)
+            .await
+            .is_err()
+    {
+        failed.quota = true;
+    }
+    // The server fingerprint for the same-mailbox check of card ux-41
+    // (D51); a failed read keeps the stored one.
+    if steps.fingerprint
+        && !account.is_linked()
+        && let Err(e) =
+            nomailer_core::account_change::remember_fingerprint(backend, &app.store, id).await
+    {
+        crate::logging::debug(
+            "sync",
+            &format!("account {}: fingerprint: {:?}", id.0, e.kind()),
+        );
+        failed.fingerprint = true;
+    }
+    if steps.sharing {
+        // Accounts others share with the user, and the names of the people
+        // the user shares with (cards p4-16, p4-17).
+        let linked_before = linked_ids(app, id);
+        if let Err(e) = nomailer_core::share::refresh_sharing(backend, &app.store, id).await {
+            crate::logging::warn("sync", &format!("account {}: sharing: {e}", id.0));
+            failed.sharing = true;
+        }
+        // The organization's directory (card p4-21), at most every 12
+        // hours; a failure keeps the stored listing.
+        use nomailer_core::shell::Clock;
+        if let Err(e) = nomailer_core::directory::refresh(
+            backend,
+            &app.store,
+            id,
+            SystemClock.now_unix_millis(),
+            false,
+        )
+        .await
+        {
+            crate::logging::warn("sync", &format!("account {}: directory: {e}", id.0));
+            failed.sharing = true;
+        }
+        if linked_ids(app, id) != linked_before {
+            crate::logging::info(
+                "sync",
+                &format!("account {}: shared accounts changed", id.0),
+            );
+            app.note_linked_changed();
+        }
+    }
+    // Calendars and contacts (P3); a failure is logged.
+    {
+        use nomailer_core::backend::pim::PimKind;
+        use nomailer_core::pim::sync::sync_kind;
+        for (wanted, kind) in [
+            (steps.calendars, PimKind::Calendar),
+            (steps.contacts, PimKind::Contacts),
+        ] {
+            if wanted && let Err(e) = sync_kind(backend, &app.store, id, kind).await {
+                crate::logging::warn("sync", &format!("account {}: {kind:?}: {e}", id.0));
+                match kind {
+                    PimKind::Calendar => failed.calendars = true,
+                    PimKind::Contacts => failed.contacts = true,
+                }
+            }
+        }
+    }
+    failed
+}
+
+/// Runs only the side steps that are due for an account, without its mail:
+/// push named nothing but calendars, contacts or account settings (cards
+/// p4-10, p2-35). Returns the steps that ran.
+///
+/// # Errors
+///
+/// The connection's failure, as a message to log; the steps are asked for
+/// again.
+#[allow(clippy::await_holding_lock)]
+pub async fn sync_side(app: &App, id: AccountId) -> Result<crate::side_steps::Steps, String> {
+    // Held across awaits for the reason given at `sync`.
+    let _guard = app
+        .sync_lock
+        .lock()
+        .map_err(|_| "an earlier sync failed unexpectedly".to_owned())?;
+    let account = account(app, id)?;
+    let steps = crate::side_steps::take(id, SystemClock.now_unix_millis(), false);
+    if steps.is_empty() {
+        return Ok(steps);
+    }
+    let mut backend = match connect_with(app, &account).await {
+        Ok(b) => b,
+        Err(e) => {
+            crate::side_steps::request(id, steps);
+            return Err(e.message);
+        }
+    };
+    let failed = side_steps(app, id, &account, &mut backend, steps).await;
+    crate::side_steps::request(id, failed);
+    notify::refresh_badge(app);
+    Ok(steps)
 }
 
 /// Refreshes a calendar subscription now (Refresh now, a new or changed
@@ -1247,45 +1345,6 @@ fn linked_ids(app: &App, parent: AccountId) -> Vec<AccountId> {
         .filter(|a| a.parent == Some(parent))
         .map(|a| a.id)
         .collect()
-}
-
-/// Brings only the calendars, the contacts or both of an account up to
-/// date, when push reported changes to nothing else (card p4-10). Mail,
-/// identities, rules and automatic replies are left to the account sync.
-///
-/// # Errors
-///
-/// The connection's or the first kind's failure, as a message to log.
-#[allow(clippy::await_holding_lock)]
-pub async fn sync_pim(
-    app: &App,
-    id: AccountId,
-    kinds: nomailer_core::push::SyncKinds,
-) -> Result<(), String> {
-    use nomailer_core::backend::pim::PimKind;
-    use nomailer_core::pim::sync::sync_kind;
-    // Held across awaits for the reason given at `sync`.
-    let _guard = app
-        .sync_lock
-        .lock()
-        .map_err(|_| "an earlier sync failed unexpectedly".to_owned())?;
-    let account = account(app, id)?;
-    let mut backend = connect_with(app, &account).await.map_err(|e| e.message)?;
-    let calendar = if kinds.calendar {
-        sync_kind(&mut backend, &app.store, id, PimKind::Calendar)
-            .await
-            .map(|_| ())
-    } else {
-        Ok(())
-    };
-    let contacts = if kinds.contacts {
-        sync_kind(&mut backend, &app.store, id, PimKind::Contacts)
-            .await
-            .map(|_| ())
-    } else {
-        Ok(())
-    };
-    calendar.and(contacts).map_err(|e| e.to_string())
 }
 
 /// Records whether the account's backend lists every id of a folder, so

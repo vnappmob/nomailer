@@ -23,9 +23,11 @@ use tauri::async_runtime::block_on;
 use crate::dev_server_send_test::{Env, setup};
 use crate::http::ReqwestHttp;
 use crate::push::{self, Host, OpenError, Stream};
+use crate::side_steps::Steps as SideSteps;
 
 const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
 const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
 
 /// The receiving side: its own store, synced only by the push loop, the
 /// way the app's host does it.
@@ -34,6 +36,8 @@ struct TestHost {
     http: ReqwestHttp,
     opened: AtomicUsize,
     syncs: Mutex<Vec<(Instant, SyncKinds)>>,
+    /// What the stream named before each sync (card p2-35).
+    signalled: Mutex<Vec<SyncKinds>>,
 }
 
 impl Host for TestHost {
@@ -59,6 +63,10 @@ impl Host for TestHost {
             }
         }
         self.syncs.lock().unwrap().push((Instant::now(), kinds));
+    }
+
+    fn signalled(&self, kinds: SyncKinds) {
+        self.signalled.lock().unwrap().push(kinds);
     }
 
     fn open(&self) -> Result<Stream, OpenError> {
@@ -155,13 +163,16 @@ fn dev_server_push_pim_syncs_calendars_and_contacts() {
         http: ReqwestHttp::new().unwrap(),
         opened: AtomicUsize::new(0),
         syncs: Mutex::new(Vec::new()),
+        signalled: Mutex::new(Vec::new()),
     };
     let mut created: (Option<String>, Option<String>) = (None, None);
+    let mut subject: Option<Value> = None;
     let (signals, receive) = mpsc::channel();
     let outcome = std::thread::scope(|scope| {
         let host = &host;
         scope.spawn(move || push::run(host, &receive));
         let created = &mut created;
+        let subject = &mut subject;
         let steps = std::panic::AssertUnwindSafe(move || {
             // The stream opens and the catch-up sync covers everything.
             wait_for("the stream", Duration::from_secs(60), || {
@@ -244,6 +255,53 @@ fn dev_server_push_pim_syncs_calendars_and_contacts() {
                 "push: contacts sync with mail: {}",
                 pushed.is_some_and(|k| k.mail)
             );
+            // The automatic reply settings, changed by another connection
+            // (card p2-35): the stream names them. The subject alone is
+            // changed, tagged, and put back below; nothing is switched on.
+            if session.can_auto_reply {
+                let current = block_on(call(
+                    &sender,
+                    VACATION,
+                    "VacationResponse/get",
+                    json!({ "accountId": session.account_id, "ids": ["singleton"] }),
+                ));
+                *subject = Some(current["list"][0]["subject"].clone());
+                block_on(call(
+                    &sender,
+                    VACATION,
+                    "VacationResponse/set",
+                    json!({ "accountId": session.account_id, "update": { "singleton": {
+                        "subject": format!("push {tag}") } } }),
+                ));
+                let before = host.signalled.lock().unwrap().len();
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(15)
+                    && !host
+                        .signalled
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|k| k.auto_replies || k.rules)
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let named: Vec<SyncKinds> = host.signalled.lock().unwrap()[before..].to_vec();
+                // The reference server keeps automatic replies as a Sieve
+                // script and reports their change as one; either way the
+                // shell then reads the automatic replies.
+                let steps = named
+                    .iter()
+                    .fold(SideSteps::NONE, |s, k| s.union(SideSteps::named_by(*k)));
+                assert!(steps.auto_replies, "the automatic replies were not named");
+                eprintln!(
+                    "push: automatic replies named in {} ms (as VacationResponse: {}, as SieveScript: {})",
+                    start.elapsed().as_millis(),
+                    named.iter().any(|k| k.auto_replies),
+                    named.iter().any(|k| k.rules)
+                );
+            } else {
+                eprintln!("push: the server offers no automatic replies; step skipped");
+            }
             assert_eq!(host.opened.load(Ordering::SeqCst), 1);
             eprintln!("push: {} syncs in all", host.syncs.lock().unwrap().len());
         });
@@ -270,6 +328,14 @@ fn dev_server_push_pim_syncs_calendars_and_contacts() {
             CONTACTS,
             "ContactCard/set",
             json!({ "accountId": account, "destroy": [id] }),
+        ));
+    }
+    if let Some(old) = subject {
+        block_on(call(
+            &sender,
+            VACATION,
+            "VacationResponse/set",
+            json!({ "accountId": session.account_id, "update": { "singleton": { "subject": old } } }),
         ));
     }
     if let Err(panic) = outcome {

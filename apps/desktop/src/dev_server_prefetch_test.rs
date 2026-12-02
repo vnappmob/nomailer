@@ -51,7 +51,7 @@ fn dev_server_prefetch() {
         .await
         .unwrap()
         .id;
-        mail::sync_checked(&app, id).await.unwrap();
+        mail::sync_checked(&app, id, true).await.unwrap();
         let missing = |since: Option<i64>| {
             app.store
                 .emails_without_body(

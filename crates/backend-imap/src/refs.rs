@@ -51,36 +51,73 @@ pub(crate) struct MailboxState {
     pub uid_next: u32,
     /// `HIGHESTMODSEQ`, or 0 when the server or mailbox has none.
     pub highest_modseq: u64,
+    /// The number of messages (`EXISTS`, `STATUS MESSAGES`), so that an
+    /// expunge shows on a server whose `HIGHESTMODSEQ` it need not raise
+    /// (card p2-35). `None` in a token written before it was kept.
+    pub messages: Option<u32>,
 }
 
-const STATE_PREFIX: &str = "imap1";
+/// Tokens written before the message count was kept.
+const STATE_PREFIX_V1: &str = "imap1";
+const STATE_PREFIX: &str = "imap2";
 
 impl MailboxState {
     pub fn encode(&self) -> SyncToken {
-        SyncToken(format!(
-            "{STATE_PREFIX}:{}:{}:{}",
-            self.uid_validity, self.uid_next, self.highest_modseq
-        ))
+        match self.messages {
+            Some(messages) => SyncToken(format!(
+                "{STATE_PREFIX}:{}:{}:{}:{messages}",
+                self.uid_validity, self.uid_next, self.highest_modseq
+            )),
+            None => SyncToken(format!(
+                "{STATE_PREFIX_V1}:{}:{}:{}",
+                self.uid_validity, self.uid_next, self.highest_modseq
+            )),
+        }
     }
 
     pub fn decode(token: &SyncToken) -> Result<Self, MailError> {
         let invalid = || MailError::InvalidReference("not an IMAP sync token".into());
         let mut parts = token.0.split(':');
-        if parts.next() != Some(STATE_PREFIX) {
-            return Err(invalid());
-        }
+        let counted = match parts.next() {
+            Some(STATE_PREFIX) => true,
+            Some(STATE_PREFIX_V1) => false,
+            _ => return Err(invalid()),
+        };
         let mut number = || parts.next().and_then(|p| p.parse::<u64>().ok());
         let uid_validity = number().and_then(|n| u32::try_from(n).ok());
         let uid_next = number().and_then(|n| u32::try_from(n).ok());
         let highest_modseq = number();
+        let messages = if counted {
+            match number().and_then(|n| u32::try_from(n).ok()) {
+                Some(n) => Some(n),
+                None => return Err(invalid()),
+            }
+        } else {
+            None
+        };
         match (uid_validity, uid_next, highest_modseq, parts.next()) {
             (Some(uid_validity), Some(uid_next), Some(highest_modseq), None) => Ok(Self {
                 uid_validity,
                 uid_next,
                 highest_modseq,
+                messages,
             }),
             _ => Err(invalid()),
         }
+    }
+
+    /// Whether a mailbox at `self` (from `STATUS`) has had no change since
+    /// the token `old`. Needs `HIGHESTMODSEQ` (`CONDSTORE`), which every
+    /// flag change raises, and `UIDNEXT`, which every new message raises.
+    /// An expunge raises `HIGHESTMODSEQ` only with `QRESYNC` (RFC 7162),
+    /// so without it the message count must match as well; a token without
+    /// a count then never matches.
+    pub fn unchanged_since(&self, old: &Self, qresync: bool) -> bool {
+        old.highest_modseq > 0
+            && self.uid_validity == old.uid_validity
+            && self.uid_next == old.uid_next
+            && self.highest_modseq == old.highest_modseq
+            && (qresync || (old.messages.is_some() && self.messages == old.messages))
     }
 }
 
@@ -158,11 +195,67 @@ mod tests {
             uid_validity: 3,
             uid_next: 10,
             highest_modseq: 99,
+            messages: Some(7),
         };
+        assert_eq!(s.encode().0, "imap2:3:10:99:7");
         assert_eq!(MailboxState::decode(&s.encode()).unwrap(), s);
+        // A token from before the count was kept still reads, without one.
+        let v1 = MailboxState::decode(&SyncToken("imap1:3:10:99".into())).unwrap();
+        assert_eq!(v1.messages, None);
+        assert_eq!(v1.encode().0, "imap1:3:10:99");
         assert!(MailboxState::decode(&SyncToken("s123".into())).is_err());
         assert!(MailboxState::decode(&SyncToken("imap1:3:10".into())).is_err());
         assert!(MailboxState::decode(&SyncToken("imap1:3:10:9:1".into())).is_err());
+        assert!(MailboxState::decode(&SyncToken("imap2:3:10:9".into())).is_err());
+        assert!(MailboxState::decode(&SyncToken("imap2:3:10:9:1:2".into())).is_err());
+    }
+
+    #[test]
+    fn unchanged_needs_the_count_without_qresync() {
+        let old = MailboxState {
+            uid_validity: 3,
+            uid_next: 10,
+            highest_modseq: 99,
+            messages: Some(7),
+        };
+        assert!(old.unchanged_since(&old, false));
+        // An expunge that left HIGHESTMODSEQ alone.
+        let expunged = MailboxState {
+            messages: Some(6),
+            ..old
+        };
+        assert!(!expunged.unchanged_since(&old, false));
+        // With QRESYNC the expunge would have raised HIGHESTMODSEQ.
+        assert!(expunged.unchanged_since(&old, true));
+        for changed in [
+            MailboxState {
+                uid_next: 11,
+                ..old
+            },
+            MailboxState {
+                highest_modseq: 100,
+                ..old
+            },
+            MailboxState {
+                uid_validity: 4,
+                ..old
+            },
+        ] {
+            assert!(!changed.unchanged_since(&old, false));
+            assert!(!changed.unchanged_since(&old, true));
+        }
+        // No mod-sequences (NOMODSEQ), or an old token without a count.
+        let nomodseq = MailboxState {
+            highest_modseq: 0,
+            ..old
+        };
+        assert!(!nomodseq.unchanged_since(&nomodseq, true));
+        let v1 = MailboxState {
+            messages: None,
+            ..old
+        };
+        assert!(!old.unchanged_since(&v1, false));
+        assert!(old.unchanged_since(&v1, true));
     }
 
     #[test]

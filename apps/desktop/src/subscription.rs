@@ -621,9 +621,8 @@ fn announce(handle: &tauri::AppHandle, id: AccountId) {
     use tauri::Emitter;
     crate::windows::notify(handle, "accounts");
     let calendar = nomailer_core::push::SyncKinds {
-        mail: false,
         calendar: true,
-        contacts: false,
+        ..nomailer_core::push::SyncKinds::default()
     };
     if let Some(event) = crate::push::pim_event(id, calendar) {
         let _ = handle.emit(crate::push::PIM_CHANGED, event);

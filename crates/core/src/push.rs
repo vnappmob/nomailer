@@ -31,12 +31,17 @@ pub const SILENCE_MS: i64 = 4 * PING_SECONDS as i64 * 1000;
 pub const PING_SECONDS: u32 = 30;
 
 /// What a sync started by push brings up to date: mail, calendars,
-/// contacts, or any mix of them.
+/// contacts, the account's identities, automatic replies and rules
+/// (card p2-35), or any mix of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct SyncKinds {
     pub mail: bool,
     pub calendar: bool,
     pub contacts: bool,
+    pub identities: bool,
+    pub auto_replies: bool,
+    pub rules: bool,
 }
 
 impl SyncKinds {
@@ -45,11 +50,24 @@ impl SyncKinds {
         mail: true,
         calendar: true,
         contacts: true,
+        identities: true,
+        auto_replies: true,
+        rules: true,
+    };
+
+    /// Mail alone, for example a change IMAP IDLE saw in the Inbox.
+    pub const MAIL: Self = Self {
+        mail: true,
+        calendar: false,
+        contacts: false,
+        identities: false,
+        auto_replies: false,
+        rules: false,
     };
 
     #[must_use]
     pub fn is_empty(self) -> bool {
-        !(self.mail || self.calendar || self.contacts)
+        self == Self::default()
     }
 
     #[must_use]
@@ -58,6 +76,9 @@ impl SyncKinds {
             mail: self.mail || other.mail,
             calendar: self.calendar || other.calendar,
             contacts: self.contacts || other.contacts,
+            identities: self.identities || other.identities,
+            auto_replies: self.auto_replies || other.auto_replies,
+            rules: self.rules || other.rules,
         }
     }
 }
@@ -88,6 +109,9 @@ pub struct PushScheduler {
     /// What the due sync covers when only state changes scheduled it;
     /// empty means everything (see [`Self::kinds`]).
     pending: SyncKinds,
+    /// Every kind the stream named since the last sync, also when a
+    /// catch-up or fallback sync was due anyway (see [`Self::signalled`]).
+    signalled: SyncKinds,
     /// When the stream may be opened again, while it is closed.
     connect_at: Option<i64>,
     /// Failed or short-lived streams in a row.
@@ -106,6 +130,7 @@ impl PushScheduler {
             last_heard: now,
             sync_due: None,
             pending: SyncKinds::default(),
+            signalled: SyncKinds::default(),
             connect_at: Some(now),
             failures: 0,
             disabled: false,
@@ -142,6 +167,7 @@ impl PushScheduler {
         if kinds.is_empty() {
             return;
         }
+        self.signalled = self.signalled.union(kinds);
         // A sync already due for another reason (a fallback) covers
         // everything; joining it must not narrow it.
         if self.sync_due.is_none() || !self.pending.is_empty() {
@@ -160,6 +186,15 @@ impl PushScheduler {
         } else {
             self.pending
         }
+    }
+
+    /// The kinds the stream itself named for the due sync. Unlike
+    /// [`Self::kinds`], a catch-up or fallback sync adds nothing here, so
+    /// the shell can tell a change the server reported from a sync that
+    /// only checks (card p2-35).
+    #[must_use]
+    pub fn signalled(&self) -> SyncKinds {
+        self.signalled
     }
 
     /// The stream ended or could not be opened. `jitter` in `[0, 1)`, from
@@ -210,6 +245,7 @@ impl PushScheduler {
     /// stream.
     pub fn synced(&mut self, now: i64) {
         self.pending = SyncKinds::default();
+        self.signalled = SyncKinds::default();
         self.sync_due = if self.open_since.is_some() {
             None
         } else {
@@ -285,6 +321,29 @@ mod tests {
             s.next(T + 1_800),
             PushAction::WaitUntil(T + 1_200 + SILENCE_MS)
         );
+    }
+
+    #[test]
+    fn named_kinds_are_kept_apart_from_catch_up_syncs() {
+        let mut s = PushScheduler::new(T);
+        s.opened(T);
+        // The catch-up sync covers everything but names nothing.
+        assert_eq!(s.kinds(), SyncKinds::ALL);
+        assert!(s.signalled().is_empty());
+        let rules = SyncKinds {
+            rules: true,
+            ..SyncKinds::default()
+        };
+        s.changed_kinds(T + 100, rules);
+        // Joining the due catch-up keeps it whole, and the rules named.
+        assert_eq!(s.kinds(), SyncKinds::ALL);
+        assert_eq!(s.signalled(), rules);
+        s.synced(T + 200);
+        assert!(s.signalled().is_empty());
+        s.changed_kinds(T + 300, SyncKinds::MAIL);
+        s.changed_kinds(T + 400, rules);
+        assert_eq!(s.kinds(), SyncKinds::MAIL.union(rules));
+        assert_eq!(s.signalled(), SyncKinds::MAIL.union(rules));
     }
 
     #[test]
@@ -391,11 +450,17 @@ mod tests {
         mail: false,
         calendar: true,
         contacts: false,
+        identities: false,
+        auto_replies: false,
+        rules: false,
     };
     const CONTACTS: SyncKinds = SyncKinds {
         mail: false,
         calendar: false,
         contacts: true,
+        identities: false,
+        auto_replies: false,
+        rules: false,
     };
 
     #[test]

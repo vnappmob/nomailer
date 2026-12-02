@@ -78,7 +78,7 @@ fn dev_server_password_jmap() {
         // The stored password went stale: sync fails with the kind auth.
         let stale = "nomailer-test-not-the-password";
         app.secrets.set(&secret_key(id), stale).await.unwrap();
-        let failure = mail::sync_checked(&app, id).await.unwrap_err();
+        let failure = mail::sync_checked(&app, id, true).await.unwrap_err();
         assert_eq!(failure.kind, ErrorKind::Auth);
         // A wrong new password changes nothing.
         let refused = mail::update_password(&app, id, "nomailer-test-also-wrong")

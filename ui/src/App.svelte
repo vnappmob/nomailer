@@ -220,9 +220,11 @@
   import { isMenuAction, menuState, type MenuAction } from "./lib/menuState";
   import { cycleRegions, regionKey } from "./lib/regions";
   import { STEP_OPEN_MS, extendSelection, nextAfterRemoval, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
+  import { visiblePoll } from "./lib/visiblePoll";
 
   const PAGE = 200;
-  /** How often the outbox and refused changes are read from the store; a local query. */
+  /** How often the outbox and refused changes are read from the store while
+   * the window is visible; a local query (paused while hidden, card p2-35). */
   const OUTBOX_POLL_MS = 3000;
   /** How long after a sync opening the account syncs it again, when the shell cannot say (card p2-34). */
   const OPEN_SYNC_FRESH_MS = 60_000;
@@ -614,7 +616,7 @@
   let stopFileDrop: (() => void) | undefined;
   let stopExport: (() => void) | undefined;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
-  let poll: ReturnType<typeof setInterval> | undefined;
+  let stopOutboxPoll: (() => void) | undefined;
   /** Wakes snoozed mail in the web client (card ux-56); the desktop shell has its own timer. */
   let snoozePoll: ReturnType<typeof setInterval> | undefined;
   let stopMailChanged: (() => void) | undefined;
@@ -1418,7 +1420,7 @@
       void loadFolderSets();
       void loadOfflineMail();
       void watchUpdates(b);
-      poll = setInterval(() => void refreshOutbox(), OUTBOX_POLL_MS);
+      stopOutboxPoll = visiblePoll(() => void refreshOutbox(), OUTBOX_POLL_MS, document);
       snoozePoll = setInterval(async () => {
         try {
           if ((await b.wakeSnoozed()) > 0) await refresh();
@@ -1522,7 +1524,7 @@
     stopReminderOpen?.();
     stopOpenMessage?.();
     clearTimeout(stepTimer);
-    clearInterval(poll);
+    stopOutboxPoll?.();
     clearInterval(snoozePoll);
     clearTimeout(searchTimer);
   });
@@ -1975,7 +1977,10 @@
         if (syncStop) break;
         syncProgress = { name: a.name, at: i + 1, total: targets.length, stored };
         try {
-          stored += (await b.syncAccount(a.id)).stored;
+          // Sync, F9, start-up and connectivity back read everything; an
+          // account just opened leaves the side steps to the shell's
+          // schedule (card p2-35).
+          stored += (await b.syncAccount(a.id, { all: only === undefined })).stored;
           syncedAt.set(a.id, Date.now());
         } catch (e) {
           failure ??= e;

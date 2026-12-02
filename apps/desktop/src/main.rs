@@ -108,6 +108,8 @@ mod dev_server_signatures_test;
 #[cfg(test)]
 mod dev_server_snooze_pin_test;
 #[cfg(test)]
+mod dev_server_sync_cost_test;
+#[cfg(test)]
 mod dev_server_templates_test;
 #[cfg(test)]
 mod dev_server_test;
@@ -139,6 +141,7 @@ mod runner;
 mod search;
 mod secrets;
 mod sharing;
+mod side_steps;
 mod snooze;
 mod subscription;
 mod templates;

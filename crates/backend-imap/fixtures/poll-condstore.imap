@@ -1,0 +1,67 @@
+# CONDSTORE without QRESYNC, with LIST-STATUS (card p2-35). One LIST gives
+# every folder's status; only folders whose status differs from their token
+# are selected. INBOX has not changed and is skipped; Archive has a new
+# message (UIDNEXT); Projects a flag change (HIGHESTMODSEQ); Sent lost a
+# message to an expunge that left HIGHESTMODSEQ alone (MESSAGES). Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 CONDSTORE SPECIAL-USE LIST-STATUS UNSELECT
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 6 UNSEEN 2 UIDNEXT 10 UIDVALIDITY 1700000001 HIGHESTMODSEQ 130)
+S: * LIST (\HasNoChildren \Archive) "/" "Archive"
+S: * STATUS "Archive" (MESSAGES 3 UNSEEN 1 UIDNEXT 40 UIDVALIDITY 1700000009 HIGHESTMODSEQ 78)
+S: * LIST (\HasNoChildren) "/" "Projects"
+S: * STATUS "Projects" (MESSAGES 4 UNSEEN 0 UIDNEXT 5 UIDVALIDITY 1700000011 HIGHESTMODSEQ 55)
+S: * LIST (\HasNoChildren \Sent) "/" "Sent"
+S: * STATUS "Sent" (MESSAGES 1 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000010 HIGHESTMODSEQ 5)
+S: {tag} OK LIST completed
+# changes(INBOX) sends nothing. Archive: a new message.
+C: SELECT "Archive" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000009] UIDs valid
+S: * OK [UIDNEXT 40] Predicted next UID
+S: * OK [HIGHESTMODSEQ 78] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 39:*
+S: * SEARCH 39
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:38 (UID FLAGS) (CHANGEDSINCE 77)
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:38 UNDELETED
+S: * SEARCH 30 38
+S: {tag} OK SEARCH completed
+# Projects: UID 2 was flagged elsewhere.
+C: SELECT "Projects" (CONDSTORE)
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000011] UIDs valid
+S: * OK [UIDNEXT 5] Predicted next UID
+S: * OK [HIGHESTMODSEQ 55] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 5:*
+S: * SEARCH 4
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:4 (UID FLAGS) (CHANGEDSINCE 50)
+S: * 2 FETCH (UID 2 FLAGS (\Flagged) MODSEQ (55))
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:4 UNDELETED
+S: * SEARCH 1 2 3 4
+S: {tag} OK SEARCH completed
+# Sent: UID 1 was deleted and expunged elsewhere.
+C: SELECT "Sent" (CONDSTORE)
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000010] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 5] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 3:*
+S: * SEARCH 2
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:2 (UID FLAGS) (CHANGEDSINCE 5)
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:2 UNDELETED
+S: * SEARCH 2
+S: {tag} OK SEARCH completed
