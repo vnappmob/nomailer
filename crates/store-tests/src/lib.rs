@@ -119,6 +119,7 @@ macro_rules! conformance {
             deleting_an_account_deletes_its_drafts,
             sync_stores_and_updates_mail,
             removed_counts_only_rows_the_store_held,
+            unread_counts_keep_pending_changes_through_a_sync,
             backfill_fills_every_folder_in_order_and_resumes,
             backfill_skips_what_is_gone_and_restarts_a_stale_cursor,
             backfill_starts_again_after_a_reset,
@@ -3999,6 +4000,121 @@ pub fn removed_counts_only_rows_the_store_held<S: Store>(store: &S) {
             store.emails_by_remote(account, &[rid("e2")]).unwrap().len(),
             1
         );
+    }
+}
+
+/// The folder counts follow the user's own changes at once, and a sync that
+/// reads the server's counts before the queue has sent those changes keeps
+/// them (card ux-76): the server's count is taken, then the pending changes
+/// are applied on top of the server's state of their emails. Once the
+/// changes are on the server, the counts are the server's.
+pub fn unread_counts_keep_pending_changes_through_a_sync<S: Store>(store: &S) {
+    for scope in [SyncScopeKind::Account, SyncScopeKind::PerMailbox] {
+        let account = account(store);
+        let counted = |id: &str, name: &str, role, total, unread| RemoteMailbox {
+            total_emails: Some(total),
+            unread_emails: Some(unread),
+            ..mailbox(id, name, role)
+        };
+        let unchanged = |n: usize| {
+            (0..n)
+                .map(|_| {
+                    ChangesOutcome::Changes(Changes {
+                        created: Vec::new(),
+                        updated: Vec::new(),
+                        removed: Removed::Listed(Vec::new()),
+                        new_state: SyncToken("s2".into()),
+                    })
+                })
+                .collect::<VecDeque<_>>()
+        };
+        let mut backend = Scripted {
+            caps: MailCapabilities {
+                mailboxes: true,
+                email_in_several_mailboxes: scope == SyncScopeKind::Account,
+                sync_scope: scope,
+                change_tracking: ChangeTracking::Exact,
+                custom_keywords: true,
+                stable_mailbox_ids: true,
+                server_preview: true,
+                server_threads: true,
+                server_search: false,
+                list_by_date: false,
+                list_ids: false,
+            },
+            mailboxes: vec![
+                counted("a", "Inbox", Some(MailboxRole::Inbox), 3, 2),
+                counted("h", "Projects", None, 0, 0),
+                counted("t", "Deleted Items", Some(MailboxRole::Trash), 1, 1),
+            ],
+            emails: vec![
+                threaded(email("e1", &["a"], Some(100), true), "T1"),
+                threaded(email("e2", &["a"], Some(200), false), "T2"),
+                threaded(email("e3", &["a"], Some(300), false), "T3"),
+                threaded(email("e4", &["t"], Some(50), false), "T4"),
+            ],
+            changes: VecDeque::new(),
+        };
+        now(sync_account(&mut backend, store, account)).unwrap();
+        let inbox = local(store, account, "a");
+        let projects = local(store, account, "h");
+        let counts = |id: MailboxId| {
+            let m = store.mailbox(id).unwrap().unwrap();
+            (m.total, m.unread)
+        };
+        assert_eq!(counts(inbox), (Some(3), Some(2)), "{scope:?}");
+
+        // Read one message and move another; both wait in the queue.
+        let e2 = store.emails_by_remote(account, &[rid("e2")]).unwrap()[0].id;
+        let e3 = store.emails_by_remote(account, &[rid("e3")]).unwrap()[0].id;
+        queue::set_keyword(store, &TestClock, e2, Keyword::SEEN, true).unwrap();
+        queue::move_email(store, &TestClock, e3, Some(inbox), projects).unwrap();
+        assert_eq!(counts(inbox), (Some(2), Some(0)), "{scope:?}");
+        assert_eq!(counts(projects), (Some(1), Some(1)), "{scope:?}");
+
+        // A sync before the queue ran: the server has neither change, and
+        // neither email is among its changes.
+        backend.changes = unchanged(3);
+        now(sync_account(&mut backend, store, account)).unwrap();
+        assert_eq!(counts(inbox), (Some(2), Some(0)), "{scope:?}");
+        assert_eq!(counts(projects), (Some(1), Some(1)), "{scope:?}");
+
+        // Unread again: the count goes back up at once and through a sync.
+        queue::set_keyword(store, &TestClock, e2, Keyword::SEEN, false).unwrap();
+        assert_eq!(counts(inbox), (Some(2), Some(1)), "{scope:?}");
+        backend.changes = unchanged(3);
+        now(sync_account(&mut backend, store, account)).unwrap();
+        assert_eq!(counts(inbox), (Some(2), Some(1)), "{scope:?}");
+
+        // Deleted for good: the row is gone, the server still counts it.
+        let trash = local(store, account, "t");
+        let e4 = store.emails_by_remote(account, &[rid("e4")]).unwrap()[0].id;
+        queue::destroy_email(store, &TestClock, e4).unwrap();
+        assert_eq!(counts(trash), (Some(0), Some(0)), "{scope:?}");
+        backend.changes = unchanged(3);
+        now(sync_account(&mut backend, store, account)).unwrap();
+        assert_eq!(counts(trash), (Some(0), Some(0)), "{scope:?}");
+        assert!(
+            store
+                .emails_by_remote(account, &[rid("e4")])
+                .unwrap()
+                .is_empty()
+        );
+
+        // The queue sent everything: the server's counts are taken as they are.
+        for op in store.operations(account).unwrap() {
+            store.finish_operation(op.id).unwrap();
+        }
+        backend.mailboxes = vec![
+            counted("a", "Inbox", Some(MailboxRole::Inbox), 2, 1),
+            counted("h", "Projects", None, 1, 1),
+            counted("t", "Deleted Items", Some(MailboxRole::Trash), 0, 0),
+        ];
+        backend.changes = unchanged(3);
+        now(sync_account(&mut backend, store, account)).unwrap();
+        assert_eq!(counts(inbox), (Some(2), Some(1)), "{scope:?}");
+        assert_eq!(counts(projects), (Some(1), Some(1)), "{scope:?}");
+        assert_eq!(counts(trash), (Some(0), Some(0)), "{scope:?}");
     }
 }
 

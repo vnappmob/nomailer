@@ -8,6 +8,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **The main window reopens at the size you left it.** A main window made to fill the screen, or put in full screen, was not remembered unless it had been resized or moved before, so it opened at the default size again. Window sizes and positions are now also written shortly after each change rather than only when the app quits, so they survive a crash or the restart after an update.
 - **Starting the app no longer waits for an unreachable rules server.** On an IMAP account whose server does not answer on the rules port (4190), every start of the app held all accounts' mail back for 30 seconds, and the wait came back every 30 minutes. The check now runs beside the mail sync, gives up after 5 seconds, and its answer is remembered across restarts, so new mail of every account shows within seconds of starting. The log also records how long each account's sync took.
+- **Unread counts drop as soon as you read a message.** The unread counts of folders, accounts, All Inboxes and the Dock badge could stay higher than the mail you had left to read, for example showing 1 while the Unread filter listed nothing, until the change had reached the server. They now follow your changes at once, also after a sync that runs before the change is sent and after marking messages of several accounts as read or unread in All Inboxes or Unread.
 
 ## [0.1.10] - 2026-12-02
 

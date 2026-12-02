@@ -1,0 +1,58 @@
+# CONDSTORE without QRESYNC, with LIST-STATUS (card ux-76). A message is
+# read in another client and later marked unread there: UIDNEXT and the
+# message count stay the same, only HIGHESTMODSEQ and UNSEEN move. Each
+# poll lists the folder's count from STATUS, and the folder is selected
+# for the changed flags although nothing arrived or left. Synthetic.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 CONDSTORE SPECIAL-USE LIST-STATUS UNSELECT
+S: {tag} OK CAPABILITY completed
+# First poll: nothing changed since the token; INBOX is not selected.
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 6 UNSEEN 2 UIDNEXT 10 UIDVALIDITY 1700000001 HIGHESTMODSEQ 130)
+S: {tag} OK LIST completed
+# Second poll: UID 7 was read elsewhere.
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 6 UNSEEN 1 UIDNEXT 10 UIDVALIDITY 1700000001 HIGHESTMODSEQ 131)
+S: {tag} OK LIST completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: * OK [HIGHESTMODSEQ 131] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 10:*
+S: * SEARCH 9
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:9 (UID FLAGS) (CHANGEDSINCE 130)
+S: * 4 FETCH (UID 7 FLAGS (\Seen) MODSEQ (131))
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:9 UNDELETED
+S: * SEARCH 2 3 5 7 8 9
+S: {tag} OK SEARCH completed
+# Third poll: UID 7 was marked unread elsewhere.
+C: UNSELECT
+S: {tag} OK Unselected
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 6 UNSEEN 2 UIDNEXT 10 UIDVALIDITY 1700000001 HIGHESTMODSEQ 132)
+S: {tag} OK LIST completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 6 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 10] Predicted next UID
+S: * OK [HIGHESTMODSEQ 132] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 10:*
+S: * SEARCH 9
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:9 (UID FLAGS) (CHANGEDSINCE 131)
+S: * 4 FETCH (UID 7 FLAGS () MODSEQ (132))
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:9 UNDELETED
+S: * SEARCH 2 3 5 7 8 9
+S: {tag} OK SEARCH completed

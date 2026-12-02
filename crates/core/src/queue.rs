@@ -2666,6 +2666,14 @@ async fn roll_back_mailbox<B: MailBackend, S: Store>(
                 store.set_mailbox_listing(local.id, oldest, listing.next.is_none())?;
             }
         }
+        // The server's counts were taken: the pending changes are applied
+        // on the server's state of their emails (card ux-76).
+        let mut known = store
+            .mailboxes(account)?
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect();
+        return crate::sync::settle_pending(backend, store, account, &mut known).await;
     }
     crate::sync::reapply_pending(store, account)
 }
