@@ -313,6 +313,28 @@ mod mac {
         .into_bytes()
     }
 
+    /// A synthetic message with code pasted from Visual Studio Code (a
+    /// `div` with `white-space: pre` around coloured `span`s) and a table
+    /// 1,400 px wide (card ux-75).
+    fn wide_message() -> Vec<u8> {
+        let line = format!("const value = someFunction({});", "argument, ".repeat(30));
+        let html = format!(
+            "<html><body><p>Here is the code.</p>\
+             <div style=\"color: #cccccc;background-color: #1f1f1f;font-family: Menlo, Monaco, 'Courier New', monospace;font-size: 12px;line-height: 18px;white-space: pre;\">\
+             <div><span style=\"color: #569cd6;\">function</span><span style=\"color: #cccccc;\"> example() {{</span></div>\
+             <div><span style=\"color: #cccccc;\">    {line}</span></div><div><span style=\"color: #cccccc;\">}}</span></div></div>\
+             <table width=\"1400\"><tr><td>Column one</td><td>Column two</td></tr></table>\
+             </body></html>"
+        );
+        format!(
+            "From: News <news@example.test>\r\nTo: pilot@example.test\r\n\
+             Subject: Wide\r\nDate: Tue, 14 Nov 2023 12:00:00 +0000\r\n\
+             Message-ID: <wide-1@example.test>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n"
+        )
+        .into_bytes()
+    }
+
     /// Synthetic messages of each body kind for the selection check, keyed
     /// by kind, each with the text its body must contain.
     fn selection_messages() -> Value {
@@ -403,6 +425,14 @@ mod mac {
                 "window.__nomailerStubOverrides = {{ loadMessage: (id, images) => images ? {shown} : {blocked} }};"
             ),
             include_str!("shell_ui/reader.js"),
+        );
+        let wide = loaded(&wide_message(), false, "block");
+        check(
+            handle,
+            "reader: pasted code wraps and a wider table scrolls sideways inside its frame (ux-75)",
+            "index.html",
+            &format!("window.__nomailerStubOverrides = {{ loadMessage: () => ({wide}) }};"),
+            include_str!("shell_ui/reader-wide.js"),
         );
         let selection_init = format!(
             "window.__messages = {}; window.__pick = 'report'; \

@@ -227,7 +227,10 @@ const frameStyle = (margin: string) =>
   "pre{white-space:pre-wrap!important}" +
   "pre{overflow-wrap:anywhere!important}" +
   "pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}" +
-  "code,kbd,samp,tt{overflow-wrap:break-word!important}";
+  "code,kbd,samp,tt{overflow-wrap:break-word!important}" +
+  ":is(code,kbd,samp,tt):not(:is(td,th):not(:only-child) *){overflow-wrap:anywhere!important}" +
+  ':is([style*="white-space:pre;" i],[style$="white-space:pre" i]):not(:is(td,th):not(:only-child),:is(td,th):not(:only-child) *){white-space:pre-wrap!important;overflow-wrap:anywhere!important}' +
+  ':is(div,p,blockquote,li,dd,dt,center,section,article,header,footer,h1,h2,h3,h4,h5,h6):not(td *,th *)[style*="white-space:nowrap" i]{white-space:normal!important}';
 const FRAME_STYLE = frameStyle("24px 28px");
 /** `QUOTE_FRAME_STYLE`, used by `quote_document`. */
 const QUOTE_FRAME_STYLE = frameStyle("12px 16px");
