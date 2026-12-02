@@ -1212,6 +1212,8 @@ pub async fn sync_checked(app: &App, id: AccountId) -> Result<SyncReport, Failur
     }
     // The server can be reached: the header backfill may go on (D49).
     crate::backfill::synced(id);
+    // Opening the account soon after needs no sync of its own (card p2-34).
+    crate::freshness::synced(id);
     Ok(report)
 }
 

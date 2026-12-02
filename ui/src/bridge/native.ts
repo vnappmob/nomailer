@@ -167,6 +167,7 @@ export const nativeBridge: CoreBridge = {
   listViewConversations: (accountIds, offset, limit, read, sort) =>
     invoke<EmailRow[]>("list_view_conversations", { accountIds, offset, limit, read: read ?? null, sort: sort ?? null }),
   syncAccount: (accountId) => invokeChecked<SyncReport>("sync_account", { accountId }),
+  syncDue: (accountId) => invoke<boolean>("sync_due", { accountId }),
   loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages }),
   listIdentities: (accountId) => invoke<Identity[]>("list_identities", { accountId }),
   createDraft: (accountId) => invoke<Draft>("create_draft", { accountId }),

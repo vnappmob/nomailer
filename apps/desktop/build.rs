@@ -55,6 +55,7 @@ fn main() {
             "list_view_emails",
             "list_view_conversations",
             "sync_account",
+            "sync_due",
             "load_message",
             "list_identities",
             "create_draft",
