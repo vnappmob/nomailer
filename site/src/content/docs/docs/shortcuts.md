@@ -26,6 +26,7 @@ The shortcuts follow the conventions of Outlook, which many business users know,
 | Follow up with a custom date | – | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> |
 | Move to folder | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> |
 | Go to folder | – | <kbd>Ctrl</kbd>+<kbd>Y</kbd> |
+| New folder (inside the focused folder, or at the top on an account) | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | Go to the Inbox | – | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> |
 | Next, previous message | <kbd>↓</kbd>, <kbd>↑</kbd> | <kbd>↓</kbd>, <kbd>↑</kbd>, or <kbd>Ctrl</kbd>+<kbd>.</kbd> and <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Select all messages (focus in the list) | <kbd>Cmd</kbd>+<kbd>A</kbd> | <kbd>Ctrl</kbd>+<kbd>A</kbd> |

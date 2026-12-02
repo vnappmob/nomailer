@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-NoMailer has no accounts of its own, no ads and no analytics. It talks to the mail servers you add, and to nothing else unless you ask it to.
+NoMailer has no accounts of its own, no ads and no analytics. It talks to the mail servers you add and, to look for a new version, to GitHub; to nothing else unless you ask it to.
 
 ## What goes over the network
 
@@ -13,7 +13,7 @@ NoMailer has no accounts of its own, no ads and no analytics. It talks to the ma
 | --- | --- |
 | Adding an account | Your mail domain and its mail hosts, to find the server ([how](/docs/accounts/#finding-the-server)) |
 | Syncing, sending, changing mail | Your mail servers |
-| You choose **Check for updates** | The update server (the check is not run in the background) |
+| At start-up, every hour and when you come back to the window, and when you choose **Check for updates** | GitHub, to read the latest release's information. Nothing about you or your mail is sent, and an update is installed only when you choose to. |
 | You allow pictures in a message | The hosts those pictures come from (below) |
 
 ## Remote images

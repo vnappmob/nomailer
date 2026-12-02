@@ -25,6 +25,10 @@ The app shows the server it found, how it was found and how the connection is en
 
 NoMailer does not ask a central database of providers which domain you're setting up.
 
+## Gmail and iCloud Mail
+
+Gmail and iCloud Mail are found from your address like any other IMAP account, but they do not accept your Google or Apple account password from a mail app. Create an **app password** in your account's security settings and type it instead; NoMailer asks for one and links to the provider's instructions when it recognises their servers. An app password needs 2-Step Verification (Google) or two-factor authentication (Apple). Work and school Google accounts may not offer app passwords. If you later change your account password, the app password stops working: create a new one and enter it in Settings → Accounts.
+
 ## Entering the settings by hand
 
 If nothing is found, or you prefer, choose the protocol and enter the server names, ports and security yourself. Your mail provider's help pages list them. For IMAP the usual ports are 993 (TLS); for POP3, 995 (TLS); for SMTP submission, 465 (TLS) or 587 (STARTTLS).
@@ -33,8 +37,14 @@ If nothing is found, or you prefer, choose the protocol and enter the server nam
 
 Settings → Accounts lets you rename an account, change its password, or change its server settings in place. When the new settings reach the same mailbox, NoMailer only reconnects; nothing is downloaded again.
 
+If a server refuses your password and explains why, its words are shown under the error as "Server says".
+
+## Mailbox space
+
+When the server reports how much space the mailbox has (JMAP, and IMAP servers that offer quotas; a POP account asks the IMAP server on the same host), a thin bar under the account name shows the space used, orange above 80% and red above 99%. Hover over it for the figures. To hide it, right-click the account and clear **Show mailbox space**, or use Account details → General.
+
 ## Not supported yet
 
-- Sign-in with OAuth (Gmail and Microsoft 365 "Sign in with…"). If your provider allows app passwords, use one.
+- Sign-in with OAuth (Gmail and Microsoft 365 "Sign in with…"). If your provider allows app passwords, use one (see [Gmail and iCloud Mail](#gmail-and-icloud-mail)).
 - Exchange protocols (MAPI, EWS, ActiveSync). These are out of scope.
 - CalDAV and CardDAV. Calendars and contacts come from JMAP accounts.

@@ -13,9 +13,9 @@ Yes. It is open source under the [Apache License 2.0](https://github.com/vnappmo
 
 Any server that offers JMAP, IMAP or POP3, with SMTP for sending on IMAP and POP3 accounts. JMAP gives the most: mail, calendars and contacts from one account, push, server-side rules and automatic replies. See [Adding accounts](/docs/accounts/).
 
-## Does it work with Gmail or Microsoft 365?
+## Does it work with Gmail, iCloud Mail or Microsoft 365?
 
-Over IMAP, if your provider lets you use an app password. Signing in with OAuth is not supported yet, and the Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
+Over IMAP, with an app password. For Gmail and iCloud Mail, NoMailer asks for one and links to the provider's instructions; see [Gmail and iCloud Mail](/docs/accounts/#gmail-and-icloud-mail). For other providers, it works if the provider lets you create an app password. Signing in with OAuth is not supported yet, and the Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
 
 ## Do I need a JMAP server for calendars and contacts?
 
