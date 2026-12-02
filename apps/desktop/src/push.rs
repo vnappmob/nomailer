@@ -157,6 +157,7 @@ impl Push {
         if let Ok(mut threads) = self.threads.lock() {
             threads.remove(&id);
         }
+        crate::freshness::forget(id);
     }
 
     /// Tells the account's thread that its credentials work again.
@@ -175,6 +176,8 @@ pub(crate) trait Host {
     fn sync(&self, kinds: SyncKinds);
     /// Opens the push stream.
     fn open(&self) -> Result<Stream, OpenError>;
+    /// The stream opened or closed (card p2-34).
+    fn stream_open(&self, _open: bool) {}
 }
 
 /// The app's account, synced through the shared store and announced to
@@ -247,6 +250,10 @@ impl Host for AppHost<'_> {
         let _ = self.handle.emit(MAIL_CHANGED, self.id.0);
     }
 
+    fn stream_open(&self, open: bool) {
+        crate::freshness::stream(self.id, open);
+    }
+
     fn open(&self) -> Result<Stream, OpenError> {
         block_on(async {
             let backend = match mail::connect_account(self.app, self.id).await {
@@ -317,9 +324,27 @@ fn until(at: i64) -> Duration {
 /// Runs one account's push stream until the account is removed or the app
 /// stops.
 pub(crate) fn run(host: &impl Host, signals: &Receiver<Signal>) {
+    /// Reports the stream closed however the loop ends, a panic included.
+    struct Closed<'a, H: Host>(&'a H);
+    impl<H: Host> Drop for Closed<'_, H> {
+        fn drop(&mut self) {
+            self.0.stream_open(false);
+        }
+    }
+    let _closed = Closed(host);
+    run_stream(host, signals);
+}
+
+fn run_stream(host: &impl Host, signals: &Receiver<Signal>) {
     let mut scheduler = PushScheduler::new(now());
     let mut stream: Option<Stream> = None;
+    let mut told_open = false;
     loop {
+        // Opening the account skips its sync while the stream is open.
+        if scheduler.is_open() != told_open {
+            told_open = scheduler.is_open();
+            host.stream_open(told_open);
+        }
         loop {
             match signals.try_recv() {
                 Ok(Signal::Enable) => scheduler.enable(now()),

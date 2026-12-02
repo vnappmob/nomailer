@@ -568,6 +568,8 @@ const answers: Record<string, Answer> = {
     return convo.some((r) => r.id === emailId) ? convo : inbox.filter((r) => r.id === emailId);
   },
   syncAccount: { full: false, stored: 0, removed: 0 },
+  // An account opened is current unless a test says otherwise (card p2-34).
+  syncDue: false,
   previewSubscription: { name: "Team Holidays", colour: "#40e0d0", events: 12, refreshMinutes: 240, host: "cal.example.test" },
   changeSubscriptionAddress: { name: "Team Holidays", colour: null, events: 3, refreshMinutes: 60, host: "cal.example.test" },
   addSubscription: (_address: unknown, name: unknown, colour: unknown) => ({

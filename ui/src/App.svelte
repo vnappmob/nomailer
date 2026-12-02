@@ -224,6 +224,8 @@
   const PAGE = 200;
   /** How often the outbox and refused changes are read from the store; a local query. */
   const OUTBOX_POLL_MS = 3000;
+  /** How long after a sync opening the account syncs it again, when the shell cannot say (card p2-34). */
+  const OPEN_SYNC_FRESH_MS = 60_000;
   /** Pause after typing before searching. */
   const SEARCH_DELAY_MS = 200;
 
@@ -344,6 +346,10 @@
   let listLoading = $state(true);
   let syncError = $state<SyncFailure | null>(null);
   let lastSync = $state<Date | null>(null);
+  /** When this window last saw each account synced, for a shell without `syncDue` (card p2-34). */
+  const syncedAt = new Map<number, number>();
+  /** An account opened while a sync ran; it is checked once that sync ends (card p2-34). */
+  let openedWhileSyncing: Account | null = null;
   let composing = $state<Draft | null>(null);
   // The web client composes in floating panels (card p3-04); the desktop keeps the inline composer and its windows.
   let dock = $state<dockState.Dock>(dockState.emptyDock);
@@ -1407,7 +1413,8 @@
       }
       setAccounts(await b.listAccounts());
       const first = accounts.find((a) => a.isDefault) ?? accounts[0];
-      if (first) await openAccount(first);
+      // Start-up brings every account up to date, as Sync does.
+      if (first) await openAccount(first, null, true);
       void loadFolderSets();
       void loadOfflineMail();
       void watchUpdates(b);
@@ -1565,6 +1572,7 @@
 
   /** The shell synced an account by itself (push or the periodic fallback). */
   async function mailChanged(id: number) {
+    syncedAt.set(id, Date.now());
     // The web client learns of shared accounts from the account list after
     // a sync (cards p4-16, p4-17).
     if (bridge && !bridge.onAccountsChanged) {
@@ -1814,10 +1822,11 @@
   /**
    * Makes an account the one the window acts on (D50: the selected folder's
    * account), at `folder` or its Inbox. Shows what the store holds at once,
-   * then syncs in the background. The Outbox and refused changes list every
-   * account, so they stay.
+   * then syncs that account alone in the background when it is not current
+   * (card p2-34), or every account with `syncAll`. The Outbox and refused
+   * changes list every account, so they stay.
    */
-  async function openAccount(a: Account, folder: number | null = null) {
+  async function openAccount(a: Account, folder: number | null = null, syncAll = false) {
     account = a;
     view = null;
     mailboxId = folder;
@@ -1842,7 +1851,28 @@
     void refreshOutbox();
     void loadAutoReplies();
     void loadRules();
-    void sync();
+    if (syncAll) void sync();
+    else void syncOpened(a);
+  }
+
+  /**
+   * Syncs the account just opened when its copy may be out of date (card
+   * p2-34): the shell says so (no push stream open and no sync within a
+   * minute); a shell that cannot say is answered from this window's own
+   * record. A shared account is synced through its owner's.
+   */
+  async function syncOpened(a: Account) {
+    if (!bridge || offline) return;
+    // A sync already running may not cover this account: ask again after it.
+    if (syncing) {
+      openedWhileSyncing = a;
+      return;
+    }
+    const target = (a.parentId != null ? accounts.find((x) => x.id === a.parentId) : a) ?? a;
+    const due = bridge.syncDue
+      ? await bridge.syncDue(target.id).catch(() => true)
+      : Date.now() - (syncedAt.get(target.id) ?? -Infinity) >= OPEN_SYNC_FRESH_MS;
+    if (due && account?.id === a.id) await sync([target]);
   }
 
   /** Reads the folders and the shown list again from the store, keeping
@@ -1926,14 +1956,14 @@
   }
 
   /**
-   * Sync (F9): every own account in turn, through the same call as before.
-   * Each sync flushes the account's queue (the Outbox) first. Esc stops
-   * before the next account.
+   * Sync (F9): every own account in turn, through the same call as before,
+   * or the `only` accounts given. Each sync flushes the account's queue
+   * (the Outbox) first. Esc stops before the next account.
    */
-  async function sync(): Promise<void> {
+  async function sync(only?: Account[]): Promise<void> {
     if (!bridge || syncing || offline) return;
     const b = bridge;
-    const targets = ownAccounts(accounts);
+    const targets = only ?? ownAccounts(accounts);
     if (targets.length === 0) return;
     syncing = true;
     syncStop = false;
@@ -1946,6 +1976,7 @@
         syncProgress = { name: a.name, at: i + 1, total: targets.length, stored };
         try {
           stored += (await b.syncAccount(a.id)).stored;
+          syncedAt.set(a.id, Date.now());
         } catch (e) {
           failure ??= e;
         }
@@ -1965,6 +1996,9 @@
       syncing = false;
       syncProgress = null;
       listLoading = false;
+      const next = openedWhileSyncing;
+      openedWhileSyncing = null;
+      if (next && account?.id === next.id) void syncOpened(next);
     }
   }
 
@@ -4817,7 +4851,7 @@
             accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={sync} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={() => sync()} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -4834,7 +4868,7 @@
           onopenevent={pimShowEvent}
           prefsVersion={pimPrefsVersion}
           onnotice={(text) => (toast = { text })}
-          onsync={sync}
+          onsync={() => sync()}
           {syncing}
         />
       {/if}

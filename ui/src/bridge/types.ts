@@ -209,6 +209,12 @@ export interface CoreBridge {
   /** Brings the local store up to date with the server. Rejects with a
    * `BridgeError`, whose `kind` says what failed. */
   syncAccount(accountId: number): Promise<SyncReport>;
+  /**
+   * Whether opening the account should sync it (card p2-34): false while
+   * its push stream is open or within a minute of a successful sync. A
+   * shell without it (the web client) leaves the UI to its own record.
+   */
+  syncDue?(accountId: number): Promise<boolean>;
   /** A message for the reading pane; its body is fetched on first open. */
   /**
    * `showImages` is the reader's choice to load this message's remote images;

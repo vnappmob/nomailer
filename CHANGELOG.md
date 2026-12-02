@@ -11,6 +11,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **New folder on every account.** "New folder…" on an account's header menu, "New subfolder…" on a folder's menu and the shortcut (Cmd+Shift+N on macOS, Ctrl+Shift+E on Windows and Linux) now work on JMAP and IMAP accounts as well as POP. The folder appears at once and is created on the server when you are online. The "On this computer only" note is shown only for POP accounts.
 
+### Changed
+
+- **Switching accounts no longer syncs every account.** Opening another account shows its mail from this computer at once and syncs only that account, and only when it has not been brought up to date recently (within a minute, or five minutes while push is connected). Sync (F9) and start-up still sync every account. This saves about a second of network work per switch with three accounts and no longer holds back new-mail updates of the other accounts.
+
 ### Fixed
 
 - **Code and quotes no longer make a message wider than the reading pane.** Code blocks, inline code and long strings without spaces now wrap inside the pane, also in quoted replies, in tables and when the message's own formatting asks for them not to wrap, so you no longer have to scroll a whole message sideways. Ordinary messages look as before.

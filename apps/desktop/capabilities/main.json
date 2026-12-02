@@ -34,6 +34,7 @@
     "allow-list-view-conversations",
     "allow-list-conversation",
     "allow-sync-account",
+    "allow-sync-due",
     "allow-load-message",
     "allow-allow-images-from",
     "allow-allow-images-from-domain",

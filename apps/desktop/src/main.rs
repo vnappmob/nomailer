@@ -117,6 +117,7 @@ mod drag_out;
 mod eml;
 mod exports;
 mod files;
+mod freshness;
 mod http;
 mod imap_pool;
 mod import;
@@ -356,6 +357,7 @@ fn main() {
             commands::list_view_conversations,
             commands::list_conversation,
             commands::sync_account,
+            commands::sync_due,
             commands::load_message,
             commands::list_identities,
             commands::create_draft,

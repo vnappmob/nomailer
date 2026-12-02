@@ -1596,6 +1596,13 @@ pub async fn sync_account(
     })
 }
 
+/// Whether opening the account should sync it (card p2-34): not while its
+/// push stream is open, nor within a minute of a successful sync.
+#[tauri::command]
+pub fn sync_due(account_id: i64) -> bool {
+    crate::freshness::sync_due(AccountId(account_id))
+}
+
 /// The reading pane's view of a rendered message, with the policy and the
 /// decision taken for its remote images.
 pub(crate) fn message_dto(
