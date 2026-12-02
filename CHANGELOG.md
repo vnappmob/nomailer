@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Starting the app no longer waits for an unreachable rules server.** On an IMAP account whose server does not answer on the rules port (4190), every start of the app held all accounts' mail back for 30 seconds, and the wait came back every 30 minutes. The check now runs beside the mail sync, gives up after 5 seconds, and its answer is remembered across restarts, so new mail of every account shows within seconds of starting. The log also records how long each account's sync took.
+
 ## [0.1.10] - 2026-12-02
 
 ### Added

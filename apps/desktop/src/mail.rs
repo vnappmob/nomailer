@@ -611,7 +611,7 @@ pub async fn update_password(app: &App, id: AccountId, password: &str) -> Result
         .await;
     let _ = app.store.clear_pending_secret(id);
     // Sessions signed in with the old password are not reused.
-    app.imap_pools.remove(id).await;
+    forget_sessions(app, id).await;
     // The new password is stored: what follows is best effort, so the
     // update is never reported as failed once it took effect.
     match queue::retry_after_sign_in(&app.store, &SystemClock, id) {
@@ -762,7 +762,8 @@ pub async fn remove_account(app: &App, id: AccountId) -> Result<(), String> {
         .lock()
         .map_err(|_| "An earlier sync failed unexpectedly; restart NoMailer.".to_owned())?;
     remove_account_from(&app.store, &app.secrets, id).await?;
-    app.imap_pools.remove(id).await;
+    // A later account with the same id is probed again.
+    forget_sessions(app, id).await;
     Ok(())
 }
 
@@ -904,20 +905,10 @@ async fn connect_imap(
         app.imap_pools.of(account.id),
     )
     .await?;
-    // What the ManageSieve server offered (card p5-08): the probe of this
-    // run, else what the last sync stored, so the queue can save rules
-    // without dialling port 4190 first.
-    let known = app.imap_pools.sieve(account.id).or_else(|| {
-        app.store
-            .rules(account.id)
-            .ok()
-            .flatten()
-            .map(|r| SieveProbe {
-                offered: r.supported,
-                extensions: r.extensions,
-            })
-    });
-    if let Some(probe) = known {
+    // What the ManageSieve server offered (card p5-08): the last probe,
+    // else what the last sync stored, so the queue can save rules without
+    // dialling port 4190 first.
+    if let Some(probe) = known_sieve(app, account.id) {
         backend.set_sieve(probe);
     }
     Ok(backend)
@@ -928,22 +919,188 @@ fn refused_connection(e: &MailError) -> bool {
     matches!(e, MailError::Network(kind) if kind.contains("refused"))
 }
 
-/// Probes the ManageSieve server of an IMAP account when the last probe is
-/// old enough (card p5-08, D71). Any failure counts as "no rules", except a
-/// network failure on an account whose rules worked, which keeps them; a
-/// network failure other than a refused connection is tried again sooner. Logs the outcome without host or user.
-async fn refresh_sieve(app: &App, id: AccountId, backend: &mut AccountBackend) {
-    if !app.imap_pools.sieve_due(id, Instant::now()) {
-        return;
-    }
-    let known = app.imap_pools.sieve(id).or_else(|| {
+/// Takes the account's last ManageSieve probe from `settings.json` when
+/// this run has none yet (card p2-36); the file is read once per account
+/// and run.
+fn restore_sieve(app: &App, id: AccountId) {
+    app.imap_pools.restore_sieve(id, || {
+        app.settings
+            .get()
+            .sieve_checks
+            .get(&id.0.to_string())
+            .cloned()
+    });
+}
+
+/// What the account's ManageSieve server offered when last probed, in this
+/// run or an earlier one, else what the last sync stored.
+fn known_sieve(app: &App, id: AccountId) -> Option<SieveProbe> {
+    restore_sieve(app, id);
+    app.imap_pools.sieve(id).or_else(|| {
         app.store.rules(id).ok().flatten().map(|r| SieveProbe {
             offered: r.supported,
             extensions: r.extensions,
         })
+    })
+}
+
+/// Whether the account's ManageSieve server (IMAP) or server filters and
+/// quota (POP3) are due to be read again, counting earlier app runs.
+fn sieve_due(app: &App, id: AccountId) -> bool {
+    restore_sieve(app, id);
+    app.imap_pools.sieve_due(id, SystemClock.now_unix_millis())
+}
+
+/// Records a probe in this run and in `settings.json`; `claim` as for
+/// [`crate::imap_pool::ImapPools::remember_sieve`]. Returns false when the
+/// claim no longer held (the account's sessions were dropped since), and
+/// nothing was recorded.
+fn remember_sieve(
+    app: &App,
+    id: AccountId,
+    probe: SieveProbe,
+    retry_soon: bool,
+    claim: Option<u64>,
+) -> bool {
+    let Some(check) =
+        app.imap_pools
+            .remember_sieve(id, probe, retry_soon, SystemClock.now_unix_millis(), claim)
+    else {
+        return false;
+    };
+    // Best effort: without the file, the next app run probes again.
+    let _ = app.settings.update(|s| {
+        s.sieve_checks.insert(id.0.to_string(), check);
     });
-    let Some(result) = backend.probe_sieve().await else {
+    true
+}
+
+/// Forgets the account's IMAP sessions and its last ManageSieve probe, in
+/// this run and in `settings.json` (a new password, moved settings, a
+/// removed account; card p2-36). A probe under way records nothing.
+pub async fn forget_sessions(app: &App, id: AccountId) {
+    app.imap_pools.remove(id).await;
+    // Best effort: what the file keeps is not restored in this run.
+    let _ = app.settings.update(|s| {
+        s.sieve_checks.remove(&id.0.to_string());
+    });
+}
+
+/// Gives a claimed probe up if its thread ends without an answer,
+/// including by a panic, so later syncs can probe again.
+struct ClaimGuard {
+    app: std::sync::Arc<App>,
+    id: AccountId,
+    claim: u64,
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        self.app.imap_pools.abandon_sieve(self.id, self.claim);
+    }
+}
+
+/// Starts the ManageSieve probe of an IMAP account when the last probe is
+/// old enough (card p5-08, D71). It runs on a thread of its own, outside
+/// the sync lock, so a host that drops packets to port 4190 holds up
+/// neither this sync nor another account's (card p2-36); this sync's rules
+/// step uses the last probe. When the new answer differs, the rules step
+/// runs again. Without the app's managed state (the test harnesses, or the
+/// moments before start-up manages it) it probes here.
+async fn start_sieve_probe(app: &App, id: AccountId, backend: &mut AccountBackend) {
+    if !matches!(backend, AccountBackend::Imap(_)) || !sieve_due(app, id) {
         return;
+    }
+    let Some(claim) = app
+        .imap_pools
+        .claim_sieve(id, SystemClock.now_unix_millis())
+    else {
+        return;
+    };
+    let shared = app.handle.get().and_then(|handle| {
+        use tauri::Manager;
+        handle
+            .try_state::<std::sync::Arc<App>>()
+            .map(|state| (handle.clone(), std::sync::Arc::clone(&state)))
+    });
+    let Some((handle, shared)) = shared else {
+        let known = known_sieve(app, id);
+        probe_sieve(app, id, backend, known, claim).await;
+        return;
+    };
+    let guard = ClaimGuard {
+        app: shared,
+        id,
+        claim,
+    };
+    let spawned = std::thread::Builder::new()
+        .name("sieve-probe".into())
+        .spawn(move || {
+            crate::commands::block_on(probe_in_background(&guard.app, &handle, id, claim));
+            drop(guard);
+        });
+    // A thread that could not start dropped the guard, which gave the
+    // claim up.
+    let _ = spawned;
+}
+
+/// The probe of [`start_sieve_probe`] on a connection of its own.
+async fn probe_in_background(app: &App, handle: &tauri::AppHandle, id: AccountId, claim: u64) {
+    let known = known_sieve(app, id);
+    let Ok(mut backend) = connect_account(app, id).await else {
+        // The account's own server cannot be reached now (or the account
+        // is gone); the claim is given up and the next sync tries again.
+        return;
+    };
+    let Some(probe) = probe_sieve(app, id, &mut backend, known.clone(), claim).await else {
+        // The account was removed or moved meanwhile.
+        return;
+    };
+    drop(backend);
+    let changed = known.as_ref().is_none_or(|k| {
+        k.supports_rules() != probe.supports_rules() || k.extensions != probe.extensions
+    });
+    if !changed {
+        return;
+    }
+    // The rules step of the sync that started the probe used the old
+    // answer: read the rules again with the new one.
+    crate::side_steps::request(
+        id,
+        crate::side_steps::Steps {
+            rules: true,
+            ..crate::side_steps::Steps::NONE
+        },
+    );
+    match sync_side(app, id).await {
+        Ok(ran) if ran.rules => {
+            use tauri::Emitter;
+            // The UI reads the rules again on `mail-changed`.
+            let _ = handle.emit(crate::push::MAIL_CHANGED, id.0);
+        }
+        Ok(_) => {}
+        Err(e) => crate::logging::warn("sync", &format!("account {}: rules: {e}", id.0)),
+    }
+}
+
+/// Probes the ManageSieve server of an IMAP account and records the
+/// outcome. Any failure counts as "no rules", except a network failure on
+/// an account whose rules worked, which keeps them; a network failure
+/// other than a refused connection is tried again sooner. Logs the outcome
+/// without host or user. Returns what the account is taken to offer, or
+/// `None` when nothing was recorded (no IMAP account, or its sessions
+/// were dropped since the claim).
+async fn probe_sieve(
+    app: &App,
+    id: AccountId,
+    backend: &mut AccountBackend,
+    known: Option<SieveProbe>,
+    claim: u64,
+) -> Option<SieveProbe> {
+    let started = Instant::now();
+    let Some(result) = backend.probe_sieve().await else {
+        app.imap_pools.abandon_sieve(id, claim);
+        return None;
     };
     let (probe, retry_soon) = match result {
         Ok(probe) => (probe, false),
@@ -971,13 +1128,14 @@ async fn refresh_sieve(app: &App, id: AccountId, backend: &mut AccountBackend) {
     crate::logging::info(
         "sync",
         &format!(
-            "account {}: sieve offered={} rules={}",
+            "account {}: sieve offered={} rules={} in {} ms",
             id.0,
             probe.offered,
-            probe.supports_rules()
+            probe.supports_rules(),
+            started.elapsed().as_millis()
         ),
     );
-    app.imap_pools.remember_sieve(id, probe, retry_soon);
+    remember_sieve(app, id, probe.clone(), retry_soon, Some(claim)).then_some(probe)
 }
 
 async fn connect_pop3(account: &Account, password: String) -> Result<Pop3Backend, MailError> {
@@ -1064,6 +1222,7 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
         crate::logging::warn("sync", &format!("account {}: {}", id.0, e.message));
         Failure::from(e)
     })?;
+    let connected_in = started.elapsed();
     let known = inbox_watch(app, id);
     let report = match sync_account(&mut backend, &app.store, id).await {
         Ok(report) => report,
@@ -1075,11 +1234,18 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
             return Err(sync_failure(&e));
         }
     };
+    // The time of the mail part, with the connection, so a slow account
+    // shows in the log without debug logging (card p2-36).
     crate::logging::info(
         "sync",
         &format!(
-            "account {}: full={} stored={} removed={}",
-            id.0, report.full, report.stored, report.removed
+            "account {}: full={} stored={} removed={} in {} ms (connect {} ms)",
+            id.0,
+            report.full,
+            report.stored,
+            report.removed,
+            started.elapsed().as_millis(),
+            connected_in.as_millis()
         ),
     );
     if report.unknown_removed > 0 {
@@ -1177,9 +1343,9 @@ async fn side_steps(
         failed.auto_replies = true;
     }
     if steps.rules {
-        // The rules, after checking an IMAP account's ManageSieve server
-        // when that is due (card p5-08).
-        refresh_sieve(app, id, backend).await;
+        // An IMAP account's ManageSieve server is checked again when that
+        // is due (card p5-08), beside the sync (card p2-36).
+        start_sieve_probe(app, id, backend).await;
     }
     // A POP3 allowance to read the quota is used up by the read below,
     // so it reads the quota whichever step opened it (QA, card p2-35).
@@ -1189,7 +1355,8 @@ async fn side_steps(
         // IMAP account probes ManageSieve (card p6-02, D73); in between the
         // stored answer stands. The same throttle covers the POP3 quota,
         // which dials the IMAP ports of the host (card p5-10, D76).
-        let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
+        // The time of the last read is kept across app runs (card p2-36).
+        let reading = sieve_due(app, id) && backend.allow_sieve_read();
         if reading {
             backend.allow_quota_read();
             read_quota = true;
@@ -1202,8 +1369,7 @@ async fn side_steps(
             failed.rules = true;
         }
         if reading {
-            app.imap_pools
-                .remember_sieve(id, SieveProbe::default(), false);
+            remember_sieve(app, id, SieveProbe::default(), false, None);
         }
     }
     // Templates and quick text (card ux-57).

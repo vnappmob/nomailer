@@ -2,7 +2,9 @@
 //! sync that finds nothing new, step by step, and of the syncs the app
 //! runs: one with every side step (Sync, F9) and one whose side steps are
 //! not due (a push sync, the IMAP poll of the folders IDLE does not watch,
-//! the POP3 fallback). Prints durations only. Temporary database and the
+//! the POP3 fallback), then the first sync of a new app run on the same
+//! data, which must not read the ManageSieve server again (card p2-36).
+//! Prints durations only. Temporary database and the
 //! `.test` Keychain service; sends no mail and writes nothing to the
 //! server. Run with `--test-threads=1`: the side-step schedule is shared by
 //! the process and the temporary accounts get the same ids.
@@ -141,6 +143,35 @@ async fn steps(app: &App, id: AccountId, label: &str) {
     }
 }
 
+/// The first sync, with every side step, of a new app run on the same data
+/// directory: the ManageSieve probe (IMAP) or the server filters and quota
+/// (POP3) of the run before stand (card p2-36). Returns the new run's app.
+async fn restarted(tag: &str, id: AccountId, label: &str) -> App {
+    let next = app(tag);
+    let kept_at = |app: &App| {
+        app.settings
+            .get()
+            .sieve_checks
+            .get(&id.0.to_string())
+            .map(|c| c.at)
+    };
+    let before = kept_at(&next);
+    assert!(before.is_some(), "the probe was not kept");
+    crate::side_steps::forget(id);
+    let t = Instant::now();
+    mail::sync_checked(&next, id, true)
+        .await
+        .map_err(|f| f.message)
+        .unwrap();
+    println!(
+        "cost {label} first sync of a new run, every side step {:.0} ms",
+        ms(t.elapsed())
+    );
+    // A new probe or read would have replaced the kept record.
+    assert_eq!(kept_at(&next), before, "the new run probed again");
+    next
+}
+
 #[test]
 #[ignore = "opt-in: needs a test server"]
 fn dev_server_sync_cost_jmap() {
@@ -183,7 +214,8 @@ fn dev_server_sync_cost_imap() {
         println!("cost imap first sync {:.0} ms", ms(t.elapsed()));
         mail::sync(&app, a.id).await.unwrap();
         steps(&app, a.id, "imap").await;
-        let _ = mail::remove_account(&app, a.id).await;
+        let next = restarted("imap", a.id, "imap").await;
+        let _ = mail::remove_account(&next, a.id).await;
     });
 }
 
@@ -206,6 +238,7 @@ fn dev_server_sync_cost_pop3() {
         println!("cost pop3 first sync {:.0} ms", ms(t.elapsed()));
         mail::sync(&app, a.id).await.unwrap();
         steps(&app, a.id, "pop3").await;
-        let _ = mail::remove_account(&app, a.id).await;
+        let next = restarted("pop3", a.id, "pop3").await;
+        let _ = mail::remove_account(&next, a.id).await;
     });
 }

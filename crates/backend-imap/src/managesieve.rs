@@ -436,7 +436,9 @@ pub async fn connect<C: StreamConnector>(
         port: PORT,
         security: Security::StartTls,
     };
-    let plain = connector
+    // A firewall that drops packets to this port would otherwise hold the
+    // caller for the shell's general connect timeout (card p2-36).
+    let plain = crate::Beside(connector)
         .connect_plain(&endpoint)
         .await
         .map_err(|e| network(&e))?;
@@ -1061,6 +1063,24 @@ mod tests {
             .unwrap();
         let tls = sent.iter().position(|c| c == b"STARTTLS\r\n").unwrap();
         assert!(tls < auth);
+    }
+
+    /// A host whose firewall drops packets to port 4190 instead of
+    /// refusing them costs a short wait, not the shell's general connect
+    /// timeout (card p2-36): the rules wait behind it, and before that card
+    /// every other account's sync did too.
+    #[tokio::test(start_paused = true)]
+    async fn a_port_that_drops_packets_gives_up_within_the_beside_limit() {
+        use crate::test_connector::Blackhole;
+        let started = tokio::time::Instant::now();
+        let attempt = connect(&Blackhole, "imap.example.test", USER, PASSWORD);
+        let err = tokio::time::timeout(Duration::from_secs(120), attempt)
+            .await
+            .expect("the connection attempt never gave up")
+            .unwrap_err();
+        assert!(matches!(err, MailError::Network(_)), "{err:?}");
+        assert!(err.is_transient());
+        assert!(started.elapsed() <= crate::BESIDE_CONNECT_TIMEOUT);
     }
 
     #[tokio::test]

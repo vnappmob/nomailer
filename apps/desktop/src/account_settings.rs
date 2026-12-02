@@ -1382,7 +1382,7 @@ pub async fn save(
     }
     result?;
     // Sessions signed in with the old settings are not reused.
-    app.imap_pools.remove(id).await;
+    crate::mail::forget_sessions(app, id).await;
     if let Ok(Some(changed)) = app.store.account(id) {
         crate::logging::learn_account(&changed);
     }
@@ -1463,7 +1463,7 @@ async fn restart_downloads(
         }
         return Err(Failure::other(store_error(&e)));
     }
-    app.imap_pools.remove(id).await;
+    crate::mail::forget_sessions(app, id).await;
     if typed.is_some() {
         finish_swap(&app.store, &app.secrets, id).await?;
     }
@@ -1559,7 +1559,7 @@ async fn switch_mailbox(
         }
     };
     // Committed: nothing may reach the old server from here on.
-    app.imap_pools.remove(id).await;
+    crate::mail::forget_sessions(app, id).await;
     if let Some(backend) = tested.backend.as_mut()
         && let Err(e) = nomailer_core::queue::sync_identities(backend, &app.store, id).await
     {

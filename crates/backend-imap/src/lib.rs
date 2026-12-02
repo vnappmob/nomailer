@@ -62,6 +62,14 @@ pub use quota::read_quota_beside;
 pub use sign_in::{SignInError, SignInProfile};
 pub use watch::{InboxWatch, WatchEvent};
 
+/// Longest wait for a connection to a service beside the account's own
+/// server: ManageSieve on port 4190 (card p5-08), and the IMAP server a
+/// POP3 account reads its quota from (card p5-10). The account's own server
+/// on the same host has just answered, so a connection that does not open
+/// within this time means a firewall drops the packets, not a slow network
+/// (card p2-36).
+pub const BESIDE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How a connection is encrypted. There is no unencrypted mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Security {
@@ -103,4 +111,33 @@ pub trait StreamConnector {
         plain: Self::Plain,
         host: &str,
     ) -> impl Future<Output = io::Result<Self::Stream>>;
+}
+
+/// A connector that gives up opening a stream after [`BESIDE_CONNECT_TIMEOUT`]
+/// (card p2-36); `STARTTLS` and everything after it keep their own limits.
+pub(crate) struct Beside<'a, C>(pub(crate) &'a C);
+
+fn gave_up() -> io::Error {
+    io::Error::from(io::ErrorKind::TimedOut)
+}
+
+impl<C: StreamConnector> StreamConnector for Beside<'_, C> {
+    type Plain = C::Plain;
+    type Stream = C::Stream;
+
+    async fn connect_tls(&self, endpoint: &Endpoint) -> io::Result<Self::Stream> {
+        tokio::time::timeout(BESIDE_CONNECT_TIMEOUT, self.0.connect_tls(endpoint))
+            .await
+            .map_err(|_| gave_up())?
+    }
+
+    async fn connect_plain(&self, endpoint: &Endpoint) -> io::Result<Self::Plain> {
+        tokio::time::timeout(BESIDE_CONNECT_TIMEOUT, self.0.connect_plain(endpoint))
+            .await
+            .map_err(|_| gave_up())?
+    }
+
+    async fn start_tls(&self, plain: Self::Plain, host: &str) -> io::Result<Self::Stream> {
+        self.0.start_tls(plain, host).await
+    }
 }

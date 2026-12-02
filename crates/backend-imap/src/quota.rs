@@ -4,7 +4,7 @@
 use nomailer_core::backend::mail::{MailBackend, MailError};
 use nomailer_core::model::QuotaStatus;
 
-use crate::{Endpoint, ImapMailBackend, Security, StreamConnector};
+use crate::{Beside, Endpoint, ImapMailBackend, Security, StreamConnector};
 
 /// The ports tried, in order: implicit TLS, then `STARTTLS`. There is no
 /// unencrypted mode, as for every connection in this crate.
@@ -36,7 +36,9 @@ pub async fn read_quota_beside<C: StreamConnector>(
             port,
             security,
         };
-        match ImapMailBackend::connect(connector, &endpoint, user, password).await {
+        // Either port may be dropped by a firewall; each costs a short
+        // wait, not the shell's general connect timeout (card p2-36).
+        match ImapMailBackend::connect(&Beside(connector), &endpoint, user, password).await {
             Ok(mut backend) => {
                 let quota = backend.quota().await;
                 backend.logout().await;
@@ -125,5 +127,25 @@ mod tests {
         )
         .await;
         assert!(matches!(q, Err(MailError::Network(_))));
+    }
+
+    /// A POP3 host that drops packets to both IMAP ports gives up after a
+    /// short wait per port (card p2-36), not after the shell's general
+    /// connect timeout twice.
+    #[tokio::test(start_paused = true)]
+    async fn ports_that_drop_packets_give_up_within_the_beside_limit() {
+        use crate::test_connector::Blackhole;
+        let started = tokio::time::Instant::now();
+        let read = read_quota_beside(
+            &Blackhole,
+            "mail.example.test",
+            "user@example.test",
+            "synthetic-password",
+        );
+        let q = tokio::time::timeout(std::time::Duration::from_secs(120), read)
+            .await
+            .expect("the quota read never gave up");
+        assert!(matches!(q, Err(MailError::Network(_))));
+        assert!(started.elapsed() <= 2 * crate::BESIDE_CONNECT_TIMEOUT);
     }
 }

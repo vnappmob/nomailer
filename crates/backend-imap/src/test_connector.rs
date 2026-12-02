@@ -123,3 +123,25 @@ impl StreamConnector for TestConnector {
         Ok(plain)
     }
 }
+
+/// A connector whose connections never complete, like a host whose
+/// firewall drops the packets to a port instead of refusing them.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Blackhole;
+
+impl StreamConnector for Blackhole {
+    type Plain = TestStream;
+    type Stream = TestStream;
+
+    async fn connect_tls(&self, _endpoint: &Endpoint) -> io::Result<TestStream> {
+        std::future::pending().await
+    }
+
+    async fn connect_plain(&self, _endpoint: &Endpoint) -> io::Result<TestStream> {
+        std::future::pending().await
+    }
+
+    async fn start_tls(&self, plain: TestStream, _host: &str) -> io::Result<TestStream> {
+        Ok(plain)
+    }
+}

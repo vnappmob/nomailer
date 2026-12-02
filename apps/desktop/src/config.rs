@@ -221,6 +221,11 @@ pub struct Stored {
     /// once the folders of the server they switched to are listed (card
     /// ux-41, D51, "Choice at the switch").
     pub pending_uploads: Vec<i64>,
+    /// Per account (local id as text): the last ManageSieve probe of an
+    /// IMAP account, or the last read of a POP3 account's server filters
+    /// and quota, so a restart does not dial port 4190 again before it is
+    /// due (card p2-36).
+    pub sieve_checks: BTreeMap<String, crate::imap_pool::SieveCheck>,
 }
 
 /// One category of an account's master list: its name as the user wrote it
@@ -253,6 +258,7 @@ impl Default for Stored {
             categories: BTreeMap::new(),
             pending_uploads: Vec::new(),
             attachment_limits: BTreeMap::new(),
+            sieve_checks: BTreeMap::new(),
         }
     }
 }
