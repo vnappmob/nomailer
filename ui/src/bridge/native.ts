@@ -115,12 +115,12 @@ export const nativeBridge: CoreBridge = {
   listAccounts: () => invoke<Account[]>("list_accounts"),
   discoverServer: (email) => invoke<DiscoveredServer>("discover_server", { email }),
   addAccount: (server, username, password) =>
-    invoke<Account>("add_account", { server, username, password }),
+    invokeChecked<Account>("add_account", { server, username, password }),
   offersImap: true,
   addImapAccount: (servers, email, username, password) =>
-    invoke<Account>("add_imap_account", { servers, email, username, password }),
+    invokeChecked<Account>("add_imap_account", { servers, email, username, password }),
   addPop3Account: (servers, email, username, password) =>
-    invoke<Account>("add_pop3_account", { servers, email, username, password }),
+    invokeChecked<Account>("add_pop3_account", { servers, email, username, password }),
   offersSubscriptions: true,
   previewSubscription: (address) => invokeChecked<SubscriptionPreview>("preview_subscription", { address }),
   addSubscription: (address, name, colour) => invokeChecked<Account>("add_subscription", { address, name, colour }),
@@ -368,6 +368,7 @@ export const nativeBridge: CoreBridge = {
   onSettingsChanged: (handler) =>
     listen<SettingsTopic>("settings-changed", (event) => handler(event.payload)),
   openLicences: () => invoke<void>("open_licences"),
+  openLink: (url) => invoke<void>("open_link", { url }),
   openDevtools: () => invoke<void>("open_devtools"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
   setUpdateChannel: (channel) => invoke<void>("set_update_channel", { channel }),
