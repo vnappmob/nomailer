@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-02
+
 ### Fixed
 
 - **The main window reopens at the size you left it.** A main window made to fill the screen, or put in full screen, was not remembered unless it had been resized or moved before, so it opened at the default size again. Window sizes and positions are now also written shortly after each change rather than only when the app quits, so they survive a crash or the restart after an update.
@@ -177,7 +179,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/vnappmob/nomailer/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/vnappmob/nomailer/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/vnappmob/nomailer/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/vnappmob/nomailer/compare/v0.1.7...v0.1.8
