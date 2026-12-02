@@ -69,6 +69,38 @@ pub struct AccountDto {
     /// For such an account: copies of downloaded mail may be left on the
     /// server ("Leave messages on the server").
     leaves_on_server: bool,
+    /// How the provider of the account's servers expects the user to sign
+    /// in (card p5-12), matched on the stored host names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_profile: Option<SignInProfileDto>,
+}
+
+/// A sign-in profile as the UI reads it (card p5-12): names for its
+/// sentences and the help page; the UI never compares them.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInProfileDto {
+    provider_name: &'static str,
+    service_name: &'static str,
+    account_name: &'static str,
+    requirement: &'static str,
+    /// `"app_password"`.
+    password_kind: &'static str,
+    /// Always `https:`.
+    help_url: &'static str,
+}
+
+impl From<&nomailer_backend_imap::SignInProfile> for SignInProfileDto {
+    fn from(p: &nomailer_backend_imap::SignInProfile) -> Self {
+        Self {
+            provider_name: p.provider_name,
+            service_name: p.service_name,
+            account_name: p.account_name,
+            requirement: p.requirement,
+            password_kind: p.password_kind.as_str(),
+            help_url: p.help_url,
+        }
+    }
 }
 
 /// Whether the account's backend downloads mail: the shell picks the
@@ -100,6 +132,7 @@ impl From<Account> for AccountDto {
             downloads_mail: downloads_mail(&a.session_url),
             can_create_folders: crate::subscription::provides_mail(&a.session_url),
             leaves_on_server: downloads_mail(&a.session_url) && leaves_on_server(&a.session_url),
+            sign_in_profile: mail::sign_in_profile(&a.session_url).map(SignInProfileDto::from),
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
                 a.session_url
                     .split_once("://")
@@ -753,6 +786,9 @@ pub struct DiscoveredServerDto {
     servers: Vec<FoundServerDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<String>,
+    /// Card p5-12.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_profile: Option<SignInProfileDto>,
 }
 
 #[derive(Serialize)]
@@ -762,6 +798,21 @@ pub struct FoundServerDto {
     host: String,
     port: u16,
     security: &'static str,
+}
+
+/// Opens a help page from the app (a sign-in profile's or a link in a
+/// server's text, card p5-12) in the system browser, never in a webview.
+/// Only `https:` addresses are opened; the address is not logged.
+#[tauri::command]
+pub fn open_link(url: String) -> Result<(), String> {
+    let url = https_link(&url).ok_or("Only secure web addresses (https) can be opened.")?;
+    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+}
+
+/// `url` when it is an `https:` address with a host.
+fn https_link(url: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(url.trim()).ok()?;
+    (url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty())).then_some(url)
 }
 
 /// Finds the server for an email address without sending a password.
@@ -778,6 +829,7 @@ pub async fn discover_server(
         via: found.via.to_owned(),
         protocol: found.protocol,
         username: found.username,
+        sign_in_profile: found.sign_in_profile.map(SignInProfileDto::from),
         servers: found
             .servers
             .into_iter()
@@ -799,10 +851,14 @@ pub async fn add_account(
     server: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_account(&app, &server, &username, &password))).await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_account_checked(
+            &app, &server, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -869,7 +925,7 @@ pub async fn add_imap_account(
     email: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let address = imap_address(&servers, &email)?;
     let username = if username.trim().is_empty() {
         email.trim().to_owned()
@@ -877,9 +933,12 @@ pub async fn add_imap_account(
         username.trim().to_owned()
     };
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_imap_account(&app, address, &username, &password)))
-            .await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_imap_account_checked(
+            &app, address, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -1184,7 +1243,7 @@ pub async fn add_pop3_account(
     email: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let address = pop3_address(&servers, &email)?;
     let username = if username.trim().is_empty() {
         email.trim().to_owned()
@@ -1192,9 +1251,12 @@ pub async fn add_pop3_account(
         username.trim().to_owned()
     };
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_pop3_account(&app, address, &username, &password)))
-            .await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_pop3_account_checked(
+            &app, address, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -1469,9 +1531,18 @@ pub fn list_conversation(app: AppState<'_>, email_id: i64) -> Result<Vec<EmailRo
 
 /// A failure with its kind, as the bridge rejects with it (card ux-05).
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FailureDto {
     kind: &'static str,
     message: String,
+    /// The server that refused, for accounts with two: `"incoming"` or
+    /// `"outgoing"` (card p5-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<&'static str>,
+    /// What the server said about a refused sign-in, as plain text
+    /// (card p5-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_says: Option<String>,
 }
 
 impl From<mail::Failure> for FailureDto {
@@ -1479,6 +1550,8 @@ impl From<mail::Failure> for FailureDto {
         Self {
             kind: f.kind.as_str(),
             message: f.message,
+            server: f.server,
+            server_says: f.server_says,
         }
     }
 }

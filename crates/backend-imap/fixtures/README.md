@@ -16,3 +16,11 @@ of an exchange recorded with a test server on 2026-11-30, with the host, the
 user, the implementation string, the greeting text and the script content
 replaced; the others are written by hand from the grammar in RFC 5804
 section 4. The user is `user@example.test` and the password `test-password`.
+
+## Sign-in refusals (card p5-12)
+
+`signin-google.*` and `signin-apple.*` are refused sign-ins on the host names
+of Gmail and iCloud Mail, for the sign-in profiles and the server text passed
+on to the user. They are written by hand; the server texts are not verified
+against either provider, since no test mailbox exists there. The user is
+`user@example.test`.

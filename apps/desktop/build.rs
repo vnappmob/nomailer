@@ -24,6 +24,7 @@ fn main() {
             "drag_attachment",
             "list_accounts",
             "discover_server",
+            "open_link",
             "add_account",
             "add_imap_account",
             "add_pop3_account",

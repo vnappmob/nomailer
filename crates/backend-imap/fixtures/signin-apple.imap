@@ -1,0 +1,8 @@
+# Card p5-12: an IMAP server at imap.mail.me.com refusing a login with the
+# RFC 5530 AUTHENTICATIONFAILED code. Synthetic, written by hand from Apple's
+# iCloud Mail settings page (support.apple.com/en-us/102525, read 2026-12-02);
+# the response text is NOT verified against iCloud (no iCloud test mailbox).
+# Apple's app-specific password keeps its hyphens.
+S: * OK Synthetic IMAP server ready
+C: LOGIN "user@example.test" "abcd-efgh-ijkl-mnop"
+S: {tag} NO [AUTHENTICATIONFAILED] Authentication failed.

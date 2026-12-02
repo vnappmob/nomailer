@@ -325,6 +325,7 @@ fn main() {
             core_version,
             commands::list_accounts,
             commands::discover_server,
+            commands::open_link,
             commands::add_account,
             subscription::preview_subscription,
             subscription::add_subscription,

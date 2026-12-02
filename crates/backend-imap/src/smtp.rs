@@ -12,6 +12,7 @@ use nomailer_core::backend::mail::MailError;
 use nomailer_core::mime::base64;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+use crate::sign_in::SignInError;
 use crate::{Endpoint, Security, StreamConnector};
 
 /// The name sent with `EHLO`: an address literal, so that the computer's
@@ -102,12 +103,15 @@ fn refused(step: Step, code: u16) -> MailError {
 /// An SMTP conversation on one stream.
 struct Conversation<T> {
     stream: BufReader<T>,
+    /// The text of a refused `AUTH`, for the user (card p5-12).
+    refused_auth: Option<String>,
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
     fn new(stream: T) -> Self {
         Self {
             stream: BufReader::new(stream),
+            refused_auth: None,
         }
     }
 
@@ -193,7 +197,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
         if ok.contains(&reply.code) {
             Ok(reply)
         } else {
-            Err(refused(step, reply.code))
+            let error = refused(step, reply.code);
+            if error == MailError::Authentication {
+                self.refused_auth = crate::sign_in::smtp_server_says(&reply.lines);
+            }
+            Err(error)
         }
     }
 
@@ -334,6 +342,18 @@ async fn session<C: StreamConnector>(
     password: &str,
     transfer: Option<(&Envelope, &[u8])>,
 ) -> Result<Features, MailError> {
+    session_reporting(connector, endpoint, user, password, transfer, &mut None).await
+}
+
+/// [`session`], putting the text of a refused `AUTH` into `said`.
+async fn session_reporting<C: StreamConnector>(
+    connector: &C,
+    endpoint: &Endpoint,
+    user: &str,
+    password: &str,
+    transfer: Option<(&Envelope, &[u8])>,
+    said: &mut Option<String>,
+) -> Result<Features, MailError> {
     match endpoint.security {
         Security::Tls => {
             let stream = connector
@@ -343,7 +363,9 @@ async fn session<C: StreamConnector>(
             let mut talk = Conversation::new(stream);
             talk.expect(Step::Greeting, &[220]).await?;
             let extensions = talk.hello().await?;
-            finish(&mut talk, &extensions, user, password, transfer).await
+            let result = finish(&mut talk, &extensions, user, password, transfer).await;
+            *said = talk.refused_auth.take();
+            result
         }
         Security::StartTls => {
             let plain = connector
@@ -365,7 +387,9 @@ async fn session<C: StreamConnector>(
             let mut talk = Conversation::new(stream);
             // RFC 3207: what was learnt before TLS is discarded.
             let extensions = talk.hello().await?;
-            finish(&mut talk, &extensions, user, password, transfer).await
+            let result = finish(&mut talk, &extensions, user, password, transfer).await;
+            *said = talk.refused_auth.take();
+            result
         }
     }
 }
@@ -417,6 +441,32 @@ pub async fn check<C: StreamConnector>(
     password: &str,
 ) -> Result<(), MailError> {
     probe(connector, endpoint, user, password).await.map(|_| ())
+}
+
+/// [`check`], keeping what the server said when it refused the sign-in
+/// (card p5-12).
+///
+/// # Errors
+///
+/// As for [`check`].
+pub async fn check_reporting<C: StreamConnector>(
+    connector: &C,
+    endpoint: &Endpoint,
+    user: &str,
+    password: &str,
+) -> Result<(), SignInError> {
+    let mut said = None;
+    session_reporting(connector, endpoint, user, password, None, &mut said)
+        .await
+        .map(|_| ())
+        .map_err(|error| SignInError {
+            server_says: if error == MailError::Authentication {
+                said
+            } else {
+                None
+            },
+            error,
+        })
 }
 
 /// Signs in to the submission server and leaves, returning what it offers.

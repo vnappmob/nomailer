@@ -27,6 +27,7 @@ pub mod managesieve;
 mod pool;
 mod quota;
 mod refs;
+pub mod sign_in;
 pub mod smtp;
 mod submit;
 pub mod utf7;
@@ -43,6 +44,8 @@ mod rw_tests;
 #[cfg(test)]
 mod sieve_tests;
 #[cfg(test)]
+mod sign_in_tests;
+#[cfg(test)]
 mod test_connector;
 
 use std::fmt;
@@ -56,6 +59,7 @@ pub use address::{AccountAddress, AddressError};
 pub use backend::{ImapMailBackend, ServerReport};
 pub use pool::{PoolLimits, SessionPool};
 pub use quota::read_quota_beside;
+pub use sign_in::{SignInError, SignInProfile};
 pub use watch::{InboxWatch, WatchEvent};
 
 /// How a connection is encrypted. There is no unencrypted mode.

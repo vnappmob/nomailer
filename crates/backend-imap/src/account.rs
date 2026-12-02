@@ -222,6 +222,30 @@ where
         ))
     }
 
+    /// [`Self::connect`], keeping what the server said when it refused the
+    /// login (card p5-12).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::connect`].
+    pub async fn connect_reporting(
+        connector: C,
+        settings: ImapSettings,
+        random: R,
+        clock: K,
+    ) -> Result<Self, crate::SignInError> {
+        let imap = ImapMailBackend::connect_reporting(
+            &connector,
+            &settings.address.imap,
+            &settings.user,
+            &settings.password,
+        )
+        .await?;
+        Ok(Self::with_session(
+            imap, false, None, connector, settings, random, clock,
+        ))
+    }
+
     /// Like [`Self::connect`], but takes a waiting session from `pool` when
     /// there is one, and gives the session back when this value is dropped.
     /// A session that waited long is checked with `NOOP` first; expired
@@ -330,6 +354,22 @@ where
     /// Fails if the server cannot be reached or refuses the credentials.
     pub async fn check_submission(&self) -> Result<(), MailError> {
         smtp::check(
+            &self.connector,
+            &self.settings.address.smtp,
+            &self.settings.user,
+            &self.settings.password,
+        )
+        .await
+    }
+
+    /// [`Self::check_submission`], keeping what the server said when it
+    /// refused the sign-in (card p5-12).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::check_submission`].
+    pub async fn check_submission_reporting(&self) -> Result<(), crate::SignInError> {
+        smtp::check_reporting(
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
