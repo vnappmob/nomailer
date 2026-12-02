@@ -27,6 +27,19 @@ export function documentHeight(doc: Document | null): number {
 }
 
 /**
+ * The height of the frame's sideways scroll bar when it takes room (a
+ * classic scroll bar, "Show scroll bars: Always" on macOS); 0 for overlay
+ * scroll bars and when the message fits. Added to the frame's height so the
+ * bar does not cover the message's last line.
+ */
+export function sidewaysBarHeight(doc: Document | null): number {
+  const root = doc?.documentElement;
+  const view = doc?.defaultView;
+  if (!root || !view) return 0;
+  return Math.max(0, Math.ceil(view.innerHeight - root.clientHeight));
+}
+
+/**
  * Svelte action for a sandboxed `srcdoc` frame: follows its document's
  * height; `onresize` runs after each change, for the view to keep its place.
  */
@@ -37,7 +50,7 @@ export function autoHeight(frame: HTMLIFrameElement, onresize?: () => void) {
 
   function measure() {
     const doc = frame.contentDocument;
-    const full = documentHeight(doc);
+    const full = documentHeight(doc) + sidewaysBarHeight(doc);
     const h = Math.min(full, FRAME_MAX_HEIGHT);
     if (doc && full > FRAME_MAX_HEIGHT) doc.documentElement.style.overflowY = "auto";
     if (h > 0 && frame.style.height !== `${h}px`) {
@@ -50,8 +63,13 @@ export function autoHeight(frame: HTMLIFrameElement, onresize?: () => void) {
     observer?.disconnect();
     const doc = frame.contentDocument;
     if (!doc) return; // A frame without `allow-same-origin` keeps its start height.
-    // The frame never scrolls vertically; a wide table still scrolls sideways inside it.
+    // The frame never scrolls vertically. A message still wider than the
+    // pane after the frame style's wrapping rules (a fixed-width table, a
+    // large picture) scrolls sideways inside its frame, with a scroll bar
+    // only when it is wider (ux-75). Neither sets `overscroll-behavior`, so a
+    // vertical wheel over the frame still scrolls the pane.
     doc.documentElement.style.overflowY = "hidden";
+    doc.documentElement.style.overflowX = "auto";
     observer = new ResizeObserver(measure);
     observer.observe(doc.documentElement);
     measure();

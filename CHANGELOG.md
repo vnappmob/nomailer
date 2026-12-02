@@ -11,6 +11,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Code and quotes no longer make a message wider than the reading pane.** Code blocks, inline code and long strings without spaces now wrap inside the pane, also in quoted replies, in tables and when the message's own formatting asks for them not to wrap, so you no longer have to scroll a whole message sideways. Ordinary messages look as before.
+- **Code pasted from an editor wraps, and a message that is still too wide scrolls sideways.** Code copied from Visual Studio Code and similar editors, and text formatted not to wrap, now also wraps inside the reading pane and keeps its indentation and colours. A message that is still wider than the pane, such as a newsletter with a fixed-width layout or a large picture, can now be scrolled sideways within that message instead of being cut off; scrolling up and down still moves the whole conversation.
 
 ## [0.1.9] - 2026-12-01
 

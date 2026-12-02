@@ -177,7 +177,6 @@
             title="Message body"
             sandbox="allow-same-origin"
             referrerpolicy="no-referrer"
-            scrolling="no"
             srcdoc={withZoom(message.html, zoom)}
             use:autoHeight
             use:watchImages={(n) => (failedImages = n)}

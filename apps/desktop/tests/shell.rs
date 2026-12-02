@@ -154,21 +154,25 @@ mod mac {
             .replace('"', "&quot;")
             .replace('<', "&lt;");
         let frame = format!(
-            r#"<section class="card"><iframe class="body" sandbox="allow-same-origin" referrerpolicy="no-referrer" scrolling="no" srcdoc="{srcdoc}"></iframe></section>"#
+            r#"<section class="card"><iframe class="body" sandbox="allow-same-origin" referrerpolicy="no-referrer" srcdoc="{srcdoc}"></iframe></section>"#
         );
-        let wide: String = wide_bodies()
-            .iter()
-            .map(|body| {
-                let (clean, _) = nomailer_core::message::sanitize_html(body);
-                let srcdoc = nomailer_core::message::html_document(&clean)
-                    .replace('&', "&amp;")
-                    .replace('"', "&quot;")
-                    .replace('<', "&lt;");
-                format!(
-                    r#"<section class="card"><iframe class="wide" sandbox="allow-same-origin" scrolling="no" srcdoc="{srcdoc}"></iframe></section>"#
-                )
-            })
-            .collect();
+        let framed = |class: &str, bodies: Vec<String>| -> String {
+            bodies
+                .iter()
+                .map(|body| {
+                    let (clean, _) = nomailer_core::message::sanitize_html(body);
+                    let srcdoc = nomailer_core::message::html_document(&clean)
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('<', "&lt;");
+                    format!(
+                        r#"<section class="card"><iframe class="{class}" sandbox="allow-same-origin" srcdoc="{srcdoc}"></iframe></section>"#
+                    )
+                })
+                .collect()
+        };
+        let wide = framed("wide", wide_bodies());
+        let still = framed("wide still", still_wide_bodies());
         format!(
             r#"<!doctype html>
 <html data-native><head><meta charset="utf-8"><title>thread</title>
@@ -180,13 +184,17 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
 .body {{ display: block; border: 0; width: 100%; height: 120px; }}
 .wide {{ display: block; border: 0; width: 520px; height: 120px; }}
 </style></head><body>
-<div class="thread"><div class="head">Conversation</div>{frame}{frame}{wide}</div>
+<div class="thread"><div class="head">Conversation</div>{frame}{frame}{wide}{still}</div>
 <script>
   for (const frame of document.querySelectorAll('iframe')) {{
     frame.addEventListener('load', () => {{
       const doc = frame.contentDocument;
       doc.documentElement.style.overflowY = 'hidden';
-      const fit = () => {{ frame.style.height = Math.ceil(Math.max(doc.documentElement.offsetHeight, doc.body.scrollHeight)) + 'px'; }};
+      doc.documentElement.style.overflowX = 'auto';
+      const fit = () => {{
+        const bar = Math.max(0, doc.defaultView.innerHeight - doc.documentElement.clientHeight);
+        frame.style.height = Math.ceil(Math.max(doc.documentElement.offsetHeight, doc.body.scrollHeight) + bar) + 'px';
+      }};
       new ResizeObserver(fit).observe(doc.documentElement);
       fit();
     }});
@@ -224,8 +232,68 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             ),
             format!("<blockquote><pre style=\"white-space:pre\">{line}</pre></blockquote>"),
             format!("<style>code{{white-space:nowrap}}</style><p><code>{line}</code></p>"),
+            vs_code_clipboard(&line, &token),
+            newsletter_with_code(420),
+            format!(
+                "<blockquote type=\"cite\">{}</blockquote>",
+                vs_code_clipboard(&line, &token)
+            ),
+            format!(
+                "<p>See <span style=\"font-family: Consolas, monospace; white-space: pre;\">{line}</span> above.</p>"
+            ),
+            format!("<div style=\"white-space: nowrap\">{line}</div>"),
+            format!(
+                "<table width=\"420\"><tr><td><div style=\"font-family: monospace; white-space: pre\">{line}</div></td></tr></table>"
+            ),
         ]
     }
+
+    /// Code copied from Visual Studio Code, as its clipboard HTML is laid
+    /// out: one `div` with `white-space: pre` holding a `div` per line of
+    /// coloured `span`s. Synthetic code.
+    fn vs_code_clipboard(line: &str, token: &str) -> String {
+        format!(
+            "<div style=\"color: #cccccc;background-color: #1f1f1f;font-family: Menlo, Monaco, 'Courier New', monospace;font-weight: normal;font-size: 12px;line-height: 18px;white-space: pre;\">\
+             <div><span style=\"color: #569cd6;\">function</span><span style=\"color: #cccccc;\"> </span><span style=\"color: #dcdcaa;\">example</span><span style=\"color: #cccccc;\">() {{</span></div>\
+             <div><span style=\"color: #cccccc;\">    {line}</span></div>\
+             <div><span style=\"color: #ce9178;\">    \"{token}\"</span></div>\
+             <div><span style=\"color: #cccccc;\">}}</span></div></div>"
+        )
+    }
+
+    /// A newsletter laid out in fixed-width tables with a single-cell table
+    /// holding a link around inline code: a string of 130 characters without
+    /// spaces, which stretched every table around it (ux-75). Synthetic.
+    fn newsletter_with_code(width: u32) -> String {
+        let inner = width - 80;
+        let token = "abcdefghij".repeat(13);
+        format!(
+            "<table width=\"{width}\" align=\"center\" style=\"min-width:{width}px;width:{width}px\"><tr><td>\
+             <table width=\"{inner}\" style=\"max-width:{width}px;width:{inner}px\"><tr><td style=\"color:#455a64;font-size:14px;line-height:24px\">\
+             <p>An update about your plan.</p><ul><li>First change.</li><li>Second change.</li></ul>\
+             <table bgcolor=\"#f5f5f5\" cellpadding=\"8\"><tr><td style=\"border:solid #000000 0.1px;color:#808080\">\
+             <a href=\"https://example.test/\" style=\"text-decoration:none;color:#898989\"><code>{token}</code></a>\
+             </td></tr></table><p>Thank you.</p></td></tr></table></td></tr></table>"
+        )
+    }
+
+    /// Synthetic messages that are wider than a 520 px frame after every
+    /// wrapping rule (card ux-75): a fixed-width newsletter table, a `nowrap`
+    /// table cell, a large picture and a fixed-width block. Each must scroll
+    /// sideways inside its own frame, and a vertical wheel must still reach
+    /// the conversation.
+    fn still_wide_bodies() -> Vec<String> {
+        let line = format!("Total due {}", "and more ".repeat(30));
+        vec![
+            "<table width=\"900\"><tr><td>Newsletter column one</td><td>Column two</td></tr></table>".to_owned(),
+            format!("<table><tr><td style=\"white-space: nowrap\">{line}</td></tr></table>"),
+            format!("<img width=\"1200\" height=\"40\" alt=\"Banner\" src=\"data:image/gif;base64,{GIF}\">"),
+            format!("<div style=\"width: 900px\">{line}</div>"),
+        ]
+    }
+
+    /// A 1 by 1 pixel GIF.
+    const GIF: &str = "R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
     /// Serves the check pages, and the built UI from `ui/dist` when present.
     struct Pages {
@@ -1717,7 +1785,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
     /// [`wide_bodies`], 520 px wide and holding the core's sanitized message
     /// in its own document, does not scroll sideways.
     fn wide_frames(thread: &WebviewWindow) {
-        let script = r#"[...document.querySelectorAll('iframe.wide')].map((f) => {
+        let script = r#"[...document.querySelectorAll('iframe.wide:not(.still)')].map((f) => {
                 const d = f.contentDocument;
                 return d && d.readyState === 'complete' ? [d.documentElement.scrollWidth, d.documentElement.clientWidth] : null;
               })"#;
@@ -1740,6 +1808,57 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             "thread page: code and quotes stay inside a 520 px frame (no sideways scroll)",
             ok,
             || format!("[scrollWidth, clientWidth] of each frame's root: {widths}"),
+        );
+        still_wide_frames(thread);
+    }
+
+    /// A message still wider than its frame after wrapping (ux-75) scrolls
+    /// sideways inside that frame: the frame's document is wider than the
+    /// frame, can be scrolled sideways, does not scroll vertically, does
+    /// not contain its overscroll (so a vertical wheel still reaches the
+    /// conversation), and the frame is as tall as the document. A synthetic
+    /// wheel reaches no page in these hidden windows, so the gesture itself
+    /// is not checked here.
+    fn still_wide_frames(thread: &WebviewWindow) {
+        let script = r#"[...document.querySelectorAll('iframe.still')].map((f) => {
+                const d = f.contentDocument;
+                if (!d || d.readyState !== 'complete') return null;
+                const root = d.documentElement;
+                const s = d.defaultView.getComputedStyle(root);
+                d.defaultView.scrollTo(40, 0);
+                const scrolled = d.defaultView.scrollX;
+                d.defaultView.scrollTo(0, 0);
+                return {
+                  scroll: root.scrollWidth, client: root.clientWidth, scrolled,
+                  x: s.overflowX, y: s.overflowY, over: s.overscrollBehaviorY + ' ' + s.overscrollBehaviorX,
+                  tall: f.offsetHeight >= root.offsetHeight, attr: f.getAttribute('scrolling'),
+                };
+              })"#;
+        let ready = wait_for(
+            thread,
+            &format!("{script}.every((w) => w !== null)"),
+            Duration::from_secs(10),
+        );
+        let frames = eval(thread, script);
+        let ok = ready
+            && frames.as_array().is_some_and(|frames| {
+                frames.len() == still_wide_bodies().len()
+                    && frames.iter().all(|f| {
+                        let scroll = f["scroll"].as_f64().unwrap_or(0.0);
+                        let client = f["client"].as_f64().unwrap_or(f64::MAX);
+                        scroll > client
+                            && f["scrolled"].as_f64() == Some(40.0)
+                            && f["x"] == "auto"
+                            && f["y"] == "hidden"
+                            && f["over"] == "auto auto"
+                            && f["tall"] == true
+                            && f["attr"].is_null()
+                    })
+            });
+        verify(
+            "thread page: a message wider than its frame scrolls sideways inside it",
+            ok,
+            || format!("each frame: {frames}"),
         );
     }
 

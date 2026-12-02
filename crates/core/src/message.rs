@@ -352,11 +352,38 @@ pub const QUOTE_FRAME_STYLE: &str = frame_style!("12px 16px");
 /// overflow (`break-word`, not `anywhere`): `anywhere` would let a table
 /// shrink a column of short code until the code broke mid-word, so a long
 /// unbreakable string of inline code in a table cell still widens the table.
+///
+/// The rule after that lets inline code break anywhere unless it sits in a
+/// table cell that shares its row with another cell, which is where `anywhere`
+/// let a table shrink the column (second fix of the card): a long string of
+/// inline code in a single-cell table, a box newsletters use for a code or a
+/// link, otherwise stretched every table around it, since `break-word` does
+/// not lower a cell's minimum width. Code in a row of several cells keeps
+/// `break-word` and can still widen its table.
+///
+/// The last two rules cover code that is not in `pre` or `code` (second fix
+/// of the card): code copied from an editor such as Visual Studio Code
+/// arrives as a `div` with an inline `white-space: pre` around coloured
+/// `span`s. An element whose `style` attribute says `white-space: pre` wraps
+/// as `pre` does, keeping its spaces, unless it is or sits in a table cell
+/// that shares its row with another cell (a price or a time kept on one line
+/// beside a description); a block whose `style` says `nowrap`
+/// wraps normally, unless it sits in a table cell, where newsletters keep
+/// short labels and prices on one line with it (a `nowrap` table cell or
+/// inline element keeps it too). The attribute selectors match the
+/// sanitizer's output, which writes declarations as `name:value` joined by
+/// `;`. A `white-space` set by a class of the message's own sheet is not
+/// matched; what is still wider than the pane scrolls sideways inside its
+/// frame (`autoHeight.ts` in the UI).
+///
 /// It changes wrapping only: nothing is hidden, clipped or moved.
 pub const WRAP_GUARD: &str = "pre{white-space:pre-wrap!important}\
 pre{overflow-wrap:anywhere!important}\
 pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
-code,kbd,samp,tt{overflow-wrap:break-word!important}";
+code,kbd,samp,tt{overflow-wrap:break-word!important}\
+:is(code,kbd,samp,tt):not(:is(td,th):not(:only-child) *){overflow-wrap:anywhere!important}\
+:is([style*=\"white-space:pre;\" i],[style$=\"white-space:pre\" i]):not(:is(td,th):not(:only-child),:is(td,th):not(:only-child) *){white-space:pre-wrap!important;overflow-wrap:anywhere!important}\
+:is(div,p,blockquote,li,dd,dt,center,section,article,header,footer,h1,h2,h3,h4,h5,h6):not(td *,th *)[style*=\"white-space:nowrap\" i]{white-space:normal!important}";
 
 /// The frame style with a given body margin; one source for both variants.
 /// It ends with [`WRAP_GUARD`]; keep the two literals in step.
@@ -371,7 +398,10 @@ font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}\
 pre{white-space:pre-wrap!important}\
 pre{overflow-wrap:anywhere!important}\
 pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\
-code,kbd,samp,tt{overflow-wrap:break-word!important}"
+code,kbd,samp,tt{overflow-wrap:break-word!important}\
+:is(code,kbd,samp,tt):not(:is(td,th):not(:only-child) *){overflow-wrap:anywhere!important}\
+:is([style*=\"white-space:pre;\" i],[style$=\"white-space:pre\" i]):not(:is(td,th):not(:only-child),:is(td,th):not(:only-child) *){white-space:pre-wrap!important;overflow-wrap:anywhere!important}\
+:is(div,p,blockquote,li,dd,dt,center,section,article,header,footer,h1,h2,h3,h4,h5,h6):not(td *,th *)[style*=\"white-space:nowrap\" i]{white-space:normal!important}"
         )
     };
 }
@@ -937,6 +967,37 @@ mod tests {
         // could be narrower (qa of ux-75).
         assert!(WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:break-word!important}"));
         assert!(!WRAP_GUARD.contains("code,kbd,samp,tt{overflow-wrap:anywhere"));
+        // A long string of inline code breaks anywhere, unless it shares a
+        // table row with another cell (second fix of ux-75).
+        assert!(WRAP_GUARD.contains(
+            ":is(code,kbd,samp,tt):not(:is(td,th):not(:only-child) *){overflow-wrap:anywhere!important}"
+        ));
+        // Code pasted from an editor: a `style` attribute with
+        // `white-space: pre`, as the sanitizer writes it, wraps like `pre`;
+        // a `nowrap` block wraps unless it is in a table cell.
+        assert!(WRAP_GUARD.contains(
+            ":is([style*=\"white-space:pre;\" i],[style$=\"white-space:pre\" i]):not(:is(td,th):not(:only-child),:is(td,th):not(:only-child) *){white-space:pre-wrap!important;"
+        ));
+        assert!(WRAP_GUARD.contains(
+            ":not(td *,th *)[style*=\"white-space:nowrap\" i]{white-space:normal!important}"
+        ));
+        for (input, written) in [
+            (
+                "<div style=\"color: #cccccc;font-family: Menlo, monospace;white-space: pre;\">x</div>",
+                "white-space:pre\"",
+            ),
+            (
+                "<span style=\"white-space: pre; color: red\">x</span>",
+                "white-space:pre;",
+            ),
+            (
+                "<div style=\"WHITE-SPACE: nowrap\">x</div>",
+                "white-space:nowrap",
+            ),
+        ] {
+            let (clean, _) = sanitize_html(input);
+            assert!(clean.contains(written), "{clean}");
+        }
         for property in [
             "display",
             "overflow:",

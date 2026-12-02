@@ -1,15 +1,38 @@
 /**
  * Card ux-75: code and quoted text never make a message wider than the
- * reading pane. Each synthetic body is opened in the reading pane through the
- * stub (`__nomailerStubBody`), and the frame's document must not scroll
- * sideways. The frame style is the stub's copy of the core's `FRAME_STYLE`;
- * the shell checks (`apps/desktop/tests/shell.rs`) measure the core's own in
- * WKWebView. All data is synthetic.
+ * reading pane, and a message that is still wider (a fixed-width table, a
+ * large picture) scrolls sideways inside its own frame. Each synthetic body
+ * is opened in the reading pane through the stub (`__nomailerStubBody`). The
+ * frame style is the stub's copy of the core's `FRAME_STYLE`; the shell checks
+ * (`apps/desktop/tests/shell.rs`) measure the core's own in WKWebView. The
+ * bodies here do not pass through the core's sanitizer, so their `style`
+ * attributes are written as the sanitizer writes them out
+ * (`name:value;name:value`). All data is synthetic.
  */
 import { expect, test, type Page } from "@playwright/test";
 
 const token = "x".repeat(40) + "/" + "abcdefghij".repeat(30);
 const line = "const value = someFunction(" + "argument, ".repeat(30) + ");";
+
+/** Visual Studio Code's clipboard HTML: a `white-space: pre` block of coloured spans, one `div` per line. */
+const vsCode =
+  `<div style="color:#cccccc;background-color:#1f1f1f;font-family:Menlo, Monaco, 'Courier New', monospace;font-weight:normal;font-size:12px;line-height:18px;white-space:pre">` +
+  `<div><span style="color:#569cd6">function</span><span style="color:#cccccc"> </span><span style="color:#dcdcaa">example</span><span style="color:#cccccc">() {</span></div>` +
+  `<div><span style="color:#cccccc">    ${line}</span></div>` +
+  `<div><span style="color:#ce9178">    "${token}"</span></div>` +
+  `<div><span style="color:#cccccc">}</span></div></div>`;
+
+/**
+ * A newsletter laid out in fixed-width tables, with a single-cell table holding a link around
+ * inline code: one string of 130 characters without spaces, which stretched every table around it.
+ */
+const newsletter = (width: number) =>
+  `<table width="${width}" align="center" style="min-width:${width}px;width:${width}px"><tr><td>` +
+  `<table width="${width - 80}" style="max-width:${width}px;width:${width - 80}px"><tr><td style="color:#455a64;font-size:14px;line-height:24px">` +
+  `<p>An update about your plan.</p><ul><li>First change.</li><li>Second change.</li></ul>` +
+  `<table bgcolor="#f5f5f5" cellpadding="8"><tr><td style="border:solid #000000 0.1px;color:#808080">` +
+  `<a href="https://example.test/" style="text-decoration:none;color:#898989"><code>${"abcdefghij".repeat(13)}</code></a>` +
+  `</td></tr></table><p>Thank you.</p></td></tr></table></td></tr></table>`;
 
 const cases: Record<string, string> = {
   "nested quotes with a long preformatted line":
@@ -25,6 +48,20 @@ const cases: Record<string, string> = {
   "a white-space: pre attribute": `<blockquote><pre style="white-space:pre">${line}</pre></blockquote>`,
   "the message's sheet sets nowrap on code":
     `<style>.nm-mail code{white-space:nowrap}</style><div class="nm-mail"><p><code>${line}</code></p></div>`,
+  "a newsletter of fixed-width tables with a long string of inline code in a single-cell table": newsletter(420),
+  "code copied from Visual Studio Code": vsCode,
+  "Visual Studio Code's code in a quote": `<blockquote type="cite">${vsCode}</blockquote>`,
+  "inline monospace text with white-space: pre": `<p>See <span style="font-family:Consolas, monospace;white-space:pre">${line}</span> above.</p>`,
+  "a block with white-space: nowrap": `<div style="white-space:nowrap">${line}</div>`,
+  "a fixed-width table holding a white-space: pre block":
+    `<table width="420"><tr><td><div style="font-family:monospace;white-space:pre">${line}</div></td></tr></table>`,
+};
+
+/** Messages still wider than the pane after wrapping: they scroll sideways in their frame. */
+const stillWide: Record<string, string> = {
+  "a fixed-width newsletter table": `<table width="1400"><tr><td>Newsletter column one</td><td>Column two</td></tr></table>`,
+  "a nowrap table cell": `<table><tr><td style="white-space:nowrap">Total due ${"and more ".repeat(40)}</td></tr></table>`,
+  "a large picture": `<img width="1600" height="40" alt="Banner" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">`,
 };
 
 async function open(page: Page, body: string) {
@@ -103,4 +140,97 @@ test("ux-75: ordinary mail keeps its layout", async ({ page }) => {
   expect(look.quoteMargin).toBe("40px");
   expect(look.bodyMargin).toBe("28px");
   expect(look.font).toContain("system-ui");
+});
+
+test("ux-75: a nowrap label in a newsletter table stays on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const prose = "A long description of the offer that fills the rest of the row. ".repeat(12);
+  const frame = await open(
+    page,
+    `<table width="100%"><tr><td><div style="white-space:nowrap">Only 9.99 today</div></td><td>${prose}</td></tr></table>` +
+      `<p>Call <span style="white-space:nowrap">0100 555 0100</span> now.</p>`,
+  );
+  const lines = await frame.evaluate((f) => {
+    const doc = (f as HTMLIFrameElement).contentDocument!;
+    return [...doc.querySelectorAll("div, span")].map((e) => e.getClientRects().length);
+  });
+  expect(lines).toEqual([1, 1]);
+  const w = await widths(frame);
+  expect(w.scroll).toBeLessThanOrEqual(w.client);
+});
+
+test("ux-75: VS Code's code keeps its spaces and colours while it wraps", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const frame = await open(page, vsCode);
+  const look = await frame.evaluate((f) => {
+    const doc = (f as HTMLIFrameElement).contentDocument!;
+    const block = doc.querySelector("div")!;
+    const keyword = doc.querySelector("span")!;
+    return {
+      collapse: getComputedStyle(block).whiteSpaceCollapse,
+      colour: getComputedStyle(keyword).color,
+      indent: doc.querySelectorAll("div > div")[1]!.textContent!.startsWith("    const"),
+    };
+  });
+  expect(look.collapse).toBe("preserve");
+  expect(look.colour).toBe("rgb(86, 156, 214)");
+  expect(look.indent).toBe(true);
+});
+
+test("ux-75: a short message has nothing to scroll sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const frame = await open(page, "<p>Hello there.</p>");
+  const w = await widths(frame);
+  expect(w.scroll).toBeLessThanOrEqual(w.client);
+});
+
+for (const [name, body] of Object.entries(stillWide)) {
+  test(`ux-75: ${name} scrolls sideways inside its frame, and the wheel still scrolls the pane`, async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 500 });
+    const filler = "<p>A line of the message that makes it taller than the pane.</p>".repeat(30);
+    const frame = await open(page, body + filler);
+    // The frame is as tall as its document: nothing is cut off at the bottom.
+    await expect
+      .poll(() =>
+        frame.evaluate((f) => {
+          const root = (f as HTMLIFrameElement).contentDocument!.documentElement;
+          return f.clientHeight >= root.offsetHeight && f.clientHeight > 1000;
+        }),
+      )
+      .toBe(true);
+    const w = await widths(frame);
+    expect(w.scroll, JSON.stringify(w)).toBeGreaterThan(w.client);
+    const box = (await frame.boundingBox())!;
+    const reader = page.locator("article.reader");
+    const visibleTop = Math.max(box.y, (await reader.boundingBox())!.y) + 40;
+    await page.mouse.move(box.x + box.width / 2, visibleTop);
+    // A sideways wheel scrolls the message inside its frame.
+    await page.mouse.wheel(200, 0);
+    await expect
+      .poll(() => frame.evaluate((f) => (f as HTMLIFrameElement).contentWindow!.scrollX))
+      .toBeGreaterThan(0);
+    // A vertical wheel over the same frame still scrolls the reading pane.
+    const before = await reader.evaluate((r) => r.scrollTop);
+    await page.mouse.wheel(0, 400);
+    await expect.poll(() => reader.evaluate((r) => r.scrollTop)).toBeGreaterThan(before);
+  });
+}
+
+test("ux-75: a white-space: pre cell beside a description keeps its line", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  const prose = "A long description of the item that fills the rest of the row. ".repeat(12);
+  const frame = await open(
+    page,
+    `<table width="100%"><tr><td style="white-space:pre">$ 1,299.00</td><td>${prose}</td></tr>` +
+      `<tr><td><span style="white-space:pre">10:30 AM</span></td><td>${prose}</td></tr></table>`,
+  );
+  const lines = await frame.evaluate((f) => {
+    const doc = (f as HTMLIFrameElement).contentDocument!;
+    const range = doc.createRange();
+    return [doc.querySelector("td")!, doc.querySelector("span")!].map((e) => {
+      range.selectNodeContents(e);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+    });
+  });
+  expect(lines).toEqual([1, 1]);
 });

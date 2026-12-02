@@ -308,7 +308,6 @@
               title="Message body"
               sandbox="allow-same-origin"
               referrerpolicy="no-referrer"
-              scrolling="no"
               srcdoc={withZoom(m.html, zoom)}
               use:autoHeight={align}
               use:watchImages={(n) => (failed[row.id] = n)}
