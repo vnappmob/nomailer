@@ -1181,6 +1181,9 @@ async fn side_steps(
         // when that is due (card p5-08).
         refresh_sieve(app, id, backend).await;
     }
+    // A POP3 allowance to read the quota is used up by the read below,
+    // so it reads the quota whichever step opened it (QA, card p2-35).
+    let mut read_quota = steps.quota;
     if steps.rules || steps.quota {
         // A POP3 account reads the server's filters at most as often as an
         // IMAP account probes ManageSieve (card p6-02, D73); in between the
@@ -1189,6 +1192,7 @@ async fn side_steps(
         let reading = app.imap_pools.sieve_due(id, Instant::now()) && backend.allow_sieve_read();
         if reading {
             backend.allow_quota_read();
+            read_quota = true;
         }
         if steps.rules
             && queue::sync_rules(backend, &app.store, &SystemClock, id)
@@ -1211,7 +1215,7 @@ async fn side_steps(
         failed.templates = true;
     }
     // The mailbox quota (card p4-15); a failed read keeps the stored one.
-    if steps.quota
+    if read_quota
         && nomailer_core::sync::refresh_quota(backend, &app.store, id)
             .await
             .is_err()

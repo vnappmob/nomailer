@@ -176,11 +176,25 @@ impl Steps {
                 contacts: true,
                 ..Self::NONE
             },
-            // The operation names an object or collection, not its kind;
-            // both reads are cheap next to a missed change.
-            OperationKind::SaveObject { .. } | OperationKind::SaveCollection(_) => Self {
+            // The operation names an object, not its kind; both reads are
+            // cheap next to a missed change.
+            OperationKind::SaveObject { .. } => Self {
                 calendars: true,
                 contacts: true,
+                ..Self::NONE
+            },
+            // A collection's colour or its shares: the names of the people
+            // shared with come with the sharing step.
+            OperationKind::SaveCollection(_) => Self {
+                calendars: true,
+                contacts: true,
+                sharing: true,
+                ..Self::NONE
+            },
+            OperationKind::ChangeMailbox {
+                change: nomailer_core::backend::mail::MailboxChange::Share { .. },
+            } => Self {
+                sharing: true,
                 ..Self::NONE
             },
             OperationKind::SaveDraft(_)
@@ -399,6 +413,8 @@ mod tests {
             html: String::new(),
         };
         assert_eq!(Steps::written_by(&signature), only(|s| s.identities = true));
+        let collection = OperationKind::SaveCollection(nomailer_core::pim::CollectionId(4));
+        assert!(Steps::written_by(&collection).sharing);
         let flag = OperationKind::CancelScheduled(nomailer_core::model::DraftId(3));
         assert_eq!(Steps::written_by(&flag), Steps::NONE);
     }

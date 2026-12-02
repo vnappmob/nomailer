@@ -145,6 +145,9 @@ impl PushScheduler {
         self.connect_at = None;
         self.sync_due = Some(now);
         self.pending = SyncKinds::ALL;
+        // Nothing was signalled while the stream was closed, so the
+        // catch-up counts as naming everything (card p2-35).
+        self.signalled = SyncKinds::ALL;
     }
 
     /// The stream delivered something (an event, a ping, a comment).
@@ -327,19 +330,29 @@ mod tests {
     fn named_kinds_are_kept_apart_from_catch_up_syncs() {
         let mut s = PushScheduler::new(T);
         s.opened(T);
-        // The catch-up sync covers everything but names nothing.
+        // The catch-up after opening names everything: what changed while
+        // the stream was closed was never signalled.
         assert_eq!(s.kinds(), SyncKinds::ALL);
+        assert_eq!(s.signalled(), SyncKinds::ALL);
+        s.synced(T + 50);
+        // A fallback sync without a stream names nothing.
+        s.closed(T + 60, 0.0);
         assert!(s.signalled().is_empty());
+        s.opened(T + 70);
+        s.synced(T + 80);
         let rules = SyncKinds {
             rules: true,
             ..SyncKinds::default()
         };
+        s.closed(T + 90, 0.0);
         s.changed_kinds(T + 100, rules);
-        // Joining the due catch-up keeps it whole, and the rules named.
+        // Joining the due fallback keeps it whole, and the rules named.
         assert_eq!(s.kinds(), SyncKinds::ALL);
         assert_eq!(s.signalled(), rules);
         s.synced(T + 200);
         assert!(s.signalled().is_empty());
+        s.opened(T + 210);
+        s.synced(T + 220);
         s.changed_kinds(T + 300, SyncKinds::MAIL);
         s.changed_kinds(T + 400, rules);
         assert_eq!(s.kinds(), SyncKinds::MAIL.union(rules));
