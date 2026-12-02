@@ -4,17 +4,17 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-02
+
 ### Added
 
 - **Gmail and iCloud Mail accounts with an app password.** When the server found for your address belongs to Google or Apple, adding the account asks for an app password instead of your account password, explains why and links to the provider's page on creating one. If the server refuses it, the sheet stays open and says what to do; a saved app password that stops working is explained the same way in Account details. Spaces pasted with an app password are removed. Not yet checked against real Gmail or iCloud mailboxes.
 - **What the server says about a refused sign-in.** When a mail server explains why it refused a password, its words are shown under the error as "Server says", with web addresses in it opening in your browser.
-
 - **New folder on every account.** "New folder…" on an account's header menu, "New subfolder…" on a folder's menu and the shortcut (Cmd+Shift+N on macOS, Ctrl+Shift+E on Windows and Linux) now work on JMAP and IMAP accounts as well as POP. The folder appears at once and is created on the server when you are online. The "On this computer only" note is shown only for POP accounts.
 
 ### Changed
 
 - **Switching accounts no longer syncs every account.** Opening another account shows its mail from this computer at once and syncs only that account, and only when it has not been brought up to date recently (within a minute, or five minutes while push is connected). Sync (F9) and start-up still sync every account. This saves about a second of network work per switch with three accounts and no longer holds back new-mail updates of the other accounts.
-
 - **Less work in the background between syncs.** A sync that finds nothing new now brings only the mail up to date; identities, automatic replies, rules, templates, the mailbox quota, shared accounts, calendars and contacts are read when the server reports a change to them, after you change them, at Sync (F9) and start-up, and otherwise every 15 minutes. The five-minute check of IMAP folders other than the Inbox only opens folders whose state changed, also on servers without the `QRESYNC` extension. A change made elsewhere that the server does not report, such as a rule edited in webmail on an IMAP account, can take up to 15 minutes to show; press Sync to read it at once.
 - **The outbox is not read while the window is hidden.** It is read again as soon as the window shows.
 
@@ -171,7 +171,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/vnappmob/nomailer/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/vnappmob/nomailer/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/vnappmob/nomailer/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/vnappmob/nomailer/compare/v0.1.6...v0.1.7
