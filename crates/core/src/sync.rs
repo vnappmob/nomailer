@@ -284,6 +284,13 @@ const DOWNLOAD_BATCH: usize = 50;
 /// on the mailboxes.
 pub const PER_MAILBOX_STATE: &str = "per-mailbox";
 
+/// The same for a backend whose folder list has views (Gmail labels, D81):
+/// the store holds each email once, from the mailboxes that are not views.
+/// A sync that finds the account stored under the other value clears its
+/// server mail and lists it again, since the stored server ids belong to the
+/// other model.
+pub const PER_MAILBOX_VIEWS_STATE: &str = "per-mailbox:views";
+
 /// Sync for backends that keep one state per mailbox (IMAP). Each mailbox
 /// is listed or asked for its changes on its own, and its token is stored
 /// as soon as it is done, so a failure part way keeps the work done so far.
@@ -293,12 +300,29 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
     store: &S,
     account: AccountId,
 ) -> Result<SyncReport, SyncError> {
-    store.account(account)?.ok_or(SyncError::NotFound)?;
+    let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
     let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
     store.replace_mailboxes(account, &mailboxes)?;
-    let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
+    let views: HashSet<RemoteMailboxId> = backend.views().await?.into_iter().collect();
+    let model = if views.is_empty() {
+        PER_MAILBOX_STATE
+    } else {
+        PER_MAILBOX_VIEWS_STATE
+    };
     let mut report = SyncReport::default();
-    for mailbox in mailboxes.iter().filter(|m| m.can_hold_emails) {
+    // Stored under the other model (an account added before D81, or All
+    // Mail hidden or shown since): its server ids name copies the backend
+    // no longer lists. Local mail, drafts and the queue stay.
+    if stored.mail_state.as_deref().is_some_and(|s| s != model) {
+        store.clear_emails(account)?;
+        store.set_mail_state(account, None)?;
+        report.full = true;
+    }
+    let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
+    for mailbox in mailboxes
+        .iter()
+        .filter(|m| m.can_hold_emails && !views.contains(&m.id))
+    {
         let Some(local) = local_mailbox(store, account, &mailbox.id)? else {
             continue;
         };
@@ -317,9 +341,41 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
             }
         }
     }
-    store.set_mail_state(account, Some(PER_MAILBOX_STATE))?;
+    mirror_views(store, account, &views)?;
+    store.set_mail_state(account, Some(model))?;
     settle_pending(backend, store, account, &mut known).await?;
     Ok(report)
+}
+
+/// Gives the views (D81) the listing state of the other mailboxes: listed
+/// to the end and filled when every one of those is.
+fn mirror_views<S: Store>(
+    store: &S,
+    account: AccountId,
+    views: &HashSet<RemoteMailboxId>,
+) -> Result<(), StoreError> {
+    if views.is_empty() {
+        return Ok(());
+    }
+    let mailboxes = store.mailboxes(account)?;
+    let sources = mailboxes
+        .iter()
+        .filter(|m| !m.local && !m.remote_id.0.starts_with("local:"))
+        .filter(|m| !views.contains(&m.remote_id));
+    let (mut listed, mut filled) = (true, true);
+    for m in sources {
+        listed &= m.list_complete;
+        filled &= m.backfill_done;
+    }
+    for m in mailboxes.iter().filter(|m| views.contains(&m.remote_id)) {
+        if m.list_complete != listed {
+            store.set_mailbox_listing(m.id, None, listed)?;
+        }
+        if m.backfill_done != filled || m.backfill_cursor.is_some() {
+            store.set_mailbox_backfill(m.id, None, filled)?;
+        }
+    }
+    Ok(())
 }
 
 /// Brings one mailbox up to date from its own token.
@@ -692,7 +748,14 @@ pub async fn backfill_step<B: MailBackend, S: Store>(
         return Ok(BackfillStep::Waiting);
     }
     let mailboxes = store.mailboxes(account)?;
-    let Some(&target) = backfill_order(&mailboxes, focus).first() else {
+    // Views are filled through the mailboxes that hold their emails (D81).
+    let views: HashSet<RemoteMailboxId> = backend.views().await?.into_iter().collect();
+    let Some(target) = backfill_order(&mailboxes, focus).into_iter().find(|id| {
+        mailboxes
+            .iter()
+            .any(|m| m.id == *id && !views.contains(&m.remote_id))
+    }) else {
+        mirror_views(store, account, &views)?;
         return Ok(BackfillStep::Done);
     };
     let Some(mailbox) = mailboxes.iter().find(|m| m.id == target) else {
@@ -732,6 +795,9 @@ pub async fn backfill_step<B: MailBackend, S: Store>(
     // page, and storing by server id makes the repeat harmless.
     let done = page.next.is_none();
     store.set_mailbox_backfill(target, page.next.as_ref().map(|c| c.0.as_str()), done)?;
+    if done {
+        mirror_views(store, account, &views)?;
+    }
     Ok(BackfillStep::More {
         mailbox: target,
         stored,

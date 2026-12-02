@@ -1,0 +1,156 @@
+# Changes through the queue on a Gmail-like server (card p5-13, D81).
+# Written by hand from Google's IMAP extensions page, not recorded from
+# Gmail; the label forms follow a Gmail test mailbox (see
+# gmail-first-sync.imap); synthetic, example.test. A new session lists the folders before
+# its first folder change, then: a move from the Inbox to Work (labels), an
+# archive, a copy to Starred, a flag, a delete to Trash, a delete for good
+# from All Mail (through Trash, found by X-GM-MSGID), a restore from Trash,
+# a delete for good in Spam, a change queued before D81 on the copy in the
+# Inbox, and Junk.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 UNSELECT IDLE X-GM-EXT-1 UIDPLUS MOVE CONDSTORE LIST-STATUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 2 UNSEEN 1 UIDNEXT 30 UIDVALIDITY 1700000001 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren) "/" "Work"
+S: * STATUS "Work" (MESSAGES 1 UNSEEN 0 UIDNEXT 5 UIDVALIDITY 1700000002 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren) "/" "Caf&AOk-"
+S: * STATUS "Caf&AOk-" (MESSAGES 1 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000003 HIGHESTMODSEQ 500)
+S: * LIST (\HasChildren \Noselect) "/" "[Gmail]"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * STATUS "[Gmail]/All Mail" (MESSAGES 5 UNSEEN 1 UIDNEXT 15 UIDVALIDITY 1700000010 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Junk) "/" "[Gmail]/Spam"
+S: * STATUS "[Gmail]/Spam" (MESSAGES 1 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000020 HIGHESTMODSEQ 400)
+S: * LIST (\Flagged \HasNoChildren) "/" "[Gmail]/Starred"
+S: * STATUS "[Gmail]/Starred" (MESSAGES 1 UNSEEN 0 UIDNEXT 4 UIDVALIDITY 1700000014 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: * STATUS "[Gmail]/Trash" (MESSAGES 1 UNSEEN 0 UIDNEXT 4 UIDVALIDITY 1700000030 HIGHESTMODSEQ 450)
+S: {tag} OK LIST completed
+# Move UID 10 from the Inbox to Work: add Work, then remove \Inbox.
+C: SELECT "[Gmail]/All Mail" (CONDSTORE)
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 1700000010] UIDs valid
+S: * OK [UIDNEXT 15] Predicted next UID
+S: * OK [HIGHESTMODSEQ 500] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 10 (UID FLAGS)
+S: * 1 FETCH (UID 10 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID STORE 10 +X-GM-LABELS ("Work")
+S: * 1 FETCH (UID 10 X-GM-LABELS ("\\Inbox" Work))
+S: {tag} OK STORE completed
+C: UID STORE 10 -X-GM-LABELS (\Inbox)
+S: * 1 FETCH (UID 10 X-GM-LABELS (Work))
+S: {tag} OK STORE completed
+# Archive UID 11: only \Inbox goes; it stays in All Mail.
+C: UID FETCH 11 (UID FLAGS)
+S: * 2 FETCH (UID 11 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 11 -X-GM-LABELS (\Inbox)
+S: * 2 FETCH (UID 11 X-GM-LABELS ())
+S: {tag} OK STORE completed
+# Copy UID 11 to Starred: the system label.
+C: UID FETCH 11 (UID FLAGS)
+S: * 2 FETCH (UID 11 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 11 +X-GM-LABELS (\Starred)
+S: * 2 FETCH (UID 11 X-GM-LABELS ("\\Starred"))
+S: {tag} OK STORE completed
+# Mark UID 11 read: flags once, on the message in All Mail.
+C: UID FETCH 11 (UID FLAGS)
+S: * 2 FETCH (UID 11 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 11 +FLAGS (\Seen)
+S: * 2 FETCH (UID 11 FLAGS (\Seen))
+S: {tag} OK STORE completed
+# Delete UID 12: a move to Trash.
+C: UID FETCH 12 (UID FLAGS)
+S: * 3 FETCH (UID 12 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID MOVE 12 "[Gmail]/Trash"
+S: * OK [COPYUID 1700000030 12 4] Moved
+S: * 3 EXPUNGE
+S: {tag} OK MOVE completed
+# Delete UID 13 for good from All Mail: to Trash, found there by its
+# Gmail id, then removed.
+C: UID FETCH 13 (UID FLAGS)
+S: * 3 FETCH (UID 13 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID FETCH 13 (UID X-GM-MSGID)
+S: * 3 FETCH (UID 13 X-GM-MSGID 1278455344230334866)
+S: {tag} OK FETCH completed
+C: UID MOVE 13 "[Gmail]/Trash"
+S: * 3 EXPUNGE
+S: {tag} OK MOVE completed
+C: SELECT "[Gmail]/Trash" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000030] UIDs valid
+S: * OK [UIDNEXT 6] Predicted next UID
+S: * OK [HIGHESTMODSEQ 460] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH X-GM-MSGID 1278455344230334866
+S: * SEARCH 5
+S: {tag} OK SEARCH completed
+C: UID STORE 5 +FLAGS (\Deleted)
+S: * 3 FETCH (UID 5 FLAGS (\Seen \Deleted))
+S: {tag} OK STORE completed
+C: UID EXPUNGE 5
+S: * 3 EXPUNGE
+S: {tag} OK EXPUNGE completed
+# Restore UID 3 from Trash to the Inbox: a move.
+C: UID FETCH 3 (UID FLAGS)
+S: * 1 FETCH (UID 3 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID MOVE 3 "INBOX"
+S: * 1 EXPUNGE
+S: {tag} OK MOVE completed
+# Delete UID 2 in Spam for good.
+C: SELECT "[Gmail]/Spam" (CONDSTORE)
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000020] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 400] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 2 (UID FLAGS)
+S: * 1 FETCH (UID 2 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 2 +FLAGS (\Deleted)
+S: * 1 FETCH (UID 2 FLAGS (\Deleted))
+S: {tag} OK STORE completed
+C: UID EXPUNGE 2
+S: * 1 EXPUNGE
+S: {tag} OK EXPUNGE completed
+# A move from the Inbox to Café queued before D81 on the Inbox copy (UID
+# 21 in INBOX): the same labels, set on that copy.
+C: SELECT "INBOX" (CONDSTORE)
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 30] Predicted next UID
+S: * OK [HIGHESTMODSEQ 500] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 21 (UID FLAGS)
+S: * 1 FETCH (UID 21 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID STORE 21 +X-GM-LABELS ("Caf&AOk-")
+S: * 1 FETCH (UID 21 X-GM-LABELS ("\\Inbox" Caf&AOk-))
+S: {tag} OK STORE completed
+C: UID STORE 21 -X-GM-LABELS (\Inbox)
+S: * 1 EXPUNGE
+S: {tag} OK STORE completed
+# Junk UID 14: a move to Spam.
+C: SELECT "[Gmail]/All Mail" (CONDSTORE)
+S: * 3 EXISTS
+S: * OK [UIDVALIDITY 1700000010] UIDs valid
+S: * OK [UIDNEXT 15] Predicted next UID
+S: * OK [HIGHESTMODSEQ 530] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 14 (UID FLAGS)
+S: * 3 FETCH (UID 14 FLAGS (\Seen))
+S: {tag} OK FETCH completed
+C: UID MOVE 14 "[Gmail]/Spam"
+S: * 3 EXPUNGE
+S: {tag} OK MOVE completed

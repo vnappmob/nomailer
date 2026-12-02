@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gmail messages with several labels are shown once.** A Gmail account added over IMAP showed a message once for each of its labels, for example in the Inbox, in All Mail and in a label of yours, and counted it as many times in Unread, Flagged and search. Each message is now shown once, in every folder of its labels; moving it between those folders changes its labels, and Archive removes it from the Inbox. The first sync after the update downloads the account's message list again.
+
 ## [0.1.11] - 2026-12-02
 
 ### Fixed

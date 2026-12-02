@@ -256,6 +256,10 @@ impl MailBackend for AccountBackend {
         forward!(self, b => b.fingerprint().await)
     }
 
+    async fn views(&mut self) -> Result<Vec<RemoteMailboxId>, MailError> {
+        forward!(self, b => b.views().await)
+    }
+
     fn shared_accounts(&self) -> Vec<nomailer_core::share::SharedAccount> {
         forward!(self, b => b.shared_accounts())
     }

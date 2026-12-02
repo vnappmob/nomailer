@@ -1,0 +1,99 @@
+# A Gmail-like server (card p5-13, D81): X-GM-EXT-1, every label a folder,
+# All Mail with \All. Written by hand from Google's IMAP extensions page
+# and RFC 6154, not recorded from Gmail; the form of the labels follows
+# what a Gmail test mailbox sent on 2026-12-02 (system labels quoted with
+# the backslash escaped, "\\Inbox"; other labels as the folder's modified
+# UTF-7 name, quoted only when they need it). Synthetic, example.test.
+#
+# First sync: only All Mail, Spam and Trash are selected. Messages in All
+# Mail: 10 (Inbox, Important, Work), 11 (Inbox), 12 (archived, no labels;
+# its answer also carries X-GM-MSGID and X-GM-THRID, unasked), 13 (Sent,
+# Starred), 14 (Caf&AOk- and a label whose folder is hidden from
+# IMAP). Trash holds UID 3; Spam is empty.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 UNSELECT IDLE X-GM-EXT-1 UIDPLUS MOVE CONDSTORE LIST-STATUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 2 UNSEEN 1 UIDNEXT 30 UIDVALIDITY 1700000001 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren) "/" "Work"
+S: * STATUS "Work" (MESSAGES 1 UNSEEN 0 UIDNEXT 5 UIDVALIDITY 1700000002 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren) "/" "Caf&AOk-"
+S: * STATUS "Caf&AOk-" (MESSAGES 1 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000003 HIGHESTMODSEQ 500)
+S: * LIST (\HasChildren \Noselect) "/" "[Gmail]"
+S: * LIST (\All \HasNoChildren) "/" "[Gmail]/All Mail"
+S: * STATUS "[Gmail]/All Mail" (MESSAGES 5 UNSEEN 1 UIDNEXT 15 UIDVALIDITY 1700000010 HIGHESTMODSEQ 500)
+S: * LIST (\Drafts \HasNoChildren) "/" "[Gmail]/Drafts"
+S: * STATUS "[Gmail]/Drafts" (MESSAGES 0 UNSEEN 0 UIDNEXT 2 UIDVALIDITY 1700000011 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Important) "/" "[Gmail]/Important"
+S: * STATUS "[Gmail]/Important" (MESSAGES 1 UNSEEN 0 UIDNEXT 9 UIDVALIDITY 1700000012 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Sent) "/" "[Gmail]/Sent Mail"
+S: * STATUS "[Gmail]/Sent Mail" (MESSAGES 1 UNSEEN 0 UIDNEXT 7 UIDVALIDITY 1700000013 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Junk) "/" "[Gmail]/Spam"
+S: * STATUS "[Gmail]/Spam" (MESSAGES 0 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 1700000020 HIGHESTMODSEQ 400)
+S: * LIST (\Flagged \HasNoChildren) "/" "[Gmail]/Starred"
+S: * STATUS "[Gmail]/Starred" (MESSAGES 1 UNSEEN 0 UIDNEXT 4 UIDVALIDITY 1700000014 HIGHESTMODSEQ 500)
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: * STATUS "[Gmail]/Trash" (MESSAGES 1 UNSEEN 0 UIDNEXT 4 UIDVALIDITY 1700000030 HIGHESTMODSEQ 450)
+S: {tag} OK LIST completed
+# All Mail: its token, then its listing with the labels.
+C: SELECT "[Gmail]/All Mail" (CONDSTORE)
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 1700000010] UIDs valid
+S: * OK [UIDNEXT 15] Predicted next UID
+S: * OK [HIGHESTMODSEQ 500] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "[Gmail]/All Mail" (CONDSTORE)
+S: * 5 EXISTS
+S: * OK [UIDVALIDITY 1700000010] UIDs valid
+S: * OK [UIDNEXT 15] Predicted next UID
+S: * OK [HIGHESTMODSEQ 500] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 10 11 12 13 14
+S: {tag} OK SEARCH completed
+C: UID FETCH 10:14 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE X-GM-LABELS BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])
+S: * 1 FETCH (UID 10 X-GM-LABELS ("\\Inbox" "\\Important" Work) FLAGS (\Seen) INTERNALDATE "01-Dec-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Plan" NIL NIL NIL NIL NIL NIL NIL "<m10@example.test>"))
+S: * 2 FETCH (UID 11 X-GM-LABELS ("\\Inbox") FLAGS () INTERNALDATE "01-Dec-2026 09:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Lunch" NIL NIL NIL NIL NIL NIL NIL "<m11@example.test>"))
+S: * 3 FETCH (UID 12 X-GM-MSGID 1278455344230334865 X-GM-THRID 1278455344230334865 X-GM-LABELS () FLAGS (\Seen) INTERNALDATE "01-Nov-2026 09:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Old" NIL NIL NIL NIL NIL NIL NIL "<m12@example.test>"))
+S: * 4 FETCH (UID 13 X-GM-LABELS ("\\Sent" "\\Starred") FLAGS (\Seen \Flagged) INTERNALDATE "01-Dec-2026 10:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Sent one" NIL NIL NIL NIL NIL NIL NIL "<m13@example.test>"))
+S: * 5 FETCH (UID 14 X-GM-LABELS (Caf&AOk- "Hidden label") FLAGS (\Seen) INTERNALDATE "01-Dec-2026 11:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Menu" NIL NIL NIL NIL NIL NIL NIL "<m14@example.test>"))
+S: {tag} OK FETCH completed
+# Spam: empty.
+C: SELECT "[Gmail]/Spam" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000020] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 400] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "[Gmail]/Spam" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000020] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 400] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH
+S: {tag} OK SEARCH completed
+# Trash: one message, fetched without labels.
+C: SELECT "[Gmail]/Trash" (CONDSTORE)
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000030] UIDs valid
+S: * OK [UIDNEXT 4] Predicted next UID
+S: * OK [HIGHESTMODSEQ 450] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "[Gmail]/Trash" (CONDSTORE)
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000030] UIDs valid
+S: * OK [UIDNEXT 4] Predicted next UID
+S: * OK [HIGHESTMODSEQ 450] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 3
+S: {tag} OK SEARCH completed
+C: UID FETCH 3 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])
+S: * 1 FETCH (UID 3 FLAGS (\Seen) INTERNALDATE "20-Nov-2026 09:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Binned" NIL NIL NIL NIL NIL NIL NIL "<m3@example.test>"))
+S: {tag} OK FETCH completed

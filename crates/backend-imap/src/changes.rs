@@ -112,7 +112,7 @@ where
     }
 
     /// Moves one UID of the selected mailbox to `target`.
-    async fn move_uid(&mut self, uid: u32, target: &str) -> Result<(), MailError> {
+    pub(crate) async fn move_uid(&mut self, uid: u32, target: &str) -> Result<(), MailError> {
         if self.features.moves {
             self.session
                 .uid_mv(uid.to_string(), target)
@@ -271,10 +271,21 @@ where
         email: &RemoteEmailId,
         change: &EmailChange,
     ) -> Result<(), MailError> {
+        // Gmail with views (D81): folders are labels. Read before the
+        // message is located, since a `LIST` ends the selection.
+        let labels = match change {
+            EmailChange::Keyword { .. } => None,
+            _ => self.gmail_folders().await?.filter(|g| g.labels()).cloned(),
+        };
         let (r, deleted) = self.locate(email).await?;
         if deleted {
             // Already on its way out; there is nothing left to change.
             return Err(MailError::NotFound);
+        }
+        // The message may have been found in a label folder, for a change
+        // queued before D81.
+        if let Some(folders) = labels {
+            return self.gmail_change(&folders, &r.mailbox, r.uid, change).await;
         }
         match change {
             EmailChange::Keyword { keyword, set } => {

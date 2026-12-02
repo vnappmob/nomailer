@@ -2652,7 +2652,13 @@ async fn roll_back_mailbox<B: MailBackend, S: Store>(
             limit: crate::sync::INITIAL_PAGE,
             after: None,
         };
+        // A view's emails are listed in other folders (D81); listing it
+        // would store them again.
+        let views = backend.views().await.unwrap_or_default();
         for remote in change.mailboxes() {
+            if views.contains(remote) {
+                continue;
+            }
             let Some(local) = store
                 .mailboxes(account)?
                 .into_iter()

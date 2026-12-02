@@ -208,6 +208,7 @@ Work:
 - CalDAV and CardDAV pairing for IMAP accounts, as accounts without mail linked to the mail account (D59); Google needs OAuth sign-in first.
 - Compatibility testing: Dovecot, Gmail (app passwords), Outlook.com, Yahoo and common hosting providers.
 - App passwords for Gmail and iCloud Mail. Built early (D78, card p5-12): a sign-in profile matched on the server's host name names the provider, asks for an app password with a link to the provider's help page, removes the spaces pasted with it, and explains a refused one; every server's own words on a refused sign-in are shown. Tested against hand-written transcripts only; no Gmail or iCloud test mailbox exists.
+- Gmail labels. Built early (D81, card p5-13): on a server with `X-GM-EXT-1`, All Mail, Trash and Spam are the only folders synced, and every other folder shows the same messages through their labels, so each message is stored and shown once; moving between label folders, Archive and delete change labels or move to Trash. Tested against hand-written transcripts and, through opt-in tests, against a Gmail test mailbox.
 
 Exit criteria:
 - A maintainer runs an IMAP mailbox in parallel for two weeks with no sync errors.

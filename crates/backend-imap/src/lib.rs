@@ -22,6 +22,7 @@ mod backend;
 mod changes;
 pub mod discovery;
 mod flags;
+mod gmail;
 mod headers;
 pub mod managesieve;
 mod pool;
@@ -35,6 +36,8 @@ mod watch;
 
 #[cfg(test)]
 mod backfill_tests;
+#[cfg(test)]
+mod gmail_tests;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
