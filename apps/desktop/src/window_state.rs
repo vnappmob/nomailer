@@ -15,7 +15,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -141,10 +143,36 @@ pub fn place(
     }
 }
 
-/// The remembered states, by key, and where they are written.
-pub struct WindowStates {
+/// How long after the last change the states are written, so that a resize
+/// drag writes the file once and an abnormal exit or the updater's relaunch
+/// loses at most this much.
+const WRITE_DELAY: Duration = Duration::from_millis(500);
+
+struct Shared {
     path: PathBuf,
     states: Mutex<BTreeMap<String, Saved>>,
+}
+
+impl Shared {
+    fn flush(&self) {
+        let Ok(states) = self.states.lock() else {
+            return;
+        };
+        let Ok(json) = serde_json::to_vec(&*states) else {
+            return;
+        };
+        let tmp = self.path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+}
+
+/// The remembered states, by key, and where they are written.
+pub struct WindowStates {
+    shared: Arc<Shared>,
+    /// Wakes the writer thread, started on the first change.
+    changed: Mutex<Option<Sender<()>>>,
 }
 
 impl WindowStates {
@@ -156,36 +184,76 @@ impl WindowStates {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         Self {
-            path,
-            states: Mutex::new(states),
+            shared: Arc::new(Shared {
+                path,
+                states: Mutex::new(states),
+            }),
+            changed: Mutex::new(None),
         }
     }
 
     fn get(&self, key: &str) -> Option<Saved> {
-        self.states.lock().ok()?.get(key).copied()
+        self.shared.states.lock().ok()?.get(key).copied()
     }
 
     fn set(&self, key: &str, change: impl FnOnce(Option<Saved>) -> Option<Saved>) {
-        if let Ok(mut states) = self.states.lock()
-            && let Some(next) = change(states.get(key).copied())
-        {
-            states.insert(key.to_owned(), next);
+        let changed = match self.shared.states.lock() {
+            Ok(mut states) => {
+                let old = states.get(key).copied();
+                match change(old) {
+                    Some(next) if Some(next) != old => {
+                        states.insert(key.to_owned(), next);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Err(_) => false,
+        };
+        if changed {
+            self.write_soon();
         }
     }
 
-    /// Writes the file; best effort, since a lost window position must never
-    /// stop the app.
-    pub fn flush(&self) {
-        let Ok(states) = self.states.lock() else {
+    /// Asks the writer thread to write the file once no change has come for
+    /// [`WRITE_DELAY`].
+    fn write_soon(&self) {
+        let Ok(mut changed) = self.changed.lock() else {
             return;
         };
-        let Ok(json) = serde_json::to_vec(&*states) else {
+        if let Some(tx) = changed.as_ref()
+            && tx.send(()).is_ok()
+        {
             return;
-        };
-        let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.path);
         }
+        let (tx, rx) = mpsc::channel::<()>();
+        let shared = Arc::clone(&self.shared);
+        let started = std::thread::Builder::new()
+            .name("window-state".to_owned())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    loop {
+                        match rx.recv_timeout(WRITE_DELAY) {
+                            Ok(()) => continue,
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                shared.flush();
+                                return;
+                            }
+                        }
+                    }
+                    shared.flush();
+                }
+            });
+        if started.is_ok() && tx.send(()).is_ok() {
+            *changed = Some(tx);
+        }
+    }
+
+    /// Writes the file now; best effort, since a lost window position must
+    /// never stop the app.
+    pub fn flush(&self) {
+        self.shared.flush();
     }
 }
 
@@ -248,8 +316,8 @@ pub fn restore<'a, R: Runtime, M: Manager<R>>(
     builder
 }
 
-/// Starts remembering a window under `key`; the state is written when the
-/// window closes and when the app exits.
+/// Starts remembering a window under `key`; the state is written shortly
+/// after each change, when the window closes and when the app exits.
 pub fn track<R: Runtime>(window: &WebviewWindow<R>, key: &'static str, scope: Scope) {
     let handle = window.app_handle().clone();
     let tracked = window.clone();
@@ -271,52 +339,78 @@ pub fn track<R: Runtime>(window: &WebviewWindow<R>, key: &'static str, scope: Sc
     });
 }
 
-/// Notes the window's present geometry. The size and position are those of the
-/// window when it is neither maximized nor full screen, so that leaving the
-/// state later brings back the size the user chose.
+/// What a window looks like at one moment, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Observed {
+    width: f64,
+    height: f64,
+    position: Option<(f64, f64)>,
+    maximized: bool,
+    fullscreen: bool,
+}
+
+/// Works out the state to remember from the one remembered so far and what the
+/// window looks like now. The size and position are those of the window when
+/// it is neither maximized nor full screen, so that leaving the state later
+/// brings back the size the user chose. A window first seen maximized or full
+/// screen (on macOS a window dragged to fill the screen counts as maximized)
+/// is remembered at its present size, so that the state is kept at all.
+fn noted(old: Option<Saved>, now: Observed, scope: Scope) -> Option<Saved> {
+    let zoomed = now.maximized || now.fullscreen;
+    let mut next = match old {
+        Some(old) => old,
+        // A window that only keeps its size has no state to keep, so a
+        // maximized size is not taken as the size the user chose.
+        None if zoomed && scope == Scope::SizeOnly => return None,
+        None => Saved {
+            width: now.width,
+            height: now.height,
+            x: None,
+            y: None,
+            maximized: false,
+            fullscreen: false,
+        },
+    };
+    if !zoomed || old.is_none() {
+        next.width = now.width;
+        next.height = now.height;
+        if scope == Scope::Full {
+            next.x = now.position.map(|p| p.0);
+            next.y = now.position.map(|p| p.1);
+        }
+    }
+    if scope == Scope::Full {
+        next.maximized = now.maximized;
+        next.fullscreen = now.fullscreen;
+    }
+    Some(next)
+}
+
+/// Notes the window's present geometry (see [`noted`]).
 fn record<R: Runtime>(window: &WebviewWindow<R>, states: &WindowStates, key: &str, scope: Scope) {
     // A minimized window reports positions that mean nothing (Windows
     // reports -32000), so nothing is noted.
     if window.is_minimized().unwrap_or(false) {
         return;
     }
-    let maximized = window.is_maximized().unwrap_or(false);
-    let fullscreen = window.is_fullscreen().unwrap_or(false);
-    let geometry = if maximized || fullscreen {
-        None
-    } else {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let size = window.inner_size().ok().map(|s| s.to_logical::<f64>(scale));
-        let position = window
-            .outer_position()
-            .ok()
-            .map(|p| p.to_logical::<f64>(scale));
-        size.map(|s| (s, position))
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let Ok(size) = window.inner_size() else {
+        return;
     };
-    states.set(key, |old| {
-        let base = old.or(geometry.map(|(s, _)| Saved {
-            width: s.width,
-            height: s.height,
-            x: None,
-            y: None,
-            maximized: false,
-            fullscreen: false,
-        }))?;
-        let mut next = base;
-        if let Some((s, p)) = geometry {
-            next.width = s.width;
-            next.height = s.height;
-            if scope == Scope::Full {
-                next.x = p.map(|p: LogicalPosition<f64>| p.x);
-                next.y = p.map(|p: LogicalPosition<f64>| p.y);
-            }
-        }
-        if scope == Scope::Full {
-            next.maximized = maximized;
-            next.fullscreen = fullscreen;
-        }
-        Some(next)
-    });
+    let size = size.to_logical::<f64>(scale);
+    let position = window
+        .outer_position()
+        .ok()
+        .map(|p| p.to_logical::<f64>(scale))
+        .map(|p: LogicalPosition<f64>| (p.x, p.y));
+    let now = Observed {
+        width: size.width,
+        height: size.height,
+        position,
+        maximized: window.is_maximized().unwrap_or(false),
+        fullscreen: window.is_fullscreen().unwrap_or(false),
+    };
+    states.set(key, |old| noted(old, now, scope));
 }
 
 #[cfg(test)]
@@ -464,10 +558,8 @@ mod tests {
     }
 
     #[test]
-    fn states_are_kept_in_the_data_directory_and_survive_a_bad_file() {
-        let dir = std::env::temp_dir().join(format!("nomailer-winstate-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _ = std::fs::remove_file(dir.join(FILE));
+    fn states_are_kept_in_the_data_directory() {
+        let dir = temp_dir("load");
         let s = WindowStates::load(&dir);
         assert_eq!(s.get("main"), None);
         s.set("main", |_| Some(saved(1.0, 2.0, 900.0, 600.0)));
@@ -477,8 +569,112 @@ mod tests {
             WindowStates::load(&dir).get("main"),
             Some(saved(1.0, 2.0, 900.0, 600.0))
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_file_gives_no_states() {
+        let dir = temp_dir("bad");
         std::fs::write(dir.join(FILE), b"not json").unwrap();
         assert_eq!(WindowStates::load(&dir).get("main"), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("nomailer-winstate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_change_is_written_shortly_after_without_a_flush() {
+        let dir = temp_dir("debounce");
+        let s = WindowStates::load(&dir);
+        s.set("main", |_| Some(saved(1.0, 2.0, 900.0, 600.0)));
+        s.set("main", |_| Some(saved(3.0, 4.0, 950.0, 640.0)));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut read = None;
+        while std::time::Instant::now() < deadline {
+            read = WindowStates::load(&dir).get("main");
+            if read.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(read, Some(saved(3.0, 4.0, 950.0, 640.0)));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn observed(w: f64, h: f64, maximized: bool, fullscreen: bool) -> Observed {
+        Observed {
+            width: w,
+            height: h,
+            position: Some((0.0, 33.0)),
+            maximized,
+            fullscreen,
+        }
+    }
+
+    #[test]
+    fn a_window_first_seen_maximized_is_remembered() {
+        let next = noted(None, observed(1512.0, 875.0, true, false), Scope::Full);
+        assert_eq!(
+            next,
+            Some(Saved {
+                width: 1512.0,
+                height: 875.0,
+                x: Some(0.0),
+                y: Some(33.0),
+                maximized: true,
+                fullscreen: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_window_first_seen_full_screen_is_remembered() {
+        let next = noted(None, observed(1512.0, 982.0, false, true), Scope::Full);
+        assert_eq!(next.map(|s| s.fullscreen), Some(true));
+    }
+
+    #[test]
+    fn maximizing_keeps_the_size_chosen_before() {
+        let before = saved(100.0, 80.0, 1200.0, 780.0);
+        let next = noted(
+            Some(before),
+            observed(1512.0, 875.0, true, false),
+            Scope::Full,
+        );
+        assert_eq!(
+            next,
+            Some(Saved {
+                maximized: true,
+                ..before
+            })
+        );
+    }
+
+    #[test]
+    fn a_normal_window_notes_its_size_and_position() {
+        let next = noted(
+            Some(saved(100.0, 80.0, 1200.0, 780.0)),
+            observed(1000.0, 650.0, false, false),
+            Scope::Full,
+        );
+        assert_eq!(next, Some(saved(0.0, 33.0, 1000.0, 650.0)));
+    }
+
+    #[test]
+    fn a_size_only_window_first_seen_maximized_keeps_nothing() {
+        let next = noted(None, observed(1512.0, 875.0, true, false), Scope::SizeOnly);
+        assert_eq!(next, None);
+        let next = noted(None, observed(820.0, 680.0, false, false), Scope::SizeOnly);
+        assert_eq!(
+            next.map(|s| (s.width, s.height, s.x)),
+            Some((820.0, 680.0, None))
+        );
     }
 }
