@@ -9,9 +9,9 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::backend::mail::{
-    ChangeTracking, ChangesOutcome, EmailSummary, MailBackend, MailError, MailboxRole, PageCursor,
-    PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope, SyncScopeKind,
-    SyncToken,
+    ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError, MailboxRole,
+    PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope,
+    SyncScopeKind, SyncToken,
 };
 use crate::model::{AccountId, EmailId, Mailbox, MailboxId, OperationKind, OperationState};
 use crate::shell::Store;
@@ -148,7 +148,7 @@ pub async fn sync_account<B: MailBackend, S: Store>(
                 }
                 store.set_mail_state(account, Some(&changes.new_state.0))?;
                 backfill_threads(backend, store, account).await;
-                reapply_pending(store, account)?;
+                settle_pending(backend, store, account, &mut known).await?;
                 return Ok(report);
             }
             ChangesOutcome::Reset { .. } => {
@@ -318,7 +318,7 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
         }
     }
     store.set_mail_state(account, Some(PER_MAILBOX_STATE))?;
-    reapply_pending(store, account)?;
+    settle_pending(backend, store, account, &mut known).await?;
     Ok(report)
 }
 
@@ -454,7 +454,7 @@ async fn initial_sync<B: MailBackend, S: Store>(
     }
     store.set_mail_state(account, Some(&state.0))?;
     backfill_threads(backend, store, account).await;
-    reapply_pending(store, account)?;
+    settle_pending(backend, store, account, known).await?;
     Ok(report)
 }
 
@@ -499,6 +499,71 @@ fn local_mailbox<S: Store>(
         .into_iter()
         .find(|m| &m.remote_id == remote)
         .map(|m| m.id))
+}
+
+/// Applies the account's pending and in-flight email changes again after a
+/// sync took the server's folder list, with its counts (card ux-76).
+///
+/// The server's counts describe the server's state of every email, so the
+/// emails the queue has not sent yet are first read again from the server
+/// and stored as the server holds them; applying the changes on top then
+/// moves the counts by exactly what each change does. Without that, an
+/// email the sync did not otherwise fetch keeps the user's state while its
+/// folders show the server's count, and the change is not counted again
+/// because it is already applied. Best effort: if the emails cannot be read
+/// now, the changes are applied to what is stored and the counts are
+/// corrected by the sync after the queue has sent them.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub(crate) async fn settle_pending<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    known: &mut HashSet<RemoteMailboxId>,
+) -> Result<(), StoreError> {
+    // A downloading backend (POP3) holds no state of its own: the store is
+    // the only copy, and its counts are counted from the store.
+    if backend.downloads_mail() {
+        return reapply_pending(store, account);
+    }
+    // Emails the store holds, and emails a pending permanent delete already
+    // removed: the server still counts those, and applying the delete again
+    // takes them out of the counts once more.
+    let destroyed: HashSet<RemoteEmailId> = store
+        .operations(account)?
+        .into_iter()
+        .filter(|op| op.state != OperationState::Failed)
+        .filter_map(|op| match op.kind {
+            OperationKind::ChangeEmail {
+                email,
+                change: EmailChange::Destroy,
+            } => Some(email),
+            _ => None,
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for id in pending_emails(store, account)? {
+        if seen.insert(id.clone())
+            && (destroyed.contains(&id) || store.email_by_remote(account, &id)?.is_some())
+        {
+            ids.push(id);
+        }
+    }
+    for chunk in ids.chunks(GET_BATCH) {
+        let summaries = match backend.get_emails(chunk).await {
+            Ok(summaries) => summaries,
+            Err(_) => break,
+        };
+        match store_summaries(backend, store, account, known, &summaries).await {
+            Ok(()) => {}
+            Err(SyncError::Store(e)) => return Err(e),
+            Err(_) => break,
+        }
+    }
+    reapply_pending(store, account)
 }
 
 /// Applies the local effects of the account's pending and in-flight email

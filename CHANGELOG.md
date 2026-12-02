@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Unread counts drop as soon as you read a message.** The unread counts of folders, accounts, All Inboxes and the Dock badge could stay higher than the mail you had left to read, for example showing 1 while the Unread filter listed nothing, until the change had reached the server. They now follow your changes at once, also after a sync that runs before the change is sent and after marking messages of several accounts as read or unread in All Inboxes or Unread.
+
 ## [0.1.10] - 2026-12-02
 
 ### Added

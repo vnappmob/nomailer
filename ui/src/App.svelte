@@ -2219,13 +2219,19 @@
 
   // ---- changes to messages --------------------------------------------------
 
-  /** Runs a change (stored at once, sent by the queue) and shows the result. */
+  /**
+   * Runs a change (stored at once, sent by the queue) and shows the result.
+   * A list across accounts may have changed messages of every account in it,
+   * so their folder counts are read again too (card ux-76).
+   */
   async function change(work: (b: CoreBridge) => Promise<void>) {
     if (!bridge) return;
     const b = bridge;
+    const across = listAcross;
     await act(async () => {
       await work(b);
       await refresh();
+      if (across) await loadFolderSets();
     });
   }
 

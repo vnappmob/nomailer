@@ -2147,6 +2147,55 @@ mod tests {
         assert!(stream.remaining().is_empty());
     }
 
+    /// A message read elsewhere and later marked unread there (card ux-76):
+    /// only HIGHESTMODSEQ and UNSEEN move, so the folder's unread count comes
+    /// from each poll's STATUS and the folder is selected for the changed
+    /// flags, although UIDNEXT and the message count are unchanged.
+    #[tokio::test]
+    async fn a_read_state_changed_elsewhere_is_polled() {
+        let stream =
+            MockStream::from_transcript(include_str!("../fixtures/poll-seen-elsewhere.imap"));
+        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
+            .await
+            .unwrap();
+        let unread = |boxes: Vec<RemoteMailbox>| boxes[0].unread_emails;
+        let poll = |outcome: ChangesOutcome| match outcome {
+            ChangesOutcome::Changes(c) => c,
+            ChangesOutcome::Reset { .. } => panic!("expected changes"),
+        };
+        assert_eq!(unread(b.list_mailboxes().await.unwrap()), Some(2));
+        let unchanged = counted(1_700_000_001, 10, 130, 6);
+        let first = poll(
+            b.changes(&SyncScope::Mailbox(inbox()), &unchanged)
+                .await
+                .unwrap(),
+        );
+        assert!(first.updated.is_empty());
+        assert_eq!(first.new_state, unchanged);
+
+        // Read elsewhere.
+        assert_eq!(unread(b.list_mailboxes().await.unwrap()), Some(1));
+        let read = poll(
+            b.changes(&SyncScope::Mailbox(inbox()), &unchanged)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(read.updated, [id(1_700_000_001, 7, "INBOX")]);
+        assert!(read.created.is_empty());
+        assert_eq!(read.new_state, counted(1_700_000_001, 10, 131, 6));
+
+        // Marked unread elsewhere.
+        assert_eq!(unread(b.list_mailboxes().await.unwrap()), Some(2));
+        let unread_again = poll(
+            b.changes(&SyncScope::Mailbox(inbox()), &read.new_state)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(unread_again.updated, [id(1_700_000_001, 7, "INBOX")]);
+        assert_eq!(unread_again.new_state, counted(1_700_000_001, 10, 132, 6));
+        assert!(stream.remaining().is_empty());
+    }
+
     /// A token from before the count was kept is not trusted without
     /// QRESYNC: the folder is selected once and gets a token with it.
     #[tokio::test]
