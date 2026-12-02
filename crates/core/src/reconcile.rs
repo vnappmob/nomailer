@@ -76,10 +76,20 @@ pub async fn check<B: MailBackend, S: Store>(
     let Some(stored_account) = store.account(account)? else {
         return Err(SyncError::NotFound);
     };
-    for (mailbox, stored) in suspects(store, account, memo)? {
+    let suspects = suspects(store, account, memo)?;
+    // A view's emails are counted where they are listed (D81).
+    let views: HashSet<RemoteMailboxId> = if suspects.is_empty() {
+        HashSet::new()
+    } else {
+        backend.views().await?.into_iter().collect()
+    };
+    for (mailbox, stored) in suspects {
         let Some(mailbox) = store.mailbox(mailbox)? else {
             continue;
         };
+        if views.contains(&mailbox.remote_id) {
+            continue;
+        }
         let counted = match backend.count_ids(&mailbox.remote_id).await {
             Ok(counted) => counted,
             Err(MailError::Unsupported(_)) => return Ok(report),
@@ -260,6 +270,10 @@ pub async fn repair_step<B: MailBackend, S: Store>(
     repair: &mut Repair,
 ) -> Result<RepairStep, SyncError> {
     let account = repair.account;
+    // A view lists nothing of its own (D81); [`check`] never asks for one.
+    if backend.views().await?.contains(&repair.remote) {
+        return Ok(RepairStep::Done(RepairReport::default()));
+    }
     let page = match backend
         .list_ids(&repair.remote, repair.cursor.as_ref(), BACKFILL_PAGE)
         .await

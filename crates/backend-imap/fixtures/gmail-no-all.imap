@@ -1,0 +1,32 @@
+# Gmail with All Mail hidden from IMAP (card p5-13, D81): X-GM-EXT-1 but
+# no \All folder, so there are no views; a summary is in its own folder
+# only and is fetched without labels, as on any IMAP server. Written by
+# hand; synthetic, example.test.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 UNSELECT X-GM-EXT-1 MOVE SPECIAL-USE LIST-STATUS
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 1 UNSEEN 0)
+S: * LIST (\HasNoChildren) "/" "Work"
+S: * STATUS "Work" (MESSAGES 1 UNSEEN 0)
+S: * LIST (\HasNoChildren \Trash) "/" "[Gmail]/Trash"
+S: * STATUS "[Gmail]/Trash" (MESSAGES 0 UNSEEN 0)
+S: {tag} OK LIST completed
+C: SELECT "INBOX"
+S: * 1 EXISTS
+S: * OK [UIDVALIDITY 1700000001] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID FETCH 2 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])
+S: * 1 FETCH (UID 2 FLAGS () INTERNALDATE "01-Dec-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Plan" NIL NIL NIL NIL NIL NIL NIL "<m2@example.test>"))
+S: {tag} OK FETCH completed
+C: UID FETCH 2 (UID FLAGS)
+S: * 1 FETCH (UID 2 FLAGS ())
+S: {tag} OK FETCH completed
+C: UID MOVE 2 "Work"
+S: * 1 EXPUNGE
+S: {tag} OK MOVE completed

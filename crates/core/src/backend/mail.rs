@@ -510,6 +510,18 @@ pub trait MailBackend {
         false
     }
 
+    /// The mailboxes that are views of messages other mailboxes hold (Gmail
+    /// labels, D81): every email listed in a view is also listed in one of
+    /// the account's other mailboxes, whose summaries name the view among
+    /// its memberships. The sync engine never lists a view or asks for its
+    /// changes, the header backfill and the count check (D49) skip it, and
+    /// its listing state follows the other mailboxes. Only with
+    /// [`SyncScopeKind::PerMailbox`]. A backend may read the folder list
+    /// to answer; the default is none.
+    fn views(&mut self) -> impl Future<Output = Result<Vec<RemoteMailboxId>, MailError>> {
+        async { Ok(Vec::new()) }
+    }
+
     /// Called by the sync engine of a backend with [`Self::downloads_mail`]
     /// at the end of every sync, after the raw bodies of `downloaded` are in
     /// the store and before the new sync state is stored. The backend may

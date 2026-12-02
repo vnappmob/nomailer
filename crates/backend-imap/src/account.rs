@@ -535,6 +535,10 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
         read!(self, |b| b.fingerprint().await)
     }
 
+    async fn views(&mut self) -> Result<Vec<RemoteMailboxId>, MailError> {
+        read!(self, |b| b.views().await)
+    }
+
     async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
         read!(self, |b| b.quota().await)
     }

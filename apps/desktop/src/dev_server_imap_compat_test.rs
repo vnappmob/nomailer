@@ -21,7 +21,9 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use nomailer_backend_imap::{ImapAccount, WatchEvent};
-use nomailer_core::backend::mail::{EmailAddress, EmailChange, Keyword, MailChanges, MailboxRole};
+use nomailer_core::backend::mail::{
+    EmailAddress, EmailChange, Keyword, MailBackend, MailChanges, MailboxRole,
+};
 use nomailer_core::backend::submit::{Earlier, Folders, MailSubmission, OutgoingMessage};
 use nomailer_core::compose::new_message_id;
 use nomailer_core::model::{AccountId, EmailId, NewAccount};
@@ -328,6 +330,35 @@ fn dev_server_imap_compat() {
             },
         );
 
+        // Labels (D81): on a server whose folders are views of All Mail,
+        // what the Inbox and Sent show of the message is stored once, in
+        // All Mail.
+        let t = Instant::now();
+        let labels = match backend.views().await {
+            Err(e) => Err(e.to_string()),
+            Ok(views) if views.is_empty() => Ok("one copy per folder".into()),
+            Ok(views) => {
+                let all = find_all(&store, account, MailboxRole::Archive, &subject);
+                let inbox = find_all(&store, account, MailboxRole::Inbox, &subject);
+                let sent = find_all(&store, account, MailboxRole::Sent, &subject);
+                let counts = format!(
+                    "{} views; {} in All Mail, {} in Inbox, {} in Sent",
+                    views.len(),
+                    all.len(),
+                    inbox.len(),
+                    sent.len()
+                );
+                if inbox.is_empty() || all.is_empty() {
+                    Err(format!("not found: {counts}"))
+                } else if inbox.iter().chain(&sent).all(|e| all.contains(e)) {
+                    Ok(counts)
+                } else {
+                    Err(format!("stored apart from All Mail: {counts}"))
+                }
+            }
+        };
+        report.record("labels", t, labels);
+
         let t = Instant::now();
         let body = match email {
             Some(e) => raw_message(&mut backend, &store, e, 0)
@@ -460,19 +491,27 @@ fn dev_server_imap_compat() {
         };
         report.record("move to Trash", t, moved);
 
-        // Clean up every tagged message in the four folders, then check.
+        // Clean up every tagged message in the four folders, then check. A
+        // message shown in several of them (Gmail's labels, D81) is deleted
+        // once.
         let t = Instant::now();
         let mut removed = 0;
         let mut errors = Vec::new();
+        let mut tagged = Vec::new();
         for role in ROLES {
             for s in [&subject, &reply_subject] {
                 for e in find_all(&store, account, role, s) {
-                    let remote = store.email_locator(e).unwrap().unwrap().remote_id;
-                    match backend.change_email(&remote, &EmailChange::Destroy).await {
-                        Ok(()) => removed += 1,
-                        Err(err) => errors.push(err.to_string()),
+                    if !tagged.contains(&e) {
+                        tagged.push(e);
                     }
                 }
+            }
+        }
+        for e in tagged {
+            let remote = store.email_locator(e).unwrap().unwrap().remote_id;
+            match backend.change_email(&remote, &EmailChange::Destroy).await {
+                Ok(()) => removed += 1,
+                Err(err) => errors.push(err.to_string()),
             }
         }
         let cleaned = if errors.is_empty() {

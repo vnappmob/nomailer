@@ -139,6 +139,14 @@ impl ServerFeatures {
                     "APPEND to Sent"
                 },
             ),
+            (
+                "labels",
+                if self.gmail {
+                    "views of All Mail by X-GM-LABELS (when \\All is listed)"
+                } else {
+                    "one copy per folder"
+                },
+            ),
         ]
     }
 }
@@ -177,6 +185,9 @@ where
     /// later pages of the same listing take their UIDs from it, so a
     /// mailbox is searched once per listing (D49).
     listing: Option<(String, u32, Vec<u32>)>,
+    /// Gmail's folders from the last `LIST` (D81); `None` before it or
+    /// without `X-GM-EXT-1`.
+    pub(crate) gmail: Option<crate::gmail::GmailFolders>,
 }
 
 impl<S> fmt::Debug for ImapMailBackend<S>
@@ -438,9 +449,9 @@ where
 
         let capabilities = MailCapabilities {
             mailboxes: true,
-            // A COPY is a new server object. Gmail labels (X-GM-EXT-1) would
-            // make this true; they are not implemented.
-            email_in_several_mailboxes: false,
+            // A COPY is a new server object; on Gmail one message is in
+            // the folder of each of its labels (D81).
+            email_in_several_mailboxes: features.gmail,
             sync_scope: SyncScopeKind::PerMailbox,
             change_tracking: if features.qresync {
                 ChangeTracking::Exact
@@ -472,6 +483,7 @@ where
             statuses: HashMap::new(),
             advertised,
             listing: None,
+            gmail: None,
         })
     }
 
@@ -659,11 +671,29 @@ where
         uid_validity: u32,
         uids: &[u32],
     ) -> Result<Vec<EmailSummary>, MailError> {
-        let mut fetched = self.fetch(uids, SUMMARY_ITEMS).await?;
+        // On Gmail with views, a message in All Mail is in the folder of
+        // each of its labels (D81).
+        let gmail = self
+            .gmail
+            .as_ref()
+            .filter(|g| g.labels() && g.all.as_deref() == Some(mailbox))
+            .cloned();
+        let items = if gmail.is_some() {
+            crate::gmail::LABELLED_SUMMARY_ITEMS
+        } else {
+            SUMMARY_ITEMS
+        };
+        let mut fetched = self.fetch(uids, items).await?;
         fetched.sort_by_key(|f| std::cmp::Reverse(f.uid));
         Ok(fetched
             .iter()
-            .filter_map(|f| summary(f, mailbox, uid_validity))
+            .filter_map(|f| {
+                let mut s = summary(f, mailbox, uid_validity)?;
+                if let Some(g) = &gmail {
+                    s.mailboxes = g.memberships(mailbox, f.gmail_labels());
+                }
+                Some(s)
+            })
             .collect())
     }
 
@@ -1009,6 +1039,16 @@ where
         let mut mailboxes = Vec::new();
         let mut role_inputs = Vec::new();
         self.delimiters.clear();
+        let mut gmail = self
+            .features
+            .gmail
+            .then(crate::gmail::GmailFolders::default);
+        // On Gmail, All Mail is where Archive puts mail (D81): it takes the
+        // Archive role unless a folder carries `\Archive`.
+        let all_is_archive = self.features.gmail
+            && !names
+                .iter()
+                .any(|n| n.attributes().contains(&NameAttribute::Archive));
         for n in &names {
             let full = n.name();
             if let Some(d) = n.delimiter() {
@@ -1028,10 +1068,19 @@ where
                 NameAttribute::Extension(e) => e.eq_ignore_ascii_case("\\NonExistent"),
                 _ => false,
             });
+            if let Some(g) = gmail.as_mut() {
+                g.add(full, utf7::decode(full), n.attributes());
+            }
+            let attribute = match special_use(n.attributes()) {
+                None if all_is_archive && n.attributes().contains(&NameAttribute::All) => {
+                    Some(MailboxRole::Archive)
+                }
+                other => other,
+            };
             role_inputs.push(RoleInput {
                 // RFC 9051 section 5.1: INBOX is case-insensitive.
                 inbox: full.eq_ignore_ascii_case("INBOX"),
-                attribute: special_use(n.attributes()),
+                attribute,
                 guessable_name: (parent.is_none() && selectable).then(|| utf7::decode(leaf)),
             });
             mailboxes.push(RemoteMailbox {
@@ -1048,6 +1097,7 @@ where
         for (m, role) in mailboxes.iter_mut().zip(assign_roles(&role_inputs)) {
             m.role = role;
         }
+        self.gmail = gmail;
         // LIST-STATUS answers arrive as STATUS responses beside the names;
         // the library hands them over as unsolicited ones.
         let mut listed: HashMap<String, Status> = HashMap::new();
@@ -1080,6 +1130,9 @@ where
         mailbox: &RemoteMailboxId,
         page: &PageRequest,
     ) -> Result<EmailPage, MailError> {
+        // A summary from Gmail's All Mail needs the folder list for its
+        // labels (D81); a `LIST` ends the selection, so it comes first.
+        self.gmail_folders().await?;
         let (selected, uid_validity) = self.select(&mailbox.0).await?;
         let query = match page.after.as_ref().map(Cursor::decode).transpose()? {
             Some(cursor) if cursor.uid_validity != uid_validity => {
@@ -1147,6 +1200,8 @@ where
     }
 
     async fn get_emails(&mut self, ids: &[RemoteEmailId]) -> Result<Vec<EmailSummary>, MailError> {
+        // As in `list_emails`: Gmail's labels need the folder list.
+        self.gmail_folders().await?;
         let mut by_mailbox: BTreeMap<(String, u32), Vec<u32>> = BTreeMap::new();
         for id in ids {
             let r = EmailRef::decode(id)?;
@@ -1454,6 +1509,14 @@ where
             next,
             total: u32::try_from(end).ok(),
         })
+    }
+
+    async fn views(&mut self) -> Result<Vec<RemoteMailboxId>, MailError> {
+        Ok(self
+            .gmail_folders()
+            .await?
+            .map(crate::gmail::GmailFolders::views)
+            .unwrap_or_default())
     }
 
     async fn count_ids(&mut self, mailbox: &RemoteMailboxId) -> Result<IdCount, MailError> {
