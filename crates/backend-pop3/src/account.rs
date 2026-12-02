@@ -266,6 +266,24 @@ where
         .await
     }
 
+    /// [`Self::check_submission`], keeping what the server said when it
+    /// refused the sign-in (card p5-12).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::check_submission`].
+    pub async fn check_submission_reporting(
+        &self,
+    ) -> Result<(), nomailer_backend_imap::SignInError> {
+        smtp::check_reporting(
+            &self.connector,
+            &self.settings.address.smtp,
+            &self.settings.user,
+            &self.settings.password,
+        )
+        .await
+    }
+
     /// Ends the session without deleting anything beyond what was released.
     pub async fn logout(mut self) {
         if let Some(mut session) = self.session.take() {

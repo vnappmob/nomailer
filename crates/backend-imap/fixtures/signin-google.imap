@@ -1,0 +1,7 @@
+# Card p5-12: an IMAP server at imap.gmail.com refusing a login that needs an
+# app password. Synthetic, written by hand: the [ALERT] text follows the shape
+# commonly reported for Gmail and is NOT verified against Gmail (no Gmail test
+# mailbox). The login carries the app password without the spaces Google shows.
+S: * OK Synthetic IMAP server ready
+C: LOGIN "user@example.test" "abcdefghijklmnop"
+S: {tag} NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)

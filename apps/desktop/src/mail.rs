@@ -93,14 +93,26 @@ pub struct ConnectError {
 pub struct Failure {
     pub kind: ErrorKind,
     pub message: String,
+    /// Which server refused, for accounts with two: `"incoming"` or
+    /// `"outgoing"` (card p5-12).
+    pub server: Option<&'static str>,
+    /// What the server said about a refused sign-in, for the user only:
+    /// never logged, since it may name the account (card p5-12).
+    pub server_says: Option<String>,
 }
 
 impl Failure {
-    pub fn other(message: impl Into<String>) -> Self {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
-            kind: ErrorKind::Other,
+            kind,
             message: message.into(),
+            server: None,
+            server_says: None,
         }
+    }
+
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Other, message)
     }
 
     /// The server refused the stored password.
@@ -109,17 +121,23 @@ impl Failure {
     }
 
     pub(crate) fn mail(e: &MailError) -> Self {
+        Self::new(e.kind(), mail_error(e))
+    }
+
+    /// A refused sign-in with the server's own words (card p5-12).
+    pub(crate) fn sign_in(e: &nomailer_backend_imap::SignInError) -> Self {
         Self {
-            kind: e.kind(),
-            message: mail_error(e),
+            server_says: e.server_says.clone(),
+            ..Self::mail(&e.error)
         }
     }
 
     /// The same failure with a prefix naming the server, for accounts with
-    /// two servers.
-    fn on(self, server: &str) -> Self {
+    /// two servers; `role` is `"incoming"` or `"outgoing"`.
+    fn on(self, server: &str, role: &'static str) -> Self {
         Self {
             message: format!("{server}: {}", self.message),
+            server: Some(role),
             ..self
         }
     }
@@ -133,10 +151,7 @@ impl From<String> for Failure {
 
 impl From<ConnectError> for Failure {
     fn from(e: ConnectError) -> Self {
-        Self {
-            kind: e.kind,
-            message: e.message,
-        }
+        Self::new(e.kind, e.message)
     }
 }
 
@@ -184,10 +199,7 @@ pub fn store_error(e: &StoreError) -> String {
 }
 
 pub(crate) fn sync_failure(e: &SyncError) -> Failure {
-    Failure {
-        kind: e.kind(),
-        message: sync_error(e),
-    }
+    Failure::new(e.kind(), sync_error(e))
 }
 
 fn sync_error(e: &SyncError) -> String {
@@ -214,6 +226,9 @@ pub struct DiscoveredServer {
     /// The user name to sign in with, when it is not the email address (an
     /// autoconfig file can name the local part only).
     pub username: Option<String>,
+    /// How the provider of the servers found expects the user to sign in,
+    /// matched on their host names (card p5-12).
+    pub sign_in_profile: Option<&'static nomailer_backend_imap::SignInProfile>,
 }
 
 /// One server of a discovered account: its role (`jmap`, `imap` or `smtp`),
@@ -296,12 +311,18 @@ pub async fn discover_found(app: &App, email: &str) -> Result<DiscoveredServer, 
             via: candidate.via.describe(),
             protocol: "jmap",
             username: None,
+            sign_in_profile: None,
         }),
         Ok(Discovery::NotFound { tried }) => {
             // No JMAP server: an IMAP account if the domain publishes both
             // an IMAP and a submission server (P5, D33).
             if let Some(imap) = nomailer_backend_imap::discovery::discover(&dns, email).await {
+                let sign_in_profile = nomailer_backend_imap::sign_in::profile_for_hosts(
+                    &imap.imap.host,
+                    &imap.smtp.host,
+                );
                 return Ok(DiscoveredServer {
+                    sign_in_profile,
                     session_url: imap.to_url(),
                     servers: vec![
                         FoundServer::of("imap", &imap.imap),
@@ -388,6 +409,10 @@ fn from_autoconfig(
             FoundServer::of(role, &incoming),
             FoundServer::of("smtp", &smtp),
         ],
+        sign_in_profile: nomailer_backend_imap::sign_in::profile_for_hosts(
+            &incoming.host,
+            &smtp.host,
+        ),
         host: incoming.host,
         via: via.describe(),
         protocol: role,
@@ -398,27 +423,40 @@ fn from_autoconfig(
 /// Checks the address and credentials with the server, then stores the
 /// account and puts the password in the Keychain. An `imap:` or `imaps:`
 /// address (from discovery) adds an IMAP account.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_account(
     app: &App,
     server: &str,
     username: &str,
     password: &str,
 ) -> Result<Account, String> {
+    add_account_checked(app, server, username, password)
+        .await
+        .map_err(|f| f.message)
+}
+
+/// [`add_account`], failing with the kind, the server that refused and
+/// what it said (card p5-12).
+pub async fn add_account_checked(
+    app: &App,
+    server: &str,
+    username: &str,
+    password: &str,
+) -> Result<Account, Failure> {
     if AccountAddress::is_imap(server) {
         let address = AccountAddress::parse(server)
-            .map_err(|e| format!("The server address is not valid: {e}."))?;
-        return add_imap_account(app, address, username, password).await;
+            .map_err(|e| Failure::other(format!("The server address is not valid: {e}.")))?;
+        return add_imap_account_checked(app, address, username, password).await;
     }
     if Pop3Address::is_pop3(server) {
         let address = Pop3Address::parse(server)
-            .map_err(|e| format!("The server address is not valid: {e}."))?;
-        return add_pop3_account(app, address, username, password).await;
+            .map_err(|e| Failure::other(format!("The server address is not valid: {e}.")))?;
+        return add_pop3_account_checked(app, address, username, password).await;
     }
     // Teach the log what must not appear before anything can be logged.
     crate::logging::learn_login(username, server);
-    let session_url = check_jmap(app, server, username, password)
-        .await
-        .map_err(|f| f.message)?;
+    let session_url = check_jmap(app, server, username, password).await?;
     store_account(
         app,
         &NewAccount {
@@ -429,6 +467,29 @@ pub async fn add_account(
         password,
     )
     .await
+    .map_err(Failure::other)
+}
+
+/// The password as it is sent to and stored for the account at
+/// `session_url`: without spaces when its servers' sign-in profile asks for
+/// an app password (card p5-12), else as typed.
+pub(crate) fn password_for(session_url: &str, password: &str) -> String {
+    nomailer_backend_imap::sign_in::password_to_send(sign_in_profile(session_url), password)
+}
+
+/// The sign-in profile of the servers of an IMAP or POP3 account address
+/// (card p5-12); `None` for other accounts and servers without one.
+pub(crate) fn sign_in_profile(
+    session_url: &str,
+) -> Option<&'static nomailer_backend_imap::SignInProfile> {
+    use nomailer_backend_imap::sign_in::profile_for_hosts;
+    if let Ok(a) = AccountAddress::parse(session_url) {
+        profile_for_hosts(&a.imap.host, &a.smtp.host)
+    } else if let Ok(a) = Pop3Address::parse(session_url) {
+        profile_for_hosts(&a.pop.host, &a.smtp.host)
+    } else {
+        None
+    }
 }
 
 /// Signs in to a JMAP server; returns the session URL it settled on.
@@ -463,17 +524,24 @@ async fn check_imap(
         password: password.to_owned(),
         name: None,
     };
-    let imap = ImapAccount::connect(TcpConnector, settings, OsRandom, SystemClock)
+    // The server's text is not logged: it may name the account.
+    let imap = ImapAccount::connect_reporting(TcpConnector, settings, OsRandom, SystemClock)
         .await
         .map_err(|e| {
-            crate::logging::warn("account", &format!("signing in to IMAP failed: {e}"));
-            Failure::mail(&e).on("IMAP server")
+            crate::logging::warn(
+                "account",
+                &format!("signing in to IMAP failed: {}", e.error),
+            );
+            Failure::sign_in(&e).on("IMAP server", "incoming")
         })?;
-    let submission = imap.check_submission().await;
+    let submission = imap.check_submission_reporting().await;
     imap.logout().await;
     submission.map_err(|e| {
-        crate::logging::warn("account", &format!("signing in to SMTP failed: {e}"));
-        Failure::mail(&e).on("SMTP server")
+        crate::logging::warn(
+            "account",
+            &format!("signing in to SMTP failed: {}", e.error),
+        );
+        Failure::sign_in(&e).on("SMTP server", "outgoing")
     })
 }
 
@@ -489,13 +557,16 @@ async fn check_pop3(address: &Pop3Address, username: &str, password: &str) -> Re
         .await
         .map_err(|e| {
             crate::logging::warn("account", &format!("signing in to POP3 failed: {e}"));
-            Failure::mail(&e).on("POP3 server")
+            Failure::mail(&e).on("POP3 server", "incoming")
         })?;
-    let submission = pop3.check_submission().await;
+    let submission = pop3.check_submission_reporting().await;
     pop3.logout().await;
     submission.map_err(|e| {
-        crate::logging::warn("account", &format!("signing in to SMTP failed: {e}"));
-        Failure::mail(&e).on("SMTP server")
+        crate::logging::warn(
+            "account",
+            &format!("signing in to SMTP failed: {}", e.error),
+        );
+        Failure::sign_in(&e).on("SMTP server", "outgoing")
     })
 }
 
@@ -523,10 +594,12 @@ async fn check_stored(app: &App, account: &Account, password: &str) -> Result<()
 /// password is never logged; see "Sign-in errors, stored passwords and
 /// refused changes" in the architecture document.
 pub async fn update_password(app: &App, id: AccountId, password: &str) -> Result<(), Failure> {
+    let account = account(app, id)?;
+    let password = &password_for(&account.session_url, password);
+    // After the spaces of an app password are gone: one of only spaces is empty.
     if password.is_empty() {
         return Err(Failure::other("Enter the new password."));
     }
-    let account = account(app, id)?;
     check_stored(app, &account, password).await?;
     replace_password(&app.secrets, id, password).await?;
     // A staged password from an interrupted settings change (card ux-41,
@@ -577,53 +650,83 @@ async fn replace_password<S: SecretStore>(
 /// Checks an IMAP account with both servers (IMAP login, then SMTP sign-in)
 /// and stores it. See "Adding the account" under "P5: IMAP account (early,
 /// D33)" in the architecture document.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_imap_account(
     app: &App,
     address: AccountAddress,
     username: &str,
     password: &str,
 ) -> Result<Account, String> {
+    add_imap_account_checked(app, address, username, password)
+        .await
+        .map_err(|f| f.message)
+}
+
+/// [`add_imap_account`], failing with the details of [`Failure`].
+pub async fn add_imap_account_checked(
+    app: &App,
+    address: AccountAddress,
+    username: &str,
+    password: &str,
+) -> Result<Account, Failure> {
     crate::logging::learn_login(username, &address.imap.host);
     crate::logging::learn_login(&address.address, &address.smtp.host);
-    check_imap(&address, username, password)
-        .await
-        .map_err(|f| f.message)?;
+    let session_url = address.to_url();
+    let password = password_for(&session_url, password);
+    check_imap(&address, username, &password).await?;
     store_account(
         app,
         &NewAccount {
             name: address.address.clone(),
-            session_url: address.to_url(),
+            session_url,
             username: username.to_owned(),
         },
-        password,
+        &password,
     )
     .await
+    .map_err(Failure::other)
 }
 
 /// Checks a POP3 account with both servers (POP3 login, then SMTP sign-in)
 /// and stores it. See "Adding the account" under "P6: POP3 account (early,
 /// D34)" in the architecture document.
+// Used by the opt-in server tests; the commands use the `_checked` form.
+#[cfg(test)]
 pub async fn add_pop3_account(
     app: &App,
     address: Pop3Address,
     username: &str,
     password: &str,
 ) -> Result<Account, String> {
+    add_pop3_account_checked(app, address, username, password)
+        .await
+        .map_err(|f| f.message)
+}
+
+/// [`add_pop3_account`], failing with the details of [`Failure`].
+pub async fn add_pop3_account_checked(
+    app: &App,
+    address: Pop3Address,
+    username: &str,
+    password: &str,
+) -> Result<Account, Failure> {
     crate::logging::learn_login(username, &address.pop.host);
     crate::logging::learn_login(&address.address, &address.smtp.host);
-    check_pop3(&address, username, password)
-        .await
-        .map_err(|f| f.message)?;
+    let session_url = address.to_url();
+    let password = password_for(&session_url, password);
+    check_pop3(&address, username, &password).await?;
     store_account(
         app,
         &NewAccount {
             name: address.address.clone(),
-            session_url: address.to_url(),
+            session_url,
             username: username.to_owned(),
         },
-        password,
+        &password,
     )
     .await
+    .map_err(Failure::other)
 }
 
 /// Stores a checked account and puts its password in the Keychain.
@@ -2222,7 +2325,7 @@ mod tests {
 
     #[test]
     fn failures_keep_the_kind_of_the_error() {
-        let refused = Failure::mail(&MailError::Authentication).on("SMTP server");
+        let refused = Failure::mail(&MailError::Authentication).on("SMTP server", "outgoing");
         assert_eq!(refused.kind, ErrorKind::Auth);
         assert!(
             refused

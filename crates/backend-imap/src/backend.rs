@@ -20,6 +20,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::flags::map_flags;
 use crate::refs::{Cursor, EmailRef, MailboxState, uid_set};
+use crate::sign_in::SignInError;
 use crate::{Endpoint, Security, StreamConnector, headers, utf7};
 
 /// Attributes fetched for a message summary. `References` and the
@@ -321,11 +322,27 @@ where
     where
         C: StreamConnector<Stream = S>,
     {
+        Self::connect_reporting(connector, endpoint, user, password)
+            .await
+            .map_err(|e| e.error)
+    }
+
+    /// [`Self::connect`], keeping what the server said when it refused the
+    /// login (card p5-12).
+    pub async fn connect_reporting<C>(
+        connector: &C,
+        endpoint: &Endpoint,
+        user: &str,
+        password: &str,
+    ) -> Result<Self, SignInError>
+    where
+        C: StreamConnector<Stream = S>,
+    {
         let network = |e: std::io::Error| MailError::Network(e.kind().to_string());
         match endpoint.security {
             Security::Tls => {
                 let stream = connector.connect_tls(endpoint).await.map_err(network)?;
-                Self::login(stream, user, password).await
+                Self::login_reporting(stream, user, password).await
             }
             Security::StartTls => {
                 let mut plain = connector.connect_plain(endpoint).await.map_err(network)?;
@@ -341,6 +358,12 @@ where
 
     /// Reads the greeting and logs in over an already encrypted stream.
     pub async fn login(stream: S, user: &str, password: &str) -> Result<Self, MailError> {
+        Self::login_reporting(stream, user, password)
+            .await
+            .map_err(|e| e.error)
+    }
+
+    async fn login_reporting(stream: S, user: &str, password: &str) -> Result<Self, SignInError> {
         let mut client = Client::new(stream);
         client
             .read_response()
@@ -355,21 +378,26 @@ where
         client: Client<S>,
         user: &str,
         password: &str,
-    ) -> Result<Self, MailError> {
+    ) -> Result<Self, SignInError> {
         let mut session = client
             .login(user, password)
             .await
             .map_err(|(e, _)| match e {
                 async_imap::error::Error::No(text) => match refusal_of(&text) {
-                    Refusal::Temporary => MailError::Network("server unavailable".into()),
-                    _ => MailError::Authentication,
+                    Refusal::Temporary => {
+                        SignInError::from(MailError::Network("server unavailable".into()))
+                    }
+                    _ => SignInError {
+                        error: MailError::Authentication,
+                        server_says: crate::sign_in::imap_server_says(&text),
+                    },
                 },
                 // Only CR and LF fail validation; they cannot be sent in a
                 // quoted string, so this credential cannot be used.
-                async_imap::error::Error::Validate(_) => {
-                    MailError::Unsupported("a user name or password containing a line break")
-                }
-                other => imap_error(other),
+                async_imap::error::Error::Validate(_) => SignInError::from(MailError::Unsupported(
+                    "a user name or password containing a line break",
+                )),
+                other => SignInError::from(imap_error(other)),
             })?;
 
         let caps = session.capabilities().await.map_err(imap_error)?;

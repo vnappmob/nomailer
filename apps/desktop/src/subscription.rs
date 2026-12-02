@@ -455,10 +455,7 @@ pub async fn preview(app: &App, input: &str) -> Result<(Address, Preview), Failu
     let address = address(input)?;
     let preview = nomailer_backend_ics::preview(&app.http, &address)
         .await
-        .map_err(|e| Failure {
-            kind: e.kind(),
-            message: mail_error(&e),
-        })?;
+        .map_err(|e| Failure::new(e.kind(), mail_error(&e)))?;
     Ok((address, preview))
 }
 

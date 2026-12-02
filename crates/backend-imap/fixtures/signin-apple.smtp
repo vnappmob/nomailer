@@ -1,0 +1,15 @@
+# Card p5-12: the submission server at smtp.mail.me.com:587 refusing AUTH with
+# 535. Synthetic, written by hand; the reply text is NOT verified against
+# iCloud.
+S: 220 smtp.mail.me.com ESMTP synthetic
+C: EHLO [127.0.0.1]
+S: 250-smtp.mail.me.com
+S: 250-STARTTLS
+S: 250 8BITMIME
+C: STARTTLS
+S: 220 2.0.0 Ready to start TLS
+C: EHLO [127.0.0.1]
+S: 250-smtp.mail.me.com
+S: 250 AUTH PLAIN LOGIN
+C: AUTH PLAIN AHVzZXJAZXhhbXBsZS50ZXN0AGFiY2QtZWZnaC1pamtsLW1ub3A=
+S: 535 5.7.8 Authentication credentials invalid

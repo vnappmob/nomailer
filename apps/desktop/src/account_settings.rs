@@ -338,6 +338,10 @@ pub struct ServerCheck {
     pub kind: Option<&'static str>,
     /// What went wrong and what to do, for the user.
     pub message: Option<String>,
+    /// What the server said about a refused sign-in (card p5-12); shown to
+    /// the user, never logged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_says: Option<String>,
 }
 
 /// The outcome of a test.
@@ -462,6 +466,7 @@ fn check_of(role: &'static str, protocol: &'static str, e: &Endpoint) -> ServerC
         signed_in: false,
         kind: None,
         message: None,
+        server_says: None,
     }
 }
 
@@ -469,6 +474,14 @@ impl ServerCheck {
     fn passed(mut self) -> Self {
         self.signed_in = true;
         self
+    }
+
+    /// [`Self::failed`] with the server's words about the refusal.
+    fn refused(self, e: &nomailer_backend_imap::SignInError, reachable: bool) -> Self {
+        Self {
+            server_says: e.server_says.clone(),
+            ..self.failed(&e.error, reachable)
+        }
     }
 
     /// Fills in why the sign-in failed and what to do. `reachable` says
@@ -547,16 +560,15 @@ async fn timed<T>(f: impl Future<Output = Result<T, MailError>>) -> Result<T, Ma
 
 async fn smtp_check(e: &Endpoint, user: &str, password: &str) -> ServerCheck {
     let check = check_of("outgoing", "SMTP", e);
-    match timed(nomailer_backend_imap::smtp::check(
-        &TcpConnector,
-        e,
-        user,
-        password,
-    ))
+    let result = tokio::time::timeout(
+        SIGN_IN_TIMEOUT,
+        nomailer_backend_imap::smtp::check_reporting(&TcpConnector, e, user, password),
+    )
     .await
-    {
+    .unwrap_or_else(|_| Err(MailError::Network("timed out".into()).into()));
+    match result {
         Ok(()) => check.passed(),
-        Err(err) => check.failed(&err, reachable(e).await),
+        Err(err) => check.refused(&err, reachable(e).await),
     }
 }
 
@@ -582,6 +594,7 @@ async fn sign_in(
                 signed_in: false,
                 kind: None,
                 message: None,
+                server_says: None,
             };
             let credentials = Credentials {
                 username: username.to_owned(),
@@ -614,13 +627,12 @@ async fn sign_in(
                 password: password.to_owned(),
                 name,
             };
-            let imap = timed(ImapAccount::connect(
-                TcpConnector,
-                settings,
-                OsRandom,
-                SystemClock,
-            ))
-            .await;
+            let imap = tokio::time::timeout(
+                SIGN_IN_TIMEOUT,
+                ImapAccount::connect_reporting(TcpConnector, settings, OsRandom, SystemClock),
+            )
+            .await
+            .unwrap_or_else(|_| Err(MailError::Network("timed out".into()).into()));
             let outgoing = smtp_check(&address.smtp, username, password).await;
             match imap {
                 Ok(b) => (
@@ -629,7 +641,7 @@ async fn sign_in(
                 ),
                 Err(e) => {
                     let reach = reachable(&address.imap).await;
-                    (vec![incoming.failed(&e, reach), outgoing], None)
+                    (vec![incoming.refused(&e, reach), outgoing], None)
                 }
             }
         }
@@ -719,6 +731,17 @@ fn remembered_features(app: &App, id: AccountId) -> Vec<&'static str> {
         out.push("Send later on the server");
     }
     out
+}
+
+/// A typed password as it is sent and kept with the form's servers: without
+/// spaces when their sign-in profile asks for an app password (card p5-12).
+fn typed_for(form: &ConnectionSettings, typed: Option<&str>) -> Option<String> {
+    let typed = typed?;
+    Some(match join(form) {
+        Ok((Target::Imap(a), _)) => crate::mail::password_for(&a.to_url(), typed),
+        Ok((Target::Pop3(a), _)) => crate::mail::password_for(&a.to_url(), typed),
+        _ => typed.to_owned(),
+    })
 }
 
 /// The password to test with: the one typed, or the stored one.
@@ -835,12 +858,11 @@ async fn run_test(
                         ),
                     );
                     close(backend).await;
-                    return Err(Failure {
-                        kind: e.kind(),
-                        message: "Signed in, but the messages on the server could not be compared \
-                                  with the ones on this computer. Try again."
-                            .into(),
-                    });
+                    return Err(Failure::new(
+                        e.kind(),
+                        "Signed in, but the messages on the server could not be compared \
+                         with the ones on this computer. Try again.",
+                    ));
                 }
             }
         } else {
@@ -946,7 +968,10 @@ pub async fn test(
     password: Option<&str>,
 ) -> Result<TestReport, Failure> {
     let account = own_account(&app.store, id)?;
-    Ok(run_test(app, &account, form, password, false).await?.report)
+    let password = typed_for(form, password);
+    Ok(run_test(app, &account, form, password.as_deref(), false)
+        .await?
+        .report)
 }
 
 // ---- Repair ----
@@ -1318,6 +1343,8 @@ pub async fn save(
     password: Option<&str>,
     choices: &SaveChoices,
 ) -> Result<SaveOutcome, Failure> {
+    let password = typed_for(form, password);
+    let password = password.as_deref();
     let _guard = app
         .sync_lock
         .lock()

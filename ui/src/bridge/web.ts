@@ -1,3 +1,4 @@
+import { isHttps } from "../lib/signInProfile";
 import init, * as core from "nomailer-wasm";
 import * as oauth from "../oauth/session";
 import type {
@@ -696,6 +697,12 @@ export const bridge: CoreBridge = {
   onMenuCommand: () => Promise.resolve(() => {}),
   setMenuState: () => Promise.resolve(),
   openLicences: notYet("The licence notices"),
+  openLink: (url) => {
+    // Only secure addresses, in a new tab without a way back to this one.
+    if (!isHttps(url)) return Promise.reject(new Error("Only secure web addresses (https) can be opened."));
+    window.open(url, "_blank", "noopener,noreferrer");
+    return Promise.resolve();
+  },
   openDevtools: notYet("Opening the developer tools"),
   getUpdateState: () =>
     Promise.resolve({ version: "web", channel: "stable", channels: ["stable"], configured: false }),

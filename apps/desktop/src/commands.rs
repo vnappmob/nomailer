@@ -69,6 +69,38 @@ pub struct AccountDto {
     /// For such an account: copies of downloaded mail may be left on the
     /// server ("Leave messages on the server").
     leaves_on_server: bool,
+    /// How the provider of the account's servers expects the user to sign
+    /// in (card p5-12), matched on the stored host names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_profile: Option<SignInProfileDto>,
+}
+
+/// A sign-in profile as the UI reads it (card p5-12): names for its
+/// sentences and the help page; the UI never compares them.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInProfileDto {
+    provider_name: &'static str,
+    service_name: &'static str,
+    account_name: &'static str,
+    requirement: &'static str,
+    /// `"app_password"`.
+    password_kind: &'static str,
+    /// Always `https:`.
+    help_url: &'static str,
+}
+
+impl From<&nomailer_backend_imap::SignInProfile> for SignInProfileDto {
+    fn from(p: &nomailer_backend_imap::SignInProfile) -> Self {
+        Self {
+            provider_name: p.provider_name,
+            service_name: p.service_name,
+            account_name: p.account_name,
+            requirement: p.requirement,
+            password_kind: p.password_kind.as_str(),
+            help_url: p.help_url,
+        }
+    }
 }
 
 /// Whether the account's backend downloads mail: the shell picks the
@@ -100,6 +132,7 @@ impl From<Account> for AccountDto {
             downloads_mail: downloads_mail(&a.session_url),
             can_create_folders: crate::subscription::provides_mail(&a.session_url),
             leaves_on_server: downloads_mail(&a.session_url) && leaves_on_server(&a.session_url),
+            sign_in_profile: mail::sign_in_profile(&a.session_url).map(SignInProfileDto::from),
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
                 a.session_url
                     .split_once("://")
@@ -753,6 +786,9 @@ pub struct DiscoveredServerDto {
     servers: Vec<FoundServerDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<String>,
+    /// Card p5-12.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_profile: Option<SignInProfileDto>,
 }
 
 #[derive(Serialize)]
@@ -762,6 +798,21 @@ pub struct FoundServerDto {
     host: String,
     port: u16,
     security: &'static str,
+}
+
+/// Opens a help page from the app (a sign-in profile's or a link in a
+/// server's text, card p5-12) in the system browser, never in a webview.
+/// Only `https:` addresses are opened; the address is not logged.
+#[tauri::command]
+pub fn open_link(url: String) -> Result<(), String> {
+    let url = https_link(&url).ok_or("Only secure web addresses (https) can be opened.")?;
+    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+}
+
+/// `url` when it is an `https:` address with a host.
+fn https_link(url: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(url.trim()).ok()?;
+    (url.scheme() == "https" && url.host_str().is_some_and(|h| !h.is_empty())).then_some(url)
 }
 
 /// Finds the server for an email address without sending a password.
@@ -778,6 +829,7 @@ pub async fn discover_server(
         via: found.via.to_owned(),
         protocol: found.protocol,
         username: found.username,
+        sign_in_profile: found.sign_in_profile.map(SignInProfileDto::from),
         servers: found
             .servers
             .into_iter()
@@ -799,10 +851,14 @@ pub async fn add_account(
     server: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_account(&app, &server, &username, &password))).await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_account_checked(
+            &app, &server, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -869,7 +925,7 @@ pub async fn add_imap_account(
     email: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let address = imap_address(&servers, &email)?;
     let username = if username.trim().is_empty() {
         email.trim().to_owned()
@@ -877,9 +933,12 @@ pub async fn add_imap_account(
         username.trim().to_owned()
     };
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_imap_account(&app, address, &username, &password)))
-            .await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_imap_account_checked(
+            &app, address, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -1184,7 +1243,7 @@ pub async fn add_pop3_account(
     email: String,
     username: String,
     password: String,
-) -> Result<AccountDto, String> {
+) -> Result<AccountDto, FailureDto> {
     let address = pop3_address(&servers, &email)?;
     let username = if username.trim().is_empty() {
         email.trim().to_owned()
@@ -1192,9 +1251,12 @@ pub async fn add_pop3_account(
         username.trim().to_owned()
     };
     let app = Arc::clone(&app);
-    let account =
-        blocking(move || block_on(mail::add_pop3_account(&app, address, &username, &password)))
-            .await?;
+    let account = blocking_checked(move || {
+        block_on(mail::add_pop3_account_checked(
+            &app, address, &username, &password,
+        ))
+    })
+    .await?;
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
@@ -1469,9 +1531,18 @@ pub fn list_conversation(app: AppState<'_>, email_id: i64) -> Result<Vec<EmailRo
 
 /// A failure with its kind, as the bridge rejects with it (card ux-05).
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FailureDto {
     kind: &'static str,
     message: String,
+    /// The server that refused, for accounts with two: `"incoming"` or
+    /// `"outgoing"` (card p5-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<&'static str>,
+    /// What the server said about a refused sign-in, as plain text
+    /// (card p5-12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_says: Option<String>,
 }
 
 impl From<mail::Failure> for FailureDto {
@@ -1479,6 +1550,8 @@ impl From<mail::Failure> for FailureDto {
         Self {
             kind: f.kind.as_str(),
             message: f.message,
+            server: f.server,
+            server_says: f.server_says,
         }
     }
 }
@@ -3479,5 +3552,77 @@ mod trusted_domain_tests {
         ] {
             assert!(valid_trusted_domain(refused).is_err(), "{refused}");
         }
+    }
+}
+
+/// Card p5-12: links open only when `https:`, failures carry the refusing
+/// server and its words, and accounts on a profile's hosts report it.
+#[cfg(test)]
+mod sign_in_profile_tests {
+    use super::{FailureDto, SignInProfileDto, https_link};
+    use crate::mail::{self, Failure};
+    use nomailer_core::backend::mail::{ErrorKind, MailError};
+
+    #[test]
+    fn only_https_addresses_with_a_host_open() {
+        assert!(https_link("https://support.google.com/accounts/answer/185833").is_some());
+        assert!(https_link(" https://example.test/help ").is_some());
+        for refused in [
+            "http://example.test/",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "mailto:user@example.test",
+            "https://",
+            "not a url",
+        ] {
+            assert!(https_link(refused).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_failure_carries_the_server_and_its_words() {
+        let e = nomailer_backend_imap::SignInError {
+            error: MailError::Authentication,
+            server_says: Some("Application-specific password required".into()),
+        };
+        let mut f = Failure::sign_in(&e);
+        f.server = Some("incoming");
+        let json = serde_json::to_value(FailureDto::from(f)).unwrap();
+        assert_eq!(json["kind"], "auth");
+        assert_eq!(json["server"], "incoming");
+        assert_eq!(json["serverSays"], "Application-specific password required");
+        // Nothing extra for a failure without them.
+        let json =
+            serde_json::to_value(FailureDto::from(Failure::new(ErrorKind::Other, "x"))).unwrap();
+        assert!(json.get("server").is_none() && json.get("serverSays").is_none());
+    }
+
+    #[test]
+    fn accounts_on_a_profiles_hosts_report_it_and_lose_spaces() {
+        let gmail = "imaps://imap.gmail.com:993/?smtp=submission://smtp.gmail.com:587&address=user%40example.test";
+        let apple = "imaps://imap.mail.me.com:993/?smtp=submission://smtp.mail.me.com:587&address=user%40example.test";
+        let other = "imaps://imap.example.test:993/?smtp=submission://smtp.example.test:587&address=user%40example.test";
+        let profile = mail::sign_in_profile(gmail)
+            .map(SignInProfileDto::from)
+            .unwrap();
+        let json = serde_json::to_value(&profile).unwrap();
+        assert_eq!(json["providerName"], "Google");
+        assert_eq!(json["passwordKind"], "app_password");
+        assert_eq!(
+            json["helpUrl"],
+            "https://support.google.com/accounts/answer/185833"
+        );
+        assert_eq!(mail::sign_in_profile(apple).unwrap().provider_name, "Apple");
+        assert!(mail::sign_in_profile(other).is_none());
+        assert!(mail::sign_in_profile("https://mail.example.test/jmap").is_none());
+        assert_eq!(
+            mail::password_for(gmail, "abcd efgh ijkl mnop"),
+            "abcdefghijklmnop"
+        );
+        assert_eq!(mail::password_for(other, "with space"), "with space");
+        assert_eq!(
+            mail::password_for("https://mail.example.test/jmap", " a b "),
+            " a b "
+        );
     }
 }

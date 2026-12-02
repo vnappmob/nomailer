@@ -1,8 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { tick } from "svelte";
+  import { BridgeError } from "../bridge";
   import type { Account, ConnectionSecurity, CoreBridge, DiscoveredServer } from "../bridge";
   import { foundRows, kindOf } from "./discovered";
+  import HelpLink from "./HelpLink.svelte";
   import Icon from "./Icon.svelte";
+  import ServerSays from "./ServerSays.svelte";
+  import { addHint, addRefused, addTip, appPassword } from "./signInProfile";
   import Sheet from "./Sheet.svelte";
   import { emptyServers, guessedFields, guessHosts, portFor, problem } from "./imapForm";
   import {
@@ -48,9 +53,43 @@
   // fields that still hold them are marked as guesses (card p2-auto-01).
   let guess = $state<{ imap: string; smtp: string } | null>(null);
   let guessed = $derived(kind === "imap" ? guessedFields(servers, guess) : { imap: false, smtp: false });
+  /** What the server said about the refused sign-in behind `error` (card p5-12). */
+  let errorSays = $state<string | null>(null);
+  /** The found servers' provider expects an app password (card p5-12). */
+  let profile = $derived(appPassword(found?.signInProfile));
+  /** The provider's server refused the app password: the sheet stays on step 2 with the pinned block. */
+  let refusal = $state<{ server: "incoming" | "outgoing"; serverSays: string | null } | null>(null);
+  /** The password field is outlined in red until it is typed in. */
+  let passwordMarked = $state(false);
+  let passwordField = $state<HTMLInputElement | null>(null);
+  let connectButton = $state<HTMLButtonElement | null>(null);
+
+  /** The servers as the pinned block lists them: the one that refused, the other signed in or not tried. */
+  let refusalRows = $derived.by(() => {
+    if (!found || !refusal) return [];
+    const outgoingRefused = refusal.server === "outgoing";
+    return (found.servers ?? []).map((s) => {
+      const outgoing = s.role === "smtp";
+      const label = outgoing ? "Outgoing (SMTP)" : `Incoming (${s.role.toUpperCase()})`;
+      const line = `${s.host}:${s.port} · ${s.security === "starttls" ? "STARTTLS" : "SSL/TLS"}`;
+      const word = outgoing ? (outgoingRefused ? "Refused" : "Not tried") : outgoingRefused ? "Signed in" : "Refused";
+      return { label, line, word };
+    });
+  });
+
+  // Step 2 of a server that needs an app password opens with Connect focused, as the plain one.
+  $effect(() => {
+    if (profile && connectButton) setTimeout(() => connectButton?.focus(), 10);
+  });
 
   function message(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
+  }
+
+  /** Shows a failure; the server's own words, when it said any, go with it. */
+  function fail(e: unknown) {
+    error = message(e);
+    errorSays = e instanceof BridgeError ? (e.serverSays ?? null) : null;
   }
 
   async function connect(address: string, username = email.trim()) {
@@ -112,6 +151,7 @@
     }
     busy = true;
     error = null;
+    errorSays = null;
     try {
       if (kind === "pop3") {
         const account = await bridge.addPop3Account(
@@ -144,7 +184,7 @@
         }
       }
     } catch (e) {
-      error = message(e);
+      fail(e);
     } finally {
       busy = false;
     }
@@ -179,14 +219,32 @@
     if (!found) return;
     busy = true;
     error = null;
+    errorSays = null;
     try {
       await connect(found.sessionUrl, found.username ?? email.trim());
     } catch (e) {
-      error = message(e);
+      if (profile && e instanceof BridgeError && e.kind === "auth") {
+        // The provider wants an app password: say so here, with the field to paste it in.
+        refusal = { server: e.server ?? "incoming", serverSays: e.serverSays ?? null };
+        passwordMarked = true;
+        busy = false;
+        await tick();
+        passwordField?.focus();
+        passwordField?.select();
+        return;
+      }
+      fail(e);
       found = null;
+      refusal = null;
     } finally {
       busy = false;
     }
+  }
+
+  function back() {
+    found = null;
+    refusal = null;
+    passwordMarked = false;
   }
 </script>
 
@@ -195,7 +253,7 @@
     <div class="found-head">
       <span class="ok" aria-hidden="true"><Icon name="check" size={14} /></span>
       <div>
-        <strong>We found {found?.host}</strong>
+        <strong>We found {profile ? `${profile.providerName} (${found?.host})` : found?.host}</strong>
         <small>{found ? kindOf(found) : ""} server for {email.trim()}. Connect?</small>
       </div>
     </div>
@@ -211,6 +269,64 @@
   </p>
   {#if error}
     <p role="alert" class="error">{error}</p>
+    {#if errorSays}<p class="says-line"><ServerSays {bridge} text={errorSays} /></p>{/if}
+  {/if}
+{/snippet}
+
+{#snippet appPasswordField()}
+  {#if profile}
+    <label class="fld">
+      App password
+      <input
+        bind:this={passwordField}
+        bind:value={password}
+        type="password"
+        required
+        autocomplete="current-password"
+        spellcheck="false"
+        class:invalid={passwordMarked}
+        aria-invalid={passwordMarked}
+        aria-describedby={refusal ? undefined : "apw-hint"}
+        data-password-field
+        oninput={() => (passwordMarked = false)}
+      />
+      {#if !refusal}<span class="hint" id="apw-hint">{addHint(profile)}</span>{/if}
+    </label>
+    {#if !refusal}
+      {@const tip = addTip(profile)}
+      <div class="apw-tip" data-app-password-tip>
+        <Icon name="info" size={14} />
+        <div>
+          <b>{tip.title}</b>
+          <span>{tip.text}</span>
+          <HelpLink {bridge} url={profile.helpUrl} />
+        </div>
+      </div>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet refusalBlock()}
+  {#if profile && refusal}
+    {@const words = addRefused(profile)}
+    <div class="res bad" role="alert" data-signin-error>
+      <div class="r1">
+        <span class="c" aria-hidden="true"><Icon name="close" size={14} /></span>
+        <div>
+          <b>{words.title}</b>
+          <small>{words.text}</small>
+          <HelpLink {bridge} url={profile.helpUrl} />
+        </div>
+      </div>
+      <dl>
+        {#each refusalRows as r (r.label)}
+          <dt>{r.label}</dt>
+          <dd>{r.line}</dd>
+          <dd class={r.word === "Refused" ? "no" : r.word === "Signed in" ? "ok" : "na"}>{r.word}</dd>
+        {/each}
+        {#if refusal.serverSays}<dd class="apw-say"><ServerSays {bridge} text={refusal.serverSays} /></dd>{/if}
+      </dl>
+    </div>
   {/if}
 {/snippet}
 
@@ -425,6 +541,7 @@
 {#snippet problems()}
   {#if error}
     <p role="alert" class="error">{error}</p>
+    {#if errorSays}<p class="says-line"><ServerSays {bridge} text={errorSays} /></p>{/if}
   {/if}
 {/snippet}
 
@@ -446,8 +563,8 @@
 {/snippet}
 
 {#snippet foundButtons()}
-  <button type="button" onclick={() => (found = null)} disabled={busy}>Back</button>
-  <button class="primary" type="button" onclick={confirm} disabled={busy}>
+  <button type="button" onclick={back} disabled={busy}>Back</button>
+  <button class="primary" type="button" onclick={confirm} disabled={busy} bind:this={connectButton}>
     {busy ? "Connecting…" : "Connect"}
   </button>
 {/snippet}
@@ -466,7 +583,9 @@
         Email address
         <input value={email} type="email" readonly />
       </label>
+      {@render appPasswordField()}
       {@render foundTable()}
+      {@render refusalBlock()}
       {#snippet footer()}{@render foundButtons()}{/snippet}
     </Sheet>
   {:else}
@@ -489,7 +608,9 @@
 {:else if found}
   <div class="add-account">
     <h1>Mail server found</h1>
+    {@render appPasswordField()}
     {@render foundTable()}
+    {@render refusalBlock()}
     <div class="actions">
       {@render foundButtons()}
     </div>
@@ -707,5 +828,108 @@
     color: var(--danger);
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  .says-line {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+  /* Card p5-12: the app password tip and the pinned refusal (mockups settings-add-account-app-password*). */
+  input.invalid {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+  }
+  .apw-tip {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+  .apw-tip > :global(svg) {
+    flex: none;
+    margin-top: 1px;
+  }
+  .apw-tip b {
+    display: block;
+    font-size: var(--text-md);
+    font-weight: var(--weight-strong);
+    color: var(--text);
+  }
+  .apw-tip span {
+    display: block;
+    color: var(--text-secondary);
+  }
+  .res {
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    overflow: hidden;
+    font-size: var(--text-sm);
+  }
+  .r1 {
+    display: flex;
+    gap: var(--space-3);
+    align-items: flex-start;
+    padding: var(--space-2) var(--space-3);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .r1 .c {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-full);
+    display: grid;
+    place-items: center;
+    background: var(--danger);
+    color: var(--surface);
+  }
+  .r1 b {
+    display: block;
+    font-weight: var(--weight-strong);
+    font-size: var(--text-md);
+  }
+  .r1 small {
+    display: block;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+  .res dl {
+    margin: 0;
+    display: grid;
+    grid-template-columns: 116px 1fr auto;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+  .res dt {
+    color: var(--text-tertiary);
+  }
+  .res dd {
+    margin: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .res dd.ok {
+    color: var(--success);
+    font-weight: var(--weight-strong);
+  }
+  .res dd.no {
+    color: var(--danger);
+    font-weight: var(--weight-strong);
+  }
+  .res dd.na {
+    color: var(--text-tertiary);
+  }
+  .res dd.apw-say {
+    grid-column: 1 / -1;
+    padding-top: 3px;
+    border-top: 1px dashed var(--line);
+    margin-top: 3px;
   }
 </style>

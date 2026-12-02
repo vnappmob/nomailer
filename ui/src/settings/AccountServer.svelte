@@ -23,7 +23,11 @@
     ServerKind,
     SettingsTestReport,
   } from "../bridge";
+  import { BridgeError } from "../bridge";
+  import HelpLink from "../lib/HelpLink.svelte";
   import Icon from "../lib/Icon.svelte";
+  import ServerSays from "../lib/ServerSays.svelte";
+  import { appPassword, passwordLabel, savedHelp, savedRefused } from "../lib/signInProfile";
   import RepairAccount from "./RepairAccount.svelte";
   import SwitchConfirm from "./SwitchConfirm.svelte";
   import {
@@ -104,6 +108,8 @@
   let passwordError = $state<string | null>(null);
   /** What the pinned block says about the last refused password; it stays until the next test. */
   let refusal = $state<string | null>(null);
+  /** What the server said when it refused the last password (card p5-12). */
+  let refusalSays = $state<string | null>(null);
   /** The password has not been typed since the sheet opened on a sign-in error: its outline is red. */
   let untouched = $state(true);
   /** What the tab says after a save: the settings or the password. */
@@ -133,6 +139,9 @@
   /** Only the password was typed: one button tests and saves it, as Update password did (ux-05). */
   let passwordOnly = $derived(!formChanged && password !== "");
   let oauth = $derived(account.signIn === "server");
+  /** The provider of the account's servers expects an app password (card p5-12). */
+  let profile = $derived(appPassword(account.signInProfile));
+  let refusedWords = $derived(profile ? savedRefused(profile) : null);
   let banner = $derived(signInError !== null && !fixed ? signInError : null);
   /** A refused password is said in the pinned block while the sheet shows a sign-in error, else under the field. */
   let passwordMarked = $derived(marked.has("password") || passwordError !== null || (banner !== null && !oauth && untouched));
@@ -273,6 +282,7 @@
       await bridge.updatePassword(account.id, password);
       password = "";
       refusal = null;
+      refusalSays = null;
       if (banner) note = `Signed in. The password of ${account.name} was saved.`;
       else passwordNote = "Password saved.";
       fixed = true;
@@ -281,7 +291,10 @@
       return true;
     } catch (e) {
       passwordError = passwordFailure(e);
-      refusal = passwordError;
+      // A refused app password keeps the profile's words in the pinned block.
+      const auth = e instanceof BridgeError && e.kind === "auth";
+      refusal = profile && auth ? null : passwordError;
+      refusalSays = e instanceof BridgeError ? (e.serverSays ?? null) : null;
       return false;
     } finally {
       busy = null;
@@ -436,7 +449,7 @@
         {/if}
       </div>
     {:else}
-      <label class="af-l" for="as-password">Password</label>
+      <label class="af-l" for="as-password">{passwordLabel(account.signInProfile)}</label>
       <div class="af-c">
         <input
           id="as-password"
@@ -444,7 +457,11 @@
           bind:value={password}
           autocomplete="current-password"
           spellcheck="false"
-          placeholder={banner ? "Current password" : "Leave empty to keep the saved password"}
+          placeholder={banner
+            ? profile
+              ? "New app password"
+              : "Current password"
+            : "Leave empty to keep the saved password"}
           class:invalid={passwordMarked}
           aria-invalid={passwordMarked}
           oninput={() => {
@@ -466,7 +483,9 @@
             passwordNote ??
             (bridge.settings.passwordsKept === "memory"
               ? "The password is kept in this tab's memory only. A new one is kept only if the server accepts it."
-              : "The saved password is kept in the system keychain. A new one is kept only if the server accepts it.")}
+              : profile
+                ? savedHelp(profile)
+                : "The saved password is kept in the system keychain. A new one is kept only if the server accepts it.")}
         </span>
       </div>
     {/if}
@@ -655,11 +674,16 @@
           <div class="r1">
             <span class="c" aria-hidden="true"><Icon name="close" size={14} /></span>
             <div>
-              <b>Couldn't sign in to the {stored.kind === "jmap" ? "JMAP" : KIND_SHORT[stored.kind]} server</b>
+              <b
+                >{refusedWords?.title ??
+                  `Couldn't sign in to the ${stored.kind === "jmap" ? "JMAP" : KIND_SHORT[stored.kind]} server`}</b
+              >
               <small
                 >{refusal ??
+                  refusedWords?.text ??
                   `${banner} Type the current password above, then Test and save password. If your provider moved your mailbox, use Check against published settings.`}</small
               >
+              {#if profile}<HelpLink {bridge} url={profile.helpUrl} />{/if}
             </div>
           </div>
           <dl>
@@ -668,6 +692,7 @@
               <dd>{r.line}</dd>
               <dd class={r.word === "Not tried" ? "na" : "no"}>{r.word}</dd>
             {/each}
+            {#if refusalSays}<dd class="apw-say"><ServerSays {bridge} text={refusalSays} /></dd>{/if}
           </dl>
         </div>
       </div>
@@ -686,6 +711,9 @@
               <dt>{serverLabel(s)}</dt>
               <dd>{serverLine(s)}</dd>
               <dd class={s.signedIn ? "ok" : "no"}>{s.signedIn ? "Signed in" : failureWord(s)}</dd>
+            {/each}
+            {#each current.servers.filter((s) => !s.signedIn && s.serverSays) as s (s.role)}
+              <dd class="apw-say"><ServerSays {bridge} text={s.serverSays ?? ""} /></dd>
             {/each}
           </dl>
           {#if failed}
@@ -759,7 +787,11 @@
     </div>
   {:else}
     <div class="as-foot">
-      <span class="as-hint">{banner ? "Type the password to sign in again." : "Change a setting, then test and save it."}</span>
+      <span class="as-hint">{banner
+          ? profile
+            ? "Paste a new app password to sign in again."
+            : "Type the password to sign in again."
+          : "Change a setting, then test and save it."}</span>
       {#if banner && !oauth}
         <button type="button" data-save-password disabled><Icon name="lock" />Test and save password</button>
       {/if}
@@ -969,6 +1001,13 @@
   dd.no {
     color: var(--danger);
     font-weight: var(--weight-strong);
+  }
+  /* Card p5-12: the server's own words under the rows. */
+  dd.apw-say {
+    grid-column: 1 / -1;
+    padding-top: 3px;
+    border-top: 1px dashed var(--line);
+    margin-top: 3px;
   }
   .vd {
     display: flex;

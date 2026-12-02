@@ -1,0 +1,17 @@
+# Card p5-12: the submission server at smtp.gmail.com:587 refusing AUTH with a
+# multi-line 534 reply. Synthetic, written by hand; the reply text is NOT
+# verified against Gmail. The password is the app password without spaces.
+S: 220 smtp.gmail.com ESMTP synthetic
+C: EHLO [127.0.0.1]
+S: 250-smtp.gmail.com at your service
+S: 250-STARTTLS
+S: 250 8BITMIME
+C: STARTTLS
+S: 220 2.0.0 Ready to start TLS
+C: EHLO [127.0.0.1]
+S: 250-smtp.gmail.com at your service
+S: 250-AUTH LOGIN PLAIN
+S: 250 8BITMIME
+C: AUTH PLAIN AHVzZXJAZXhhbXBsZS50ZXN0AGFiY2RlZmdoaWprbG1ub3A=
+S: 534-5.7.9 Application-specific password required. For more information, go to
+S: 534 5.7.9  https://support.google.com/mail/?p=InvalidSecondFactor synthetic

@@ -716,6 +716,12 @@ export interface CoreBridge {
   onSettingsChanged(handler: (topic: SettingsTopic) => void): Promise<() => void>;
   /** Opens the third-party licence notices shipped with the app. */
   openLicences(): Promise<void>;
+  /**
+   * Opens a help page in the system browser, never in the app (card p5-12):
+   * a sign-in profile's `helpUrl` or a link in a server's text. Only
+   * `https:` addresses; others are refused.
+   */
+  openLink(url: string): Promise<void>;
   /** Opens the developer tools of the calling window; refused outside debug builds of the desktop shell. */
   openDevtools(): Promise<void>;
   /** Version, update channel and whether this build can update itself (P2). */
@@ -1235,6 +1241,8 @@ export interface DiscoveredServer {
    * autoconfig file can name the local part only). Desktop shell only.
    */
   username?: string;
+  /** How the provider of the servers found expects the user to sign in (card p5-12). Desktop shell only. */
+  signInProfile?: SignInProfile | null;
 }
 
 /** One server of a discovered account. */
@@ -1317,6 +1325,8 @@ export interface ServerCheck {
   kind: "auth" | "network" | "tls" | "server" | "other" | null;
   /** What went wrong and what to do. */
   message: string | null;
+  /** What the server said about a refused sign-in, as plain text (card p5-12). */
+  serverSays?: string | null;
 }
 
 export interface SettingsTestReport {
@@ -1449,6 +1459,27 @@ export interface Account {
   canCreateFolders?: boolean;
   /** For such an account: copies may be left on the mail server ("Leave messages on the server"). */
   leavesOnServer?: boolean;
+  /** How the provider of the account's servers expects the user to sign in (card p5-12); missing for most servers. */
+  signInProfile?: SignInProfile | null;
+}
+
+/**
+ * How a provider expects the user to sign in (card p5-12), reported by the
+ * shell from the servers' host names. The UI puts the names into its own
+ * sentences and never compares them (invariant 5).
+ */
+export interface SignInProfile {
+  /** "Google didn't accept this password". */
+  providerName: string;
+  /** "Gmail needs an app password here". */
+  serviceName: string;
+  /** "not your Google Account password". */
+  accountName: string;
+  /** "Creating an app password needs 2-Step Verification". */
+  requirement: string;
+  passwordKind: "app_password";
+  /** The provider's page on creating the password; `https:`. */
+  helpUrl: string;
 }
 
 /** What a published calendar holds, from a test fetch (card l-01). */
