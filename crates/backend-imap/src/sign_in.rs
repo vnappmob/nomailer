@@ -103,10 +103,31 @@ fn profile_for_host_with(host: &str, oauth: bool) -> Option<&'static SignInProfi
 }
 
 /// The profile of an account from its incoming and outgoing servers: the
-/// incoming server's, else the outgoing server's.
+/// incoming server's, else the outgoing server's. An OAuth profile needs
+/// both servers to be the provider's: the access token goes to both, so a
+/// host that only one of them matches (a server list from an autoconfig
+/// file or typed settings) never receives one.
 #[must_use]
 pub fn profile_for_hosts(incoming: &str, outgoing: &str) -> Option<&'static SignInProfile> {
-    profile_for_host(incoming).or_else(|| profile_for_host(outgoing))
+    profile_for_hosts_with(incoming, outgoing, oauth_enabled())
+}
+
+fn profile_for_hosts_with(
+    incoming: &str,
+    outgoing: &str,
+    oauth: bool,
+) -> Option<&'static SignInProfile> {
+    let is_oauth =
+        |p: Option<&SignInProfile>| p.is_some_and(|p| matches!(p.method, SignInMethod::OAuth(_)));
+    let (i, o) = (
+        profile_for_host_with(incoming, oauth),
+        profile_for_host_with(outgoing, oauth),
+    );
+    let profile = i.or(o)?;
+    if matches!(profile.method, SignInMethod::OAuth(_)) && !(is_oauth(i) && is_oauth(o)) {
+        return None;
+    }
+    Some(profile)
 }
 
 // ---------------------------------------------------------------------------

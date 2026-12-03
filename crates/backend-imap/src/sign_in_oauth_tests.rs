@@ -218,3 +218,28 @@ fn refusals_are_mapped_from_codes_never_from_text() {
         vec![1, 50_173, 9]
     );
 }
+
+#[test]
+fn an_oauth_profile_needs_both_servers_to_be_the_providers() {
+    // The access token is sent to both servers: one foreign host must not
+    // get the account an OAuth profile.
+    assert!(profile_for_hosts_with("outlook.office365.com", "smtp.office365.com", true).is_some());
+    assert!(
+        profile_for_hosts_with("outlook.office365.com", "smtp-mail.outlook.com", true).is_some()
+    );
+    assert_eq!(
+        profile_for_hosts_with("imap.example.test", "smtp.office365.com", true),
+        None
+    );
+    assert_eq!(
+        profile_for_hosts_with("outlook.office365.com", "smtp.example.test", true),
+        None
+    );
+    // Password profiles keep matching on either host.
+    assert_eq!(
+        profile_for_hosts_with("imap.example.test", "smtp.gmail.com", true)
+            .unwrap()
+            .provider_name,
+        "Google"
+    );
+}
