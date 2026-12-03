@@ -528,6 +528,14 @@ CREATE INDEX IF NOT EXISTS drafts_by_account ON drafts (account_id);
 CREATE INDEX IF NOT EXISTS drafts_by_identity ON drafts (identity_id);
 CREATE INDEX IF NOT EXISTS operations_by_account ON operations (account_id);
 ",
+    // Schema 31 (card p5-15, D83): a CalDAV and CardDAV account paired with
+    // the mail account it was found from, and whether it uses that account's
+    // password. Removing the mail account ends the pairing.
+    r"
+ALTER TABLE accounts ADD COLUMN paired_with INTEGER REFERENCES accounts(id) ON DELETE SET NULL;
+ALTER TABLE accounts ADD COLUMN paired_secret INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS accounts_by_paired ON accounts (paired_with);
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -966,11 +974,12 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<Account> {
         colour: row
             .get::<_, Option<i64>>(8)?
             .and_then(|c| u8::try_from(c).ok()),
+        paired_with: row.get::<_, Option<i64>>(9)?.map(AccountId),
+        paired_secret: row.get::<_, i64>(10)? != 0,
     })
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "id, name, session_url, username, mail_state, parent_id, remote_account, owner_email, colour";
+const ACCOUNT_COLUMNS: &str = "id, name, session_url, username, mail_state, parent_id, remote_account, owner_email, colour, paired_with, paired_secret";
 
 /// The colour for a new account, or for `except` when it is reset: the first
 /// palette entry no other account uses.
@@ -1244,8 +1253,38 @@ impl Store for SqliteStore {
     }
 
     fn delete_account(&self, account: AccountId) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        // `ON DELETE SET NULL` ends the pairing; the password is no longer
+        // shared with anything either.
+        tx.execute(
+            "UPDATE accounts SET paired_secret = 0 WHERE paired_with = ?1",
+            [account.0],
+        )
+        .map_err(err)?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])
+            .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    fn set_account_pairing(
+        &self,
+        account: AccountId,
+        paired_with: Option<AccountId>,
+        same_secret: bool,
+    ) -> Result<(), StoreError> {
+        if paired_with == Some(account) {
+            return Err(StoreError("an account cannot be paired with itself".into()));
+        }
         self.conn()?
-            .execute("DELETE FROM accounts WHERE id = ?1", [account.0])
+            .execute(
+                "UPDATE accounts SET paired_with = ?2, paired_secret = ?3 WHERE id = ?1",
+                params![
+                    account.0,
+                    paired_with.map(|a| a.0),
+                    paired_with.is_some() && same_secret
+                ],
+            )
             .map_err(err)?;
         Ok(())
     }

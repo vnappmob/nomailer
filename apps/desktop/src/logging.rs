@@ -429,6 +429,8 @@ mod tests {
             remote_account: None,
             owner_email: None,
             colour: None,
+            paired_with: None,
+            paired_secret: false,
         });
         log.log(
             Level::Warn,

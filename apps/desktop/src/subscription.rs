@@ -1001,6 +1001,8 @@ mod tests {
             remote_account: None,
             owner_email: None,
             colour: Some(1),
+            paired_with: None,
+            paired_secret: false,
         };
         report::learn_accounts(&mut redactor, std::slice::from_ref(&account));
         let lines: Vec<String> = [

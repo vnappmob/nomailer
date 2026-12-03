@@ -235,6 +235,18 @@ pub trait Store {
     /// accounts are ignored; a colour outside 1 to 8 is an error.
     fn set_account_colour(&self, account: AccountId, colour: Option<u8>) -> Result<(), StoreError>;
 
+    /// Pairs the account with the mail account it was found from (card
+    /// p5-15, D83), or ends the pairing with `None`; `same_secret` records
+    /// that it uses that account's password (always false without a pair).
+    /// Unknown accounts are ignored; pairing an account with itself is an
+    /// error. Removing the mail account ends the pairing.
+    fn set_account_pairing(
+        &self,
+        account: AccountId,
+        paired_with: Option<AccountId>,
+        same_secret: bool,
+    ) -> Result<(), StoreError>;
+
     /// Changes the account's display name. Unknown accounts are ignored.
     fn rename_account(&self, account: AccountId, name: &str) -> Result<(), StoreError>;
 
