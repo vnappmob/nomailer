@@ -30,6 +30,8 @@
     "allow-change-subscription-address",
     "allow-refresh-subscription",
     "allow-discover-dav",
+    "allow-dav-sync-states",
+    "allow-sync-pim-on-open",
     "allow-add-dav-account",
     "allow-remove-account",
     "allow-get-notifications",

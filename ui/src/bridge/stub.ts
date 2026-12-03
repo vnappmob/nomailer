@@ -584,6 +584,8 @@ const answers: Record<string, Answer> = {
     colour: typeof colour === "number" ? colour : 2,
   }),
   refreshSubscription: { full: true, stored: 12, removed: 0 },
+  davSyncStates: [],
+  syncPimOnOpen: [],
   discoverDav: (address: unknown, url: unknown) => ({
     status: "found",
     domain: url ? "dav.example.test" : String(address).split("@")[1] ?? "example.test",

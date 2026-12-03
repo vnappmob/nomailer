@@ -348,6 +348,8 @@ fn main() {
             subscription::refresh_subscription,
             dav::discover_dav,
             dav::add_dav_account,
+            dav::dav_sync_states,
+            dav::sync_pim_on_open,
             commands::add_imap_account,
             commands::start_oauth_sign_in,
             commands::reopen_oauth_sign_in,

@@ -19,6 +19,7 @@ use nomailer_backend_dav::{DavAccount, DavAddress, Via};
 use nomailer_core::backend::mail::MailError;
 use nomailer_core::backend::pim::PimKind;
 use nomailer_core::model::{Account, AccountId, NewAccount, secret_key};
+use nomailer_core::pim::PimStore as _;
 use nomailer_core::shell::{Clock, SecretStore as _, Store};
 use nomailer_core::sync::SyncReport;
 use serde::Serialize;
@@ -27,22 +28,71 @@ use crate::mail::{App, Failure, mail_error, store_error};
 use crate::platform::SystemClock;
 use crate::subscription::{NoMailBackend, NoMailPim};
 
-/// How often the background thread refreshes a DAV account.
-const REFRESH_MS: i64 = 15 * 60 * 1000;
+/// A module opened on a DAV account's calendars or contacts refreshes them
+/// when the last refresh is older than this (D83, "Sync timing").
+const ON_OPEN_MS: i64 = 5 * 60 * 1000;
 
-/// When each account was last refreshed (or last failed), for the app run.
-static REFRESHED_AT: Mutex<Option<HashMap<i64, i64>>> = Mutex::new(None);
+/// The event that tells the UI a DAV account's refresh started or ended.
+pub const DAV_SYNC: &str = "dav-sync";
 
-fn last_refresh(id: AccountId) -> Option<i64> {
-    REFRESHED_AT
-        .lock()
-        .ok()
-        .and_then(|m| m.as_ref().and_then(|m| m.get(&id.0).copied()))
+/// What the UI shows for one DAV account's refresh: under the account's
+/// group in Calendar and Contacts (`cal-calendars-dav`).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DavSyncDto {
+    pub account_id: i64,
+    /// A refresh is running.
+    pub syncing: bool,
+    /// Nothing was stored yet: the first refresh.
+    pub first: bool,
+    /// The kind of the last refresh's failure (`auth`, `network`, …), or
+    /// `None` when it succeeded or none ended yet.
+    pub error: Option<&'static str>,
 }
 
-fn note_refresh(id: AccountId, at: i64) {
-    if let Ok(mut m) = REFRESHED_AT.lock() {
-        m.get_or_insert_with(HashMap::new).insert(id.0, at);
+#[derive(Debug, Clone, Copy, Default)]
+struct Run {
+    syncing: bool,
+    first: bool,
+    error: Option<&'static str>,
+    /// When the last refresh started.
+    at: Option<i64>,
+}
+
+/// Each DAV account's refresh, for the app run.
+static RUNS: Mutex<Option<HashMap<i64, Run>>> = Mutex::new(None);
+
+fn with_runs<T>(f: impl FnOnce(&mut HashMap<i64, Run>) -> T) -> T {
+    let mut guard = RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+fn dto(id: i64, r: Run) -> DavSyncDto {
+    DavSyncDto {
+        account_id: id,
+        syncing: r.syncing,
+        first: r.first,
+        error: r.error,
+    }
+}
+
+fn publish(app: &App, id: AccountId) {
+    use tauri::Emitter;
+    let run = with_runs(|m| m.get(&id.0).copied().unwrap_or_default());
+    if let Some(handle) = app.handle.get() {
+        let _ = handle.emit(DAV_SYNC, dto(id.0, run));
+    }
+}
+
+/// The error kind the UI branches on.
+fn kind_name(kind: nomailer_core::backend::mail::ErrorKind) -> &'static str {
+    use nomailer_core::backend::mail::ErrorKind;
+    match kind {
+        ErrorKind::Auth => "auth",
+        ErrorKind::Network => "network",
+        _ => "other",
     }
 }
 
@@ -65,9 +115,11 @@ pub fn connect(app: &App, account: &Account, password: &str) -> Result<NoMailBac
     ))))
 }
 
-/// Refreshes a DAV account's calendars and contacts: every 15 minutes, or at
-/// once with `force` (Sync, Refresh now, a new account). The caller holds
-/// the sync lock. Returns the counts of both kinds together, or a default
+/// Refreshes a DAV account's calendars and contacts as the side-step
+/// schedule asks (D79, D83 "Sync timing"): both every 15 minutes, at once
+/// with `force` (Sync, Refresh now, a new account), and the kinds the queue
+/// just wrote or a module asked for in between. The caller holds the sync
+/// lock. Returns the counts of the kinds refreshed together, or a default
 /// report when nothing was due.
 ///
 /// # Errors
@@ -76,15 +128,45 @@ pub fn connect(app: &App, account: &Account, password: &str) -> Result<NoMailBac
 pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncReport, Failure> {
     let id = account.id;
     let now = SystemClock.now_unix_millis();
-    if !force && last_refresh(id).is_some_and(|at| (0..REFRESH_MS).contains(&(now - at))) {
+    let steps = crate::side_steps::take(id, now, force);
+    let kinds: Vec<PimKind> = [
+        (steps.calendars, PimKind::Calendar),
+        (steps.contacts, PimKind::Contacts),
+    ]
+    .into_iter()
+    .filter_map(|(due, k)| due.then_some(k))
+    .collect();
+    if kinds.is_empty() {
         return Ok(SyncReport::default());
     }
-    note_refresh(id, now);
+    let first = [PimKind::Calendar, PimKind::Contacts]
+        .iter()
+        .all(|k| app.store.pim_object_state(id, *k).ok().flatten().is_none());
+    with_runs(|m| {
+        let r = m.entry(id.0).or_default();
+        r.syncing = true;
+        r.first = first;
+        r.at = Some(now);
+    });
+    publish(app, id);
+    let result = refresh_kinds(app, id, &kinds).await;
+    with_runs(|m| {
+        let r = m.entry(id.0).or_default();
+        r.syncing = false;
+        r.first = false;
+        r.error = result.as_ref().err().map(|f| kind_name(f.kind));
+    });
+    publish(app, id);
+    result
+}
+
+async fn refresh_kinds(app: &App, id: AccountId, kinds: &[PimKind]) -> Result<SyncReport, Failure> {
     let mut backend = crate::mail::connect_account(app, id)
         .await
         .map_err(Failure::from)?;
     let mut total = SyncReport::default();
-    for kind in [PimKind::Calendar, PimKind::Contacts] {
+    for kind in kinds {
+        let kind = *kind;
         match nomailer_core::pim::sync::sync_kind(&mut backend, &app.store, id, kind).await {
             Ok(report) => {
                 if report.supported {
@@ -131,6 +213,49 @@ pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncRe
         );
     }
     Ok(total)
+}
+
+/// The DAV accounts whose refresh of `kind` is due because a module showing
+/// them opened: the last one started more than five minutes ago, or none
+/// did in this app run. Each is asked for `kind` at its next sync.
+pub fn due_on_open(app: &App, kind: PimKind, now: i64) -> Vec<AccountId> {
+    let accounts = app.store.accounts().unwrap_or_default();
+    let mut out = Vec::new();
+    for a in accounts {
+        let Some(address) = DavAddress::parse(&a.session_url) else {
+            continue;
+        };
+        let offers = match kind {
+            PimKind::Calendar => address.cal.is_some(),
+            PimKind::Contacts => address.card.is_some(),
+        };
+        let run = with_runs(|m| m.get(&a.id.0).copied().unwrap_or_default());
+        if !offers
+            || run.syncing
+            || run
+                .at
+                .is_some_and(|at| (0..ON_OPEN_MS).contains(&(now - at)))
+        {
+            continue;
+        }
+        crate::side_steps::request(
+            a.id,
+            crate::side_steps::Steps {
+                calendars: kind == PimKind::Calendar,
+                contacts: kind == PimKind::Contacts,
+                ..crate::side_steps::Steps::NONE
+            },
+        );
+        out.push(a.id);
+    }
+    out
+}
+
+/// Forgets an account's refresh state (removed, or its settings changed).
+pub fn forget(id: AccountId) {
+    with_runs(|m| {
+        m.remove(&id.0);
+    });
 }
 
 /// Signs in to a stored DAV account with `password` by listing its
@@ -422,6 +547,57 @@ pub async fn add_dav_account(
     push.watch(id);
     announce(&handle, id);
     Ok(crate::commands::AccountDto::from(account))
+}
+
+/// The refresh state of every DAV account that has one, for a window that
+/// just opened.
+#[tauri::command]
+pub fn dav_sync_states() -> Vec<DavSyncDto> {
+    with_runs(|m| m.iter().map(|(id, r)| dto(*id, *r)).collect())
+}
+
+/// The Calendar or Contacts module opened: refreshes the DAV accounts of
+/// that kind whose last refresh is older than five minutes (D83, "Sync
+/// timing"). Returns once they are done; the UI follows them through
+/// [`DAV_SYNC`] and `pim-changed`.
+#[tauri::command]
+pub async fn sync_pim_on_open(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    kind: String,
+) -> Result<Vec<i64>, crate::commands::FailureDto> {
+    use tauri::Emitter;
+    let kind = PimKind::parse(&kind).ok_or_else(|| {
+        crate::commands::FailureDto::from("Unknown kind of calendar data.".to_owned())
+    })?;
+    let app = std::sync::Arc::clone(&app);
+    let due = due_on_open(&app, kind, SystemClock.now_unix_millis());
+    let ids: Vec<i64> = due.iter().map(|a| a.0).collect();
+    let synced = crate::commands::blocking_checked(move || {
+        let mut out = Vec::new();
+        for id in due {
+            match crate::commands::block_on(crate::mail::sync_checked(&app, id, false)) {
+                Ok(_) => out.push(id),
+                Err(e) => crate::logging::warn(
+                    "sync",
+                    &format!("account {}: refresh on open failed: {:?}", id.0, e.kind),
+                ),
+            }
+        }
+        Ok(out)
+    })
+    .await?;
+    for id in synced {
+        let kinds = nomailer_core::push::SyncKinds {
+            calendar: kind == PimKind::Calendar,
+            contacts: kind == PimKind::Contacts,
+            ..nomailer_core::push::SyncKinds::default()
+        };
+        if let Some(event) = crate::push::pim_event(id, kinds) {
+            let _ = handle.emit(crate::push::PIM_CHANGED, event);
+        }
+    }
+    Ok(ids)
 }
 
 #[cfg(test)]

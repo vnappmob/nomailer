@@ -161,6 +161,7 @@ impl Push {
         }
         crate::freshness::forget(id);
         crate::side_steps::forget(id);
+        crate::dav::forget(id);
     }
 
     /// Tells the account's thread that its credentials work again.

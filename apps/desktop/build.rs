@@ -39,6 +39,8 @@ fn main() {
             "refresh_subscription",
             "discover_dav",
             "add_dav_account",
+            "dav_sync_states",
+            "sync_pim_on_open",
             "remove_account",
             "get_notifications",
             "set_notifications",

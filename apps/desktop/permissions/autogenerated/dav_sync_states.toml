@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dav-sync-states"
+description = "Enables the dav_sync_states command without any pre-configured scope."
+commands.allow = ["dav_sync_states"]
+
+[[permission]]
+identifier = "deny-dav-sync-states"
+description = "Denies the dav_sync_states command without any pre-configured scope."
+commands.deny = ["dav_sync_states"]
