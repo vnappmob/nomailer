@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discover-dav"
+description = "Enables the discover_dav command without any pre-configured scope."
+commands.allow = ["discover_dav"]
+
+[[permission]]
+identifier = "deny-discover-dav"
+description = "Denies the discover_dav command without any pre-configured scope."
+commands.deny = ["discover_dav"]

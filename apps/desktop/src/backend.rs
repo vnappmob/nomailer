@@ -44,7 +44,7 @@ pub enum AccountBackend {
     Imap(Box<ImapBackend>),
     Pop3(Box<Pop3Backend>),
     /// A calendar subscription: an account without mail (card l-01, D59).
-    Ics(Box<crate::subscription::IcsBackend>),
+    NoMail(Box<crate::subscription::NoMailBackend>),
 }
 
 impl AccountBackend {
@@ -54,7 +54,7 @@ impl AccountBackend {
         match self {
             Self::Jmap(_) => false,
             Self::Imap(backend) => backend.reused(),
-            Self::Pop3(_) | Self::Ics(_) => false,
+            Self::Pop3(_) | Self::NoMail(_) => false,
         }
     }
 
@@ -84,7 +84,7 @@ impl AccountBackend {
             }
             // POP3 has no push; the scheduler's fallback polls, which also
             // runs a subscription's refresh when it is due.
-            Self::Pop3(_) | Self::Ics(_) => Err(OpenError::Unavailable),
+            Self::Pop3(_) | Self::NoMail(_) => Err(OpenError::Unavailable),
         }
     }
 }
@@ -107,7 +107,7 @@ impl AccountBackend {
                     backend.probe_submission().await.ok().map(|f| f.dsn)
                 }
             }
-            Self::Ics(_) => Some(false),
+            Self::NoMail(_) => Some(false),
             Self::Pop3(backend) => {
                 if backend.delivery_receipts() {
                     Some(true)
@@ -134,7 +134,7 @@ impl AccountBackend {
                 backend.allow_sieve_read();
                 true
             }
-            Self::Jmap(_) | Self::Imap(_) | Self::Ics(_) => false,
+            Self::Jmap(_) | Self::Imap(_) | Self::NoMail(_) => false,
         }
     }
 
@@ -152,7 +152,7 @@ impl AccountBackend {
     ) -> Option<Result<nomailer_backend_imap::SieveProbe, MailError>> {
         match self {
             Self::Imap(backend) => Some(backend.probe_sieve().await),
-            Self::Jmap(_) | Self::Pop3(_) | Self::Ics(_) => None,
+            Self::Jmap(_) | Self::Pop3(_) | Self::NoMail(_) => None,
         }
     }
 }
@@ -164,7 +164,7 @@ macro_rules! forward {
             AccountBackend::Jmap($b) => $call,
             AccountBackend::Imap($b) => $call,
             AccountBackend::Pop3($b) => $call,
-            AccountBackend::Ics($b) => $call,
+            AccountBackend::NoMail($b) => $call,
         }
     };
 }

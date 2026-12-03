@@ -32,6 +32,8 @@ fn main() {
             "add_subscription",
             "change_subscription_address",
             "refresh_subscription",
+            "discover_dav",
+            "add_dav_account",
             "remove_account",
             "get_notifications",
             "set_notifications",
