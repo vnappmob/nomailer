@@ -138,6 +138,11 @@ pub fn host_allowed(context: &Url, other: &Url) -> bool {
     parent(c).is_some_and(|p| o == p || o.ends_with(&format!(".{p}")))
 }
 
+fn hex_pair(a: u8, b: u8) -> Option<u8> {
+    let d = |c: u8| char::from(c).to_digit(16);
+    u8::try_from(d(a)? * 16 + d(b)?).ok()
+}
+
 /// Percent-decodes a path for comparison; invalid escapes stay as they are.
 #[must_use]
 pub fn decoded(path: &str) -> String {
@@ -147,7 +152,7 @@ pub fn decoded(path: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&path[i + 1..i + 3], 16)
+            && let Some(b) = hex_pair(bytes[i + 1], bytes[i + 2])
         {
             out.push(b);
             i += 3;
@@ -230,6 +235,13 @@ mod tests {
             &short,
             &Url::parse("https://a.example.test/").unwrap()
         ));
+    }
+
+    #[test]
+    fn decoding_does_not_panic_inside_a_multibyte_character() {
+        assert_eq!(decoded("/a/%a\u{20ac}"), "/a/%a\u{20ac}");
+        assert_eq!(decoded("/a/%\u{e9}x"), "/a/%\u{e9}x");
+        assert!(!same_path("/a/%a\u{20ac}", "/a/b"));
     }
 
     #[test]
