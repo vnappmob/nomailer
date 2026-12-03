@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.12] - 2026-12-03
+
 ### Fixed
 
 - **Gmail messages with several labels are shown once.** A Gmail account added over IMAP showed a message once for each of its labels, for example in the Inbox, in All Mail and in a label of yours, and counted it as many times in Unread, Flagged and search. Each message is now shown once, in every folder of its labels; moving it between those folders changes its labels, and Archive removes it from the Inbox. The first sync after the update downloads the account's message list again.
@@ -183,7 +185,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.12...HEAD
+[0.1.12]: https://github.com/vnappmob/nomailer/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/vnappmob/nomailer/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/vnappmob/nomailer/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/vnappmob/nomailer/compare/v0.1.8...v0.1.9
