@@ -161,6 +161,30 @@ fn a_silent_connection_does_not_hold_the_listener() {
 }
 
 #[test]
+fn a_flood_of_connections_is_bounded() {
+    run(async {
+        let (port, served, _cancel) = listener(SIGN_IN_TIMEOUT).await;
+        let mut idle = Vec::new();
+        for _ in 0..CONNECTIONS_MAX {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        // Let the listener accept them all.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // One more is closed without an answer.
+        assert_eq!(ask(port, &get("/?code=c-9&state=s1")).await, "");
+        drop(idle);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Closed connections free their places.
+        assert!(
+            ask(port, &get("/?code=c-4&state=s1"))
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert_eq!(served.await.unwrap(), Served::Code("c-4".into()));
+    });
+}
+
+#[test]
 fn request_lines_are_read_strictly() {
     assert_eq!(request_query("GET /?a=1 HTTP/1.1\r\nHost: x"), Some("a=1"));
     assert_eq!(request_query("GET / HTTP/1.1"), Some(""));
@@ -479,6 +503,59 @@ fn a_second_sign_in_cancels_the_first() {
         let running = sign_ins.take().await.unwrap();
         assert_eq!(running.purpose.email(), "b@example.test");
         assert_ne!(running.id, first);
+    });
+}
+
+#[test]
+fn an_old_sign_in_failing_does_not_end_a_newer_one() {
+    run(async {
+        let sign_ins = SignIns::default();
+        let random = FakeRandom(Cell::new(0));
+        let add = |email: &str| Purpose::Add {
+            server: "imaps://imap.example.test:993".into(),
+            email: email.into(),
+        };
+        sign_ins
+            .start(
+                add("a@example.test"),
+                &MICROSOFT,
+                "c",
+                &random,
+                SIGN_IN_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        let old = sign_ins.with_running_id().await;
+        sign_ins
+            .start(
+                add("b@example.test"),
+                &MICROSOFT,
+                "c",
+                &random,
+                SIGN_IN_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        sign_ins.cancel_id(old).await;
+        assert_eq!(
+            sign_ins.take().await.unwrap().purpose.email(),
+            "b@example.test",
+            "the newer sign-in survives"
+        );
+        // Its own id ends it.
+        sign_ins
+            .start(
+                add("c@example.test"),
+                &MICROSOFT,
+                "c",
+                &random,
+                SIGN_IN_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        let id = sign_ins.with_running_id().await;
+        sign_ins.cancel_id(id).await;
+        assert!(sign_ins.take().await.is_none());
     });
 }
 

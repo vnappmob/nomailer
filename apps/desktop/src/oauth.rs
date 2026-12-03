@@ -28,7 +28,7 @@ use nomailer_core::shell::http::{HttpClient, HttpError, HttpRequest};
 use nomailer_core::shell::{Clock, Random, SecretStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
 
 /// How long the sign-in page may take (D84).
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -39,6 +39,10 @@ const REQUEST_MAX: usize = 8 * 1024;
 
 /// How long one connection to the listener may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most connections the listener serves at once; a further one is
+/// closed unanswered, so a local flood cannot exhaust descriptors or tasks.
+const CONNECTIONS_MAX: usize = 64;
 
 /// The most a token endpoint answer may hold.
 const TOKEN_BODY_MAX: usize = 64 * 1024;
@@ -165,10 +169,12 @@ impl Loopback {
     ) -> Served {
         let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
         let state = Arc::new(state);
+        let slots = Arc::new(Semaphore::new(CONNECTIONS_MAX));
         let mut tasks = Vec::new();
         for listener in self.listeners {
             let tx = tx.clone();
             let state = Arc::clone(&state);
+            let slots = Arc::clone(&slots);
             tasks.push(tauri::async_runtime::spawn(async move {
                 loop {
                     let Ok((stream, peer)) = listener.accept().await else {
@@ -179,9 +185,13 @@ impl Loopback {
                     if !peer.ip().is_loopback() {
                         continue;
                     }
+                    let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                        continue;
+                    };
                     let tx = tx.clone();
                     let state = Arc::clone(&state);
                     tauri::async_runtime::spawn(async move {
+                        let _slot = slot;
                         if let Some(answer) = answer_request(stream, &state).await {
                             let _ = tx.send(Event::Answer(answer));
                         }
@@ -640,9 +650,27 @@ impl SignIns {
         Ok(url)
     }
 
+    #[cfg(test)]
+    pub async fn with_running_id(&self) -> u64 {
+        self.running.lock().await.as_ref().map_or(0, |r| r.id)
+    }
+
     /// The address of the running sign-in, for Open the page again.
     pub async fn url(&self) -> Option<String> {
         self.running.lock().await.as_ref().map(|r| r.url.clone())
+    }
+
+    /// Ends the sign-in `id` if it is still the running one. A step that
+    /// finds its own sign-in failed uses this, so it never ends a newer
+    /// sign-in started meanwhile.
+    pub async fn cancel_id(&self, id: u64) {
+        let mut running = self.running.lock().await;
+        if running.as_ref().is_some_and(|r| r.id == id)
+            && let Some(mut r) = running.take()
+            && let Some(cancel) = r.cancel.take()
+        {
+            let _ = cancel.send(());
+        }
     }
 
     /// Ends the running sign-in, if any, and forgets its secrets.

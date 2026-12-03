@@ -226,8 +226,8 @@ pub async fn wait(app: &App) -> Result<String, Problem> {
     };
     let client = mail::oauth_client(&url).map_err(|_| Problem::NotConfigured)?;
     let email = purpose.email().to_owned();
-    let ended = |problem: Problem| async {
-        sign_ins.cancel().await;
+    let ended = |problem: Problem| async move {
+        sign_ins.cancel_id(id).await;
         Err(problem)
     };
     let code = match served {
@@ -308,6 +308,14 @@ pub async fn finish(app: &App, options: &FinishOptions) -> Result<Finished, Prob
                     signed_in_as: signed_in_as.to_owned(),
                     expected,
                 });
+            }
+            // Nothing checks the mailbox here, so an answer that does not
+            // say who signed in must not replace the account's sign-in.
+            if signed_in_as.is_none() {
+                crate::logging::warn("oauth", "the sign-in answer did not name the account");
+                return Err(Problem::other(
+                    "Microsoft did not say which account signed in. Try again.",
+                ));
             }
             again(app, AccountId(*account), &refresh).await
         }
