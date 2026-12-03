@@ -65,7 +65,7 @@ Four commitments:
 - IMAP + SMTP and POP3 adapters for mailboxes on servers without JMAP are built early (D33, D34) and used by the desktop app; their phases (P5, P6) close after 1.0 on their own exit criteria.
 - CalDAV and CardDAV for accounts on servers without JMAP calendars and contacts (D59); started early in the desktop app (D83).
 - iOS and Android.
-- OAuth sign-in for Gmail and Microsoft 365.
+- OAuth sign-in for Gmail. OAuth sign-in for Microsoft 365 and Outlook.com mailboxes over IMAP and SMTP is built early in the desktop app (D84); Exchange and Microsoft Graph calendars and contacts stay out of scope.
 - OpenPGP or S/MIME.
 - Interface translations (the 1.0 interface is in English).
 - Linux packages. Until then, releases carry unsupported Linux preview builds (AppImage, deb, rpm) made by the release workflow (D54).
