@@ -72,6 +72,16 @@ export interface CoreBridge {
    * then.
    */
   addDavAccount(request: NewDavAccount): Promise<Account>;
+  /** A paired CalDAV and CardDAV account uses, or stops using, its mail account's password (card p5-15). */
+  setDavSamePassword(accountId: number, same: boolean): Promise<void>;
+  /**
+   * Tests a CalDAV and CardDAV account's servers as edited, with its stored
+   * password, and with `save` stores them once they answer. Rejects with a
+   * `BridgeError`; nothing is stored then.
+   */
+  changeDavServers(accountId: number, calendars: string | null, contacts: string | null, save: boolean): Promise<DavServerCheck>;
+  /** Check against published settings: the servers the address publishes now. Changes nothing. */
+  repairDav(accountId: number): Promise<DavServerCheck>;
   /** The refresh state of the CalDAV and CardDAV accounts that have one in this app run (card p5-15). */
   davSyncStates(): Promise<DavSyncState[]>;
   /**
@@ -1656,7 +1666,20 @@ export interface NewDavAccount {
   hosts: string[];
   /** A user name other than the address, when entered. */
   username: string | null;
+  /** Empty with `samePassword`. */
   password: string;
+  /** The mail account to pair the new account with (card p5-15, slice 3). */
+  pairedWith?: number | null;
+  /** Use that mail account's password: the shell copies it into the new account's own item. */
+  samePassword?: boolean;
+}
+
+/** The servers of a CalDAV and CardDAV account after a test, a save or Repair (card p5-15). */
+export interface DavServerCheck {
+  calendars: string | null;
+  contacts: string | null;
+  /** They differ from the stored ones. */
+  changed: boolean;
 }
 
 /** A CalDAV and CardDAV account's refresh (card p5-15, `cal-calendars-dav`). */

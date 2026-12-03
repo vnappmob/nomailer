@@ -76,6 +76,7 @@ import type {
   SyncReport,
   SubscriptionPreview,
   DavDiscovery,
+  DavServerCheck,
   DavSyncState,
 } from "./types";
 
@@ -137,6 +138,10 @@ export const nativeBridge: CoreBridge = {
   offersDav: true,
   discoverDav: (address, url) => invokeChecked<DavDiscovery>("discover_dav", { address, url }),
   addDavAccount: (request) => invokeChecked<Account>("add_dav_account", { request }),
+  setDavSamePassword: (accountId, same) => invoke<void>("set_dav_same_password", { accountId, same }),
+  changeDavServers: (accountId, calendars, contacts, save) =>
+    invokeChecked<DavServerCheck>("change_dav_servers", { accountId, calendars, contacts, save }),
+  repairDav: (accountId) => invokeChecked<DavServerCheck>("repair_dav", { accountId }),
   davSyncStates: () => invoke<DavSyncState[]>("dav_sync_states"),
   syncPimOnOpen: (kind) => invokeChecked<number[]>("sync_pim_on_open", { kind }),
   onDavSync: (handler) => listen<DavSyncState>("dav-sync", (event) => handler(event.payload)),

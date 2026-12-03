@@ -117,3 +117,53 @@ export function syncLine(
   if (!state.syncing && state.error === "auth") return { text: `Can't sign in to ${host}`, error: true };
   return null;
 }
+
+/** The fields the pairing offer reads of an account. */
+interface OfferAccount {
+  id: number;
+  username: string;
+  mail?: boolean;
+  parentId?: number | null;
+  calendar?: boolean;
+  contacts?: boolean;
+  signIn?: "server" | "oauth";
+  dav?: unknown;
+}
+
+/**
+ * Whether NoMailer looks for calendars and contacts for a mail account
+ * (card p5-15, `settings-dav-found`, `settings-acct-sheet-general-dav`): one
+ * of the user's own mail accounts whose server offers neither, which signs
+ * in with a password.
+ */
+export function offersPairing(a: OfferAccount): boolean {
+  return a.mail !== false && a.parentId == null && !a.dav && a.calendar === false && a.contacts === false && a.signIn !== "oauth";
+}
+
+/**
+ * The mail account a CalDAV and CardDAV account added from `address` is
+ * paired with (`settings-add-account-dav`): one of the user's own mail
+ * accounts with exactly that address, ignoring case; otherwise none.
+ */
+export function pairingFor<T extends OfferAccount>(address: string, all: readonly T[]): T | null {
+  const want = address.trim().toLowerCase();
+  if (want === "") return null;
+  return all.find((a) => a.mail !== false && a.parentId == null && !a.dav && a.signIn !== "oauth" && a.username.trim().toLowerCase() === want) ?? null;
+}
+
+/** The offer's title: what was found. */
+export function offerTitle(d: Pick<DavDiscovery, "calHost" | "cardHost">): string {
+  if (d.calHost && d.cardHost) return "Calendars and contacts found";
+  return d.calHost ? "Calendars found" : "Contacts found";
+}
+
+/** The paired CalDAV and CardDAV account of a mail account, when there is one. */
+export function pairedOf<T extends { id: number; pairedWith?: number | null }>(mailId: number, all: readonly T[]): T | null {
+  return all.find((a) => a.pairedWith === mailId) ?? null;
+}
+
+/** The homes as typed differ from those stored (the Server tab's Save). */
+export function serversEdited(stored: { calendars: string | null; contacts: string | null }, typed: { calendars: string; contacts: string }): boolean {
+  const same = (a: string | null, b: string) => (a ?? "").trim() === b.trim();
+  return !same(stored.calendars, typed.calendars) || !same(stored.contacts, typed.contacts);
+}

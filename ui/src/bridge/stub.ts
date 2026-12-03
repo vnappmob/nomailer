@@ -595,6 +595,9 @@ const answers: Record<string, Answer> = {
     mailHost: null,
     looked: [{ dns: "example.test", url: null }, { dns: null, url: "https://example.test/.well-known/caldav" }],
   }),
+  setDavSamePassword: undefined,
+  changeDavServers: (_id: unknown, calendars: unknown, contacts: unknown) => ({ calendars, contacts, changed: true }),
+  repairDav: { calendars: "https://dav.example.test/dav/cal/user/", contacts: "https://dav.example.test/dav/card/user/", changed: false },
   addDavAccount: (request: unknown) => ({
     id: 51,
     name: "Calendars and contacts",

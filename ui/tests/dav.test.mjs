@@ -6,6 +6,11 @@ import {
   domainOf,
   foundHosts,
   groupHead,
+  offerTitle,
+  offersPairing,
+  pairedOf,
+  pairingFor,
+  serversEdited,
   hostList,
   lookedLines,
   pairedMail,
@@ -87,4 +92,29 @@ test("the line under a group", () => {
   });
   assert.equal(syncLine(s(false, false, "network"), "dav.example.test", "contacts"), null);
   assert.equal(syncLine(undefined, "dav.example.test", "contacts"), null);
+});
+
+test("the pairing offer is for the user's own password mail accounts without calendars or contacts", () => {
+  const imap = { id: 1, username: "Minh@Home.example.test", mail: true, calendar: false, contacts: false };
+  assert.equal(offersPairing(imap), true);
+  assert.equal(offersPairing({ ...imap, calendar: true }), false);
+  assert.equal(offersPairing({ ...imap, calendar: undefined }), false);
+  assert.equal(offersPairing({ ...imap, parentId: 7 }), false);
+  assert.equal(offersPairing({ ...imap, signIn: "oauth" }), false);
+  assert.equal(offersPairing({ ...imap, mail: false }), false);
+  const dav = { id: 2, username: "minh@home.example.test", mail: false, dav: {} };
+  assert.equal(pairingFor(" minh@home.example.test ", [dav, imap])?.id, 1);
+  assert.equal(pairingFor("other@home.example.test", [dav, imap]), null);
+  assert.equal(pairingFor("", [imap]), null);
+});
+
+test("the offer is titled by what was found, and edits of the servers are noticed", () => {
+  assert.equal(offerTitle({ calHost: "a", cardHost: "b" }), "Calendars and contacts found");
+  assert.equal(offerTitle({ calHost: "a", cardHost: null }), "Calendars found");
+  assert.equal(offerTitle({ calHost: null, cardHost: "b" }), "Contacts found");
+  assert.equal(pairedOf(1, [{ id: 2, pairedWith: 1 }])?.id, 2);
+  assert.equal(pairedOf(3, [{ id: 2, pairedWith: 1 }]), null);
+  const stored = { calendars: "https://a/cal/", contacts: null };
+  assert.equal(serversEdited(stored, { calendars: " https://a/cal/ ", contacts: "" }), false);
+  assert.equal(serversEdited(stored, { calendars: "https://a/cal2/", contacts: "" }), true);
 });
