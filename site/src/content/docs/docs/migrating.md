@@ -15,7 +15,7 @@ Your mail is already on the server.
 
 1. Add the same account to NoMailer ([Adding accounts](/docs/accounts/)).
 2. Use both side by side on the same mailbox. There's no cut-over date.
-3. Recreate your signatures, and your rules as server-side rules (they then run on every device).
+3. Recreate your signatures and templates, and your rules in Settings → Rules. Where the server keeps rules they run on every device; otherwise NoMailer runs them on this computer ([Rules](/docs/accounts/#rules)).
 4. Import calendars and contacts if Outlook keeps them on your computer (below).
 5. Stop opening Outlook when you no longer need it.
 
@@ -29,6 +29,12 @@ Your history is in a PST file on your computer, not on the server.
 4. Compare the per-folder counts in the import report.
 
 From then on your mail lives on the server and any client can reach it.
+
+If you keep using POP, NoMailer keeps your folders on this computer and runs your rules as mail is downloaded, much as Outlook did. When you later move the account to IMAP or JMAP on the same server, the mail kept only on this computer can be uploaded there ([Moving to another server](/docs/accounts/#moving-to-another-server)).
+
+## Between your own accounts
+
+Right-click a folder, or drag it onto another of your accounts, to copy it there, optionally with its subfolders. Messages already in the target are skipped, and a copy that is stopped can be resumed.
 
 ## Importing a PST file (Outlook data file)
 
@@ -59,8 +65,10 @@ Importing the same file again adds nothing twice. Importing never sends invitati
 | --- | --- |
 | Three panes, reading pane right or bottom | The same |
 | Keyboard shortcuts | The familiar set ([list](/docs/shortcuts/)) |
-| Rules run in Outlook | Rules run on the server, so they apply everywhere (JMAP accounts) |
+| Rules run in Outlook | Rules run on the server where it keeps them (JMAP, IMAP with ManageSieve), otherwise on this computer |
 | Local PST archive | Mail stays on the server; the local copy is a cache |
 | Send/Receive | Sync is continuous; <kbd>F9</kbd> syncs now |
-| Meeting invitations | Sent and answered as standard iCalendar email |
+| Meeting invitations | Sent and answered as standard iCalendar email, with a scheduling assistant |
+| Quick Parts, templates | Templates and quick text, kept on the server |
+| Follow-up flags, categories, importance | The same |
 | Add-ins, macros, Exchange-only features | Not supported |

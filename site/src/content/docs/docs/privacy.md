@@ -24,13 +24,18 @@ Senders can put pictures in a message that load from their own servers. Loading 
 - Messages in Junk never load remote pictures.
 - Your own messages in Sent and Drafts load them.
 - Pictures are fetched over HTTPS only and without telling the sender which page you were on.
+- Images that only report that you opened a message (trackers) stay blocked even after **Show images**, and the notice says how many were blocked.
 - Fonts, frames, scripts and other remote content in a message are always removed.
 
 Settings → Privacy lets you choose **Ask** (the default), **Always show** or **Never load**, and review the senders and domains you trusted.
 
+## Unsubscribe
+
+Mail from a mailing list shows **Unsubscribe**. NoMailer uses the list's one-click request where it offers one, otherwise a message to the list or its web page. It is never offered for mail in Junk.
+
 ## Stored on your computer
 
-- Mail, calendars and contacts are kept in a local database in the app's data folder, so the app opens fast and works offline. Removing an account removes its data.
+- Mail, calendars and contacts are kept in a local database in the app's data folder, so the app opens fast and works offline. How far back message contents are kept, and how much space they may take, is set per account. Removing an account removes its data.
 - Passwords are stored only in your operating system's secret store (the Keychain on macOS), never in the database, settings or logs.
 - A small log file helps with troubleshooting. It never contains message content, addresses or passwords.
 
