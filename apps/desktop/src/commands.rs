@@ -2861,8 +2861,65 @@ pub fn get_rules(app: AppState<'_>, account_id: i64) -> Result<serde_json::Value
     if let Some(o) = json.as_object_mut() {
         o.insert("folderRoles".into(), serde_json::json!(roles));
         o.insert("folderSeparator".into(), serde_json::json!(separator));
+        // The server's answer about rules is not in yet (card p5-14).
+        o.insert(
+            "checking".into(),
+            serde_json::json!(!view.supported && mail::rules_checking(&app, account)),
+        );
     }
     Ok(json)
+}
+
+/// What Run rules now counted or did (card p5-14, D82).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRunDto {
+    total: u32,
+    matched: u32,
+    changed: u32,
+    failed: u32,
+}
+
+/// Run rules now for an account whose rules run on this computer on
+/// arrival (card p5-14): the rules of `blocks` on the stored mail of the
+/// folder at `folder` (a path of the rules' folder list). Without `run` it
+/// only counts, reading the store; with it the changes are queued.
+#[tauri::command]
+pub fn run_local_rules(
+    app: AppState<'_>,
+    account_id: i64,
+    blocks: Vec<usize>,
+    folder: String,
+    subfolders: bool,
+    run: bool,
+) -> Result<LocalRunDto, String> {
+    let out = nomailer_core::rules_sync::run_local_now(
+        &app.store,
+        &SystemClock,
+        AccountId(account_id),
+        &blocks,
+        &folder,
+        subfolders,
+        run,
+    )
+    .map_err(|e| queue_error(&e))?;
+    if run && out.changed > 0 {
+        app.wake_queue();
+    }
+    Ok(LocalRunDto {
+        total: out.total,
+        matched: out.matched,
+        changed: out.changed,
+        failed: out.failed,
+    })
+}
+
+/// Deletes the rules kept on this computer after the account's server
+/// began to keep rules (card p5-14, D82).
+#[tauri::command]
+pub fn delete_kept_rules(app: AppState<'_>, account_id: i64) -> Result<(), String> {
+    nomailer_core::rules_sync::delete_local_rules(&app.store, AccountId(account_id))
+        .map_err(|e| queue_error(&e))
 }
 
 /// Saves the rules the dialog edited on `base` while the server was

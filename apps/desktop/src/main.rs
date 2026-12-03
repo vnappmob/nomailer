@@ -62,6 +62,8 @@ mod dev_server_imap_compat_test;
 #[cfg(test)]
 mod dev_server_imap_quota_test;
 #[cfg(test)]
+mod dev_server_imap_rules_local_test;
+#[cfg(test)]
 mod dev_server_imap_sieve_test;
 #[cfg(test)]
 mod dev_server_imap_test;
@@ -139,6 +141,7 @@ mod receipts;
 mod relaunch;
 mod reminders;
 mod report;
+mod rules_arrival;
 mod runner;
 mod search;
 mod secrets;
@@ -449,6 +452,8 @@ fn main() {
             commands::set_rules,
             commands::dismiss_rules_failure,
             commands::count_rule_matches,
+            commands::run_local_rules,
+            commands::delete_kept_rules,
             commands::run_rule_now,
             contacts::list_address_books,
             sharing::folder_shares,

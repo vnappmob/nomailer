@@ -14,11 +14,11 @@ use crate::backend::mail::{
 use crate::backend::submit::{RemoteIdentity, WriteCheckpoint};
 use crate::backend::vacation::AutoReplySettings;
 use crate::model::{
-    Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
-    DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
-    LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
-    SearchFilters, UnifiedView, ViewEmail,
+    Account, AccountId, ArrivalState, AttachmentId, AutoRepliesState, Conversation, Draft,
+    DraftAttachment, DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity,
+    IdentityId, ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation,
+    OperationId, PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript,
+    RulesState, SearchFilters, UnifiedView, ViewEmail,
 };
 use crate::rules::Candidate;
 use crate::templates::{Template, TemplateId};
@@ -954,6 +954,18 @@ pub trait Store {
     /// Stores the text of the account's local rules. Returns false,
     /// changing nothing, if the account does not exist.
     fn set_local_rules(&self, account: AccountId, text: &str) -> Result<bool, StoreError>;
+
+    /// Where the account's rules that run on arrival stopped (card p5-14,
+    /// D82), or `None` when there is no mark.
+    fn arrival_mark(&self, account: AccountId) -> Result<Option<ArrivalState>, StoreError>;
+
+    /// Records, or with `None` drops, the account's arrival mark. Returns
+    /// false, changing nothing, if the account does not exist.
+    fn set_arrival_mark(
+        &self,
+        account: AccountId,
+        state: Option<&ArrivalState>,
+    ) -> Result<bool, StoreError>;
 
     /// The mailbox's own sync token, for backends that keep sync state per
     /// mailbox (D21); `None` before its first complete listing.

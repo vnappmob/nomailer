@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { LOCAL_LINE } from "../settings/summary";
+  import { ARRIVAL_CREATE_NOTE, LOCAL_LINE } from "../settings/summary";
   import type { Address, CoreBridge, RuleEdit, Rules } from "../bridge";
   import { formProblem, matchWording, ruleFromForm, suggestRule, type RuleForm } from "./createRule";
 
@@ -212,7 +212,10 @@
     {/if}
 
     <p class="info" role="note">
-      {#if rules.local}
+      {#if rules.arrival}
+        <!-- An IMAP account whose server keeps no rules (card p5-14, D82). -->
+        {ARRIVAL_CREATE_NOTE}
+      {:else if rules.local}
         <!-- A POP account's rules run here as mail is downloaded (card p6-02, D73). -->
         {LOCAL_LINE}.
       {:else}

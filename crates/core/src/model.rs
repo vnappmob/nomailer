@@ -609,7 +609,23 @@ pub enum RulesScript {
     /// text is in [`crate::shell::Store::local_rules`]. `server` is the
     /// name and text of the server's active Sieve script when it could be
     /// read, for the warning about filters that keep mail from the Inbox.
-    Local { server: Option<(String, String)> },
+    /// `arrival`: they apply to mail the server holds, through the queue,
+    /// once a sync stored it (card p5-14, D82), not while it is downloaded.
+    Local {
+        server: Option<(String, String)>,
+        arrival: bool,
+    },
+}
+
+/// Where the local rules of an account that runs them on arrival (card
+/// p5-14, D82) stopped: the epoch and the highest place handled (see
+/// [`crate::backend::mail::ArrivalMark`]), and when they last ran
+/// (milliseconds since the Unix epoch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrivalState {
+    pub epoch: String,
+    pub mark: u64,
+    pub at: i64,
 }
 
 /// A queued save of the rules (card p5-09, D72): what to write, and what

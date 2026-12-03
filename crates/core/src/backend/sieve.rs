@@ -37,6 +37,15 @@ pub trait SieveScripts {
         false
     }
 
+    /// Whether the account's local rules apply to mail the server already
+    /// holds, once a sync has stored it, through the operation queue (card
+    /// p5-14, D82): an IMAP account whose server keeps no rules. Only
+    /// meaningful with [`Self::rules_run_locally`]; a backend that
+    /// downloads mail applies them while it downloads instead.
+    fn rules_on_arrival(&self) -> bool {
+        false
+    }
+
     /// The Sieve extensions the server accepts in a script.
     fn sieve_extensions(&self) -> Vec<String> {
         Vec::new()

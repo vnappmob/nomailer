@@ -37,6 +37,7 @@
     type OfflineMail,
     type UpdateOffer,
     type UpdateProgress,
+    type RulesSorted,
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
@@ -625,6 +626,19 @@
   let stopPimChanged: (() => void) | undefined;
   let stopMenuCommand: (() => void) | undefined;
   let stopSyncError: (() => void) | undefined;
+  let stopRulesSorted: (() => void) | undefined;
+  /** "Rules moved N new messages" (card p5-14): shown for a minute, or until the next sync. */
+  let rulesSorted = $state<RulesSorted | null>(null);
+  let rulesSortedTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    // The next sync takes the line away.
+    if (syncing) untrack(() => (rulesSorted = null));
+  });
+  function showRulesSorted(sorted: RulesSorted) {
+    clearTimeout(rulesSortedTimer);
+    rulesSorted = sorted;
+    rulesSortedTimer = setTimeout(() => (rulesSorted = null), 60_000);
+  }
   let stopUpdateProgress: (() => void) | undefined;
   let updateSchedule: Scheduler | undefined;
   let stopSettingsChanged: (() => void) | undefined;
@@ -1443,6 +1457,7 @@
       stopFileDrop = await b.onFileDrop(fileDropped);
       stopExport = await b.onExportProgress(exportProgress);
       stopSyncError = await b.onSyncError(backgroundSync);
+      stopRulesSorted = await b.onRulesSorted(showRulesSorted);
       stopSettingsChanged = await b.onSettingsChanged((topic) => void settingsChanged(topic));
       // A composer window closed: its draft may be in Drafts or the Outbox now.
       stopComposerClosed = await b.onComposerClosed(() => void (async () => {
@@ -1517,6 +1532,8 @@
     stopPimChanged?.();
     stopMenuCommand?.();
     stopSyncError?.();
+    stopRulesSorted?.();
+    clearTimeout(rulesSortedTimer);
     stopUpdateProgress?.();
     updateSchedule?.stop();
     stopSettingsChanged?.();
@@ -4901,6 +4918,8 @@
       unsaved={unsaved.length}
       onsignin={() => void showSignIn()}
       onunsaved={() => void showUnsaved()}
+      {rulesSorted}
+      onrulessorted={() => { const id = rulesSorted?.accountId; rulesSorted = null; if (id !== undefined) openSettings(accountPage("rules", id)); }}
       onserversettings={syncError?.kind === "network" && account && changesSettings(account) ? () => openSettings(serverPage(account!.id)) : null}
     />
   </div>

@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Rules for IMAP accounts whose server keeps none, such as iCloud Mail.** Settings, Rules now works for these accounts: the rules are kept on this computer and run on new mail in the Inbox while NoMailer is open, and what they do (move, mark as read, flag, delete) is made on the server, so your phone and webmail show the result. Mail that arrived while NoMailer was closed is sorted the next time it opens, and the status bar says how many messages were moved. Run now… on the Rules page runs chosen rules on mail already in a folder. If the server later starts to keep rules, the rules on this computer stop running and are listed so you can add them again or delete them.
+
 ## [0.1.13] - 2026-12-03
 
 ### Fixed

@@ -911,6 +911,8 @@ async fn connect_imap(
     if let Some(probe) = known_sieve(app, account.id) {
         backend.set_sieve(probe);
     }
+    // Whether its rules run on this computer (card p5-14, D82).
+    backend.set_rules_on_arrival(rules_on_arrival(app, account.id));
     Ok(backend)
 }
 
@@ -944,6 +946,33 @@ fn known_sieve(app: &App, id: AccountId) -> Option<SieveProbe> {
     })
 }
 
+/// Whether the IMAP account's server keeps no rules, so they run on this
+/// computer on arrival (card p5-14, D82): the last definite probe, in this
+/// run or an earlier one; with none, what the last rules step stored. A
+/// probe without a definite answer yet means no.
+fn rules_on_arrival(app: &App, id: AccountId) -> bool {
+    restore_sieve(app, id);
+    if let Some(without) = app.imap_pools.sieve_without_rules(id) {
+        return without;
+    }
+    if app.imap_pools.sieve(id).is_some() {
+        return false;
+    }
+    app.store.rules(id).ok().flatten().is_some_and(|r| {
+        matches!(
+            r.script,
+            nomailer_core::model::RulesScript::Local { arrival: true, .. }
+        )
+    })
+}
+
+/// Whether the Rules page should say the check of the account's server is
+/// under way (card p5-14): an IMAP account with no definite answer yet.
+pub fn rules_checking(app: &App, id: AccountId) -> bool {
+    restore_sieve(app, id);
+    app.imap_pools.has_pool(id) && app.imap_pools.sieve_without_rules(id).is_none()
+}
+
 /// Whether the account's ManageSieve server (IMAP) or server filters and
 /// quota (POP3) are due to be read again, counting earlier app runs.
 fn sieve_due(app: &App, id: AccountId) -> bool {
@@ -955,17 +984,22 @@ fn sieve_due(app: &App, id: AccountId) -> bool {
 /// [`crate::imap_pool::ImapPools::remember_sieve`]. Returns false when the
 /// claim no longer held (the account's sessions were dropped since), and
 /// nothing was recorded.
-fn remember_sieve(
+pub(crate) fn remember_sieve(
     app: &App,
     id: AccountId,
     probe: SieveProbe,
     retry_soon: bool,
+    pending: bool,
     claim: Option<u64>,
 ) -> bool {
-    let Some(check) =
-        app.imap_pools
-            .remember_sieve(id, probe, retry_soon, SystemClock.now_unix_millis(), claim)
-    else {
+    let Some(check) = app.imap_pools.remember_sieve(
+        id,
+        probe,
+        retry_soon,
+        pending,
+        SystemClock.now_unix_millis(),
+        claim,
+    ) else {
         return false;
     };
     // Best effort: without the file, the next app run probes again.
@@ -1047,6 +1081,7 @@ async fn start_sieve_probe(app: &App, id: AccountId, backend: &mut AccountBacken
 /// The probe of [`start_sieve_probe`] on a connection of its own.
 async fn probe_in_background(app: &App, handle: &tauri::AppHandle, id: AccountId, claim: u64) {
     let known = known_sieve(app, id);
+    let was_without = app.imap_pools.sieve_without_rules(id);
     let Ok(mut backend) = connect_account(app, id).await else {
         // The account's own server cannot be reached now (or the account
         // is gone); the claim is given up and the next sync tries again.
@@ -1057,9 +1092,11 @@ async fn probe_in_background(app: &App, handle: &tauri::AppHandle, id: AccountId
         return;
     };
     drop(backend);
+    // A definite answer after none, or the other way, changes where the
+    // rules run (card p5-14, D82).
     let changed = known.as_ref().is_none_or(|k| {
         k.supports_rules() != probe.supports_rules() || k.extensions != probe.extensions
-    });
+    }) || was_without != app.imap_pools.sieve_without_rules(id);
     if !changed {
         return;
     }
@@ -1102,26 +1139,30 @@ async fn probe_sieve(
         app.imap_pools.abandon_sieve(id, claim);
         return None;
     };
-    let (probe, retry_soon) = match result {
-        Ok(probe) => (probe, false),
+    // Whether the last answer was definite (card p5-14, D82): a passing
+    // failure keeps it, as it keeps rules that worked.
+    let known_definite = app.imap_pools.sieve_without_rules(id).is_some();
+    let (probe, retry_soon, pending) = match result {
+        Ok(probe) => (probe, false, false),
         Err(e) => {
             crate::logging::debug(
                 "sync",
                 &format!("account {}: sieve probe failed: {:?}", id.0, e.kind()),
             );
             match known {
-                Some(known) if e.is_transient() && known.supports_rules() => {
+                Some(known) if e.is_transient() && (known.supports_rules() || known_definite) => {
                     if let AccountBackend::Imap(b) = backend {
                         b.set_sieve(known.clone());
                     }
-                    (known, true)
+                    (known, true, false)
                 }
-                // A network failure before any answer is tried again soon;
-                // a refused connection, sign-in or STARTTLS stands longer.
-                _ => (
-                    SieveProbe::default(),
-                    e.is_transient() && !refused_connection(&e),
-                ),
+                // A network failure before any answer is tried again soon
+                // and is no answer yet; a refused connection, sign-in or
+                // STARTTLS is a definite "no rules" and stands longer.
+                _ => {
+                    let passing = e.is_transient() && !refused_connection(&e);
+                    (SieveProbe::default(), passing, passing)
+                }
             }
         }
     };
@@ -1135,7 +1176,11 @@ async fn probe_sieve(
             started.elapsed().as_millis()
         ),
     );
-    remember_sieve(app, id, probe.clone(), retry_soon, Some(claim)).then_some(probe)
+    let kept = remember_sieve(app, id, probe.clone(), retry_soon, pending, Some(claim));
+    if kept && let AccountBackend::Imap(b) = backend {
+        b.set_rules_on_arrival(rules_on_arrival(app, id));
+    }
+    kept.then_some(probe)
 }
 
 async fn connect_pop3(account: &Account, password: String) -> Result<Pop3Backend, MailError> {
@@ -1259,6 +1304,10 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
             ),
         );
     }
+    // Rules that run on this computer file new Inbox mail through the
+    // queue (card p5-14, D82), before muted conversations and before new
+    // mail is announced, so a notification follows the destination.
+    let sorted = crate::rules_arrival::run(app, id, &backend, &report);
     // New messages of muted conversations leave the Inbox (card p4-22,
     // D46), through the queue.
     match nomailer_core::mute::apply(&app.store, &SystemClock, id) {
@@ -1308,6 +1357,9 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
     // A first or reset sync lists everything; that is not news.
     if let (false, Some(known)) = (report.full, known) {
         announce_new_mail(app, id, &known);
+    }
+    if let Some(sorted) = sorted {
+        crate::rules_arrival::announce(app, &sorted);
     }
     // The server can be reached: the header backfill may go on (D49).
     crate::backfill::synced(id);
@@ -1369,7 +1421,7 @@ async fn side_steps(
             failed.rules = true;
         }
         if reading {
-            remember_sieve(app, id, SieveProbe::default(), false, None);
+            remember_sieve(app, id, SieveProbe::default(), false, false, None);
         }
     }
     // Templates and quick text (card ux-57).

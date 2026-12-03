@@ -467,6 +467,25 @@ export interface CoreBridge {
    */
   runRuleNow(mailboxId: number, rule: Rule): Promise<RuleRun>;
   /**
+   * Run rules now for an account whose rules run on this computer on arrival (card p5-14): the rules of
+   * `blocks` (rows' blocks) on the stored mail of the folder at `folder` (a path of `Rules.folders`), and
+   * its subfolders with `subfolders`. Without `run` it only counts; with it the changes are queued.
+   */
+  runLocalRules(
+    accountId: number,
+    blocks: number[],
+    folder: string,
+    subfolders: boolean,
+    run: boolean,
+  ): Promise<LocalRulesRun>;
+  /** Deletes the rules kept on this computer after the server began to keep rules (card p5-14, D82). */
+  deleteKeptRules(accountId: number): Promise<void>;
+  /**
+   * Calls `handler` when rules that run on this computer moved mail that arrived while NoMailer was
+   * closed (card p5-14). Never fires in the web client.
+   */
+  onRulesSorted(handler: (sorted: RulesSorted) => void): Promise<() => void>;
+  /**
    * Calls `handler` with the account id whenever the shell synced an
    * account by itself (push or the periodic fallback), so the UI can read
    * the store again. Resolves to a function that stops the calls.
@@ -1990,6 +2009,37 @@ export interface Rules {
   local: boolean;
   /** For local rules: the server's webmail filters that move mail out of the Inbox, read-only; empty when they cannot be read. */
   webmailFilters: WebmailFilter[];
+  /**
+   * Local rules that run on new mail the server already holds, while NoMailer is open, and make their
+   * changes on the server through the queue (IMAP accounts whose server keeps no rules; card p5-14, D82).
+   * Absent from shells that do not send it.
+   */
+  arrival?: boolean;
+  /** Rules kept on this computer that no longer run, since the server now keeps rules (D82); read-only. */
+  kept?: RuleRow[];
+  /** Whether the server keeps rules is not known yet (card p5-14); absent means no. */
+  checking?: boolean;
+}
+
+/** What Run rules now counted or did (card p5-14). */
+export interface LocalRulesRun {
+  /** Stored messages looked at. */
+  total: number;
+  /** Messages the chosen rules change. */
+  matched: number;
+  /** Messages whose changes were queued; zero for a count. */
+  changed: number;
+  /** Messages a change was refused for. */
+  failed: number;
+}
+
+/** A catch-up in which rules moved mail that arrived while NoMailer was closed (card p5-14, D82). */
+export interface RulesSorted {
+  accountId: number;
+  /** The account's name. */
+  account: string;
+  moved: number;
+  folders: { name: string; count: number }[];
 }
 
 /** A server filter that keeps mail from a POP account (card p6-02, D73). */

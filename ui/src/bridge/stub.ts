@@ -697,6 +697,8 @@ const answers: Record<string, Answer> = {
     webmailFilters: [],
   },
   setRules: { conflict: null },
+  runLocalRules: { total: 0, matched: 0, changed: 0, failed: 0 },
+  deleteKeptRules: undefined,
   folderDeletion: "deletedItems",
   deleteMailbox: "deletedItems",
   loadOlder: { stored: 0, complete: true },

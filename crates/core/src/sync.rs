@@ -73,7 +73,7 @@ impl From<StoreError> for SyncError {
 }
 
 /// What a sync did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncReport {
     /// True when the emails were listed from scratch (no stored state, or the
     /// backend reported a reset).
@@ -87,6 +87,14 @@ pub struct SyncReport {
     /// example UIDs of an IMAP `VANISHED (EARLIER)` range below what was
     /// listed. Logged at debug level only.
     pub unknown_removed: usize,
+    /// Messages new in the Inbox at this sync, as the server listed them
+    /// (with `Cc`, which the store does not keep), for rules that run on
+    /// arrival (card p5-14, D82). Filled only by backends with per-mailbox
+    /// state; empty when the Inbox was listed from scratch.
+    pub arrived: Vec<EmailSummary>,
+    /// The Inbox was listed from scratch at this sync (its first listing,
+    /// or a reset such as a new IMAP `UIDVALIDITY`).
+    pub inbox_listed: bool,
 }
 
 impl SyncReport {
@@ -326,12 +334,17 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
         let Some(local) = local_mailbox(store, account, &mailbox.id)? else {
             continue;
         };
+        let inbox = mailbox.role == Some(MailboxRole::Inbox);
         match sync_mailbox(backend, store, account, local, &mailbox.id, &mut known).await {
             Ok(one) => {
                 report.full |= one.full;
                 report.stored += one.stored;
                 report.removed += one.removed;
                 report.unknown_removed += one.unknown_removed;
+                if inbox {
+                    report.inbox_listed = one.full;
+                    report.arrived = one.arrived;
+                }
             }
             // Removed on the server since it was listed; the next sync drops it.
             Err(SyncError::Backend(MailError::NotFound)) => {}
@@ -442,10 +455,19 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
             wanted.push(id.clone());
         }
     }
+    let created: HashSet<&RemoteEmailId> = changes.created.iter().collect();
     for chunk in wanted.chunks(GET_BATCH) {
         let summaries = backend.get_emails(chunk).await?;
         report.stored += summaries.len();
         store_summaries(backend, store, account, known, &summaries).await?;
+        // Kept for rules that run on arrival (D82); the caller uses them
+        // for the Inbox only, and they are few: new mail since the last
+        // sync.
+        report.arrived.extend(
+            summaries
+                .into_iter()
+                .filter(|s| created.contains(&s.id) && s.mailboxes.contains(remote)),
+        );
     }
     let gone: Vec<RemoteEmailId> = match changes.removed {
         Removed::Listed(gone) => gone,

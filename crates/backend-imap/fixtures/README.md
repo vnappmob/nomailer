@@ -24,3 +24,12 @@ of Gmail and iCloud Mail, for the sign-in profiles and the server text passed
 on to the user. They are written by hand; the server texts are not verified
 against either provider, since no test mailbox exists there. The user is
 `user@example.test`.
+
+## Rules on this computer (card p5-14)
+
+`rules-on-arrival.imap` is an IMAP server without ManageSieve, with
+capabilities like those an iCloud Mail session is expected to show
+(`CONDSTORE` without `QRESYNC`, no Gmail extension; unverified against
+iCloud Mail). Two syncs: the first is the baseline, the second brings two
+new Inbox messages for the local rules to file. Written by hand; the user
+is `user@example.test`.

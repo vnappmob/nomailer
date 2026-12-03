@@ -423,6 +423,7 @@ pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncRe
                 stored: report.stored,
                 removed: report.removed,
                 unknown_removed: 0,
+                ..SyncReport::default()
             })
         }
         Err(e) => {

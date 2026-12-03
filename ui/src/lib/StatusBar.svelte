@@ -1,4 +1,7 @@
 <script lang="ts">
+  import type { RulesSorted } from "../bridge";
+  import { sortedLine, sortedTitle } from "../settings/summary";
+  import Icon from "./Icon.svelte";
   /**
    * The status bar (D28): sync state, outbox, and on the right automatic
    * replies and the number of accounts. Everything comes from state the
@@ -21,6 +24,8 @@
     onsignin,
     onunsaved,
     onserversettings,
+    rulesSorted = null,
+    onrulessorted,
   }: {
     syncing: boolean;
     /** The account a running sync is at, and the new messages found so far. */
@@ -47,6 +52,10 @@
     onunsaved?: () => void;
     /** Given when the error is that the server could not be reached: opens "Change account settings" (card ux-41). */
     onserversettings?: (() => void) | null;
+    /** Rules on this computer sorted mail that arrived while NoMailer was closed (card p5-14; mail-rules-local-sorted). */
+    rulesSorted?: RulesSorted | null;
+    /** Opens the rules of that account. */
+    onrulessorted?: () => void;
   } = $props();
 
   const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -76,6 +85,14 @@
   {/if}
   {#if unsaved > 0 && onunsaved}
     <button class="item link-like bad-text" onclick={onunsaved}>{unsaved} {unsaved === 1 ? "change" : "changes"} not saved</button>
+  {/if}
+  {#if rulesSorted && rulesSorted.moved > 0}
+    <button
+      class="item link-like"
+      data-rules-sorted
+      title={sortedTitle(rulesSorted.account, rulesSorted.folders)}
+      onclick={onrulessorted}><Icon name="rules" size={12} /><u>{sortedLine(rulesSorted.moved)}</u></button
+    >
   {/if}
   {#if outbox > 0}
     <span class="item">Outbox: {syncing ? `sending ${outbox}` : `${outbox} waiting`}</span>
