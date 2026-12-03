@@ -67,6 +67,7 @@
     onsaved,
     onpassword,
     ondone,
+    paired = null,
   }: {
     bridge: CoreBridge;
     account: Account;
@@ -92,7 +93,17 @@
     onpassword: () => void;
     /** Done: closes the sheet. */
     ondone: () => void;
+    /**
+     * The calendars and contacts account paired with this one that uses its
+     * password (card p5-15, `settings-acct-sheet-password-paired`): a new
+     * password is offered to it too.
+     */
+    paired?: Account | null;
   } = $props();
+
+  /** Also update the paired account's password; ticked by default. */
+  let alsoPaired = $state(true);
+  const both = $derived(!!paired && alsoPaired);
 
   let mode = $state<"form" | "repair" | "confirm">("form");
   let stored = $state<ConnectionSettings | null>(null);
@@ -278,13 +289,28 @@
     if (busy !== null || password === "") return false;
     busy = "password";
     passwordError = null;
+    const typed = password;
     try {
-      await bridge.updatePassword(account.id, password);
+      await bridge.updatePassword(account.id, typed);
       password = "";
       refusal = null;
       refusalSays = null;
       if (banner) note = `Signed in. The password of ${account.name} was saved.`;
       else passwordNote = "Password saved.";
+      if (paired && alsoPaired) {
+        // Each server checks the new password before it is kept: the calendars keep their old one when refused.
+        try {
+          await bridge.updatePassword(paired.id, typed);
+          passwordNote = "Passwords saved.";
+        } catch (e) {
+          passwordNote = `Saved for ${account.name}. Calendars and contacts refused it: ${e instanceof Error ? e.message : String(e)}`;
+          // The two passwords now differ: the calendars stop claiming to share this one.
+          await bridge.setDavSamePassword(paired.id, false).catch(() => {});
+        }
+      } else if (paired) {
+        // Only the mail password changed: the calendars stop sharing it.
+        await bridge.setDavSamePassword(paired.id, false).catch(() => {});
+      }
       fixed = true;
       onpassword();
       void focus("[data-password-field]");
@@ -488,6 +514,15 @@
                 : "The saved password is kept in the system keychain. A new one is kept only if the server accepts it.")}
         </span>
       </div>
+      {#if paired && password !== ""}
+        <div class="af-l"></div>
+        <div class="af-c">
+          <label class="af-v also"
+            ><input type="checkbox" bind:checked={alsoPaired} data-also-paired={paired.id} />Also update for Calendars and contacts ({paired.host ?? paired.name})</label
+          >
+          <span class="af-help">Each server checks the new password before NoMailer keeps it.</span>
+        </div>
+      {/if}
     {/if}
   </div>
 {/snippet}
@@ -782,7 +817,7 @@
       <span class="as-hint">Only the password changed.</span>
       <button type="button" class="quiet" onclick={discard} disabled={busy !== null}>Discard changes</button>
       <button type="button" class="primary" data-save-password onclick={() => void savePassword()} disabled={busy !== null}
-        ><Icon name="lock" />{busy === "password" ? "Checking…" : "Test and save password"}</button
+        ><Icon name="lock" />{busy === "password" ? "Checking…" : both ? "Test and save passwords" : "Test and save password"}</button
       >
     </div>
   {:else}
@@ -1036,5 +1071,10 @@
     gap: var(--space-1);
     padding: 0 var(--space-3) var(--space-2) calc(var(--space-3) + 22px);
     color: var(--text-secondary);
+  }
+  .also {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
   }
 </style>

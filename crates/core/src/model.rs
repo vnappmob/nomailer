@@ -54,6 +54,14 @@ pub struct Account {
     /// (`--cal-1` to `--cal-8`); a local preference of this device (card
     /// ux-38, D50). `None` only for an account the store has not coloured.
     pub colour: Option<u8>,
+    /// For a CalDAV and CardDAV account found from a mail account (card
+    /// p5-15, D83): that mail account. `None` otherwise, and once the mail
+    /// account is removed.
+    pub paired_with: Option<AccountId>,
+    /// A paired account uses its mail account's password: the shell copied
+    /// it into the account's own secret item when it was added, and offers
+    /// to update both together. False once the pairing ends.
+    pub paired_secret: bool,
 }
 
 /// A stored email as the same-mailbox check of card ux-41 (D51) compares

@@ -486,7 +486,8 @@ fn calendars_sync_with_sync_collection() {
     assert_eq!(cols.len(), 1);
     assert_eq!(cols[0].name, "Work");
     assert_eq!(cols[0].color.as_deref(), Some("#1badf8"));
-    assert!(!cols[0].may_write);
+    // No privilege set reported: writable, and the default.
+    assert!(cols[0].may_write && cols[0].is_default);
     let sent = http.sent();
     assert_eq!(sent[1].method, "REPORT");
     assert!(String::from_utf8_lossy(&sent[1].body).contains("<d:sync-token></d:sync-token>"));
@@ -658,19 +659,8 @@ fn contacts_sync_with_ctag_and_etags() {
 }
 
 #[test]
-fn writes_are_refused_and_failures_surface() {
+fn failures_surface() {
     let http = Scripted::default();
-    let mut b = DavAccount::new(&http, address(), USER, PASSWORD, NOW);
-    let caps = b.pim_capabilities(PimKind::Calendar).unwrap();
-    assert!(!caps.find_by_uid && !caps.server_scheduling);
-    assert!(matches!(
-        now(b.destroy_object(
-            PimKind::Calendar,
-            &nomailer_core::backend::pim::RemoteObjectId("x".into()),
-            false
-        )),
-        Err(MailError::Unsupported(_))
-    ));
     let only_cal = DavAddress {
         card: None,
         ..address()

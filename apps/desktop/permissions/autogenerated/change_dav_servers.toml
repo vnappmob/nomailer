@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-dav-servers"
+description = "Enables the change_dav_servers command without any pre-configured scope."
+commands.allow = ["change_dav_servers"]
+
+[[permission]]
+identifier = "deny-change-dav-servers"
+description = "Denies the change_dav_servers command without any pre-configured scope."
+commands.deny = ["change_dav_servers"]

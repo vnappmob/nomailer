@@ -55,6 +55,7 @@ macro_rules! conformance {
             accounts_are_created_listed_and_deleted,
             accounts_keep_the_order_the_user_chose,
             accounts_keep_the_colour_the_user_chose,
+            a_paired_account_outlives_its_mail_account,
             connection_settings_change_in_place,
             email_samples_are_the_newest_of_a_mailbox,
             same_mailbox_check_compares_fingerprint_and_sample,
@@ -336,6 +337,38 @@ pub fn accounts_are_created_listed_and_deleted<S: Store>(store: &S) {
             .is_empty()
     );
     assert_eq!(store.accounts().unwrap().len(), 1);
+}
+
+/// A CalDAV and CardDAV account paired with the mail account it was found
+/// from (card p5-15, D83): the pairing and the shared password are kept,
+/// can be ended, and end when the mail account is removed, while the paired
+/// account stays.
+pub fn a_paired_account_outlives_its_mail_account<S: Store>(store: &S) {
+    let mail = account(store);
+    let dav = account(store);
+    let other = account(store);
+    let fresh = store.account(dav).unwrap().unwrap();
+    assert_eq!((fresh.paired_with, fresh.paired_secret), (None, false));
+
+    store.set_account_pairing(dav, Some(mail), true).unwrap();
+    let a = store.account(dav).unwrap().unwrap();
+    assert_eq!((a.paired_with, a.paired_secret), (Some(mail), true));
+    assert!(store.set_account_pairing(dav, Some(dav), false).is_err());
+    // Without a pair there is no shared password.
+    store.set_account_pairing(other, None, true).unwrap();
+    assert!(!store.account(other).unwrap().unwrap().paired_secret);
+    // Pairing that ignores an unknown account changes nothing.
+    store
+        .set_account_pairing(AccountId(9_999_999), Some(mail), true)
+        .unwrap();
+
+    store.set_account_pairing(dav, Some(mail), false).unwrap();
+    assert!(!store.account(dav).unwrap().unwrap().paired_secret);
+    store.set_account_pairing(dav, Some(mail), true).unwrap();
+    store.delete_account(mail).unwrap();
+    let left = store.account(dav).unwrap().unwrap();
+    assert_eq!((left.paired_with, left.paired_secret), (None, false));
+    assert_eq!(store.accounts().unwrap().len(), 2);
 }
 
 pub fn accounts_keep_the_order_the_user_chose<S: Store>(store: &S) {

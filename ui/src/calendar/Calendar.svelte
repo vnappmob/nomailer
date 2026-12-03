@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import type { Account, CalendarEvent, CalendarInfo, CoreBridge, Occurrence, Scope } from "../bridge";
+  import type { Account, CalendarEvent, CalendarInfo, CoreBridge, DavSyncState, Occurrence, Scope } from "../bridge";
   import CommandBar, { type Command } from "../lib/CommandBar.svelte";
   import EmptyState from "../lib/EmptyState.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -35,6 +35,7 @@
   import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
   import SubscribeForm from "../lib/SubscribeForm.svelte";
   import { calendarOnly } from "../lib/subscriptions";
+  import { groupHead, syncLine, withPairs } from "../lib/dav";
   import { printDocument } from "../lib/print";
   import { calendarPrintDocument } from "../lib/printDoc";
   import { exportedText } from "../lib/filesInOut";
@@ -59,6 +60,7 @@
     printRequest = 0,
     onnotice,
     onaddaccount,
+    onaccountserver,
     onsync,
     syncing = false,
   }: {
@@ -81,6 +83,8 @@
     onnotice?: (text: string) => void;
     /** Add an account, from the empty state. */
     onaddaccount?: () => void;
+    /** Opens an account's Server tab in Settings (a CalDAV account that cannot sign in). */
+    onaccountserver?: (accountId: number) => void;
     /** Syncs every account now (the Sync command, F9); resolves when it is done. */
     onsync?: () => Promise<void>;
     /** A sync is running. */
@@ -287,7 +291,7 @@
   let error = $state<string | null>(null);
 
   /** The accounts that may have calendars: those whose server offers them, or not known yet. */
-  const offering = $derived(paneOrder(accounts.filter((a) => a.calendar !== false)));
+  const offering = $derived(withPairs(paneOrder(accounts.filter((a) => a.calendar !== false))));
   const calendars = $derived(groups.flatMap((g) => g.calendars));
   const shownGroups = $derived(groups.filter((g) => g.calendars.length > 0));
   /** Accounts' own calendars, by account (D50). */
@@ -300,8 +304,13 @@
   const withoutLine = $derived(
     withoutText(
       paneOrder(accounts)
-        // Shared mailboxes are not named: they belong to their parent.
-        .filter((a) => !isLinked(a) && !shownGroups.some((g) => g.account.id === a.id))
+        // Shared mailboxes are not named: they belong to their parent; nor is
+        // a mail account whose paired calendars are shown under its name.
+        .filter(
+          (a) =>
+            !isLinked(a) &&
+            !shownGroups.some((g) => g.account.id === a.id || g.account.pairedWith === a.id),
+        )
         .map((a) => a.name),
       "calendars",
     ),
@@ -321,7 +330,8 @@
   const eventAccount = (o: Occurrence) => {
     if (!several) return null;
     const a = accountOf(o.calendarIds[0]);
-    return a ? { name: a.name, style: accountColourStyle(accounts, a.id) } : null;
+    const head = a ? groupHead(a, accounts) : null;
+    return head ? { name: head.name, style: accountColourStyle(accounts, head.id) } : null;
   };
   /** The account a new event goes to: the default account, else the first that has a calendar it may write to. */
   const defaultGroup = $derived(
@@ -384,6 +394,16 @@
     void refresh();
   });
 
+  /** The refresh of each CalDAV and CardDAV account (card p5-15). */
+  let davSync = $state<Record<number, DavSyncState>>({});
+  let stopDavSync: (() => void) | undefined;
+  // Opening the module refreshes CalDAV calendars last refreshed more than
+  // five minutes ago (D83, "Sync timing").
+  let wasActive = false;
+  $effect(() => {
+    if (active && !wasActive) void bridge.syncPimOnOpen("calendar").catch(() => {});
+    wasActive = active;
+  });
   let stopChanged: (() => void) | undefined;
   let stopPimChanged: (() => void) | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -402,6 +422,18 @@
       now = Date.now();
       if (active) void refresh();
     }, 30_000);
+    void bridge
+      .davSyncStates()
+      .then((list) => {
+        for (const st of list) davSync[st.accountId] = st;
+      })
+      .catch(() => {});
+    void bridge
+      .onDavSync((st) => {
+        davSync[st.accountId] = st;
+        if (!st.syncing) void refresh();
+      })
+      .then((stop) => (stopDavSync = stop));
   });
   function onStorage(e: StorageEvent) {
     if (isCalendarPrefKey(e.key)) readPrefs();
@@ -411,6 +443,7 @@
     window.removeEventListener("focus", readPrefs);
     stopChanged?.();
     stopPimChanged?.();
+    stopDavSync?.();
     clearInterval(timer);
   });
 
@@ -733,20 +766,27 @@
     <div class="list">
       {#each accountGroups as g (g.account.id)}
         {@const account = g.account}
+        {@const head = groupHead(account, accounts)}
         {@const open = !collapsed.includes(account.id)}
+        {@const line = syncLine(davSync[account.id], account.dav ? account.host : null, "calendars")}
         <button
           class="group"
           class:linked={isLinked(account)}
-          class:coloured={accountColour(accounts, account.id) !== null}
-          style={accountColourStyle(accounts, account.id)}
+          class:coloured={accountColour(accounts, head.id) !== null}
+          style={accountColourStyle(accounts, head.id)}
           aria-expanded={open}
           title={open ? "Collapse" : "Expand"}
           onclick={() => toggleCollapsed(account.id)}
         >
           <span class="chevron" class:open aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
-          <span class="acct-name">{account.name}</span>
-          {#if isLinked(account)}<span class="shared-pill">Shared</span>{:else if !account.name.includes("@")}<span class="acct-address">{account.username}</span>{/if}
+          <span class="acct-name">{head.name}</span>
+          {#if isLinked(account)}<span class="shared-pill">Shared</span>{:else if !head.name.includes("@")}<span class="acct-address">{head.username}</span>{/if}
         </button>
+        {#if line && !line.error}
+          <div class="dav-st" data-dav-sync={account.id}><span class="spin-icon"><Icon name="sync" size={11} /></span>{line.text}</div>
+        {:else if line}
+          <button class="dav-st err" data-dav-sync={account.id} onclick={() => onaccountserver?.(account.id)}>{line.text}</button>
+        {/if}
         {#if open}
       {#each g.calendars as c (c.id)}
         <div class="cal" class:linked={isLinked(account)} style={calendarStyle(c)}>
@@ -1215,5 +1255,22 @@
     background: var(--surface-sunken);
     color: var(--text-secondary);
     font-size: 11px;
+  }
+  /* The first refresh of a CalDAV account, or its sign-in failure (card p5-15, cal-calendars-dav). */
+  .dav-st {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 0 8px 4px 22px;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+    background: none;
+    border: 0;
+    text-align: left;
+  }
+  .dav-st.err {
+    color: var(--danger);
+    cursor: pointer;
+    text-decoration: underline;
   }
 </style>

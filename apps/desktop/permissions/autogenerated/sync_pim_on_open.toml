@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-pim-on-open"
+description = "Enables the sync_pim_on_open command without any pre-configured scope."
+commands.allow = ["sync_pim_on_open"]
+
+[[permission]]
+identifier = "deny-sync-pim-on-open"
+description = "Denies the sync_pim_on_open command without any pre-configured scope."
+commands.deny = ["sync_pim_on_open"]

@@ -97,6 +97,10 @@ pub struct Req<'a> {
     pub body: String,
     pub auth: Option<&'a Auth>,
     pub max_body: usize,
+    /// The body's media type; XML when `None`.
+    pub content_type: Option<&'a str>,
+    /// Further headers (`If-Match`, `Destination`, …).
+    pub headers: Vec<(&'static str, String)>,
 }
 
 /// A response and the URL that gave it (after redirects this backend
@@ -130,7 +134,7 @@ fn offers_basic(response: &HttpResponse) -> bool {
 
 /// Sends a request. A 401 with credentials becomes
 /// [`MailError::Authentication`] (or [`code::OTHER_AUTH`] when the server
-/// offers no `Basic`), 429 and 5xx become [`MailError::Network`]; any other
+/// offers no `Basic`), 429 and 5xx but 507 become [`MailError::Network`]; any other
 /// status is returned for the caller to read.
 ///
 /// # Errors
@@ -142,8 +146,13 @@ pub async fn send<H: HttpClient>(http: &H, req: Req<'_>) -> Result<Got, MailErro
     for _ in 0..=MAX_REDIRECTS {
         let mut headers = vec![(
             "Content-Type".to_owned(),
-            "application/xml; charset=utf-8".to_owned(),
+            req.content_type
+                .unwrap_or("application/xml; charset=utf-8")
+                .to_owned(),
         )];
+        for (k, v) in &req.headers {
+            headers.push(((*k).to_owned(), v.clone()));
+        }
         if let Some(d) = req.depth {
             headers.push(("Depth".into(), d.into()));
         }
@@ -181,7 +190,8 @@ pub async fn send<H: HttpClient>(http: &H, req: Req<'_>) -> Result<Got, MailErro
                     MailError::Rejected(code::OTHER_AUTH.into())
                 });
             }
-            429 | 500..=599 => {
+            // 507 (no room) is a refusal the caller reads.
+            429 | 500..=506 | 508..=599 => {
                 return Err(MailError::Network(format!(
                     "the server answered {}",
                     response.status

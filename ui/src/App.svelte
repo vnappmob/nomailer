@@ -4898,6 +4898,7 @@
             accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
+            onaccountserver={(id) => openSettings(serverPage(id))}
             active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={() => sync()} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
@@ -4905,7 +4906,7 @@
       {:else}
         <ContactsView
           {bridge}
-          {accounts}
+          accounts={everyAccount.filter((a) => a.mail !== false || a.dav)}
           accountId={account?.id ?? null}
           version={contactsVersion}
           target={contactsTarget}

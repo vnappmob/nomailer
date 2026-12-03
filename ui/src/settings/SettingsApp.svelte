@@ -7,7 +7,7 @@
   import DavForm from "../lib/DavForm.svelte";
   import AddKind, { type AddKindValue } from "../lib/AddKind.svelte";
   import { calendarOnly, hasMail, mailAccounts as withMail } from "../lib/subscriptions";
-  import { domainOf, serverSummary } from "../lib/dav";
+  import { domainOf, offersPairing, pairedMail, pairedOf, serverSummary, serversEdited, withPairs } from "../lib/dav";
   import {
     getBridge,
     type Account,
@@ -62,7 +62,8 @@
   import { IS_MAC } from "../lib/shortcuts";
   import { setWeekStart } from "../calendar/dates";
   import CategoryList from "../lib/CategoryList.svelte";
-  import type { CategoryDef } from "../bridge";
+  import type { CategoryDef, DavDiscovery } from "../bridge";
+  import DavOffer from "../lib/DavOffer.svelte";
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
   import { isLimited, quotaAdvice, quotaLineHelp, quotaStatusText } from "../lib/quota";
@@ -363,6 +364,9 @@
     davPassword = { ...p, busy: true, note: null, failed: false };
     try {
       await bridge.updatePassword(a.id, p.text);
+      // A password of its own: it no longer shares the mail account's (card p5-15).
+      if (a.pairedSecret) await bridge.setDavSamePassword(a.id, false).catch(() => {});
+      davOwnPassword = null;
       davPassword = { id: a.id, text: "", busy: false, note: "The new password was accepted and saved.", failed: false };
     } catch (e) {
       davPassword = { ...p, busy: false, note: e instanceof Error ? e.message : String(e), failed: true };
@@ -829,10 +833,12 @@
   /** Moves an account one place among the own accounts (Alt+Up or Alt+Down on its
    * row or its handle) and says where it went. */
   async function moveBy(a: Account, by: -1 | 1, refocus: string) {
-    const ids = accounts.map((x) => x.id);
+    // A paired calendars and contacts account follows its mail account and is not moved by itself.
+    if (pairedMail(a, accounts) !== null) return;
+    const ids = accounts.filter((x) => pairedMail(x, accounts) === null).map((x) => x.id);
     const next = moveAccount(ids, a.id, by);
     if (next.every((id, i) => id === ids[i])) return;
-    await orderAccounts(next);
+    await orderAccounts(next.flatMap((id) => [id, ...accounts.filter((p) => p.pairedWith === id).map((p) => p.id)]));
     const place = accounts.findIndex((x) => x.id === a.id);
     if (place >= 0) orderNote = movedText(a.name, place, accounts.length);
     // The row was moved in the page, which takes the focus off its controls.
@@ -853,10 +859,12 @@
    * size (card ux-64).
    */
   const slots = $derived.by((): ({ gap: false; account: Account } | { gap: true })[] => {
-    if (draggingAccount === null) return accounts.map((account) => ({ gap: false, account }));
-    const at = accounts.findIndex((x) => x.id === draggingAccount);
-    if (at < 0) return accounts.map((account) => ({ gap: false, account }));
-    const others = accounts.filter((x) => x.id !== draggingAccount);
+    // A paired calendars and contacts account follows its mail account (card p5-15, `settings-acct-sheet-list-dav`).
+    const ordered = withPairs(accounts);
+    if (draggingAccount === null) return ordered.map((account) => ({ gap: false, account }));
+    const at = ordered.findIndex((x) => x.id === draggingAccount);
+    if (at < 0) return ordered.map((account) => ({ gap: false, account }));
+    const others = ordered.filter((x) => x.id !== draggingAccount && x.pairedWith !== draggingAccount);
     let place = at;
     if (dropAccountBefore !== undefined && dropAccountBefore !== draggingAccount) {
       place = dropAccountBefore === null ? others.length : others.findIndex((x) => x.id === dropAccountBefore);
@@ -1104,11 +1112,17 @@
   }
 
   /** "Remove …" in the Remove tab: the account goes, the sheet closes, the next row takes the focus. */
+  /** Also remove the paired calendars and contacts (card p5-15, `settings-acct-sheet-remove-paired`); ticked by default. */
+  let removePaired = $state(true);
+
   async function remove(gone: Account) {
     if (!bridge) return;
     const at = accounts.findIndex((x) => x.id === gone.id);
+    const paired = removePaired ? pairedOf(gone.id, accounts) : null;
     await act(async () => {
       await bridge!.removeAccount(gone.id);
+      if (paired) await bridge!.removeAccount(paired.id);
+      removePaired = true;
       detailsFor = null;
       leaving = null;
       serverDirty = false;
@@ -1121,11 +1135,133 @@
     });
   }
 
-  async function added() {
+  async function added(account?: Account) {
     adding = false;
     addKind = "mail";
     await loadAccounts();
     // The desktop shell tells its windows itself; a dialog tells the main view.
+    if (embedded) onchanged?.("accounts");
+    const fresh = account ? accounts.find((a) => a.id === account.id) : undefined;
+    if (fresh) void lookForPair(fresh);
+  }
+
+  /**
+   * After a mail account whose server has no calendars or contacts was
+   * added, looks for them in the background (card p5-15, D83; no password is
+   * sent) and offers them in `settings-dav-found` when found. Nothing is
+   * shown when none are found or the address is Google's (Q4 of the design
+   * notes: Google needs OAuth). The offer is made once, right after adding;
+   * Not now leaves Find calendars and contacts in Account details.
+   */
+  async function lookForPair(a: Account) {
+    if (!bridge?.offersDav || !offersPairing(a) || pairedOf(a.id, accounts)) return;
+    const found = await bridge.discoverDav(a.username, null).catch(() => null);
+    if (found?.status !== "found" || pairedOf(a.id, accounts)) return;
+    davOffer = { mail: a, found };
+  }
+
+  /** Find calendars and contacts in a mail account's General tab (card p5-15, `settings-acct-sheet-general-dav-find`). */
+  let davFind = $state<{ id: number; phase: "searching" | "found" | "none" | "google" | "error"; found?: DavDiscovery; text?: string } | null>(null);
+  let davFindRun = 0;
+
+  async function findPair(a: Account) {
+    if (!bridge) return;
+    const mine = ++davFindRun;
+    davFind = { id: a.id, phase: "searching" };
+    try {
+      const found = await bridge.discoverDav(a.username, null);
+      if (mine !== davFindRun) return;
+      davFind = { id: a.id, phase: found.status, found };
+    } catch (e) {
+      if (mine !== davFindRun) return;
+      davFind = { id: a.id, phase: "error", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  function cancelFind() {
+    davFindRun++;
+    davFind = null;
+  }
+
+  /** What a paired account offers, for its row in the mail account's General tab. */
+  function davGroups(a: Account): string {
+    const cal = !!a.dav?.calendars;
+    const card = !!a.dav?.contacts;
+    return cal && card ? "Calendars, contacts" : cal ? "Calendars" : "Contacts";
+  }
+
+  /** Open… on the paired account: its own sheet, on Server when it cannot sign in. */
+  function openPaired(p: Account) {
+    openDetails(p.id, attention(p).level === "err" ? "dav" : "general");
+  }
+
+  function pairAccRemove(a: Account): Account | null {
+    return pairedOf(a.id, accounts);
+  }
+
+  /** The servers of a DAV account as edited in its Server tab (card p5-15, `settings-acct-sheet-dav`), and what a test or Repair said. */
+  let davEdit = $state<{ id: number; calendars: string; contacts: string; busy: boolean; note: string | null; failed: boolean } | null>(null);
+
+  function davDraft(a: Account) {
+    return davEdit?.id === a.id ? davEdit : { id: a.id, calendars: a.dav?.calendars ?? "", contacts: a.dav?.contacts ?? "", busy: false, note: null, failed: false };
+  }
+
+  function davEdited(a: Account): boolean {
+    const d = davDraft(a);
+    return !!a.dav && serversEdited(a.dav, d);
+  }
+
+  /** Test, or Save: the shell signs in at the servers as typed with the stored password, and saves only when they answer. */
+  async function testDavServers(a: Account, save: boolean) {
+    if (!bridge) return;
+    const d = davDraft(a);
+    if (d.busy) return;
+    davEdit = { ...d, busy: true, note: null, failed: false };
+    try {
+      await bridge.changeDavServers(a.id, d.calendars.trim() || null, d.contacts.trim() || null, save);
+      if (save) {
+        await loadAccounts();
+        const saved = accounts.find((x) => x.id === a.id);
+        davEdit = { id: a.id, calendars: saved?.dav?.calendars ?? "", contacts: saved?.dav?.contacts ?? "", busy: false, note: "The servers were saved.", failed: false };
+      } else {
+        davEdit = { ...d, busy: false, note: "Both servers answered with your password.", failed: false };
+      }
+    } catch (e) {
+      davEdit = { ...d, busy: false, note: e instanceof Error ? e.message : String(e), failed: true };
+    }
+  }
+
+  /** Check against published settings: fills the form when the servers moved; Test and Save stay the user's. */
+  async function repairDavServers(a: Account) {
+    if (!bridge) return;
+    const d = davDraft(a);
+    davEdit = { ...d, busy: true, note: null, failed: false };
+    try {
+      const r = await bridge.repairDav(a.id);
+      davEdit = r.changed
+        ? { ...d, calendars: r.calendars ?? "", contacts: r.contacts ?? "", busy: false, note: "The address now publishes other servers. They are filled in below; test and save them.", failed: false }
+        : { ...d, busy: false, note: "The servers match what the address publishes.", failed: false };
+    } catch (e) {
+      davEdit = { ...d, busy: false, note: e instanceof Error ? e.message : String(e), failed: true };
+    }
+  }
+
+  /** "Same password as …" cleared on a paired account: the password field shows; saving a new one ends the sharing. */
+  let davOwnPassword = $state<number | null>(null);
+
+  /** Enter a server address…: Add account › Calendars and contacts. */
+  function addDavByHand() {
+    closeNow();
+    addKind = "dav";
+    adding = true;
+  }
+
+  /** The pairing offer shown after a mail account was added (card p5-15). */
+  let davOffer = $state<{ mail: Account; found: DavDiscovery } | null>(null);
+
+  async function pairAdded() {
+    davOffer = null;
+    await loadAccounts();
     if (embedded) onchanged?.("accounts");
   }
 
@@ -1410,14 +1546,14 @@
             />
           {/snippet}
           {#if addKind === "dav"}
-            <DavForm {bridge} lead={kindSwitch} onadded={() => void added()} oncancel={cancelAdd} onsubscribe={() => (addKind = "subscription")} />
+            <DavForm {bridge} {accounts} lead={kindSwitch} onadded={() => void added()} oncancel={cancelAdd} onsubscribe={() => (addKind = "subscription")} />
           {:else if addKind === "subscription"}
             <Sheet icon="calendar" step="Add account · calendar subscription" title="Subscribe to a calendar" onclose={cancelAdd}>
               {@render kindSwitch()}
               <SubscribeForm {bridge} sheet onadded={() => void added()} oncancel={cancelAdd} />
             </Sheet>
           {:else}
-            <AddAccount {bridge} sheet lead={kindSwitch} onadded={() => void added()} oncancel={cancelAdd} />
+            <AddAccount {bridge} sheet lead={kindSwitch} onadded={(a) => void added(a)} oncancel={cancelAdd} />
           {/if}
         {/if}
         <section class="section accounts" class:several={accounts.length > 1} data-reorder-group="accounts">
@@ -1429,15 +1565,20 @@
               {@const several = accounts.length > 1}
               {@const colour = accountColour(accounts, a.id)}
               {@const health = attention(a)}
+              {@const nested = pairedMail(a, accounts) !== null}
               <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (the name is a button that opens the details and takes Alt+Up and Alt+Down; so does the handle) -->
               <div
                 class="row account"
+                class:nested
                 data-account-row={a.id}
-                data-reorder={a.id}
+                data-reorder={nested ? undefined : a.id}
+                data-paired-row={nested ? a.pairedWith : undefined}
                 onclick={(e) => rowClick(e, a)}
-                onpointerdown={(e) => rowPress(e, a)}
+                onpointerdown={(e) => {
+                  if (!nested) rowPress(e, a);
+                }}
               >
-                {#if several}
+                {#if several && !nested}
                   <button
                     type="button"
                     class="grip"
@@ -1469,6 +1610,8 @@
                   >
                   {#if hasMail(a)}
                     <span class="desc truncate" title={a.username}>{a.username}</span>
+                  {:else if nested}
+                    <span class="desc truncate" data-subscription-row={a.id}>{a.host ?? ""}</span>
                   {:else}
                     <span class="desc truncate" data-subscription-row={a.id}
                       >{calendarOnly(a) ? "Calendar subscription" : "Calendars and contacts"}{a.host ? ` · ${a.host}` : ""}</span
@@ -1484,6 +1627,9 @@
             <p class="row desc">No accounts yet.</p>
           {/each}
         </section>
+        {#if davOffer && bridge}
+          <DavOffer {bridge} mail={davOffer.mail} found={davOffer.found} mode="sheet" onadded={() => void pairAdded()} onnotnow={() => (davOffer = null)} />
+        {/if}
         {#if detailsAccount}
           {@const a = detailsAccount}
           {@const qs = quotas[a.id]}
@@ -1546,6 +1692,7 @@
                 <AccountServer
                   {bridge}
                   account={a}
+                  paired={accounts.find((x) => x.pairedWith === a.id && x.pairedSecret) ?? null}
                   canChange={!hiddenControls.has("account-settings")}
                   signInError={signInErrors[a.id] ?? null}
                   focusCheck={checkFor === a.id}
@@ -1565,6 +1712,7 @@
                       <!-- The form pattern of the sheet, with the Offline mail group folded in (card ux-70, settings-acct-sheet-general). -->
                       {@const o = mail ? offlineMail[a.id] : undefined}
                       {@const l = locals[a.id]}
+                      {@const pairAcc = mail ? pairedOf(a.id, accounts) : null}
                       <div class="af" data-general-form={a.id}>
                         <div class="af-g">
                           <label class="af-l" for="ad-name">Name</label>
@@ -1624,6 +1772,71 @@
                             </div>
                           {/if}
                         </div>
+                        {#if mail && bridge?.offersDav && (pairAcc || offersPairing(a))}
+                          <!-- Card p5-15, slice 3: settings-acct-sheet-general-dav and settings-acct-sheet-general-dav-find. -->
+                          {@const f = davFind?.id === a.id ? davFind : null}
+                          <div class="af-g" role="group" aria-label="Calendars and contacts, {a.name}" data-dav-pair-group={a.id}>
+                            <div class="af-h">Calendars and contacts</div>
+                            <div class="af-l">Paired account</div>
+                            <div class="af-c">
+                              {#if pairAcc}
+                                {@const ph = attention(pairAcc)}
+                                <div class="dv-pair" data-dav-paired-account={pairAcc.id}>
+                                  <Icon name="calendar" />
+                                  <div>
+                                    <b>{pairAcc.host ?? pairAcc.name}</b>
+                                    <small><span class="status-dot {ph.level}" aria-hidden="true"></span>{davGroups(pairAcc)} · {ph.level === "err" ? "Can't sign in" : ph.text}</small>
+                                  </div>
+                                  <button type="button" data-open-paired={pairAcc.id} onclick={() => openPaired(pairAcc)}>Open…</button>
+                                </div>
+                                <span class="af-help"
+                                  >{pairAcc.pairedSecret ? "Uses the same password as this account. " : ""}Calendars and address books appear under {a.name} in Calendar and Contacts.</span
+                                >
+                              {:else if f?.phase === "found" && f.found && bridge}
+                                <DavOffer
+                                  {bridge}
+                                  mail={a}
+                                  found={f.found}
+                                  mode="inline"
+                                  onadded={() => {
+                                    davFind = null;
+                                    void pairAdded();
+                                  }}
+                                  onnotnow={() => (davFind = null)}
+                                />
+                              {:else}
+                                <span class="af-v"
+                                  ><button type="button" data-find-dav={a.id} disabled={f?.phase === "searching"} onclick={() => void findPair(a)}
+                                    ><Icon name="search" />Find calendars and contacts</button
+                                  ></span
+                                >
+                                {#if f?.phase === "searching"}
+                                  <p class="dv-none" role="status" data-dav-find="searching">
+                                    <span class="spin-icon" aria-hidden="true"><Icon name="sync" size={13} /></span><span
+                                      >Looking for calendars and contacts… <button type="button" class="link" onclick={cancelFind}>Cancel</button></span
+                                    >
+                                  </p>
+                                {:else if f?.phase === "none"}
+                                  <p class="dv-none" role="status" data-dav-find="none">
+                                    <Icon name="info" size={13} /><span
+                                      >{f.found?.domain ?? domainOf(a.username)} offers no calendars or contacts. Checked just now.
+                                      <button type="button" class="link" onclick={addDavByHand}>Enter a server address…</button></span
+                                    >
+                                  </p>
+                                {:else if f?.phase === "google"}
+                                  <p class="dv-none" role="status" data-dav-find="google">
+                                    <Icon name="info" size={13} /><span
+                                      >Google calendars need Sign in with Google, which NoMailer doesn't offer yet. You can still show a Google calendar, read-only, by
+                                      subscribing to its secret address.</span
+                                    >
+                                  </p>
+                                {:else if f?.phase === "error"}
+                                  <p class="dv-none err" role="alert" data-dav-find="error"><Icon name="info" size={13} /><span>{f.text}</span></p>
+                                {/if}
+                              {/if}
+                            </div>
+                          </div>
+                        {/if}
                         {#if mail}
                           <div class="af-g" role="group" aria-label="Mailbox, {a.name}">
                             <div class="af-h">Mailbox</div>
@@ -1795,30 +2008,76 @@
                         </div>
                       </div>
                     {:else if tab === "dav" && a.dav}
-                      <!-- Card p5-15, slice 1 (settings-acct-sheet-dav without pairing or Repair). -->
+                      <!-- Card p5-15, slices 1 and 3 (settings-acct-sheet-dav). -->
                       {@const dav = a.dav}
                       {@const pw = davPassword?.id === a.id ? davPassword : null}
+                      {@const d = davDraft(a)}
+                      {@const pm = pairedMail(a, accounts)}
+                      {@const shared = !!pm && !!a.pairedSecret && davOwnPassword !== a.id}
                       <div class="dav-sum" data-dav-summary={a.id}>
                         <Icon name="globe" />
                         <div><b>CalDAV and CardDAV · {a.host}</b><small>{serverSummary(dav, domainOf(dav.address))}</small></div>
+                        <button type="button" data-dav-repair={a.id} disabled={d.busy} onclick={() => void repairDavServers(a)}
+                          ><Icon name="sync" size={14} />Check against published settings</button
+                        >
                       </div>
                       <div class="af" data-dav-server={a.id}>
+                        {#if pm}
+                          <div class="af-g">
+                            <div class="af-l">Paired with</div>
+                            <div class="af-c"><span class="af-v" data-dav-paired-with={pm.id}>{pm.name} · {pm.username}</span></div>
+                          </div>
+                        {/if}
                         <div class="af-g">
                           <div class="af-h">Servers</div>
-                          {#if dav.calendars}
-                            <div class="af-l">Calendars</div>
-                            <div class="af-c"><span class="af-v dav-url" data-dav-calendars>{dav.calendars}</span></div>
-                          {/if}
-                          {#if dav.contacts}
-                            <div class="af-l">Contacts</div>
-                            <div class="af-c"><span class="af-v dav-url" data-dav-contacts>{dav.contacts}</span></div>
-                          {/if}
+                          <div class="af-l"><label for="ad-dav-cal">Calendars</label></div>
+                          <div class="af-c">
+                            <input
+                              id="ad-dav-cal"
+                              type="url"
+                              inputmode="url"
+                              autocomplete="off"
+                              spellcheck="false"
+                              value={d.calendars}
+                              disabled={d.busy}
+                              oninput={(e) => (davEdit = { ...d, calendars: e.currentTarget.value, note: null, failed: false })}
+                              data-dav-calendars
+                            />
+                          </div>
+                          <div class="af-l"><label for="ad-dav-card">Contacts</label></div>
+                          <div class="af-c">
+                            <input
+                              id="ad-dav-card"
+                              type="url"
+                              inputmode="url"
+                              autocomplete="off"
+                              spellcheck="false"
+                              value={d.contacts}
+                              disabled={d.busy}
+                              aria-describedby="ad-dav-servers-help"
+                              oninput={(e) => (davEdit = { ...d, contacts: e.currentTarget.value, note: null, failed: false })}
+                              data-dav-contacts
+                            />
+                            <span class="af-help" class:error={d.failed} id="ad-dav-servers-help" role={d.note ? "status" : undefined} data-dav-servers-note
+                              >{d.note ?? "Only https addresses. Leave as found unless your provider tells you otherwise."}</span
+                            >
+                          </div>
                         </div>
                         <div class="af-g">
                           <div class="af-h">Sign-in</div>
                           <div class="af-l">User name</div>
                           <div class="af-c"><span class="af-v">{a.username}</span></div>
-                          <div class="af-l"><label for="ad-dav-password">Password</label></div>
+                          <div class="af-l">{#if shared}Password{:else}<label for="ad-dav-password">Password</label>{/if}</div>
+                          {#if shared && pm}
+                          <div class="af-c">
+                            <label class="af-v opt"
+                              ><input type="checkbox" checked onchange={() => (davOwnPassword = a.id)} data-dav-same-password={a.id} />Same password as {pm.name}</label
+                            >
+                            <span class="af-help"
+                              ><Icon name="lock" size={12} />Kept in the system keychain. Changing the password of {pm.name} offers to change it here too.</span
+                            >
+                          </div>
+                          {:else}
                           <div class="af-c">
                             <span class="af-v"
                               ><input
@@ -1846,6 +2105,7 @@
                               ><Icon name="lock" size={12} />{pw?.note ?? "Kept in the system keychain. A new password is kept only if the server accepts it."}</span
                             >
                           </div>
+                          {/if}
                         </div>
                       </div>
                     {:else if tab === "subscription"}
@@ -1956,7 +2216,18 @@
                             <li data-next-default={nextDef.id}>{a.name} is your default account. The next account in the list, {nextDef.name}, becomes the default.</li>
                           </ul>
                         {/if}
-                        <p class="af-help later">{mail ? "You can add the account again later; its mail is downloaded again." : "You can subscribe to the calendar again later."}</p>
+                        {#if mail && pairAccRemove(a)}
+                          {@const p = pairAccRemove(a)!}
+                          <label class="dv-also" data-remove-paired={p.id}>
+                            <input type="checkbox" bind:checked={removePaired} />
+                            <span
+                              ><b>Also remove calendars and contacts from {p.host ?? p.name}</b><small
+                                >Its events and contacts stored on this computer and its saved password are deleted. Nothing on the server changes.</small
+                              ></span
+                            >
+                          </label>
+                        {/if}
+                        <p class="af-help later">{mail ? "You can add the account again later; its mail is downloaded again." : a.dav ? "You can add the calendars and contacts again later." : "You can subscribe to the calendar again later."}</p>
                       </div>
                     {/if}
                   </div>
@@ -1969,6 +2240,12 @@
                     <button type="button" class="primary danger" data-remove-account={a.id} onclick={() => void remove(a)}
                       ><Icon name="trash" size={14} />Remove {a.name}</button
                     >
+                  {:else if tab === "dav" && davEdited(a)}
+                    {@const d = davDraft(a)}
+                    <span class="as-hint">The servers in use stay until the new ones are saved.</span>
+                    <button type="button" class="quiet" data-dav-discard onclick={() => (davEdit = null)} disabled={d.busy}>Discard changes</button>
+                    <button type="button" data-dav-test onclick={() => void testDavServers(a, false)} disabled={d.busy}>{d.busy ? "Testing…" : "Test"}</button>
+                    <button type="button" class="primary" data-dav-save onclick={() => void testDavServers(a, true)} disabled={d.busy}>Save</button>
                   {:else if tab === "subscription" && changingAddress === a.id}
                     <span class="as-hint">The current address stays until the new one is saved.</span>
                     <button type="button" class="quiet" data-cancel-address onclick={() => cancelAddress(a)} disabled={addressBusy}>Cancel</button>
@@ -3553,6 +3830,110 @@
     gap: var(--space-2);
   }
   /* Card p5-15: a CalDAV and CardDAV account (settings-acct-sheet-dav, settings-acct-sheet-list-dav). */
+  .dv-pair {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    max-width: 440px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-sizing: border-box;
+  }
+  .dv-pair > :global(svg) {
+    color: var(--text-tertiary);
+    flex: none;
+  }
+  .dv-pair > div {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  .dv-pair b {
+    font-weight: var(--weight-strong);
+    color: var(--text);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+  .dv-pair small {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .dv-none {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    line-height: 1.45;
+    max-width: 440px;
+  }
+  .dv-none > :global(svg),
+  .dv-none > .spin-icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--text-tertiary);
+  }
+  .dv-none.err {
+    color: var(--danger);
+  }
+  .spin-icon {
+    display: inline-grid;
+    animation: dv-spin 1s linear infinite;
+  }
+  @keyframes dv-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spin-icon {
+      animation: none;
+    }
+  }
+  .dv-also {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  .dv-also input {
+    margin-top: 2px;
+  }
+  .dv-also b {
+    display: block;
+    font-weight: var(--weight-strong);
+    color: var(--text);
+    font-size: var(--text-md);
+  }
+  .dv-also small {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .af-v.opt {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+  }
+  .row.account.nested {
+    margin-left: 34px;
+  }
+  .row.account.nested .initial {
+    width: 26px;
+    height: 26px;
+  }
   .initial.dav {
     display: grid;
     place-items: center;

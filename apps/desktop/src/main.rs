@@ -45,7 +45,11 @@ mod dev_server_conversation_test;
 #[cfg(test)]
 mod dev_server_copy_folder_test;
 #[cfg(test)]
+mod dev_server_dav_pairing_test;
+#[cfg(test)]
 mod dev_server_dav_test;
+#[cfg(test)]
+mod dev_server_dav_write_test;
 #[cfg(test)]
 mod dev_server_directory_test;
 #[cfg(test)]
@@ -348,6 +352,11 @@ fn main() {
             subscription::refresh_subscription,
             dav::discover_dav,
             dav::add_dav_account,
+            dav::dav_sync_states,
+            dav::set_dav_same_password,
+            dav::change_dav_servers,
+            dav::repair_dav,
+            dav::sync_pim_on_open,
             commands::add_imap_account,
             commands::start_oauth_sign_in,
             commands::reopen_oauth_sign_in,

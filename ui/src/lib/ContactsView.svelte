@@ -17,6 +17,7 @@
     ContactInput,
     ContactRow,
     CoreBridge,
+    DavSyncState,
     EmailRow,
     EntryLabel,
     EventHit,
@@ -28,6 +29,7 @@
   import ShareDialog from "./ShareDialog.svelte";
   import DirectoryPane from "./DirectoryPane.svelte";
   import { isLinked, shareMenuLabel } from "./sharing";
+  import { groupHead, syncLine, withPairs } from "./dav";
   import { accountColour, accountColourStyle, groupByOffer, withoutText } from "./accounts";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
@@ -85,8 +87,42 @@
   let dirAccount = $state<number | null>(null);
   let tree = $state<Tree[]>([]);
   /** Accounts with address books or a directory, each own account followed by its linked ones (D50); the others are named in one line. */
-  const grouped = $derived(groupByOffer(tree.map((t) => ({ ...t, id: t.account.id, parentId: t.account.parentId })), (t) => t.books.length > 0 || t.directory));
-  const withoutLine = $derived(withoutText(grouped.without.filter((t) => !isLinked(t.account)).map((t) => t.account.name), "address books"));
+  const grouped = $derived.by(() => {
+    const g = groupByOffer(tree.map((t) => ({ ...t, id: t.account.id, parentId: t.account.parentId })), (t) => t.books.length > 0 || t.directory);
+    // A paired CalDAV and CardDAV account follows its mail account (card p5-15).
+    const order = withPairs(g.shown.map((t) => t.account));
+    return { shown: order.map((a) => g.shown.find((t) => t.account === a)!), without: g.without };
+  });
+  const withoutLine = $derived(
+    withoutText(
+      grouped.without
+        // A mail account whose paired address books are shown under its name is not named (card p5-15).
+        .filter((t) => !isLinked(t.account) && !grouped.shown.some((s) => s.account.pairedWith === t.account.id))
+        .map((t) => t.account.name),
+      "address books",
+    ),
+  );
+  /** The refresh of each CalDAV and CardDAV account (card p5-15). */
+  let davSync = $state<Record<number, DavSyncState>>({});
+  onMount(() => {
+    // Opening the module refreshes CalDAV address books last refreshed more
+    // than five minutes ago (D83, "Sync timing").
+    void bridge.syncPimOnOpen("contacts").catch(() => {});
+    void bridge
+      .davSyncStates()
+      .then((list) => {
+        for (const st of list) davSync[st.accountId] = st;
+      })
+      .catch(() => {});
+    let stop: (() => void) | undefined;
+    void bridge
+      .onDavSync((st) => {
+        davSync[st.accountId] = st;
+        if (!st.syncing) void reload();
+      })
+      .then((s) => (stop = s));
+    return () => stop?.();
+  });
   let booksNav = $state<HTMLElement | null>(null);
   let loaded = $state(false);
   /** The address book (and group) shown. */
@@ -660,16 +696,19 @@
   <div class="shell">
     <nav class="books" aria-label="Address books" bind:this={booksNav}>
       {#each grouped.shown as t (t.account.id)}
+        {@const head = groupHead(t.account, accounts)}
+        {@const line = syncLine(davSync[t.account.id], t.account.dav ? t.account.host : null, "contacts")}
         <div
           class="account"
           class:linked={isLinked(t.account)}
-          class:coloured={accountColour(accounts, t.account.id) !== null}
-          style={accountColourStyle(accounts, t.account.id)}
+          class:coloured={accountColour(accounts, head.id) !== null}
+          style={accountColourStyle(accounts, head.id)}
           data-account={t.account.id}
         >
-          <span class="account-name">{t.account.name}</span>
-          {#if isLinked(t.account)}<span class="shared-pill">Shared</span>{:else}<span class="address">{t.account.username}</span>{/if}
+          <span class="account-name">{head.name}</span>
+          {#if isLinked(t.account)}<span class="shared-pill">Shared</span>{:else}<span class="address">{head.username}</span>{/if}
         </div>
+        {#if line}<p class="dav-st" class:err={line.error} data-dav-sync={t.account.id}>{line.text}</p>{/if}
         {#each t.books as b (b.id)}
           <button
             class="nav"
@@ -1528,5 +1567,15 @@
     display: inline-flex;
     margin-left: var(--space-2);
     color: var(--text-tertiary);
+  }
+  /* The first refresh of a CalDAV account, or its sign-in failure (card p5-15). */
+  .dav-st {
+    margin: 0;
+    padding: 0 10px 4px;
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+  .dav-st.err {
+    color: var(--danger);
   }
 </style>

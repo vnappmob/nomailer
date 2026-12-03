@@ -72,6 +72,27 @@ export interface CoreBridge {
    * then.
    */
   addDavAccount(request: NewDavAccount): Promise<Account>;
+  /** A paired CalDAV and CardDAV account uses, or stops using, its mail account's password (card p5-15). */
+  setDavSamePassword(accountId: number, same: boolean): Promise<void>;
+  /**
+   * Tests a CalDAV and CardDAV account's servers as edited, with its stored
+   * password, and with `save` stores them once they answer. Rejects with a
+   * `BridgeError`; nothing is stored then.
+   */
+  changeDavServers(accountId: number, calendars: string | null, contacts: string | null, save: boolean): Promise<DavServerCheck>;
+  /** Check against published settings: the servers the address publishes now. Changes nothing. */
+  repairDav(accountId: number): Promise<DavServerCheck>;
+  /** The refresh state of the CalDAV and CardDAV accounts that have one in this app run (card p5-15). */
+  davSyncStates(): Promise<DavSyncState[]>;
+  /**
+   * The Calendar or Contacts module opened: refreshes the CalDAV and CardDAV
+   * accounts of that kind last refreshed more than five minutes ago (D83).
+   * Resolves with their ids once they are done; `onDavSync` and
+   * `onPimChanged` report the progress and the result.
+   */
+  syncPimOnOpen(kind: "calendar" | "contacts"): Promise<number[]>;
+  /** Calls `handler` when a CalDAV and CardDAV account's refresh starts or ends (card p5-15). */
+  onDavSync(handler: (state: DavSyncState) => void): Promise<() => void>;
   /**
    * The shell can add IMAP accounts (the desktop app; browsers cannot open
    * connections to mail servers).
@@ -1526,6 +1547,14 @@ export interface Account {
   /** For a CalDAV and CardDAV account (card p5-15): its servers, for the Server tab. */
   dav?: DavServers | null;
   /**
+   * For a CalDAV and CardDAV account found from a mail account (card p5-15,
+   * D83): that mail account's id. Its calendars and address books are shown
+   * under the mail account. Null or missing otherwise.
+   */
+  pairedWith?: number | null;
+  /** Such a paired account uses the mail account's password (`paired_secret`). */
+  pairedSecret?: boolean;
+  /**
    * The account's mail is downloaded (POP3): its folders and mail are on
    * this computer only, and the user creates folders of their own here
    * (card p6-03, D74). Missing means no.
@@ -1637,7 +1666,31 @@ export interface NewDavAccount {
   hosts: string[];
   /** A user name other than the address, when entered. */
   username: string | null;
+  /** Empty with `samePassword`. */
   password: string;
+  /** The mail account to pair the new account with (card p5-15, slice 3). */
+  pairedWith?: number | null;
+  /** Use that mail account's password: the shell copies it into the new account's own item. */
+  samePassword?: boolean;
+}
+
+/** The servers of a CalDAV and CardDAV account after a test, a save or Repair (card p5-15). */
+export interface DavServerCheck {
+  calendars: string | null;
+  contacts: string | null;
+  /** They differ from the stored ones. */
+  changed: boolean;
+}
+
+/** A CalDAV and CardDAV account's refresh (card p5-15, `cal-calendars-dav`). */
+export interface DavSyncState {
+  accountId: number;
+  /** A refresh is running. */
+  syncing: boolean;
+  /** Nothing was stored yet: the first refresh. */
+  first: boolean;
+  /** The kind of the last refresh's failure (`auth`, `network`, `other`), or null. */
+  error: string | null;
 }
 
 /** A CalDAV and CardDAV account's servers (card p5-15). */

@@ -3,24 +3,27 @@
   // reference `settings-add-account-start`, `settings-add-account-dav` and
   // `settings-dav-states`). Step 1 takes an address, or a server URL and a
   // user name; discovery sends no password. Step 2 shows the hosts found and
-  // asks for the password, which goes only to those hosts after Add. Pairing
-  // with a mail account (slice 3) is not here: step 2 always has a Password
-  // field.
+  // asks for the password, which goes only to those hosts after Add. When the
+  // address is one of the user's mail accounts, the new account is paired
+  // with it (slice 3) and uses its password unless the user clears the box.
   import type { Snippet } from "svelte";
   import type { Account, CoreBridge, DavDiscovery } from "../bridge";
   import { BridgeError } from "../bridge";
-  import { domainOf, foundHosts, hostList, lookedLines, urlProblem, viaText } from "./dav";
+  import { domainOf, foundHosts, hostList, lookedLines, pairingFor, urlProblem, viaText } from "./dav";
   import Icon from "./Icon.svelte";
   import Sheet from "./Sheet.svelte";
 
   let {
     bridge,
+    accounts = [],
     lead,
     onadded,
     oncancel,
     onsubscribe,
   }: {
     bridge: CoreBridge;
+    /** The user's accounts, to pair the new one with the mail account of the same address. */
+    accounts?: Account[];
     /** What to add (the kind cards), shown on step 1. */
     lead?: Snippet;
     onadded: (account: Account) => void;
@@ -43,6 +46,10 @@
   let search = 0;
 
   const urlError = $derived(manual ? urlProblem(url) : null);
+  /** The mail account of the address typed, which the new account is paired with (`settings-add-account-dav`). */
+  const pair = $derived(manual ? null : pairingFor(address, accounts));
+  let same = $state(true);
+  const asksPassword = $derived(pair === null || !same);
   const hosts = $derived(found ? foundHosts(found) : []);
   /** The address the account is for: the user name when a URL was entered. */
   const who = $derived(manual ? username.trim() : address.trim());
@@ -77,6 +84,7 @@
   function change() {
     found = null;
     password = "";
+    same = true;
     error = null;
     passwordRefused = false;
     phase = "form";
@@ -95,7 +103,7 @@
   }
 
   async function add() {
-    if (!found || busy || password === "") return;
+    if (!found || busy || (asksPassword && password === "")) return;
     busy = true;
     error = null;
     passwordRefused = false;
@@ -105,12 +113,16 @@
         url: manual ? url.trim() : null,
         hosts,
         username: manual ? username.trim() : null,
-        password,
+        password: asksPassword ? password : "",
+        pairedWith: pair?.id ?? null,
+        samePassword: pair !== null && same,
       });
       onadded(account);
     } catch (e) {
       error = message(e);
       passwordRefused = e instanceof BridgeError && e.kind === "auth";
+      // The mail account's password was refused: ask for one (`settings-dav-found-refused`).
+      if (passwordRefused && pair && same) same = false;
     } finally {
       busy = false;
     }
@@ -157,6 +169,25 @@
         <dt>Connection</dt><dd>Encrypted (HTTPS)</dd>
       </dl>
     </section>
+    {#if pair}
+      <p class="paired" data-dav-paired={pair.id}>
+        <Icon name="link" size={14} /><span>Paired with <b>{pair.name}</b> ({pair.username}): shown under it in Calendar and Contacts.</span>
+      </p>
+      <label class="opt">
+        <input
+          type="checkbox"
+          bind:checked={same}
+          disabled={busy}
+          onchange={() => {
+            password = "";
+            passwordRefused = false;
+          }}
+          data-dav-same-password
+        />
+        <span>Use the same password as {pair.name}</span>
+      </label>
+    {/if}
+    {#if asksPassword}
     <label class="fld">
       Password for {hostList(hosts)}
       <input
@@ -173,6 +204,7 @@
         use:focusOnMount
       />
     </label>
+    {/if}
     <p class="key"><Icon name="lock" size={12} /> NoMailer sends the password only to {hostList(hosts)}, after you choose Add.</p>
     {#if error}
       <div class="res bad" role="alert" data-dav-error>
@@ -183,7 +215,7 @@
     {#snippet footer()}
       {#if !manual}<button type="button" class="link start" onclick={enterUrl} disabled={busy}>Enter a server URL…</button>{/if}
       <button type="button" onclick={oncancel} disabled={busy}>Cancel</button>
-      <button type="submit" class="primary" disabled={busy || password === ""}>{busy ? "Adding…" : "Add"}</button>
+      <button type="submit" class="primary" disabled={busy || (asksPassword && password === "")}>{busy ? "Adding…" : "Add"}</button>
     {/snippet}
   </Sheet>
 {:else if phase === "result" && found}
@@ -453,5 +485,27 @@
   }
   .start {
     margin-right: auto;
+  }
+  .paired {
+    margin: 0;
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+  }
+  .paired :global(svg) {
+    color: var(--accent);
+    flex: none;
+  }
+  .paired b {
+    color: var(--text);
+    font-weight: var(--weight-strong);
+  }
+  .opt {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    font-size: var(--text-md);
   }
 </style>

@@ -800,6 +800,8 @@ impl Store for MemStore {
                     remote_account: None,
                     owner_email: None,
                     colour: Some(colour),
+                    paired_with: None,
+                    paired_secret: false,
                 },
             );
             id
@@ -846,6 +848,8 @@ impl Store for MemStore {
                             remote_account: Some(l.remote_account.clone()),
                             owner_email: l.owner_email.clone(),
                             colour: Some(colour),
+                            paired_with: None,
+                            paired_secret: false,
                         },
                     );
                     created.push(id);
@@ -989,7 +993,33 @@ impl Store for MemStore {
         for id in linked {
             self.delete_account(id)?;
         }
-        self.with(|s| s.remove_account_rows(account))
+        self.with(|s| {
+            // As `ON DELETE SET NULL` on `paired_with` in SQLite.
+            for a in s.accounts.values_mut() {
+                if a.paired_with == Some(account) {
+                    a.paired_with = None;
+                    a.paired_secret = false;
+                }
+            }
+            s.remove_account_rows(account);
+        })
+    }
+
+    fn set_account_pairing(
+        &self,
+        account: AccountId,
+        paired_with: Option<AccountId>,
+        same_secret: bool,
+    ) -> Result<(), StoreError> {
+        if paired_with == Some(account) {
+            return Err(StoreError("an account cannot be paired with itself".into()));
+        }
+        self.with(|s| {
+            if let Some(a) = s.accounts.get_mut(&account) {
+                a.paired_with = paired_with;
+                a.paired_secret = paired_with.is_some() && same_secret;
+            }
+        })
     }
 
     fn accounts(&self) -> Result<Vec<Account>, StoreError> {

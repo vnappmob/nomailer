@@ -85,6 +85,13 @@ pub struct AccountDto {
     /// account's Server tab.
     #[serde(skip_serializing_if = "Option::is_none")]
     dav: Option<DavDto>,
+    /// For a CalDAV and CardDAV account found from a mail account (card
+    /// p5-15, D83): that mail account's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paired_with: Option<i64>,
+    /// Such an account uses its mail account's password.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    paired_secret: bool,
 }
 
 /// A CalDAV and CardDAV account's servers as the Server tab shows them.
@@ -191,6 +198,8 @@ impl From<Account> for AccountDto {
                 }
             }),
             dav: DavDto::of(&a.session_url),
+            paired_with: a.paired_with.map(|p| p.0),
+            paired_secret: a.paired_secret,
         }
     }
 }

@@ -19,6 +19,7 @@ use nomailer_backend_dav::{DavAccount, DavAddress, Via};
 use nomailer_core::backend::mail::MailError;
 use nomailer_core::backend::pim::PimKind;
 use nomailer_core::model::{Account, AccountId, NewAccount, secret_key};
+use nomailer_core::pim::PimStore as _;
 use nomailer_core::shell::{Clock, SecretStore as _, Store};
 use nomailer_core::sync::SyncReport;
 use serde::Serialize;
@@ -27,22 +28,71 @@ use crate::mail::{App, Failure, mail_error, store_error};
 use crate::platform::SystemClock;
 use crate::subscription::{NoMailBackend, NoMailPim};
 
-/// How often the background thread refreshes a DAV account.
-const REFRESH_MS: i64 = 15 * 60 * 1000;
+/// A module opened on a DAV account's calendars or contacts refreshes them
+/// when the last refresh is older than this (D83, "Sync timing").
+const ON_OPEN_MS: i64 = 5 * 60 * 1000;
 
-/// When each account was last refreshed (or last failed), for the app run.
-static REFRESHED_AT: Mutex<Option<HashMap<i64, i64>>> = Mutex::new(None);
+/// The event that tells the UI a DAV account's refresh started or ended.
+pub const DAV_SYNC: &str = "dav-sync";
 
-fn last_refresh(id: AccountId) -> Option<i64> {
-    REFRESHED_AT
-        .lock()
-        .ok()
-        .and_then(|m| m.as_ref().and_then(|m| m.get(&id.0).copied()))
+/// What the UI shows for one DAV account's refresh: under the account's
+/// group in Calendar and Contacts (`cal-calendars-dav`).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DavSyncDto {
+    pub account_id: i64,
+    /// A refresh is running.
+    pub syncing: bool,
+    /// Nothing was stored yet: the first refresh.
+    pub first: bool,
+    /// The kind of the last refresh's failure (`auth`, `network`, …), or
+    /// `None` when it succeeded or none ended yet.
+    pub error: Option<&'static str>,
 }
 
-fn note_refresh(id: AccountId, at: i64) {
-    if let Ok(mut m) = REFRESHED_AT.lock() {
-        m.get_or_insert_with(HashMap::new).insert(id.0, at);
+#[derive(Debug, Clone, Copy, Default)]
+struct Run {
+    syncing: bool,
+    first: bool,
+    error: Option<&'static str>,
+    /// When the last refresh started.
+    at: Option<i64>,
+}
+
+/// Each DAV account's refresh, for the app run.
+static RUNS: Mutex<Option<HashMap<i64, Run>>> = Mutex::new(None);
+
+fn with_runs<T>(f: impl FnOnce(&mut HashMap<i64, Run>) -> T) -> T {
+    let mut guard = RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+fn dto(id: i64, r: Run) -> DavSyncDto {
+    DavSyncDto {
+        account_id: id,
+        syncing: r.syncing,
+        first: r.first,
+        error: r.error,
+    }
+}
+
+fn publish(app: &App, id: AccountId) {
+    use tauri::Emitter;
+    let run = with_runs(|m| m.get(&id.0).copied().unwrap_or_default());
+    if let Some(handle) = app.handle.get() {
+        let _ = handle.emit(DAV_SYNC, dto(id.0, run));
+    }
+}
+
+/// The error kind the UI branches on.
+fn kind_name(kind: nomailer_core::backend::mail::ErrorKind) -> &'static str {
+    use nomailer_core::backend::mail::ErrorKind;
+    match kind {
+        ErrorKind::Auth => "auth",
+        ErrorKind::Network => "network",
+        _ => "other",
     }
 }
 
@@ -65,9 +115,11 @@ pub fn connect(app: &App, account: &Account, password: &str) -> Result<NoMailBac
     ))))
 }
 
-/// Refreshes a DAV account's calendars and contacts: every 15 minutes, or at
-/// once with `force` (Sync, Refresh now, a new account). The caller holds
-/// the sync lock. Returns the counts of both kinds together, or a default
+/// Refreshes a DAV account's calendars and contacts as the side-step
+/// schedule asks (D79, D83 "Sync timing"): both every 15 minutes, at once
+/// with `force` (Sync, Refresh now, a new account), and the kinds the queue
+/// just wrote or a module asked for in between. The caller holds the sync
+/// lock. Returns the counts of the kinds refreshed together, or a default
 /// report when nothing was due.
 ///
 /// # Errors
@@ -76,15 +128,45 @@ pub fn connect(app: &App, account: &Account, password: &str) -> Result<NoMailBac
 pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncReport, Failure> {
     let id = account.id;
     let now = SystemClock.now_unix_millis();
-    if !force && last_refresh(id).is_some_and(|at| (0..REFRESH_MS).contains(&(now - at))) {
+    let steps = crate::side_steps::take(id, now, force);
+    let kinds: Vec<PimKind> = [
+        (steps.calendars, PimKind::Calendar),
+        (steps.contacts, PimKind::Contacts),
+    ]
+    .into_iter()
+    .filter_map(|(due, k)| due.then_some(k))
+    .collect();
+    if kinds.is_empty() {
         return Ok(SyncReport::default());
     }
-    note_refresh(id, now);
+    let first = [PimKind::Calendar, PimKind::Contacts]
+        .iter()
+        .all(|k| app.store.pim_object_state(id, *k).ok().flatten().is_none());
+    with_runs(|m| {
+        let r = m.entry(id.0).or_default();
+        r.syncing = true;
+        r.first = first;
+        r.at = Some(now);
+    });
+    publish(app, id);
+    let result = refresh_kinds(app, id, &kinds).await;
+    with_runs(|m| {
+        let r = m.entry(id.0).or_default();
+        r.syncing = false;
+        r.first = false;
+        r.error = result.as_ref().err().map(|f| kind_name(f.kind));
+    });
+    publish(app, id);
+    result
+}
+
+async fn refresh_kinds(app: &App, id: AccountId, kinds: &[PimKind]) -> Result<SyncReport, Failure> {
     let mut backend = crate::mail::connect_account(app, id)
         .await
         .map_err(Failure::from)?;
     let mut total = SyncReport::default();
-    for kind in [PimKind::Calendar, PimKind::Contacts] {
+    for kind in kinds {
+        let kind = *kind;
         match nomailer_core::pim::sync::sync_kind(&mut backend, &app.store, id, kind).await {
             Ok(report) => {
                 if report.supported {
@@ -131,6 +213,49 @@ pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncRe
         );
     }
     Ok(total)
+}
+
+/// The DAV accounts whose refresh of `kind` is due because a module showing
+/// them opened: the last one started more than five minutes ago, or none
+/// did in this app run. Each is asked for `kind` at its next sync.
+pub fn due_on_open(app: &App, kind: PimKind, now: i64) -> Vec<AccountId> {
+    let accounts = app.store.accounts().unwrap_or_default();
+    let mut out = Vec::new();
+    for a in accounts {
+        let Some(address) = DavAddress::parse(&a.session_url) else {
+            continue;
+        };
+        let offers = match kind {
+            PimKind::Calendar => address.cal.is_some(),
+            PimKind::Contacts => address.card.is_some(),
+        };
+        let run = with_runs(|m| m.get(&a.id.0).copied().unwrap_or_default());
+        if !offers
+            || run.syncing
+            || run
+                .at
+                .is_some_and(|at| (0..ON_OPEN_MS).contains(&(now - at)))
+        {
+            continue;
+        }
+        crate::side_steps::request(
+            a.id,
+            crate::side_steps::Steps {
+                calendars: kind == PimKind::Calendar,
+                contacts: kind == PimKind::Contacts,
+                ..crate::side_steps::Steps::NONE
+            },
+        );
+        out.push(a.id);
+    }
+    out
+}
+
+/// Forgets an account's refresh state (removed, or its settings changed).
+pub fn forget(id: AccountId) {
+    with_runs(|m| {
+        m.remove(&id.0);
+    });
 }
 
 /// Signs in to a stored DAV account with `password` by listing its
@@ -232,7 +357,7 @@ fn discovery_dto(found: &Found, domain: String, mail_host: Option<String>) -> Di
 
 /// Looks for the servers of an address, or reads a server URL the user
 /// entered. Sends no credentials.
-async fn discover(
+pub(crate) async fn discover(
     app: &App,
     address: &str,
     url: Option<&str>,
@@ -363,18 +488,54 @@ fn announce(handle: &tauri::AppHandle, id: AccountId) {
 }
 
 /// What the Add account sheet sends when the user chooses Add.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NewDavAccount {
     /// The address typed.
-    address: String,
+    pub(crate) address: String,
     /// The server URL typed, when the user entered one.
-    url: Option<String>,
+    pub(crate) url: Option<String>,
     /// The hosts the sheet showed; the password goes nowhere else.
-    hosts: Vec<String>,
+    pub(crate) hosts: Vec<String>,
     /// A user name other than the address, when entered.
-    username: Option<String>,
-    password: String,
+    pub(crate) username: Option<String>,
+    /// Empty when `same_password` is set.
+    #[serde(default)]
+    pub(crate) password: String,
+    /// The mail account the servers were found from, or whose address the
+    /// user typed (card p5-15, slice 3): the new account is paired with it.
+    #[serde(default)]
+    pub(crate) paired_with: Option<i64>,
+    /// Use the paired mail account's password: the shell copies it into
+    /// the new account's own secret item.
+    #[serde(default)]
+    pub(crate) same_password: bool,
+}
+
+/// The mail account a new DAV account may be paired with: one of the
+/// user's own mail accounts (not a linked one).
+fn pairable(app: &App, id: AccountId) -> Result<Account, Failure> {
+    app.store
+        .account(id)
+        .map_err(|e| Failure::other(store_error(&e)))?
+        .filter(|a| a.parent.is_none() && crate::subscription::provides_mail(&a.session_url))
+        .ok_or_else(|| Failure::other("That mail account is gone. Add the calendars by hand."))
+}
+
+/// The password of the mail account a new DAV account is paired with,
+/// read once to copy it into the new account's own item (D83, "Secret").
+async fn mail_password(app: &App, mail: &Account) -> Result<String, Failure> {
+    if nomailer_backend_imap::AccountAddress::signs_in_with_oauth(&mail.session_url) {
+        return Err(Failure::other(
+            "This mail account signs in through the browser. Type the password for the calendars.",
+        ));
+    }
+    match app.secrets.get(&secret_key(mail.id)).await {
+        Ok(Some(p)) if !p.is_empty() => Ok(p),
+        _ => Err(Failure::other(
+            "The password of the mail account could not be read. Type it here.",
+        )),
+    }
 }
 
 /// Adds a DAV account after the user chose Add: signs in at the hosts they
@@ -387,23 +548,9 @@ pub async fn add_dav_account(
     push: PushState<'_>,
     request: NewDavAccount,
 ) -> Result<crate::commands::AccountDto, crate::commands::FailureDto> {
-    let NewDavAccount {
-        address,
-        url,
-        hosts,
-        username,
-        password,
-    } = request;
     let app = std::sync::Arc::clone(&app);
     let account = crate::commands::blocking_checked(move || {
-        let account = crate::commands::block_on(add(
-            &app,
-            &address,
-            url.as_deref(),
-            &hosts,
-            username.as_deref(),
-            &password,
-        ))?;
+        let account = crate::commands::block_on(add_request(&app, request))?;
         if let Err(e) =
             crate::commands::block_on(crate::mail::refresh_subscription(&app, account.id))
         {
@@ -424,6 +571,105 @@ pub async fn add_dav_account(
     Ok(crate::commands::AccountDto::from(account))
 }
 
+/// Adds the DAV account the sheet asked for and pairs it with its mail
+/// account: with `same_password`, that account's password is copied into
+/// the new account's own item. The first refresh is the caller's.
+///
+/// # Errors
+///
+/// As [`add`]; also when the mail account is gone or its password cannot
+/// be read.
+pub async fn add_request(app: &App, request: NewDavAccount) -> Result<Account, Failure> {
+    let NewDavAccount {
+        address,
+        url,
+        hosts,
+        username,
+        password,
+        paired_with,
+        same_password,
+    } = request;
+    let mail = paired_with
+        .map(|id| pairable(app, AccountId(id)))
+        .transpose()?;
+    let password = match (&mail, same_password) {
+        (Some(m), true) => mail_password(app, m).await?,
+        _ => password,
+    };
+    let mut account = add(
+        app,
+        &address,
+        url.as_deref(),
+        &hosts,
+        username.as_deref(),
+        &password,
+    )
+    .await?;
+    if let Some(m) = &mail {
+        // Best effort: an unpaired account still works.
+        let _ = app
+            .store
+            .set_account_pairing(account.id, Some(m.id), same_password);
+        // It takes the mail account's colour (settings-acct-sheet-list-dav).
+        let _ = app.store.set_account_colour(account.id, m.colour);
+        if let Ok(Some(a)) = app.store.account(account.id) {
+            account = a;
+        }
+    }
+    Ok(account)
+}
+
+/// The refresh state of every DAV account that has one, for a window that
+/// just opened.
+#[tauri::command]
+pub fn dav_sync_states() -> Vec<DavSyncDto> {
+    with_runs(|m| m.iter().map(|(id, r)| dto(*id, *r)).collect())
+}
+
+/// The Calendar or Contacts module opened: refreshes the DAV accounts of
+/// that kind whose last refresh is older than five minutes (D83, "Sync
+/// timing"). Returns once they are done; the UI follows them through
+/// [`DAV_SYNC`] and `pim-changed`.
+#[tauri::command]
+pub async fn sync_pim_on_open(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    kind: String,
+) -> Result<Vec<i64>, crate::commands::FailureDto> {
+    use tauri::Emitter;
+    let kind = PimKind::parse(&kind).ok_or_else(|| {
+        crate::commands::FailureDto::from("Unknown kind of calendar data.".to_owned())
+    })?;
+    let app = std::sync::Arc::clone(&app);
+    let due = due_on_open(&app, kind, SystemClock.now_unix_millis());
+    let ids: Vec<i64> = due.iter().map(|a| a.0).collect();
+    let synced = crate::commands::blocking_checked(move || {
+        let mut out = Vec::new();
+        for id in due {
+            match crate::commands::block_on(crate::mail::sync_checked(&app, id, false)) {
+                Ok(_) => out.push(id),
+                Err(e) => crate::logging::warn(
+                    "sync",
+                    &format!("account {}: refresh on open failed: {:?}", id.0, e.kind),
+                ),
+            }
+        }
+        Ok(out)
+    })
+    .await?;
+    for id in synced {
+        let kinds = nomailer_core::push::SyncKinds {
+            calendar: kind == PimKind::Calendar,
+            contacts: kind == PimKind::Contacts,
+            ..nomailer_core::push::SyncKinds::default()
+        };
+        if let Some(event) = crate::push::pim_event(id, kinds) {
+            let _ = handle.emit(crate::push::PIM_CHANGED, event);
+        }
+    }
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,4 +686,218 @@ mod tests {
         let none = discovery_dto(&Found::default(), "example.test".into(), Some("m".into()));
         assert_eq!((none.status, none.mail_host), ("none", None));
     }
+}
+
+/// The user ticked or cleared "Same password as …" on a paired account, or
+/// changed one password without the other (card p5-15, slice 3).
+#[tauri::command]
+pub fn set_dav_same_password(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    account_id: i64,
+    same: bool,
+) -> Result<(), String> {
+    let id = AccountId(account_id);
+    let account = app
+        .store
+        .account(id)
+        .map_err(|e| store_error(&e))?
+        .ok_or("The account is gone.")?;
+    app.store
+        .set_account_pairing(id, account.paired_with, same)
+        .map_err(|e| store_error(&e))?;
+    crate::windows::notify(&handle, "accounts");
+    Ok(())
+}
+
+/// The homes a change of a DAV account's servers, or Repair, offers.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DavServersDto {
+    pub calendars: Option<String>,
+    pub contacts: Option<String>,
+    /// They differ from the stored ones.
+    pub changed: bool,
+}
+
+/// The stored account and its password, for a DAV account.
+async fn stored_dav(app: &App, id: AccountId) -> Result<(Account, DavAddress, String), Failure> {
+    let account = app
+        .store
+        .account(id)
+        .map_err(|e| Failure::other(store_error(&e)))?
+        .ok_or_else(|| Failure::other("The account is gone."))?;
+    let dav = DavAddress::parse(&account.session_url)
+        .ok_or_else(|| Failure::other("This is not a calendars and contacts account."))?;
+    let password = app
+        .secrets
+        .get(&secret_key(id))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            Failure::new(
+                nomailer_core::backend::mail::ErrorKind::Auth,
+                "Enter the password again in the Server tab.".to_owned(),
+            )
+        })?;
+    Ok((account, dav, password))
+}
+
+/// A home the user typed: `https:` only.
+fn home(text: Option<&str>) -> Result<Option<nomailer_backend_dav::url::Url>, Failure> {
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Ok(None),
+        Some(t) => nomailer_backend_dav::url::Url::parse(t)
+            .map(Some)
+            .map_err(|_| {
+                Failure::other(
+                    "This address is not secure. Use an address that starts with https://.",
+                )
+            }),
+    }
+}
+
+/// Tests a DAV account's servers as typed and, with `save`, stores them;
+/// see [`change_dav_servers`].
+///
+/// # Errors
+///
+/// A home is not `https:`, the sign-in or listing failed, or the store
+/// failed; nothing is stored then.
+pub async fn change_servers(
+    app: &App,
+    id: AccountId,
+    calendars: Option<&str>,
+    contacts: Option<&str>,
+    save: bool,
+) -> Result<DavServersDto, Failure> {
+    let (account, stored, password) = stored_dav(app, id).await?;
+    let cal = home(calendars)?;
+    let card = home(contacts)?;
+    if cal.is_none() && card.is_none() {
+        return Err(Failure::other(
+            "Enter the address of the calendars or the contacts.",
+        ));
+    }
+    let next = DavAddress {
+        cal,
+        card,
+        address: stored.address.clone(),
+        via: stored.via,
+    };
+    let changed = next != stored;
+    let mut trial = account.clone();
+    trial.session_url = next.session_url();
+    check(app, &trial, &password).await?;
+    if save && changed {
+        app.store
+            .change_connection(id, &trial.session_url, &account.username, false)
+            .map_err(|e| Failure::other(store_error(&e)))?;
+        crate::logging::info("account", &format!("account {}: dav servers changed", id.0));
+        if let Err(e) = crate::mail::refresh_subscription(app, id).await {
+            crate::logging::warn(
+                "sync",
+                &format!("account {}: refresh failed: {:?}", id.0, e.kind),
+            );
+        }
+    }
+    Ok(DavServersDto {
+        calendars: next.cal.as_ref().map(|u| u.as_string()),
+        contacts: next.card.as_ref().map(|u| u.as_string()),
+        changed,
+    })
+}
+
+/// Check against published settings for a DAV account; see
+/// [`repair_dav`].
+///
+/// # Errors
+///
+/// Discovery finds nothing, points to another site, or the sign-in fails.
+pub async fn repair(app: &App, id: AccountId) -> Result<DavServersDto, Failure> {
+    let (account, stored, password) = stored_dav(app, id).await?;
+    let (found, _) = discover(app, &stored.address, None).await?;
+    if found.is_empty() || found.is_google() {
+        return Err(Failure::other(
+            "The address no longer publishes calendars or contacts. The servers below stay as they are.",
+        ));
+    }
+    let known: Vec<&nomailer_backend_dav::url::Url> = [stored.cal.as_ref(), stored.card.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let trusted = [found.cal.as_ref(), found.card.as_ref()]
+        .into_iter()
+        .flatten()
+        .all(|c| {
+            known
+                .iter()
+                .any(|k| nomailer_backend_dav::url::host_allowed(k, &c.url))
+        });
+    if !trusted {
+        return Err(Failure::other(
+            "The address now points to another site. Check with your provider, then change the servers by hand.",
+        ));
+    }
+    let fresh = nomailer_backend_dav::sign_in(
+        &app.http,
+        &found,
+        &stored.address,
+        &account.username,
+        &password,
+    )
+    .await
+    .map_err(|e| Failure::new(e.kind(), mail_error(&e)))?;
+    Ok(DavServersDto {
+        calendars: fresh.cal.as_ref().map(|u| u.as_string()),
+        contacts: fresh.card.as_ref().map(|u| u.as_string()),
+        changed: fresh.cal != stored.cal || fresh.card != stored.card,
+    })
+}
+
+/// Tests a DAV account's servers as the user edited them (the homes in the
+/// Server tab, `settings-acct-sheet-dav`), with its stored password sent
+/// only to the hosts the user typed; with `save`, stores them once they
+/// answer and refreshes the account. Nothing is stored when a test fails.
+#[tauri::command]
+pub async fn change_dav_servers(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    account_id: i64,
+    calendars: Option<String>,
+    contacts: Option<String>,
+    save: bool,
+) -> Result<DavServersDto, crate::commands::FailureDto> {
+    let app = std::sync::Arc::clone(&app);
+    let id = AccountId(account_id);
+    let dto = crate::commands::blocking_checked(move || {
+        crate::commands::block_on(change_servers(
+            &app,
+            id,
+            calendars.as_deref(),
+            contacts.as_deref(),
+            save,
+        ))
+    })
+    .await?;
+    if save {
+        announce(&handle, id);
+    }
+    Ok(dto)
+}
+
+/// Check against published settings (Repair) for a DAV account: discovers
+/// again from the stored address and, when the servers found are the
+/// stored hosts or share their parent domain, signs in there with the
+/// stored password to read the homes. Changes nothing; the Server tab
+/// fills its form when they moved, and the user tests and saves.
+#[tauri::command]
+pub async fn repair_dav(
+    app: AppState<'_>,
+    account_id: i64,
+) -> Result<DavServersDto, crate::commands::FailureDto> {
+    let app = std::sync::Arc::clone(&app);
+    let id = AccountId(account_id);
+    crate::commands::blocking_checked(move || crate::commands::block_on(repair(&app, id))).await
 }

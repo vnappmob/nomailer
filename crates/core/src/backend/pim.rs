@@ -250,6 +250,15 @@ pub trait PimBackend {
         notify: bool,
     ) -> impl Future<Output = Result<(), MailError>>;
 
+    /// The server id the last [`Self::update_object`] of `id` gave the
+    /// object, when moving it to another collection changed its id (a DAV
+    /// object's href, card p5-15). Asked once after each successful update;
+    /// the default says the id never changes.
+    fn moved_id(&mut self, kind: PimKind, id: &RemoteObjectId) -> Option<RemoteObjectId> {
+        let _ = (kind, id);
+        None
+    }
+
     /// Sets the colour of a collection (a CSS colour such as `#7c3aed`).
     /// Fails with [`MailError::NotFound`] when the collection is gone and
     /// with [`MailError::Rejected`] when the server refuses the change.

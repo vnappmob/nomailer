@@ -125,6 +125,8 @@ async fn probe<H: HttpClient>(http: &H, url: Url) -> Result<Option<Url>, MailErr
             body: xml::propfind(&["d:current-user-principal"]),
             auth: None,
             max_body: MAX_SMALL,
+            content_type: None,
+            headers: Vec::new(),
         },
     )
     .await;
@@ -278,6 +280,8 @@ async fn propfind0<H: HttpClient>(
             body: xml::propfind(props),
             auth: Some(auth),
             max_body: MAX_SMALL,
+            content_type: None,
+            headers: Vec::new(),
         },
     )
     .await?;

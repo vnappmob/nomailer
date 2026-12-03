@@ -582,7 +582,8 @@ async fn update<B: PimBackend, S: PimStore>(
         .await
     {
         Ok(()) => {
-            store.confirm_object_write(object.id, Some(remote), sent)?;
+            let moved = backend.moved_id(object.kind, remote);
+            store.confirm_object_write(object.id, Some(moved.as_ref().unwrap_or(remote)), sent)?;
             Ok(())
         }
         Err(MailError::NotFound) => {
@@ -825,6 +826,7 @@ pub fn describe(e: &MailError) -> String {
                 "The server did not accept this event or contact.".into()
             }
             "overQuota" => "The account is full.".into(),
+            "noRoom" => "The server has no room for this change.".into(),
             "tooLarge" => "The event or contact is larger than the server accepts.".into(),
             _ => "The server refused the change.".into(),
         },
