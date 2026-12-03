@@ -1029,9 +1029,6 @@ fn runs_on_arrival<B: MailBackend + SieveScripts>(backend: &B) -> bool {
         && !backend.capabilities().email_in_several_mailboxes
 }
 
-/// The mark for the Inbox as stored: the epoch most of its messages share
-/// and the highest place in it; an empty epoch when the Inbox is empty, so
-/// the first message to arrive sets it.
 /// The epoch most of `marks` share.
 fn common_epoch(marks: &[(ArrivalMark, RemoteEmailId)]) -> Option<String> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -1044,6 +1041,9 @@ fn common_epoch(marks: &[(ArrivalMark, RemoteEmailId)]) -> Option<String> {
         .map(|(e, _)| e.to_owned())
 }
 
+/// The mark for the Inbox as stored: the epoch most of its messages share
+/// and the highest place in it; an empty epoch when the Inbox is empty, so
+/// the first message to arrive sets it.
 fn baseline<B: MailBackend, S: Store>(
     backend: &B,
     store: &S,
@@ -1075,7 +1075,7 @@ fn baseline<B: MailBackend, S: Store>(
 }
 
 /// Runs the account's local rules on the messages new in its Inbox at the
-/// sync that gave `report` (card p5-14, D82), once each: those past the
+/// step after a sync (card p5-14, D82), once each: the stored Inbox messages past the
 /// stored mark, still in the Inbox and received within
 /// [`ARRIVAL_WINDOW_MS`]. Marking read, flagging and moving are queued like
 /// the user's changes, so the store shows them at once and the server gets
@@ -1123,7 +1123,8 @@ pub fn apply_on_arrival<B: MailBackend + SieveScripts, S: Store, C: Clock>(
     // Mail the server received before the last step, less a margin for
     // clocks, was in the mailbox already: moved back into the Inbox, it
     // keeps its date and is not new (card p5-14).
-    let not_before = state.at.saturating_sub(MOVED_BACK_MARGIN_MS);
+    // A clock set back does not hold new mail back.
+    let not_before = state.at.min(now).saturating_sub(MOVED_BACK_MARGIN_MS);
     // The stored Inbox, not the sync's report, says what is new, so mail a
     // failed sync stored is still handled at the next step.
     let mut marks: Vec<(ArrivalMark, RemoteEmailId)> = store
@@ -1137,9 +1138,20 @@ pub fn apply_on_arrival<B: MailBackend + SieveScripts, S: Store, C: Clock>(
             state.epoch = epoch;
         }
     }
-    if !marks.is_empty() && !marks.iter().any(|(m, _)| m.epoch == state.epoch) {
-        // The order broke without a listing from scratch: start again from
-        // what is stored, running nothing.
+    // The order broke without a listing from scratch (the newest stored
+    // message is of another epoch): start again from what is stored,
+    // running nothing.
+    let newest = marks
+        .iter()
+        .filter(|(m, _)| m.epoch != state.epoch)
+        .map(|(m, _)| m.place)
+        .max();
+    let newest_here = marks
+        .iter()
+        .filter(|(m, _)| m.epoch == state.epoch)
+        .map(|(m, _)| m.place)
+        .max();
+    if newest.is_some() && newest_here.is_none_or(|here| newest > Some(here)) {
         let fresh = baseline(backend, store, inbox.id, now)?;
         store.set_arrival_mark(account, Some(&fresh))?;
         return Ok(run);

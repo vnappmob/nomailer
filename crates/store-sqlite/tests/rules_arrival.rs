@@ -875,3 +875,18 @@ fn mail_moved_back_into_the_inbox_is_not_filed_again() {
     assert_eq!(run.moved_total(), 1);
     assert_eq!(env.subjects("INBOX"), ["Moved back"]);
 }
+
+#[test]
+fn a_clock_set_back_does_not_hold_new_mail_back() {
+    let mut env = env(vec![receipts_rule()], |_| {});
+    env.clock.0.set(T0 + 2 * 60 * 60 * 1000);
+    let report = env.sync();
+    env.apply(&report, false);
+    // The clock goes back an hour; mail arrives at the new time.
+    env.clock.0.set(T0 + 60 * 60 * 1000);
+    let now = env.clock.0.get();
+    env.server
+        .deliver("receipts@shop.example.test", "After the clock change", now);
+    let report = env.sync();
+    assert_eq!(env.apply(&report, false).moved_total(), 1);
+}

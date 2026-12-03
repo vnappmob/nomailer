@@ -33,21 +33,30 @@ pub struct RulesProgress {
     pub total: u32,
 }
 
-/// Operations waiting in the account's queue.
-pub fn queued(app: &App, id: AccountId) -> usize {
-    app.store.operations(id).map_or(0, |o| o.len())
+/// The newest operation of the account's queue, as a floor for a run's own.
+pub fn queued(app: &App, id: AccountId) -> i64 {
+    app.store
+        .operations(id)
+        .ok()
+        .and_then(|o| o.iter().map(|o| o.id.0).max())
+        .unwrap_or(0)
 }
 
-/// Messages of a run done, from the operations still waiting: `before`
-/// were waiting before the run queued `added` for `total` messages.
+/// Operations of the run still waiting: those newer than `floor`.
+fn waiting(app: &App, id: AccountId, floor: i64) -> usize {
+    app.store
+        .operations(id)
+        .map_or(0, |o| o.iter().filter(|o| o.id.0 > floor).count())
+}
+
+/// Messages of a run done, from its `added` operations, `left` of them
+/// still waiting.
 #[must_use]
-pub fn progress(before: usize, added: usize, waiting: usize, total: u32) -> u32 {
+pub fn progress(added: usize, left: usize, total: u32) -> u32 {
     if added == 0 {
         return total;
     }
-    // Count only the run's own, as if those queued before it were still
-    // waiting: the line may lag, never run ahead.
-    let left = waiting.saturating_sub(before).min(added);
+    let left = left.min(added);
     let done = (added - left) as u64 * u64::from(total) / added as u64;
     u32::try_from(done).unwrap_or(total)
 }
@@ -59,18 +68,18 @@ pub fn watch_run(
     app: std::sync::Arc<App>,
     handle: tauri::AppHandle,
     id: AccountId,
-    before: usize,
+    floor: i64,
     total: u32,
 ) {
     use tauri::Emitter;
-    let added = queued(&app, id).saturating_sub(before);
+    let added = waiting(&app, id, floor);
     let _ = std::thread::Builder::new()
         .name("rules-progress".into())
         .spawn(move || {
             let mut last = u32::MAX;
             let mut since = std::time::Instant::now();
             loop {
-                let done = progress(before, added, queued(&app, id), total);
+                let done = progress(added, waiting(&app, id, floor), total);
                 if done != last {
                     last = done;
                     since = std::time::Instant::now();
@@ -172,13 +181,12 @@ pub fn run(
 /// would.
 #[cfg(test)]
 #[test]
-fn progress_counts_the_runs_own_operations() {
-    // 5 waiting before, the run added 6 for 3 messages.
-    assert_eq!(progress(5, 6, 11, 3), 0);
-    assert_eq!(progress(5, 6, 8, 3), 1);
-    assert_eq!(progress(5, 6, 5, 3), 3);
-    assert_eq!(progress(5, 6, 0, 3), 3);
-    assert_eq!(progress(0, 0, 0, 2), 2);
+fn progress_counts_the_runs_operations_done() {
+    // The run added 6 operations for 3 messages.
+    assert_eq!(progress(6, 6, 3), 0);
+    assert_eq!(progress(6, 4, 3), 1);
+    assert_eq!(progress(6, 0, 3), 3);
+    assert_eq!(progress(0, 0, 2), 2);
 }
 
 #[cfg(test)]

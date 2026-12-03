@@ -955,8 +955,8 @@ fn known_sieve(app: &App, id: AccountId) -> Option<SieveProbe> {
 
 /// Whether the IMAP account's server keeps no rules, so they run on this
 /// computer on arrival (card p5-14, D82): the last definite probe, in this
-/// run or an earlier one; with none, what the last rules step stored. A
-/// probe without a definite answer yet means no.
+/// run or an earlier one; with none, the mode the last rules step stored
+/// (none for a new account).
 fn rules_on_arrival(app: &App, id: AccountId) -> bool {
     restore_sieve(app, id);
     if let Some(without) = app.imap_pools.sieve_without_rules(id) {
@@ -976,7 +976,10 @@ fn rules_on_arrival(app: &App, id: AccountId) -> bool {
 /// under way (card p5-14): an IMAP account with no definite answer yet.
 pub fn rules_checking(app: &App, id: AccountId) -> bool {
     restore_sieve(app, id);
-    app.imap_pools.has_pool(id) && app.imap_pools.sieve_without_rules(id).is_none()
+    app.imap_pools.has_pool(id)
+        && app.imap_pools.sieve_without_rules(id).is_none()
+        // An account whose mode is known keeps it while a probe is retried.
+        && !app.store.rules(id).ok().flatten().is_some_and(|r| r.supported)
 }
 
 /// Whether the account's ManageSieve server (IMAP) or server filters and
@@ -1127,9 +1130,7 @@ async fn probe_in_background(app: &App, handle: &tauri::AppHandle, id: AccountId
 }
 
 /// Probes the ManageSieve server of an IMAP account and records the
-/// outcome. Any failure counts as "no rules", except a network failure on
-/// an account whose rules worked, which keeps them; a network failure
-/// other than a refused connection is tried again sooner. Logs the outcome
+/// outcome, as [`failed_probe`] decides for a failure. Logs the outcome
 /// without host or user. Returns what the account is taken to offer, or
 /// `None` when nothing was recorded (no IMAP account, or its sessions
 /// were dropped since the claim).

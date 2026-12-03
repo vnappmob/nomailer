@@ -1462,7 +1462,11 @@
       stopExport = await b.onExportProgress(exportProgress);
       stopSyncError = await b.onSyncError(backgroundSync);
       stopRulesSorted = await b.onRulesSorted(showRulesSorted);
-      stopRulesProgress = await b.onRulesProgress((p) => (rulesProgress = p.done < p.total ? p : null));
+      stopRulesProgress = await b.onRulesProgress((p) => {
+        // One line: the run still going wins; a finished one clears only itself.
+        if (p.done < p.total) rulesProgress = p;
+        else if (rulesProgress?.accountId === p.accountId) rulesProgress = null;
+      });
       stopSettingsChanged = await b.onSettingsChanged((topic) => void settingsChanged(topic));
       // A composer window closed: its draft may be in Drafts or the Outbox now.
       stopComposerClosed = await b.onComposerClosed(() => void (async () => {
