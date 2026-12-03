@@ -49,7 +49,7 @@ The commands in full, including the opt-in tests against a test server, are in [
 | Migration | PST import, `.ics`, `.vcf` and CSV import |
 | Platforms | macOS, Windows, web |
 
-IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDAV and CardDAV accounts are started early, read-only so far (D83); Linux packages and mobile apps are planned after 1.0. Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
+IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDAV and CardDAV accounts are started early, read-write and paired with the mail account they were found from (D83); Linux packages and mobile apps are planned after 1.0. Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
 
 ## Building an app bundle (macOS)
 
