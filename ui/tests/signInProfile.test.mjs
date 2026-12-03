@@ -21,7 +21,7 @@ const google = {
   serviceName: "Gmail",
   accountName: "Google Account",
   requirement: "2-Step Verification",
-  passwordKind: "app_password",
+  method: "app_password",
   helpUrl: "https://support.google.com/accounts/answer/185833",
 };
 const other = { ...google, providerName: "Example", serviceName: "Example Mail", accountName: "Example ID", requirement: "a second factor" };
@@ -30,7 +30,7 @@ test("only an app password profile changes the field", () => {
   assert.equal(appPassword(google), google);
   assert.equal(appPassword(null), null);
   assert.equal(appPassword(undefined), null);
-  assert.equal(appPassword({ ...google, passwordKind: "other" }), null);
+  assert.equal(appPassword({ ...google, method: "oauth" }), null);
   assert.equal(passwordLabel(google), "App password");
   assert.equal(passwordLabel(null), "Password");
 });

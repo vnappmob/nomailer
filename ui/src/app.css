@@ -823,3 +823,24 @@
 .af-help svg {
   flex: none;
 }
+
+/* A turning sync icon for work that waits on something outside the app (card ux-62: the browser, the mailbox check). */
+.spin-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--accent);
+}
+.spin-icon svg {
+  animation: nm-spin 1.1s linear infinite;
+}
+@keyframes nm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon svg {
+    animation: none;
+  }
+}

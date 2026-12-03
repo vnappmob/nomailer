@@ -4,6 +4,8 @@ import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
 import type {
   AccountSettingsForm,
+  OAuthFinish,
+  OAuthStep,
   OpenTarget,
   RepairReport,
   SettingsSaveOutcome,
@@ -137,6 +139,11 @@ export const nativeBridge: CoreBridge = {
   setAccountColour: (accountId, colour) => invoke<void>("set_account_colour", { accountId, colour }),
   setAccountOrder: (accountIds) => invoke<void>("set_account_order", { accountIds }),
   updatePassword: (accountId, password) => invokeChecked<void>("update_password", { accountId, password }),
+  startOAuthSignIn: (target) => invokeChecked<void>("start_oauth_sign_in", { target }),
+  reopenOAuthSignIn: () => invokeChecked<void>("reopen_oauth_sign_in", {}),
+  cancelOAuthSignIn: () => invoke<void>("cancel_oauth_sign_in"),
+  waitOAuthSignIn: () => invoke<OAuthStep>("wait_oauth_sign_in"),
+  finishOAuthSignIn: (options) => invoke<OAuthFinish>("finish_oauth_sign_in", { options: options ?? {} }),
   accountSettings: (accountId) => invoke<AccountSettingsForm>("account_settings", { accountId }),
   testAccountSettings: (accountId, settings, password) =>
     invokeChecked<SettingsTestReport>("test_account_settings", { accountId, settings, password }),

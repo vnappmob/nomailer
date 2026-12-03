@@ -99,6 +99,8 @@
   import { rovingToolbar } from "../lib/roving";
   import { accountPageTarget, detailsTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
   import AccountServer from "./AccountServer.svelte";
+  import AccountServerOAuth from "./AccountServerOAuth.svelte";
+  import { expiredReason, providerOf, signsInWithOAuth } from "../lib/oauthSignIn";
   import NewFolderDialog from "../lib/NewFolderDialog.svelte";
   import { folderNotFound, folderPath } from "../lib/popFolders";
 
@@ -519,7 +521,9 @@
       next = "accounts";
       const a = accounts.find((x) => x.id === target);
       if (a && hasMail(a)) {
-        signInErrors[target] ??= `The server refused the saved password for ${a.username}.`;
+        signInErrors[target] ??= signsInWithOAuth(a)
+          ? expiredReason(a.signInProfile)
+          : `The server refused the saved password for ${a.username}.`;
         openDetails(target, "server");
       }
     }
@@ -700,6 +704,7 @@
    */
   function attention(a: Account): { level: "ok" | "warn" | "err"; text: string; short?: string } {
     if (signInErrors[a.id] !== undefined) return { level: "err", text: `Can't sign in · ${signInErrors[a.id]}`, short: "Can't sign in" };
+    if (a.sendingOff) return { level: "warn", text: "Can't send · Sending is turned off by your organization", short: "Can't send" };
     if (isFull(quotas[a.id])) return { level: "warn", text: "The mailbox is full" };
     if ((locals[a.id]?.heldDropped ?? 0) > 0) return { level: "warn", text: "Some changes were not made; open the details" };
     return { level: "ok", text: "No problems reported" };
@@ -1511,7 +1516,15 @@
               </div>
             {/snippet}
             <div class="ad-panel" id="ad-panel" role="tabpanel" aria-labelledby="ad-tab-{tab}">
-              {#if tab === "server" && bridge}
+              {#if tab === "server" && bridge && signsInWithOAuth(a)}
+                <AccountServerOAuth
+                  {bridge}
+                  account={a}
+                  signInError={signInErrors[a.id] ?? null}
+                  onsigned={() => void serverSaved(a)}
+                  ondone={requestClose}
+                />
+              {:else if tab === "server" && bridge}
                 <AccountServer
                   {bridge}
                   account={a}
@@ -1833,7 +1846,11 @@
                         <ul>
                           {#if mail}
                             <li>Its mail stored on this computer</li>
-                            <li>{bridge?.settings.passwordsKept === "memory" ? "The password kept in this tab" : "The saved password in the system keychain"}</li>
+                            {#if signsInWithOAuth(a)}
+                              <li data-remove-oauth>The sign-in {providerOf(a.signInProfile)} gave NoMailer, kept in the system keychain</li>
+                            {:else}
+                              <li>{bridge?.settings.passwordsKept === "memory" ? "The password kept in this tab" : "The saved password in the system keychain"}</li>
+                            {/if}
                             {#if outbox > 0}
                               <li data-remove-outbox>{outbox === 1 ? "One message" : `${outbox} messages`} in the Outbox, which will not be sent</li>
                             {/if}
@@ -1847,6 +1864,10 @@
                           {#if mail}
                             <li>Mail, calendars and contacts on the server</li>
                             <li>Your other accounts</li>
+                            {#if signsInWithOAuth(a)}
+                              {@const p = providerOf(a.signInProfile)}
+                              <li data-remove-oauth-access>NoMailer's access in your {p} account. Remove it in the security settings of your {p} account.</li>
+                            {/if}
                           {:else}
                             <li>The published calendar; nothing is sent anywhere</li>
                           {/if}

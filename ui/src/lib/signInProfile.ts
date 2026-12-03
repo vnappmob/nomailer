@@ -10,7 +10,7 @@ import type { SignInProfile } from "../bridge";
 
 /** The profile when it asks for an app password, else null. */
 export function appPassword(profile: SignInProfile | null | undefined): SignInProfile | null {
-  return profile?.passwordKind === "app_password" ? profile : null;
+  return profile?.method === "app_password" ? profile : null;
 }
 
 /** The label of the password field. */

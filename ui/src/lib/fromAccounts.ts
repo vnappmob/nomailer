@@ -11,6 +11,8 @@ export interface FromGroup {
   accountId: number;
   accountName: string;
   identities: Identity[];
+  /** The account's organization turned sending from mail apps off (card ux-62). */
+  sendingOff?: boolean;
   /**
    * Send on behalf of the owners of linked accounts reached through this
    * account (card p4-16): the message goes out from this account's identity
@@ -37,7 +39,7 @@ export interface FromSource {
  * read, or that has none yet, is left out rather than failing the composer.
  */
 export async function loadFromGroups(source: FromSource, draftAccountId: number): Promise<FromGroup[]> {
-  let accounts: Pick<Account, "id" | "name" | "parentId" | "ownerEmail" | "sendOnBehalf" | "mail">[];
+  let accounts: Pick<Account, "id" | "name" | "parentId" | "ownerEmail" | "sendOnBehalf" | "mail" | "sendingOff">[];
   try {
     // An account without mail (D59) has no identities and is not asked.
     accounts = mailAccounts(await source.listAccounts());
@@ -49,7 +51,9 @@ export async function loadFromGroups(source: FromSource, draftAccountId: number)
     accounts.map(async (a): Promise<FromGroup | null> => {
       try {
         const identities = await source.listIdentities(a.id);
-        return identities.length > 0 ? { accountId: a.id, accountName: a.name, identities } : null;
+        return identities.length > 0
+          ? { accountId: a.id, accountName: a.name, identities, ...(a.sendingOff ? { sendingOff: true } : {}) }
+          : null;
       } catch (e) {
         // The composer cannot work without its own account's addresses.
         if (a.id === draftAccountId) throw e;

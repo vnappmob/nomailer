@@ -4808,6 +4808,15 @@
                 server={account.signIn === "server"}
                 onupdate={() => openSettings(passwordPage(account!.id))}
                 onserversettings={changesSettings(account) ? () => openSettings(serverPage(account!.id)) : undefined}
+                oauth={account.signIn === "oauth"
+                  ? {
+                      bridge,
+                      accountId: account.id,
+                      profile: account.signInProfile,
+                      ondetails: () => openSettings(passwordPage(account!.id)),
+                      onsigned: () => void accountsChanged(),
+                    }
+                  : null}
               />
             {/if}
             {#if multi}

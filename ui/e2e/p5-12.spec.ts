@@ -21,7 +21,7 @@ const PROFILE = {
   serviceName: "Gmail",
   accountName: "Google Account",
   requirement: "2-Step Verification",
-  passwordKind: "app_password",
+  method: "app_password",
   helpUrl: "https://support.google.com/accounts/answer/185833",
 };
 const SAYS = "Application-specific password required: https://help.example.test/apw (Failure)";
