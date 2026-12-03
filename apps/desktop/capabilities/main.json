@@ -33,6 +33,7 @@
     "allow-dav-sync-states",
     "allow-sync-pim-on-open",
     "allow-add-dav-account",
+    "allow-set-dav-same-password",
     "allow-remove-account",
     "allow-get-notifications",
     "allow-set-notifications",

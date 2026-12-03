@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-repair-dav"
+description = "Enables the repair_dav command without any pre-configured scope."
+commands.allow = ["repair_dav"]
+
+[[permission]]
+identifier = "deny-repair-dav"
+description = "Denies the repair_dav command without any pre-configured scope."
+commands.deny = ["repair_dav"]
