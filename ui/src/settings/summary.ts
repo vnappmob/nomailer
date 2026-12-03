@@ -52,6 +52,11 @@ export function runCountLine(matched: number, total: number, folder: string): st
     : `${matched} of ${total} messages in ${folder} match the chosen rules.`;
 }
 
+/** The status-bar line while Run rules now sends its changes (approved screen settings-rules-local-run). */
+export function runningLine(done: number, total: number): string {
+  return `Running rules · ${done} of ${total}`;
+}
+
 /** The status-bar line after rules sorted mail that arrived while NoMailer was closed (approved screen mail-rules-local-sorted). */
 export function sortedLine(moved: number): string {
   return moved === 1 ? "Rules moved 1 new message" : `Rules moved ${moved} new messages`;

@@ -20,6 +20,89 @@ use crate::platform::SystemClock;
 /// moved mail.
 pub const RULES_SORTED: &str = "rules-sorted";
 
+/// The event the main window's status bar reads while the changes of Run
+/// rules now are sent: "Running rules · 12 of 23".
+pub const RULES_PROGRESS: &str = "rules-progress";
+
+/// Progress of Run rules now, in messages.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RulesProgress {
+    pub account_id: i64,
+    pub done: u32,
+    pub total: u32,
+}
+
+/// Operations waiting in the account's queue.
+pub fn queued(app: &App, id: AccountId) -> usize {
+    app.store.operations(id).map_or(0, |o| o.len())
+}
+
+/// Messages of a run done, from the operations still waiting: `before`
+/// were waiting before the run queued `added` for `total` messages.
+#[must_use]
+pub fn progress(before: usize, added: usize, waiting: usize, total: u32) -> u32 {
+    if added == 0 {
+        return total;
+    }
+    // Count only the run's own, as if those queued before it were still
+    // waiting: the line may lag, never run ahead.
+    let left = waiting.saturating_sub(before).min(added);
+    let done = (added - left) as u64 * u64::from(total) / added as u64;
+    u32::try_from(done).unwrap_or(total)
+}
+
+/// Reports to the main window how far the changes of Run rules now got,
+/// until they are sent, two minutes pass without progress, or the account
+/// is gone.
+pub fn watch_run(
+    app: std::sync::Arc<App>,
+    handle: tauri::AppHandle,
+    id: AccountId,
+    before: usize,
+    total: u32,
+) {
+    use tauri::Emitter;
+    let added = queued(&app, id).saturating_sub(before);
+    let _ = std::thread::Builder::new()
+        .name("rules-progress".into())
+        .spawn(move || {
+            let mut last = u32::MAX;
+            let mut since = std::time::Instant::now();
+            loop {
+                let done = progress(before, added, queued(&app, id), total);
+                if done != last {
+                    last = done;
+                    since = std::time::Instant::now();
+                    let _ = handle.emit(
+                        RULES_PROGRESS,
+                        RulesProgress {
+                            account_id: id.0,
+                            done,
+                            total,
+                        },
+                    );
+                }
+                if done >= total || since.elapsed() > std::time::Duration::from_secs(120) {
+                    if done < total {
+                        // Offline or failing: the line goes; the changes
+                        // wait in the queue like any other.
+                        let _ = handle.emit(
+                            RULES_PROGRESS,
+                            RulesProgress {
+                                account_id: id.0,
+                                done: total,
+                                total,
+                            },
+                        );
+                    }
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+}
+
 /// Accounts whose rules ran on arrival in this app run: the first step of
 /// each is a catch-up.
 static RAN: Mutex<BTreeSet<AccountId>> = Mutex::new(BTreeSet::new());
@@ -87,6 +170,17 @@ pub fn run(
 
 /// Forgets that the account's rules ran in this app run, as a new app run
 /// would.
+#[cfg(test)]
+#[test]
+fn progress_counts_the_runs_own_operations() {
+    // 5 waiting before, the run added 6 for 3 messages.
+    assert_eq!(progress(5, 6, 11, 3), 0);
+    assert_eq!(progress(5, 6, 8, 3), 1);
+    assert_eq!(progress(5, 6, 5, 3), 3);
+    assert_eq!(progress(5, 6, 0, 3), 3);
+    assert_eq!(progress(0, 0, 0, 2), 2);
+}
+
 #[cfg(test)]
 pub fn forget(id: AccountId) {
     RAN.lock()

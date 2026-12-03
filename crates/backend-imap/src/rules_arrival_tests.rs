@@ -39,6 +39,15 @@ impl Clock for Fixed {
     async fn sleep(&self, _: Duration) {}
 }
 
+/// 2026-12-02 12:00 UTC: the first sync, before the messages of the second.
+struct Early;
+impl Clock for Early {
+    fn now_unix_millis(&self) -> i64 {
+        1_796_212_800_000
+    }
+    async fn sleep(&self, _: Duration) {}
+}
+
 fn settings() -> ImapSettings {
     ImapSettings {
         address: AccountAddress::parse(
@@ -174,7 +183,7 @@ async fn new_inbox_mail_is_filed_through_the_queue() {
         }
     );
     assert_eq!(state.folder_separator, "/");
-    let run = apply_on_arrival(&a, &store, &Fixed, id, &report, true).unwrap();
+    let run = apply_on_arrival(&a, &store, &Early, id, &report, true).unwrap();
     assert_eq!(run.changed, 0);
     assert_eq!(subjects(&store, id, "INBOX"), ["Hello", "Older receipt"]);
 

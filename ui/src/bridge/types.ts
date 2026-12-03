@@ -485,6 +485,8 @@ export interface CoreBridge {
    * closed (card p5-14). Never fires in the web client.
    */
   onRulesSorted(handler: (sorted: RulesSorted) => void): Promise<() => void>;
+  /** Calls `handler` as the changes of Run rules now are sent (card p5-14). Never fires in the web client. */
+  onRulesProgress(handler: (progress: RulesProgress) => void): Promise<() => void>;
   /**
    * Calls `handler` with the account id whenever the shell synced an
    * account by itself (push or the periodic fallback), so the UI can read
@@ -2034,6 +2036,13 @@ export interface LocalRulesRun {
 }
 
 /** A catch-up in which rules moved mail that arrived while NoMailer was closed (card p5-14, D82). */
+/** How far the changes of Run rules now got, in messages (card p5-14). */
+export interface RulesProgress {
+  accountId: number;
+  done: number;
+  total: number;
+}
+
 export interface RulesSorted {
   accountId: number;
   /** The account's name. */

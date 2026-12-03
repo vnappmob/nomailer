@@ -99,3 +99,8 @@ test("kept rules and the status-bar line", () => {
     "Personal: Receipts 6, Family 3. Click to show the rules.",
   );
 });
+
+test("the progress line of Run rules now", async () => {
+  const { runningLine } = await import("../src/settings/summary.ts");
+  assert.equal(runningLine(12, 23), "Running rules · 12 of 23");
+});

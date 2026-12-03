@@ -718,9 +718,10 @@ fn a_catch_up_reports_what_moved() {
     assert!(run.catch_up, "hours after the last step");
     assert_eq!(run.moved.len(), 1);
     assert_eq!(run.moved[0].1, 2);
-    env.server
-        .deliver("receipts@shop.example.test", "While open", T0);
     env.clock.0.set(env.clock.0.get() + 60_000);
+    let now = env.clock.0.get();
+    env.server
+        .deliver("receipts@shop.example.test", "While open", now);
     let report = env.sync();
     let quiet = env.apply(&report, false);
     assert_eq!(quiet.moved_total(), 1);
@@ -820,4 +821,57 @@ fn run_rules_now_counts_then_queues() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn mail_a_failed_sync_stored_is_filed_at_the_next_step() {
+    let mut env = env(vec![receipts_rule()], |_| {});
+    env.clock.0.set(T0 + 60_000);
+    let now = env.clock.0.get();
+    env.server.deliver(
+        "receipts@shop.example.test",
+        "Stored, then the sync failed",
+        now,
+    );
+    // The Inbox is stored, a later folder fails: the rules step never runs.
+    let _lost = env.sync();
+    env.clock.0.set(now + 60_000);
+    let later = env.clock.0.get();
+    env.server
+        .deliver("receipts@shop.example.test", "Next sync", later);
+    let report = env.sync();
+    assert_eq!(
+        report.arrived.len(),
+        1,
+        "the report has only the newer message"
+    );
+    let run = env.apply(&report, false);
+    assert_eq!(run.moved_total(), 2);
+    assert!(env.subjects("INBOX").is_empty());
+    // Nothing runs twice.
+    let report = env.sync();
+    assert_eq!(env.apply(&report, false).changed, 0);
+}
+
+#[test]
+fn mail_moved_back_into_the_inbox_is_not_filed_again() {
+    let mut env = env(vec![receipts_rule()], |_| {});
+    env.clock.0.set(T0 + 60 * 60 * 1000);
+    let report = env.sync();
+    env.apply(&report, false);
+    // A new UID in the Inbox with the date the server first received it:
+    // the user moved it back from Receipts (IMAP MOVE keeps INTERNALDATE).
+    env.server.deliver(
+        "receipts@shop.example.test",
+        "Moved back",
+        T0 - 2 * 60 * 60 * 1000,
+    );
+    let now = env.clock.0.get();
+    env.server
+        .deliver("receipts@shop.example.test", "Really new", now);
+    env.clock.0.set(now + 60_000);
+    let report = env.sync();
+    let run = env.apply(&report, false);
+    assert_eq!(run.moved_total(), 1);
+    assert_eq!(env.subjects("INBOX"), ["Moved back"]);
 }

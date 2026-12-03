@@ -373,6 +373,7 @@ export const bridge: CoreBridge = {
   runLocalRules: () => Promise.reject(new Error("Run rules now is not available in the web client.")),
   deleteKeptRules: () => Promise.reject(new Error("Not available in the web client.")),
   onRulesSorted: () => Promise.resolve(() => {}),
+  onRulesProgress: () => Promise.resolve(() => {}),
   // Push and its fallback sync by themselves (card p4-11).
   onSyncError: async (handler) => {
     await ready;

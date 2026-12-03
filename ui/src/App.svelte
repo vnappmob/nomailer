@@ -38,6 +38,7 @@
     type UpdateOffer,
     type UpdateProgress,
     type RulesSorted,
+    type RulesProgress,
   } from "./bridge";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
@@ -627,6 +628,9 @@
   let stopMenuCommand: (() => void) | undefined;
   let stopSyncError: (() => void) | undefined;
   let stopRulesSorted: (() => void) | undefined;
+  let stopRulesProgress: (() => void) | undefined;
+  /** "Running rules · 12 of 23" while Run rules now sends its changes (card p5-14). */
+  let rulesProgress = $state<RulesProgress | null>(null);
   /** "Rules moved N new messages" (card p5-14): shown for a minute, or until the next sync. */
   let rulesSorted = $state<RulesSorted | null>(null);
   let rulesSortedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1458,6 +1462,7 @@
       stopExport = await b.onExportProgress(exportProgress);
       stopSyncError = await b.onSyncError(backgroundSync);
       stopRulesSorted = await b.onRulesSorted(showRulesSorted);
+      stopRulesProgress = await b.onRulesProgress((p) => (rulesProgress = p.done < p.total ? p : null));
       stopSettingsChanged = await b.onSettingsChanged((topic) => void settingsChanged(topic));
       // A composer window closed: its draft may be in Drafts or the Outbox now.
       stopComposerClosed = await b.onComposerClosed(() => void (async () => {
@@ -1533,6 +1538,7 @@
     stopMenuCommand?.();
     stopSyncError?.();
     stopRulesSorted?.();
+    stopRulesProgress?.();
     clearTimeout(rulesSortedTimer);
     stopUpdateProgress?.();
     updateSchedule?.stop();
@@ -4919,6 +4925,7 @@
       onsignin={() => void showSignIn()}
       onunsaved={() => void showUnsaved()}
       {rulesSorted}
+      {rulesProgress}
       onrulessorted={() => { const id = rulesSorted?.accountId; rulesSorted = null; if (id !== undefined) openSettings(accountPage("rules", id)); }}
       onserversettings={syncError?.kind === "network" && account && changesSettings(account) ? () => openSettings(serverPage(account!.id)) : null}
     />

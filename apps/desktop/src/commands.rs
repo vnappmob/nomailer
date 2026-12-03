@@ -2887,12 +2887,18 @@ pub struct LocalRunDto {
 #[tauri::command]
 pub fn run_local_rules(
     app: AppState<'_>,
+    handle: tauri::AppHandle,
     account_id: i64,
     blocks: Vec<usize>,
     folder: String,
     subfolders: bool,
     run: bool,
 ) -> Result<LocalRunDto, String> {
+    let before = if run {
+        crate::rules_arrival::queued(&app, AccountId(account_id))
+    } else {
+        0
+    };
     let out = nomailer_core::rules_sync::run_local_now(
         &app.store,
         &SystemClock,
@@ -2905,6 +2911,13 @@ pub fn run_local_rules(
     .map_err(|e| queue_error(&e))?;
     if run && out.changed > 0 {
         app.wake_queue();
+        crate::rules_arrival::watch_run(
+            Arc::clone(&app),
+            handle,
+            AccountId(account_id),
+            before,
+            out.changed,
+        );
     }
     Ok(LocalRunDto {
         total: out.total,

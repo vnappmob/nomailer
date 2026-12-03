@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::backend::mail::{
-    ArrivalMark, EmailSummary, Keyword, MailBackend, MailError, MailboxRole, RemoteEmailId,
+    ArrivalMark, Keyword, MailBackend, MailError, MailboxRole, RemoteEmailId,
 };
 use crate::backend::sieve::{SieveScriptInfo, SieveScripts};
 use crate::model::{
@@ -990,6 +990,11 @@ pub(crate) async fn store_rules<B: SieveScripts, S: Store>(
 /// a catch-up after the app was closed files only the last week's mail.
 pub const ARRIVAL_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+/// How much earlier than the last rules step a message may have been
+/// received and still count as new (card p5-14): clocks of the server and
+/// this computer differ.
+pub const MOVED_BACK_MARGIN_MS: i64 = 10 * 60 * 1000;
+
 /// A rules step this long after the last one is a catch-up: mail arrived
 /// while the app was closed or the computer slept.
 pub const CATCH_UP_GAP_MS: i64 = 15 * 60 * 1000;
@@ -1027,6 +1032,18 @@ fn runs_on_arrival<B: MailBackend + SieveScripts>(backend: &B) -> bool {
 /// The mark for the Inbox as stored: the epoch most of its messages share
 /// and the highest place in it; an empty epoch when the Inbox is empty, so
 /// the first message to arrive sets it.
+/// The epoch most of `marks` share.
+fn common_epoch(marks: &[(ArrivalMark, RemoteEmailId)]) -> Option<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (m, _) in marks {
+        *counts.entry(m.epoch.as_str()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(e, _)| e.to_owned())
+}
+
 fn baseline<B: MailBackend, S: Store>(
     backend: &B,
     store: &S,
@@ -1103,51 +1120,80 @@ pub fn apply_on_arrival<B: MailBackend + SieveScripts, S: Store, C: Clock>(
     };
     run.catch_up =
         first_in_run || now.saturating_sub(state.at) >= CATCH_UP_GAP_MS || now < state.at;
-    let mut arrived: Vec<(ArrivalMark, &EmailSummary)> = report
-        .arrived
-        .iter()
-        .filter_map(|s| backend.arrival_mark(&s.id).map(|m| (m, s)))
+    // Mail the server received before the last step, less a margin for
+    // clocks, was in the mailbox already: moved back into the Inbox, it
+    // keeps its date and is not new (card p5-14).
+    let not_before = state.at.saturating_sub(MOVED_BACK_MARGIN_MS);
+    // The stored Inbox, not the sync's report, says what is new, so mail a
+    // failed sync stored is still handled at the next step.
+    let mut marks: Vec<(ArrivalMark, RemoteEmailId)> = store
+        .remote_ids_in_mailbox(inbox.id)?
+        .into_iter()
+        .filter_map(|id| backend.arrival_mark(&id).map(|m| (m, id)))
         .collect();
-    arrived.sort_by_key(|(m, _)| m.place);
+    if state.epoch.is_empty() {
+        // The Inbox was empty at the baseline: what arrived names the epoch.
+        if let Some(epoch) = common_epoch(&marks) {
+            state.epoch = epoch;
+        }
+    }
+    if !marks.is_empty() && !marks.iter().any(|(m, _)| m.epoch == state.epoch) {
+        // The order broke without a listing from scratch: start again from
+        // what is stored, running nothing.
+        let fresh = baseline(backend, store, inbox.id, now)?;
+        store.set_arrival_mark(account, Some(&fresh))?;
+        return Ok(run);
+    }
+    marks.retain(|(m, _)| m.epoch == state.epoch && m.place > state.mark);
+    marks.sort_by_key(|(m, _)| m.place);
     let rules = match store.local_rules(account)? {
         Some(text) => {
             DownloadRules::new(&text, &mailboxes, &rule_folder_separator(store, account)?)
         }
         None => None,
     };
-    for (mark, summary) in arrived {
-        if state.epoch.is_empty() {
-            // The Inbox was empty at the baseline: the first message to
-            // arrive names the epoch.
-            state.epoch.clone_from(&mark.epoch);
-        }
-        if mark.epoch != state.epoch {
-            // The order broke without a listing from scratch: start again
-            // from what is stored, running nothing.
-            state = baseline(backend, store, inbox.id, now)?;
-            break;
-        }
-        if mark.place <= state.mark {
+    for (mark, remote) in marks {
+        state.mark = state.mark.max(mark.place);
+        let Some(email) = store.email_by_remote(account, &remote)? else {
             continue;
-        }
-        state.mark = mark.place;
+        };
+        // The sync's summary has `Cc`; the store keeps none (card p2-23).
+        let summary = report.arrived.iter().find(|s| s.id == remote);
+        let stored;
+        let (headers, received, keywords) = match summary {
+            Some(s) => (Headers::of(s, s.has_attachment), s.received_at, &s.keywords),
+            None => {
+                let Some(item) = store.email(email)? else {
+                    continue;
+                };
+                stored = item;
+                (
+                    Headers {
+                        from: &stored.from,
+                        to: &stored.to,
+                        cc: &[],
+                        subject: stored.subject.as_deref().unwrap_or_default(),
+                        has_attachment: stored.has_attachment,
+                    },
+                    stored.received_at,
+                    &stored.keywords,
+                )
+            }
+        };
         // `received_at` is in seconds.
-        if summary
-            .received_at
-            .is_some_and(|t| t.saturating_mul(1000) < now.saturating_sub(ARRIVAL_WINDOW_MS))
-        {
+        if received.is_some_and(|t| {
+            let t = t.saturating_mul(1000);
+            t < now.saturating_sub(ARRIVAL_WINDOW_MS) || t < not_before
+        }) {
             continue;
         }
         let Some(rules) = &rules else {
             continue;
         };
-        let decision = rules.decide(&Headers::of(summary, summary.has_attachment), None);
+        let decision = rules.decide(&headers, None);
         if !decision.acts() {
             continue;
         }
-        let Some(email) = store.email_by_remote(account, &summary.id)? else {
-            continue;
-        };
         // Moved or deleted elsewhere since it arrived: not the rules' to
         // file.
         if !store.email_mailboxes(email)?.contains(&inbox.remote_id) {
@@ -1159,7 +1205,7 @@ pub fn apply_on_arrival<B: MailBackend + SieveScripts, S: Store, C: Clock>(
             .and_then(|r| mailboxes.iter().find(|m| &m.remote_id == r))
             .map(|m| m.id)
             .filter(|to| *to != inbox.id);
-        match file(store, clock, email, summary, &decision, inbox.id, to) {
+        match file(store, clock, email, keywords, &decision, inbox.id, to) {
             Ok(()) => {
                 run.changed += 1;
                 if let Some(to) = to {
@@ -1183,15 +1229,15 @@ fn file<S: Store, C: Clock>(
     store: &S,
     clock: &C,
     email: crate::model::EmailId,
-    summary: &EmailSummary,
+    keywords: &std::collections::BTreeSet<Keyword>,
     decision: &rules::local::Decision,
     from: MailboxId,
     to: Option<MailboxId>,
 ) -> Result<(), QueueError> {
-    if decision.mark_read && !summary.keywords.contains(&Keyword::new(Keyword::SEEN)) {
+    if decision.mark_read && !keywords.contains(&Keyword::new(Keyword::SEEN)) {
         crate::queue::set_keyword(store, clock, email, Keyword::SEEN, true)?;
     }
-    if decision.flag && !summary.keywords.contains(&Keyword::new(Keyword::FLAGGED)) {
+    if decision.flag && !keywords.contains(&Keyword::new(Keyword::FLAGGED)) {
         crate::queue::set_keyword(store, clock, email, Keyword::FLAGGED, true)?;
     }
     if let Some(to) = to {

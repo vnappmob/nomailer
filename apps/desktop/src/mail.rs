@@ -962,9 +962,8 @@ fn rules_on_arrival(app: &App, id: AccountId) -> bool {
     if let Some(without) = app.imap_pools.sieve_without_rules(id) {
         return without;
     }
-    if app.imap_pools.sieve(id).is_some() {
-        return false;
-    }
+    // No definite answer: the mode the last rules step stored stays; a new
+    // account has none and runs no rules here.
     app.store.rules(id).ok().flatten().is_some_and(|r| {
         matches!(
             r.script,
@@ -1148,7 +1147,7 @@ async fn probe_sieve(
     };
     // Whether the last answer was definite (card p5-14, D82): a passing
     // failure keeps it, as it keeps rules that worked.
-    let known_definite = app.imap_pools.sieve_without_rules(id).is_some();
+    let failures = app.imap_pools.sieve_failures(id);
     let (probe, retry_soon, pending) = match result {
         Ok(probe) => (probe, false, false),
         Err(e) => {
@@ -1156,21 +1155,13 @@ async fn probe_sieve(
                 "sync",
                 &format!("account {}: sieve probe failed: {:?}", id.0, e.kind()),
             );
-            match known {
-                Some(known) if e.is_transient() && (known.supports_rules() || known_definite) => {
-                    if let AccountBackend::Imap(b) = backend {
-                        b.set_sieve(known.clone());
-                    }
-                    (known, true, false)
-                }
-                // A network failure before any answer is tried again soon
-                // and is no answer yet; a refused connection, sign-in or
-                // STARTTLS is a definite "no rules" and stands longer.
-                _ => {
-                    let passing = e.is_transient() && !refused_connection(&e);
-                    (SieveProbe::default(), passing, passing)
-                }
+            let outcome = failed_probe(e.is_transient() || refused_connection(&e), failures, known);
+            if outcome.2
+                && let AccountBackend::Imap(b) = backend
+            {
+                b.set_sieve(outcome.0.clone());
             }
+            outcome
         }
     };
     crate::logging::info(
@@ -1188,6 +1179,72 @@ async fn probe_sieve(
         b.set_rules_on_arrival(rules_on_arrival(app, id));
     }
     kept.then_some(probe)
+}
+
+/// What a failed ManageSieve probe records: the probe, whether to retry
+/// soon, whether it is still no answer. A connection that failed or was
+/// refused is no answer the first time: the last answer and so the mode
+/// stay, and the probe runs again soon. The second in a row is a definite
+/// "no rules". A server that answered without what rules need (STARTTLS,
+/// PLAIN, the sign-in) is a definite "no rules" at once (card p5-14, D82).
+fn failed_probe(
+    connection: bool,
+    failures: u32,
+    known: Option<SieveProbe>,
+) -> (SieveProbe, bool, bool) {
+    if connection && failures == 0 {
+        (known.unwrap_or_default(), true, true)
+    } else {
+        (SieveProbe::default(), false, false)
+    }
+}
+
+#[cfg(test)]
+mod failed_probe_tests {
+    use super::*;
+    use crate::imap_pool::ImapPools;
+
+    fn rules() -> SieveProbe {
+        SieveProbe {
+            offered: true,
+            extensions: vec!["fileinto".into(), "imap4flags".into()],
+        }
+    }
+
+    /// A server that keeps rules stays in server mode after one failed
+    /// connection, and goes to rules on this computer after two in a row.
+    #[test]
+    fn two_failed_connections_in_a_row_flip_the_mode() {
+        let pools = ImapPools::default();
+        let id = AccountId(1);
+        pools.remember_sieve(id, rules(), false, false, 0, None);
+        assert_eq!(pools.sieve_without_rules(id), Some(false));
+        let (p, soon, pending) = failed_probe(true, pools.sieve_failures(id), Some(rules()));
+        assert!(p.supports_rules() && soon && pending);
+        pools.remember_sieve(id, p, soon, pending, 1, None);
+        assert_eq!(
+            pools.sieve_without_rules(id),
+            None,
+            "no answer: the mode stays"
+        );
+        let (p, soon, pending) = failed_probe(true, pools.sieve_failures(id), Some(rules()));
+        assert!(!p.supports_rules() && !soon && !pending);
+        pools.remember_sieve(id, p, soon, pending, 2, None);
+        assert_eq!(pools.sieve_without_rules(id), Some(true));
+    }
+
+    /// A new account whose first probe fails has no answer and runs no
+    /// rules here; a refused sign-in is a definite "no rules".
+    #[test]
+    fn a_first_failure_is_no_answer_but_a_refused_sign_in_is() {
+        let pools = ImapPools::default();
+        let (p, soon, pending) = failed_probe(true, 0, None);
+        pools.remember_sieve(AccountId(2), p, soon, pending, 0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(2)), None);
+        let (p, soon, pending) = failed_probe(false, 0, Some(rules()));
+        pools.remember_sieve(AccountId(3), p, soon, pending, 0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(3)), Some(true));
+    }
 }
 
 async fn connect_pop3(account: &Account, password: String) -> Result<Pop3Backend, MailError> {

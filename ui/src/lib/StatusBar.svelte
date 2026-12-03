@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { RulesSorted } from "../bridge";
-  import { sortedLine, sortedTitle } from "../settings/summary";
+  import { runningLine, sortedLine, sortedTitle } from "../settings/summary";
   import Icon from "./Icon.svelte";
   /**
    * The status bar (D28): sync state, outbox, and on the right automatic
@@ -26,6 +26,7 @@
     onserversettings,
     rulesSorted = null,
     onrulessorted,
+    rulesProgress = null,
   }: {
     syncing: boolean;
     /** The account a running sync is at, and the new messages found so far. */
@@ -56,6 +57,8 @@
     rulesSorted?: RulesSorted | null;
     /** Opens the rules of that account. */
     onrulessorted?: () => void;
+    /** Run rules now is sending its changes (card p5-14; settings-rules-local-run). */
+    rulesProgress?: { done: number; total: number } | null;
   } = $props();
 
   const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -85,6 +88,9 @@
   {/if}
   {#if unsaved > 0 && onunsaved}
     <button class="item link-like bad-text" onclick={onunsaved}>{unsaved} {unsaved === 1 ? "change" : "changes"} not saved</button>
+  {/if}
+  {#if rulesProgress && rulesProgress.done < rulesProgress.total}
+    <span class="item" data-rules-progress><Icon name="rules" size={12} />{runningLine(rulesProgress.done, rulesProgress.total)}</span>
   {/if}
   {#if rulesSorted && rulesSorted.moved > 0}
     <button

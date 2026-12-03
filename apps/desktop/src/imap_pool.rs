@@ -36,9 +36,13 @@ pub struct SieveCheck {
     pub retry_soon: bool,
     pub offered: bool,
     pub extensions: Vec<String>,
-    /// No definite answer yet: a network failure before any answer (card
-    /// p5-14, D82). A record without it, written before, is definite.
+    /// No definite answer yet: a connection that failed or was refused
+    /// once (card p5-14, D82). A record without it, written before, is
+    /// definite unless it was to be retried soon.
     pub pending: bool,
+    /// Probes in a row whose connection failed or was refused; the second
+    /// is a definite "no rules" (card p5-14, D82).
+    pub failures: u32,
 }
 
 impl SieveCheck {
@@ -54,6 +58,12 @@ impl SieveCheck {
     /// before it was made.
     fn due(&self, now_ms: i64) -> bool {
         now_ms < self.at || now_ms.saturating_sub(self.at) >= self.ttl_ms()
+    }
+
+    /// Whether the record is a definite answer: not a first failed
+    /// connection, nor a passing failure written before card p5-14.
+    fn definite(&self) -> bool {
+        !self.pending && !self.retry_soon
     }
 
     fn probe(&self) -> SieveProbe {
@@ -119,8 +129,16 @@ impl ImapPools {
         self.sieve_lock()
             .checks
             .get(&account)
-            .filter(|c| !c.pending)
+            .filter(|c| c.definite())
             .map(|c| !c.probe().supports_rules())
+    }
+
+    /// Probes in a row whose connection failed or was refused, as recorded.
+    pub fn sieve_failures(&self, account: AccountId) -> u32 {
+        self.sieve_lock()
+            .checks
+            .get(&account)
+            .map_or(0, |c| c.failures)
     }
 
     /// Whether the account has a pool: it is an IMAP account this run
@@ -208,12 +226,18 @@ impl ImapPools {
             }
             state.probing.remove(&account);
         }
+        let failures = if pending {
+            state.checks.get(&account).map_or(0, |c| c.failures) + 1
+        } else {
+            0
+        };
         let check = SieveCheck {
             at: now_ms,
             retry_soon,
             offered: probe.offered,
             extensions: probe.extensions,
             pending,
+            failures,
         };
         state.checks.insert(account, check.clone());
         Some(check)
@@ -435,5 +459,25 @@ mod tests {
         let pools = ImapPools::default();
         pools.restore_sieve(AccountId(2), kept(old));
         assert_eq!(pools.sieve_without_rules(AccountId(2)), Some(true));
+        // One to be retried soon was a passing failure: no answer.
+        let passing: SieveCheck =
+            serde_json::from_str(r#"{"at":1,"retry_soon":true,"offered":false,"extensions":[]}"#)
+                .unwrap();
+        pools.restore_sieve(AccountId(3), kept(passing));
+        assert_eq!(pools.sieve_without_rules(AccountId(3)), None);
+    }
+
+    /// Failed connections in a row are counted; a definite answer resets them.
+    #[test]
+    fn failed_probes_are_counted() {
+        let pools = ImapPools::default();
+        pools.remember_sieve(AccountId(1), offered(), true, true, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 1);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), None);
+        pools.remember_sieve(AccountId(1), offered(), true, true, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 2);
+        pools.remember_sieve(AccountId(1), SieveProbe::default(), false, false, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 0);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), Some(true));
     }
 }
