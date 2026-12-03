@@ -47,6 +47,8 @@ mod dev_server_copy_folder_test;
 #[cfg(test)]
 mod dev_server_dav_test;
 #[cfg(test)]
+mod dev_server_dav_write_test;
+#[cfg(test)]
 mod dev_server_directory_test;
 #[cfg(test)]
 mod dev_server_discovery_test;

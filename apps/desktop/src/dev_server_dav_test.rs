@@ -1,5 +1,5 @@
 //! CalDAV and CardDAV against the JMAP test server's DAV side (card p5-15,
-//! slice 1), through the shell's real HTTP client and DNS, the DAV backend
+//! slices 1 and 2), through the shell's real HTTP client and DNS, the DAV backend
 //! and an in-memory SQLite store. Ignored by default; needs the same
 //! variables as `dev_server_test`.
 //!
@@ -152,8 +152,8 @@ async fn steps(env: &mut Env) -> Result<(), String> {
         if !r.supported || !r.full || collections.is_empty() {
             return Err(format!("{}: nothing synced", kind.as_str()));
         }
-        if collections.iter().any(|c| c.may_write) {
-            return Err("a DAV collection is writable in slice 1".into());
+        if !collections.iter().any(|c| c.may_write) {
+            return Err(format!("{}: no writable collection", kind.as_str()));
         }
     }
 
