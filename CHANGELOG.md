@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.13] - 2026-12-03
+
 ### Fixed
 
 - **The app no longer freezes when it opens after updating to 0.1.12 with a Gmail account.** The first start of 0.1.12 removes the old per-label copies of a Gmail account's messages; on a large mailbox this took many minutes, during which the app did not respond. It now takes seconds. Other large deletions, such as removing an account, are faster too.
@@ -189,7 +191,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/vnappmob/nomailer/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/vnappmob/nomailer/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/vnappmob/nomailer/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/vnappmob/nomailer/compare/v0.1.9...v0.1.10
