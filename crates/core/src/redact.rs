@@ -7,7 +7,8 @@
 //!
 //! It removes: values that follow `password`, `token`, `secret`, `api key`
 //! and similar names, and the rest of an `Authorization` line; `Bearer`
-//! tokens; URLs; email addresses; IPv4 addresses; host names (any dotted
+//! tokens, `XOAUTH2` payloads and words that look like a JWT or an `XOAUTH2`
+//! string (card ux-62); URLs; email addresses; IPv4 addresses; host names (any dotted
 //! name whose last part is letters); and every string it was taught with
 //! [`Redactor::learn`] (user names, domains), whatever its shape. Message
 //! subjects and bodies have no recognizable shape: they must never be
@@ -87,6 +88,7 @@ impl Redactor {
     #[must_use]
     pub fn redact(&self, text: &str) -> String {
         let text = secrets(text);
+        let text = token_words(&text);
         let text = urls(&text);
         let text = emails(&text);
         // Host names first, so a learned domain cannot leave its other
@@ -137,7 +139,7 @@ fn secrets(text: &str) -> String {
             .find(|c: char| !matches!(c, '"' | '\'' | ' '))
             .unwrap_or(rest.len());
         let after = &rest[skipped..];
-        let bearer = lower[start..end] == *"bearer";
+        let bearer = matches!(&lower[start..end], "bearer" | "xoauth2");
         let separated = after.starts_with(['=', ':']);
         if !(separated || bearer && skipped > 0) {
             // Not an assignment: keep the word and go on after it.
@@ -179,10 +181,11 @@ fn secrets(text: &str) -> String {
 /// whether the value runs to the end of the line.
 fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
     let mut best: Option<(usize, usize, bool)> = None;
-    let names = SECRET_NAMES
-        .iter()
-        .map(|n| (*n, false))
-        .chain([("authorization", true), ("bearer", false)]);
+    let names = SECRET_NAMES.iter().map(|n| (*n, false)).chain([
+        ("authorization", true),
+        ("bearer", false),
+        ("xoauth2", false),
+    ]);
     for (name, whole_line) in names {
         if let Some(found) = lower[from..].find(name) {
             let start = from + found;
@@ -192,6 +195,55 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
         }
     }
     best
+}
+
+/// Prefixes of words that are tokens whatever precedes them (card ux-62,
+/// D84): `eyJ` starts the base64url of a JSON object (a JWT, such as an ID
+/// or access token), `dXNlcj` the base64 of `user=` (an `XOAUTH2` string).
+const TOKEN_PREFIXES: &[&str] = &["eyJ", "dXNlcj"];
+
+/// Replaces words that start with one of [`TOKEN_PREFIXES`] and are long
+/// enough to be a token.
+fn token_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let next = TOKEN_PREFIXES
+            .iter()
+            .filter_map(|p| word_start(text, at, p))
+            .min();
+        let Some(start) = next else { break };
+        let len = text[start..]
+            .find(is_token_boundary)
+            .unwrap_or(text.len() - start);
+        out.push_str(&text[at..start]);
+        if len >= 16 {
+            out.push_str("<secret>");
+        } else {
+            out.push_str(&text[start..start + len]);
+        }
+        at = start + len.max(1);
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// The next place at or after `from` where a word starts with `prefix`.
+fn word_start(text: &str, from: usize, prefix: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = text[at..].find(prefix) {
+        let i = at + found;
+        if i == 0 || text[..i].chars().last().is_some_and(is_token_boundary) {
+            return Some(i);
+        }
+        at = i + prefix.len();
+    }
+    None
+}
+
+/// A character that cannot be part of a base64 or base64url token.
+fn is_token_boundary(c: char) -> bool {
+    !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '='))
 }
 
 fn urls(text: &str) -> String {
@@ -414,6 +466,36 @@ mod tests {
         let mut rd = Redactor::new();
         rd.learn("al");
         assert_eq!(rd.redact("all fine, al"), "all fine, al");
+    }
+
+    #[test]
+    fn oauth_tokens_are_dropped() {
+        let rd = Redactor::new();
+        assert_eq!(
+            rd.redact("C: AUTH XOAUTH2 dXNlcj11QGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciB0AQE="),
+            "C: AUTH XOAUTH2 <secret>"
+        );
+        assert_eq!(
+            rd.redact("payload dXNlcj11QGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciB0AQE= sent"),
+            "payload <secret> sent"
+        );
+        assert_eq!(
+            rd.redact("id eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln, next"),
+            "id <secret>, next"
+        );
+        assert_eq!(
+            rd.redact("{\"x\":\"eyJ0eXAiOiJKV1QifQ\"}"),
+            "{\"x\":\"<secret>\"}"
+        );
+        // Short words and words that merely contain the prefix stay.
+        assert_eq!(
+            rd.redact("eyJ is short; keyJson stays"),
+            "eyJ is short; keyJson stays"
+        );
+        assert_eq!(
+            rd.redact("keyJson eyJhbGciOiJSUzI1NiJ9.e30.c2ln"),
+            "keyJson <secret>"
+        );
     }
 
     #[test]
