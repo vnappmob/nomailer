@@ -304,6 +304,8 @@
           passwordNote = "Passwords saved.";
         } catch (e) {
           passwordNote = `Saved for ${account.name}. Calendars and contacts refused it: ${e instanceof Error ? e.message : String(e)}`;
+          // The two passwords now differ: the calendars stop claiming to share this one.
+          await bridge.setDavSamePassword(paired.id, false).catch(() => {});
         }
       } else if (paired) {
         // Only the mail password changed: the calendars stop sharing it.
