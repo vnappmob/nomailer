@@ -88,8 +88,9 @@ impl Redactor {
     #[must_use]
     pub fn redact(&self, text: &str) -> String {
         let text = secrets(text);
-        let text = token_words(&text);
+        // Addresses first: a long address is `<url>`, not a token.
         let text = urls(&text);
+        let text = token_words(&text);
         let text = emails(&text);
         // Host names first, so a learned domain cannot leave its other
         // labels behind (`mail.<redacted>`).
@@ -205,7 +206,9 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
 const TOKEN_PREFIXES: &[&str] = &["eyJ", "dXNlcj", "EwA", "EwB", "EwC"];
 
 /// Words at least this long are tokens when they hold both letters and
-/// digits, whatever they start with (refresh tokens have no fixed prefix).
+/// digits, whatever they start with (refresh tokens have no fixed prefix),
+/// unless they hold a `/`: those are paths, such as a CalDAV event's href or
+/// a log file's, which Microsoft's base64url tokens never contain.
 const LONG_WORD: usize = 40;
 
 /// Replaces words that start with one of [`TOKEN_PREFIXES`] and are long
@@ -221,6 +224,7 @@ fn token_words(text: &str) -> String {
         let word = &rest[..len];
         let prefixed = len >= 16 && TOKEN_PREFIXES.iter().any(|p| word.starts_with(p));
         let long = len >= LONG_WORD
+            && !word.contains('/')
             && word.bytes().any(|b| b.is_ascii_digit())
             && word.bytes().any(|b| b.is_ascii_alphabetic());
         out.push_str(if prefixed || long { "<secret>" } else { word });
@@ -501,6 +505,31 @@ mod tests {
         assert_eq!(
             rd.redact("internationalizationandlocalizationofthingsinwords x1"),
             "internationalizationandlocalizationofthingsinwords x1"
+        );
+    }
+
+    #[test]
+    fn long_paths_and_addresses_keep_their_shape() {
+        // A CalDAV failure (card p5-15): the event's path stays readable and
+        // the server address becomes `<url>`, not a token.
+        let rd = r();
+        assert_eq!(
+            rd.redact(
+                "account 3: dav calendars failed: Http { status: 404, href: \
+                 \"/dav/calendars/user/0b3f9a7c-1e2d-4c5b-8a9f-123456789abc/\" }"
+            ),
+            "account 3: dav calendars failed: Http { status: 404, href: \
+             \"/dav/calendars/user/0b3f9a7c-1e2d-4c5b-8a9f-123456789abc/\" }"
+        );
+        assert_eq!(
+            rd.redact(
+                "PROPFIND https://dav.example.test/remote.php/dav/calendars/u1/personal-2026/ 207"
+            ),
+            "PROPFIND <url> 207"
+        );
+        assert_eq!(
+            rd.redact("log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"),
+            "log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"
         );
     }
 
