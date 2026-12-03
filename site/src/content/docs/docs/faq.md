@@ -15,11 +15,15 @@ Any server that offers JMAP, IMAP or POP3, with SMTP for sending on IMAP and POP
 
 ## Does it work with Gmail, iCloud Mail or Microsoft 365?
 
-Over IMAP, with an app password. For Gmail and iCloud Mail, NoMailer asks for one and links to the provider's instructions; see [Gmail and iCloud Mail](/docs/accounts/#gmail-and-icloud-mail). For other providers, it works if the provider lets you create an app password. Signing in with OAuth is not supported yet, and the Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
+Over IMAP, with an app password. For Gmail and iCloud Mail, NoMailer asks for one and links to the provider's instructions; see [Gmail and iCloud Mail](/docs/accounts/#gmail-and-icloud-mail). Gmail labels are understood: a message with several labels is shown once ([Gmail labels](/docs/accounts/#gmail-labels)). For other providers, it works if the provider lets you create an app password. Signing in with OAuth is not supported yet, and the Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
 
 ## Do I need a JMAP server for calendars and contacts?
 
-Today, yes: calendars and contacts sync with JMAP accounts. CalDAV and CardDAV are planned.
+Today, yes: calendars and contacts sync with JMAP accounts. You can also subscribe to a published calendar from a `webcal:` or `https:` address (read-only). CalDAV and CardDAV for IMAP accounts are on the [roadmap](https://github.com/vnappmob/nomailer/blob/main/docs/03-roadmap.md).
+
+## Do my rules run when NoMailer is closed?
+
+On JMAP accounts, and on IMAP accounts whose server offers ManageSieve, yes: the rules run on the server. On IMAP servers that keep no rules, such as iCloud Mail, and on POP accounts, rules run on this computer while NoMailer is open; mail that arrived meanwhile is sorted the next time it opens. See [Rules](/docs/accounts/#rules).
 
 ## Is NoMailer a mail server?
 
@@ -27,11 +31,11 @@ No. It is a client only. It works well with [Stalwart](https://stalw.art), which
 
 ## Does it work offline?
 
-Yes. Everything you see is read from a copy on your computer. Changes you make offline (sending, moving, flagging, deleting, editing events) wait in a queue and are sent when the connection returns.
+Yes. Everything you see is read from a copy on your computer. Changes you make offline (sending, moving, flagging, deleting, editing events) wait in a queue and are sent when the connection returns. How far back message contents are kept, and how much space they may take, is set per account ([Offline mail](/docs/accounts/#offline-mail)).
 
 ## Which platforms are supported?
 
-macOS is the main platform. Windows and Linux builds are previews: the same app, with much less use behind it. A web client and mobile apps are on the [roadmap](https://github.com/vnappmob/nomailer/blob/main/docs/03-roadmap.md).
+macOS is the main platform. Windows and Linux builds are previews: the same app, with much less use behind it. The repository also contains a web client with a [guide to hosting it](https://github.com/vnappmob/nomailer/blob/main/docs/07-deploying-the-web-client.md) beside a JMAP server; it has not been tried in a production deployment yet. Mobile apps are on the [roadmap](https://github.com/vnappmob/nomailer/blob/main/docs/03-roadmap.md).
 
 ## Is the interface translated?
 

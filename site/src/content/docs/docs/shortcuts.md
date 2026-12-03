@@ -28,6 +28,7 @@ The shortcuts follow the conventions of Outlook, which many business users know,
 | Go to folder | – | <kbd>Ctrl</kbd>+<kbd>Y</kbd> |
 | New folder (inside the focused folder, or at the top on an account) | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | Go to the Inbox | – | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd> |
+| Collapse, expand the focused folder (folder pane) | <kbd>←</kbd>, <kbd>→</kbd> | <kbd>←</kbd>, <kbd>→</kbd> |
 | Next, previous message | <kbd>↓</kbd>, <kbd>↑</kbd> | <kbd>↓</kbd>, <kbd>↑</kbd>, or <kbd>Ctrl</kbd>+<kbd>.</kbd> and <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 | Select all messages (focus in the list) | <kbd>Cmd</kbd>+<kbd>A</kbd> | <kbd>Ctrl</kbd>+<kbd>A</kbd> |
 | Extend the selection | <kbd>Shift</kbd>+<kbd>↓</kbd>, <kbd>Shift</kbd>+<kbd>↑</kbd> | <kbd>Shift</kbd>+<kbd>↓</kbd>, <kbd>Shift</kbd>+<kbd>↑</kbd> |
@@ -42,6 +43,8 @@ The shortcuts follow the conventions of Outlook, which many business users know,
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
 | Save the draft | <kbd>Cmd</kbd>+<kbd>S</kbd> | <kbd>Ctrl</kbd>+<kbd>S</kbd> |
+| Select recipients from the address book | <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> |
+| Quick text menu | <kbd>Cmd</kbd>+<kbd>J</kbd> | <kbd>Ctrl</kbd>+<kbd>J</kbd> |
 | Close, keeping the draft | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 
 ## Moving around

@@ -25,7 +25,9 @@ The first time you open the app, it asks for an account. Type your email address
 
 ## 3. Use it
 
-- Mail, Calendar and Contacts are on the rail at the left (<kbd>Cmd</kbd>+<kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> on macOS; <kbd>Ctrl</kbd> elsewhere).
+- Mail, Calendar and Contacts are on the rail at the left (<kbd>Cmd</kbd>+<kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> on macOS; <kbd>Ctrl</kbd> elsewhere), with a button for each of your accounts below Mail.
+- Add more accounts from Settings → Accounts. **All Inboxes**, **Unread** and **Flagged** at the top of the folder pane show the mail of all of them together.
+- **Sync** next to New message (or <kbd>F9</kbd>) brings every account up to date and sends the Outbox; new mail also arrives on its own.
 - Everything you see is read from a copy on your computer, so the app opens fast and keeps working without a connection. Changes you make offline are sent when you're back online.
 - The keyboard shortcuts are the ones business users already know: [Keyboard shortcuts](/docs/shortcuts/).
 - Moving over from another client, or with old mail in PST files? See [Migrating to NoMailer](/docs/migrating/).
