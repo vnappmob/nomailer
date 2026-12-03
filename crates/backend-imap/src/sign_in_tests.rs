@@ -35,7 +35,7 @@ fn settings(url: &str, typed: &str) -> ImapSettings {
     ImapSettings {
         address,
         user: "user@example.test".into(),
-        password: password_to_send(profile, typed),
+        credential: crate::Credential::Password(password_to_send(profile, typed)),
         name: None,
     }
 }
@@ -72,7 +72,7 @@ async fn google_smtp_refusal_text_is_passed_on_without_status_codes() {
     let smtp = SmtpMock::from_transcript(include_str!("../fixtures/signin-google.smtp"));
     let connector = TestConnector::smtp(smtp.clone());
     let s = settings(GOOGLE, " abcd efgh ijkl mnop ");
-    let err = crate::smtp::check_reporting(&connector, &s.address.smtp, &s.user, &s.password)
+    let err = crate::smtp::check_reporting(&connector, &s.address.smtp, &s.user, &s.credential)
         .await
         .unwrap_err();
     assert_eq!(err.error, MailError::Authentication);
@@ -105,7 +105,7 @@ async fn apple_authenticationfailed_is_passed_on_and_hyphens_stay() {
     let smtp = SmtpMock::from_transcript(include_str!("../fixtures/signin-apple.smtp"));
     let connector = TestConnector::smtp(smtp);
     let s = settings(APPLE, "abcd-efgh-ijkl-mnop");
-    let err = crate::smtp::check_reporting(&connector, &s.address.smtp, &s.user, &s.password)
+    let err = crate::smtp::check_reporting(&connector, &s.address.smtp, &s.user, &s.credential)
         .await
         .unwrap_err();
     assert_eq!(err.error, MailError::Authentication);

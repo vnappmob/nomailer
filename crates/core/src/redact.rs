@@ -7,7 +7,8 @@
 //!
 //! It removes: values that follow `password`, `token`, `secret`, `api key`
 //! and similar names, and the rest of an `Authorization` line; `Bearer`
-//! tokens; URLs; email addresses; IPv4 addresses; host names (any dotted
+//! tokens, `XOAUTH2` payloads and words that look like a JWT or an `XOAUTH2`
+//! string (card ux-62); URLs; email addresses; IPv4 addresses; host names (any dotted
 //! name whose last part is letters); and every string it was taught with
 //! [`Redactor::learn`] (user names, domains), whatever its shape. Message
 //! subjects and bodies have no recognizable shape: they must never be
@@ -87,7 +88,9 @@ impl Redactor {
     #[must_use]
     pub fn redact(&self, text: &str) -> String {
         let text = secrets(text);
+        // Addresses first: a long address is `<url>`, not a token.
         let text = urls(&text);
+        let text = token_words(&text);
         let text = emails(&text);
         // Host names first, so a learned domain cannot leave its other
         // labels behind (`mail.<redacted>`).
@@ -137,7 +140,7 @@ fn secrets(text: &str) -> String {
             .find(|c: char| !matches!(c, '"' | '\'' | ' '))
             .unwrap_or(rest.len());
         let after = &rest[skipped..];
-        let bearer = lower[start..end] == *"bearer";
+        let bearer = matches!(&lower[start..end], "bearer" | "xoauth2");
         let separated = after.starts_with(['=', ':']);
         if !(separated || bearer && skipped > 0) {
             // Not an assignment: keep the word and go on after it.
@@ -179,10 +182,11 @@ fn secrets(text: &str) -> String {
 /// whether the value runs to the end of the line.
 fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
     let mut best: Option<(usize, usize, bool)> = None;
-    let names = SECRET_NAMES
-        .iter()
-        .map(|n| (*n, false))
-        .chain([("authorization", true), ("bearer", false)]);
+    let names = SECRET_NAMES.iter().map(|n| (*n, false)).chain([
+        ("authorization", true),
+        ("bearer", false),
+        ("xoauth2", false),
+    ]);
     for (name, whole_line) in names {
         if let Some(found) = lower[from..].find(name) {
             let start = from + found;
@@ -192,6 +196,46 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
         }
     }
     best
+}
+
+/// Prefixes of words that are tokens whatever precedes them (card ux-62,
+/// D84): `eyJ` starts the base64url of a JSON object (a JWT, such as an ID
+/// or access token), `dXNlcj` the base64 of `user=` (an `XOAUTH2` string),
+/// `EwA`, `EwB` and `EwC` the opaque access tokens Microsoft issues for
+/// personal accounts.
+const TOKEN_PREFIXES: &[&str] = &["eyJ", "dXNlcj", "EwA", "EwB", "EwC"];
+
+/// Words at least this long are tokens when they hold both letters and
+/// digits, whatever they start with (refresh tokens have no fixed prefix),
+/// unless they hold a `/`: those are paths, such as a CalDAV event's href or
+/// a log file's, which Microsoft's base64url tokens never contain.
+const LONG_WORD: usize = 40;
+
+/// Replaces words that start with one of [`TOKEN_PREFIXES`] and are long
+/// enough to be a token, and any long word of letters and digits.
+fn token_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let skip = rest.find(|c| !is_token_boundary(c)).unwrap_or(rest.len());
+        out.push_str(&rest[..skip]);
+        rest = &rest[skip..];
+        let len = rest.find(is_token_boundary).unwrap_or(rest.len());
+        let word = &rest[..len];
+        let prefixed = len >= 16 && TOKEN_PREFIXES.iter().any(|p| word.starts_with(p));
+        let long = len >= LONG_WORD
+            && !word.contains('/')
+            && word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic());
+        out.push_str(if prefixed || long { "<secret>" } else { word });
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// A character that cannot be part of a base64 or base64url token.
+fn is_token_boundary(c: char) -> bool {
+    !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '='))
 }
 
 fn urls(text: &str) -> String {
@@ -414,6 +458,79 @@ mod tests {
         let mut rd = Redactor::new();
         rd.learn("al");
         assert_eq!(rd.redact("all fine, al"), "all fine, al");
+    }
+
+    #[test]
+    fn oauth_tokens_are_dropped() {
+        let rd = Redactor::new();
+        assert_eq!(
+            rd.redact("C: AUTH XOAUTH2 dXNlcj11QGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciB0AQE="),
+            "C: AUTH XOAUTH2 <secret>"
+        );
+        assert_eq!(
+            rd.redact("payload dXNlcj11QGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciB0AQE= sent"),
+            "payload <secret> sent"
+        );
+        assert_eq!(
+            rd.redact("id eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln, next"),
+            "id <secret>, next"
+        );
+        assert_eq!(
+            rd.redact("{\"x\":\"eyJ0eXAiOiJKV1QifQ\"}"),
+            "{\"x\":\"<secret>\"}"
+        );
+        // Short words and words that merely contain the prefix stay.
+        assert_eq!(
+            rd.redact("eyJ is short; keyJson stays"),
+            "eyJ is short; keyJson stays"
+        );
+        assert_eq!(
+            rd.redact("keyJson eyJhbGciOiJSUzI1NiJ9.e30.c2ln"),
+            "keyJson <secret>"
+        );
+    }
+
+    #[test]
+    fn opaque_and_long_tokens_are_dropped() {
+        let rd = Redactor::new();
+        assert_eq!(
+            rd.redact("got EwBwA8l6BAAUO9chh8cJscQLmU+LSWpbnr0vmwwAAYhKPTz1 back"),
+            "got <secret> back"
+        );
+        assert_eq!(
+            rd.redact("refresh 0.AXoAbCdEf12345GhIjKlMnOpQrStUvWxYz0123456789-_ end"),
+            "refresh <secret> end"
+        );
+        // Plain long words without digits and short ones stay.
+        assert_eq!(
+            rd.redact("internationalizationandlocalizationofthingsinwords x1"),
+            "internationalizationandlocalizationofthingsinwords x1"
+        );
+    }
+
+    #[test]
+    fn long_paths_and_addresses_keep_their_shape() {
+        // A CalDAV failure (card p5-15): the event's path stays readable and
+        // the server address becomes `<url>`, not a token.
+        let rd = r();
+        assert_eq!(
+            rd.redact(
+                "account 3: dav calendars failed: Http { status: 404, href: \
+                 \"/dav/calendars/user/0b3f9a7c-1e2d-4c5b-8a9f-123456789abc/\" }"
+            ),
+            "account 3: dav calendars failed: Http { status: 404, href: \
+             \"/dav/calendars/user/0b3f9a7c-1e2d-4c5b-8a9f-123456789abc/\" }"
+        );
+        assert_eq!(
+            rd.redact(
+                "PROPFIND https://dav.example.test/remote.php/dav/calendars/u1/personal-2026/ 207"
+            ),
+            "PROPFIND <url> 207"
+        );
+        assert_eq!(
+            rd.redact("log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"),
+            "log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"
+        );
     }
 
     #[test]

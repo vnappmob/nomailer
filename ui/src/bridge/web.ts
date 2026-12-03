@@ -205,6 +205,12 @@ export const bridge: CoreBridge = {
   setAccountColour: (accountId, colour) => call(() => core.setAccountColour(accountId, colour ?? 0)),
   setAccountOrder: (accountIds) => call(() => core.setAccountOrder(new Float64Array(accountIds))),
   updatePassword: (accountId, password) => call(() => core.updatePassword(accountId, password)),
+  // Microsoft sign-in needs IMAP, which the web client cannot open (D84).
+  startOAuthSignIn: () => Promise.reject(new Error("Add this account in the NoMailer desktop app.")),
+  reopenOAuthSignIn: () => Promise.reject(new Error("Add this account in the NoMailer desktop app.")),
+  cancelOAuthSignIn: () => Promise.resolve(),
+  waitOAuthSignIn: () => Promise.reject(new Error("Add this account in the NoMailer desktop app.")),
+  finishOAuthSignIn: () => Promise.reject(new Error("Add this account in the NoMailer desktop app.")),
   // Changing an account's settings is desktop only (D51); the page hides it.
   accountSettings: notYet("Changing account settings"),
   testAccountSettings: notYet("Changing account settings"),

@@ -43,6 +43,7 @@ fn app(tag: &str) -> App {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     }
 }
 

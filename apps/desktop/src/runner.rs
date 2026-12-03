@@ -101,6 +101,19 @@ async fn run_account(app: &App, account: AccountId) {
         .fold(crate::side_steps::Steps::NONE, |steps, op| {
             steps.union(crate::side_steps::Steps::written_by(&op.kind))
         });
+    // An account added with sending turned off (card ux-62) is marked
+    // until a message from it is sent.
+    let sends = |ops: &[nomailer_core::model::Operation]| {
+        ops.iter()
+            .filter(|op| matches!(op.kind, nomailer_core::model::OperationKind::Send(_)))
+            .count()
+    };
+    let sending_off = app.settings.get().sending_off.contains(&account.0);
+    let sends_before = if sending_off {
+        sends(&app.store.operations(account).unwrap_or_default())
+    } else {
+        0
+    };
     // Mail operations first, then calendar and contact ones (P3), which
     // share the operations table but run in their own loop.
     let report = match run_due(&mut backend, &app.store, &SystemClock, account).await {
@@ -116,6 +129,12 @@ async fn run_account(app: &App, account: AccountId) {
     };
     // The sync below takes the sync lock; never both at once.
     drop(held);
+    if sends_before > 0 && sends(&app.store.operations(account).unwrap_or_default()) < sends_before
+    {
+        let _ = app
+            .settings
+            .update(|s| s.sending_off.retain(|id| *id != account.0));
+    }
     match report {
         Ok(report) if report.done + report.failed + report.deferred + report.rolled_back > 0 => {
             logging::info(

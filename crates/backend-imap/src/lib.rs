@@ -20,6 +20,7 @@ mod account;
 mod address;
 mod backend;
 mod changes;
+pub mod credential;
 pub mod discovery;
 mod flags;
 mod gmail;
@@ -52,6 +53,8 @@ mod sieve_tests;
 mod sign_in_tests;
 #[cfg(test)]
 mod test_connector;
+#[cfg(test)]
+mod xoauth2_tests;
 
 use std::fmt;
 use std::future::Future;
@@ -62,6 +65,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub use account::{ImapAccount, ImapSettings, SieveProbe};
 pub use address::{AccountAddress, AddressError};
 pub use backend::{ImapMailBackend, ServerReport};
+pub use credential::Credential;
 pub use pool::{PoolLimits, SessionPool};
 pub use quota::read_quota_beside;
 pub use sign_in::{SignInError, SignInProfile};

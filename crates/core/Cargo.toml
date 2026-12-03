@@ -25,6 +25,9 @@ ical-rs = { version = "=0.7.1", default-features = false, features = ["jscalenda
 # Reads autoconfig files during account setup; already in the tree through
 # Tauri's plist reader. Pure Rust, builds for wasm32.
 quick-xml = { version = "0.42.0", default-features = false }
+# SHA-256 for the PKCE challenge of the OAuth sign-in (card ux-62, D84);
+# already in the tree through backend-ics. Pure Rust, builds for wasm32.
+sha2 = "0.10.9"
 
 [lints]
 workspace = true

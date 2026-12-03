@@ -38,6 +38,7 @@ fn test_app(name: &str) -> (App, std::path::PathBuf) {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     (app, dir)
 }
@@ -100,11 +101,21 @@ fn dev_server_password_imap() {
     let (app, dir) = test_app("password-imap");
     let s = crate::dev_server_imap_test::settings();
     tauri::async_runtime::block_on(async {
-        let account = mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
-            .await
-            .unwrap();
+        let account = mail::add_imap_account(
+            &app,
+            s.address.clone(),
+            &s.user,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await
+        .unwrap();
         mail::sync(&app, account.id).await.unwrap();
-        update_then_sync(&app, account.id, &s.password).await;
+        update_then_sync(
+            &app,
+            account.id,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await;
         mail::remove_account(&app, account.id).await.unwrap();
     });
     std::fs::remove_dir_all(&dir).unwrap();

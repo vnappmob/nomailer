@@ -1,0 +1,11 @@
+# AUTH XOAUTH2 refused: a 334 with a base64 JSON status, an empty answer,
+# then 535 5.7.8. The shape follows the XOAUTH2 error status; unverified
+# against Exchange Online.
+S: 220 smtp.example.test Microsoft ESMTP MAIL Service ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test Hello
+S: 250 AUTH LOGIN XOAUTH2
+C: AUTH XOAUTH2 dXNlcj11c2VyQGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciBzeW50aGV0aWMtYWNjZXNzLXRva2VuAQE=
+S: 334 eyJzdGF0dXMiOiI0MDEiLCJzY2hlbWVzIjoiYmVhcmVyIiwic2NvcGUiOiJodHRwczovL21haWwuZXhhbXBsZS50ZXN0LyJ9
+C:
+S: 535 5.7.8 Authentication unsuccessful

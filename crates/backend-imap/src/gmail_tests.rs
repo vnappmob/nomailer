@@ -40,9 +40,13 @@ fn all_mail(uid: u32) -> RemoteEmailId {
 
 async fn open(transcript: &str) -> (ImapMailBackend<MockStream>, MockStream) {
     let stream = MockStream::from_transcript(transcript);
-    let backend = ImapMailBackend::login(stream.clone(), USER, PASSWORD)
-        .await
-        .unwrap();
+    let backend = ImapMailBackend::login(
+        stream.clone(),
+        USER,
+        &crate::Credential::Password(PASSWORD.into()),
+    )
+    .await
+    .unwrap();
     (backend, stream)
 }
 
@@ -492,9 +496,13 @@ async fn gmail_with_all_mail_hidden_keeps_a_copy_per_folder() {
 #[tokio::test]
 async fn a_server_without_gmail_extensions_has_no_views_and_sends_nothing_for_them() {
     let stream = MockStream::from_transcript(include_str!("../fixtures/login-condstore.imap"));
-    let mut b = ImapMailBackend::login(stream.clone(), "user@example.org", PASSWORD)
-        .await
-        .unwrap();
+    let mut b = ImapMailBackend::login(
+        stream.clone(),
+        "user@example.org",
+        &crate::Credential::Password(PASSWORD.into()),
+    )
+    .await
+    .unwrap();
     let before = stream.remaining();
     assert!(!b.capabilities().email_in_several_mailboxes);
     assert!(b.views().await.unwrap().is_empty());

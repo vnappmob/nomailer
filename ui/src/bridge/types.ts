@@ -125,6 +125,28 @@ export interface CoreBridge {
    */
   updatePassword(accountId: number, password: string): Promise<void>;
   /**
+   * Starts an OAuth sign-in (card ux-62, D84): opens the provider's page in
+   * the system browser and waits on the loopback interface. Only one runs
+   * at a time; a new one cancels the old. Rejects with a `BridgeError` when
+   * the browser cannot be opened. Desktop only.
+   */
+  startOAuthSignIn(target: OAuthTarget): Promise<void>;
+  /** Opens the same page again (the user closed the tab). */
+  reopenOAuthSignIn(): Promise<void>;
+  /** Cancels the running sign-in, if any; nothing is stored. */
+  cancelOAuthSignIn(): Promise<void>;
+  /**
+   * Resolves when the browser came back and the code was redeemed (or with
+   * the problem). Tokens never reach the UI.
+   */
+  waitOAuthSignIn(): Promise<OAuthStep>;
+  /**
+   * Checks the mailbox (IMAP, then SMTP) with the new token and stores the
+   * account, or for `accountId` replaces its sign-in and makes waiting
+   * changes due.
+   */
+  finishOAuthSignIn(options?: OAuthFinishOptions): Promise<OAuthFinish>;
+  /**
    * The account's connection settings for "Change account settings…" (card
    * ux-41, D51), split into the form's fields by the shell, and the server
    * types the account may change to. Never the password. Desktop only: the
@@ -1473,8 +1495,16 @@ export interface Account {
   /**
    * `server`: the account signed in through the browser's OAuth flow and
    * signs in again instead of taking a new password (web client only).
+   * `oauth`: the account signs in on its provider's page in the system
+   * browser (card ux-62, D84; desktop only); Sign in again… replaces the
+   * password field, and its servers cannot be changed.
    */
-  signIn?: "server";
+  signIn?: "server" | "oauth";
+  /**
+   * The account was added although its organization turned sending off
+   * (SMTP AUTH, card ux-62): it reads mail, sending fails. Missing means no.
+   */
+  sendingOff?: boolean;
   /**
    * For a linked account, another user's account shared with this user
    * (cards p4-16, p4-17): the account it is reached through. Absent or null
@@ -1525,11 +1555,58 @@ export interface SignInProfile {
   serviceName: string;
   /** "not your Google Account password". */
   accountName: string;
-  /** "Creating an app password needs 2-Step Verification". */
+  /** "Creating an app password needs 2-Step Verification"; empty for `oauth`. */
   requirement: string;
-  passwordKind: "app_password";
-  /** The provider's page on creating the password; `https:`. */
+  /**
+   * `app_password`: a password created for one app; `oauth`: the user signs
+   * in on the provider's own page in the system browser and no password is
+   * asked for (card ux-62, D84; desktop shell only).
+   */
+  method: "app_password" | "oauth";
+  /** The provider's page on creating the password, or for `oauth` its personal mail service; `https:`. */
   helpUrl: string;
+}
+
+/**
+ * What the OAuth sign-in of a Microsoft 365 or Outlook.com mailbox (card
+ * ux-62, D84) is for: adding the account at `server` (the `sessionUrl` of a
+ * discovered server whose profile's method is `oauth`) with `email`, or
+ * signing an existing account in again.
+ */
+export type OAuthTarget = { server: string; email: string } | { accountId: number };
+
+/** Why an OAuth sign-in did not complete (D84, "Errors shown to the user"). */
+export type OAuthProblem =
+  /** The organization requires an administrator's approval; `consentUrl` is the link for them. `afterRequest`: the user already asked and came back. */
+  | { kind: "admin_approval"; consentUrl: string }
+  /** The user closed the provider's page or declined; `afterRequest` after an admin approval request (try again once approved). */
+  | { kind: "cancelled"; afterRequest: boolean }
+  /** Five minutes without an answer from the browser. */
+  | { kind: "timeout" }
+  /** The provider or the loopback address could not be reached. */
+  | { kind: "network" }
+  /** The user signed in as `signedInAs`, not as `expected`. */
+  | { kind: "wrong_account"; signedInAs: string; expected: string }
+  /** IMAP refused the token: turned off, or no mailbox. `personal`: a personal account (Outlook.com keeps IMAP off by default). */
+  | { kind: "imap_off"; personal: boolean; serverSays?: string | null }
+  /** IMAP accepted the token but SMTP AUTH is turned off; the account can be added without sending. */
+  | { kind: "smtp_off"; serverSays?: string | null }
+  /** The shell has no OAuth client registered (a build without a client id). */
+  | { kind: "not_configured" }
+  | { kind: "other"; message: string };
+
+/** The browser came back: the user signed in as `signedInAs`, or a problem. */
+export type OAuthStep = { ok: true; signedInAs: string } | { ok: false; problem: OAuthProblem };
+
+/** The mailbox check and the stored account, or a problem. */
+export type OAuthFinish = { ok: true; account: Account } | { ok: false; problem: OAuthProblem };
+
+/** Choices for {@link CoreBridge.finishOAuthSignIn}. */
+export interface OAuthFinishOptions {
+  /** Add the address the user signed in as, after `wrong_account` (adding only). */
+  useSignedIn?: boolean;
+  /** Add the account although sending is turned off, after `smtp_off` (adding only). */
+  withoutSending?: boolean;
 }
 
 /** How a CalDAV and CardDAV server was found (card p5-15). */

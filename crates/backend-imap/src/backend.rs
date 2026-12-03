@@ -18,6 +18,7 @@ use nomailer_core::backend::mail::{
 use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::credential::{Credential, Xoauth2, xoauth2_payload};
 use crate::flags::map_flags;
 use crate::refs::{Cursor, EmailRef, MailboxState, uid_set};
 use crate::sign_in::SignInError;
@@ -320,22 +321,69 @@ pub(crate) async fn starttls<P: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// Reads an IMAP greeting from a stream not yet handed to the IMAP library.
+async fn read_greeting<P: AsyncRead + Unpin>(stream: &mut P) -> Result<(), MailError> {
+    let greeting = read_line(stream).await?;
+    let upper = greeting.to_ascii_uppercase();
+    if upper.starts_with("* BYE") {
+        return Err(MailError::Network("server unavailable".into()));
+    }
+    if !upper.starts_with("* OK") {
+        return Err(MailError::Protocol("unexpected greeting".into()));
+    }
+    Ok(())
+}
+
+/// Asks for the capabilities over an encrypted stream not yet handed to the
+/// IMAP library, and refuses a server that does not list `AUTH=XOAUTH2`
+/// (D84): the token is never sent to a server that did not ask for it.
+pub(crate) async fn require_xoauth2<P: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut P,
+) -> Result<(), MailError> {
+    let network = |e: std::io::Error| MailError::Network(e.kind().to_string());
+    stream
+        .write_all(b"T1 CAPABILITY\r\n")
+        .await
+        .map_err(network)?;
+    stream.flush().await.map_err(network)?;
+    let mut offered = false;
+    loop {
+        let line = read_line(stream).await?;
+        let upper = line.to_ascii_uppercase();
+        if let Some(rest) = upper.strip_prefix("* CAPABILITY ") {
+            offered |= rest.split_whitespace().any(|c| c == "AUTH=XOAUTH2");
+        } else if let Some(rest) = upper.strip_prefix("T1 ") {
+            if !rest.starts_with("OK") {
+                return Err(MailError::Protocol("CAPABILITY refused".into()));
+            }
+            break;
+        }
+    }
+    if offered {
+        Ok(())
+    } else {
+        Err(MailError::Unsupported(
+            "an IMAP server without token sign-in (AUTH=XOAUTH2)",
+        ))
+    }
+}
+
 impl<S> ImapMailBackend<S>
 where
     S: AsyncRead + AsyncWrite + Unpin + fmt::Debug + Send,
 {
     /// Opens a stream through the shell, with implicit TLS or `STARTTLS` as
-    /// the endpoint says, and logs in.
+    /// the endpoint says, and signs in with `credential`.
     pub async fn connect<C>(
         connector: &C,
         endpoint: &Endpoint,
         user: &str,
-        password: &str,
+        credential: &Credential,
     ) -> Result<Self, MailError>
     where
         C: StreamConnector<Stream = S>,
     {
-        Self::connect_reporting(connector, endpoint, user, password)
+        Self::connect_reporting(connector, endpoint, user, credential)
             .await
             .map_err(|e| e.error)
     }
@@ -346,7 +394,7 @@ where
         connector: &C,
         endpoint: &Endpoint,
         user: &str,
-        password: &str,
+        credential: &Credential,
     ) -> Result<Self, SignInError>
     where
         C: StreamConnector<Stream = S>,
@@ -355,63 +403,91 @@ where
         match endpoint.security {
             Security::Tls => {
                 let stream = connector.connect_tls(endpoint).await.map_err(network)?;
-                Self::login_reporting(stream, user, password).await
+                Self::login_reporting(stream, user, credential).await
             }
             Security::StartTls => {
                 let mut plain = connector.connect_plain(endpoint).await.map_err(network)?;
                 starttls(&mut plain).await?;
-                let stream = connector
+                let mut stream = connector
                     .start_tls(plain, &endpoint.host)
                     .await
                     .map_err(network)?;
-                Self::authenticate(Client::new(stream), user, password).await
+                if credential.is_bearer() {
+                    // RFC 2595: what was said before TLS is not trusted.
+                    require_xoauth2(&mut stream).await?;
+                }
+                Self::authenticate(Client::new(stream), user, credential).await
             }
         }
     }
 
-    /// Reads the greeting and logs in over an already encrypted stream.
-    pub async fn login(stream: S, user: &str, password: &str) -> Result<Self, MailError> {
-        Self::login_reporting(stream, user, password)
+    /// Reads the greeting and signs in over an already encrypted stream.
+    pub async fn login(stream: S, user: &str, credential: &Credential) -> Result<Self, MailError> {
+        Self::login_reporting(stream, user, credential)
             .await
             .map_err(|e| e.error)
     }
 
-    async fn login_reporting(stream: S, user: &str, password: &str) -> Result<Self, SignInError> {
+    async fn login_reporting(
+        mut stream: S,
+        user: &str,
+        credential: &Credential,
+    ) -> Result<Self, SignInError> {
+        if credential.is_bearer() {
+            // The greeting and `CAPABILITY` are read before the stream is
+            // handed to the IMAP library, byte by byte, as for `STARTTLS`.
+            read_greeting(&mut stream).await?;
+            require_xoauth2(&mut stream).await?;
+            return Self::authenticate(Client::new(stream), user, credential).await;
+        }
         let mut client = Client::new(stream);
         client
             .read_response()
             .await
             .map_err(|e| MailError::Network(e.kind().to_string()))?
             .ok_or_else(|| MailError::Network("no greeting".into()))?;
-        Self::authenticate(client, user, password).await
+        Self::authenticate(client, user, credential).await
     }
 
-    /// Logs in on a client whose greeting was already read.
+    /// Signs in on a client whose greeting was already read: `LOGIN` with a
+    /// password, `AUTHENTICATE XOAUTH2` with a token (D84).
     async fn authenticate(
         client: Client<S>,
         user: &str,
-        password: &str,
+        credential: &Credential,
     ) -> Result<Self, SignInError> {
-        let mut session = client
-            .login(user, password)
-            .await
-            .map_err(|(e, _)| match e {
-                async_imap::error::Error::No(text) => match refusal_of(&text) {
-                    Refusal::Temporary => {
-                        SignInError::from(MailError::Network("server unavailable".into()))
-                    }
-                    _ => SignInError {
-                        error: MailError::Authentication,
-                        server_says: crate::sign_in::imap_server_says(&text),
-                    },
+        let refused = |e: async_imap::error::Error| match e {
+            async_imap::error::Error::No(text) => match refusal_of(&text) {
+                Refusal::Temporary => {
+                    SignInError::from(MailError::Network("server unavailable".into()))
+                }
+                _ => SignInError {
+                    error: MailError::Authentication,
+                    server_says: crate::sign_in::imap_server_says(&text),
                 },
-                // Only CR and LF fail validation; they cannot be sent in a
-                // quoted string, so this credential cannot be used.
-                async_imap::error::Error::Validate(_) => SignInError::from(MailError::Unsupported(
-                    "a user name or password containing a line break",
-                )),
-                other => SignInError::from(imap_error(other)),
-            })?;
+            },
+            // Only CR and LF fail validation; they cannot be sent in a
+            // quoted string, so this credential cannot be used.
+            async_imap::error::Error::Validate(_) => SignInError::from(MailError::Unsupported(
+                "a user name or password containing a line break",
+            )),
+            other => SignInError::from(imap_error(other)),
+        };
+        let mut session = match credential {
+            Credential::Password(password) => client
+                .login(user, password)
+                .await
+                .map_err(|(e, _)| refused(e))?,
+            Credential::Bearer(token) => {
+                let payload = xoauth2_payload(user, token).ok_or(SignInError::from(
+                    MailError::Unsupported("a user name or token containing control characters"),
+                ))?;
+                client
+                    .authenticate("XOAUTH2", Xoauth2::new(payload))
+                    .await
+                    .map_err(|(e, _)| refused(e))?
+            }
+        };
 
         let caps = session.capabilities().await.map_err(imap_error)?;
         let mut advertised: Vec<String> = caps
@@ -1564,9 +1640,13 @@ mod tests {
 
     async fn open(transcript: &str) -> (ImapMailBackend<MockStream>, MockStream) {
         let stream = MockStream::from_transcript(transcript);
-        let backend = ImapMailBackend::login(stream.clone(), USER, PASSWORD)
-            .await
-            .unwrap();
+        let backend = ImapMailBackend::login(
+            stream.clone(),
+            USER,
+            &crate::Credential::Password(PASSWORD.into()),
+        )
+        .await
+        .unwrap();
         (backend, stream)
     }
 
@@ -1715,9 +1795,13 @@ mod tests {
     #[tokio::test]
     async fn refused_login_is_an_authentication_error() {
         let stream = MockStream::from_transcript(include_str!("../fixtures/login-refused.imap"));
-        let err = ImapMailBackend::login(stream, USER, "wrong-password")
-            .await
-            .unwrap_err();
+        let err = ImapMailBackend::login(
+            stream,
+            USER,
+            &crate::Credential::Password("wrong-password".into()),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, MailError::Authentication);
     }
 
@@ -2166,9 +2250,13 @@ mod tests {
     #[tokio::test]
     async fn condstore_poll_selects_only_changed_folders() {
         let stream = MockStream::from_transcript(include_str!("../fixtures/poll-condstore.imap"));
-        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
-            .await
-            .unwrap();
+        let mut b = ImapMailBackend::login(
+            stream.clone(),
+            "user@example.test",
+            &crate::Credential::Password(PASSWORD.into()),
+        )
+        .await
+        .unwrap();
         b.list_mailboxes().await.unwrap();
         let changes = |name: &str| SyncScope::Mailbox(RemoteMailboxId(name.into()));
         let get = |outcome: ChangesOutcome| match outcome {
@@ -2218,9 +2306,13 @@ mod tests {
     async fn a_read_state_changed_elsewhere_is_polled() {
         let stream =
             MockStream::from_transcript(include_str!("../fixtures/poll-seen-elsewhere.imap"));
-        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
-            .await
-            .unwrap();
+        let mut b = ImapMailBackend::login(
+            stream.clone(),
+            "user@example.test",
+            &crate::Credential::Password(PASSWORD.into()),
+        )
+        .await
+        .unwrap();
         let unread = |boxes: Vec<RemoteMailbox>| boxes[0].unread_emails;
         let poll = |outcome: ChangesOutcome| match outcome {
             ChangesOutcome::Changes(c) => c,
@@ -2264,9 +2356,13 @@ mod tests {
     #[tokio::test]
     async fn an_old_token_is_not_trusted_without_qresync() {
         let stream = MockStream::from_transcript(include_str!("../fixtures/poll-condstore.imap"));
-        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
-            .await
-            .unwrap();
+        let mut b = ImapMailBackend::login(
+            stream.clone(),
+            "user@example.test",
+            &crate::Credential::Password(PASSWORD.into()),
+        )
+        .await
+        .unwrap();
         b.list_mailboxes().await.unwrap();
         // Archive's status matches this token in all but the count, which
         // the token lacks; the transcript's Archive steps follow.
@@ -2288,9 +2384,13 @@ mod tests {
     #[tokio::test]
     async fn without_condstore_every_folder_is_selected() {
         let stream = MockStream::from_transcript(include_str!("../fixtures/poll-nocondstore.imap"));
-        let mut b = ImapMailBackend::login(stream.clone(), "user@example.test", PASSWORD)
-            .await
-            .unwrap();
+        let mut b = ImapMailBackend::login(
+            stream.clone(),
+            "user@example.test",
+            &crate::Credential::Password(PASSWORD.into()),
+        )
+        .await
+        .unwrap();
         b.list_mailboxes().await.unwrap();
         let outcome = b
             .changes(
@@ -2549,7 +2649,7 @@ mod tests {
 
     async fn login_error(transcript: &str) -> MailError {
         let stream = MockStream::from_transcript(transcript);
-        ImapMailBackend::login(stream, USER, PASSWORD)
+        ImapMailBackend::login(stream, USER, &crate::Credential::Password(PASSWORD.into()))
             .await
             .unwrap_err()
     }
@@ -2578,9 +2678,13 @@ mod tests {
     #[tokio::test]
     async fn a_password_with_a_line_break_is_not_reported_as_an_invalid_reference() {
         let stream = MockStream::from_transcript(include_str!("../fixtures/login-plain.imap"));
-        let err = ImapMailBackend::login(stream.clone(), USER, "line\nbreak")
-            .await
-            .unwrap_err();
+        let err = ImapMailBackend::login(
+            stream.clone(),
+            USER,
+            &crate::Credential::Password("line\nbreak".into()),
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, MailError::Unsupported(_)), "{err:?}");
         // Nothing was sent.
         assert_eq!(stream.remaining().len(), 2);

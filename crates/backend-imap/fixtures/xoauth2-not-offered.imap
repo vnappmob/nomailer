@@ -1,0 +1,5 @@
+# A server that does not list AUTH=XOAUTH2: the token is never sent.
+S: * OK Test server ready
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 AUTH=PLAIN
+S: {tag} OK CAPABILITY completed

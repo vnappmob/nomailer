@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use nomailer_backend_imap::{StreamConnector, managesieve, read_quota_beside, smtp};
+use nomailer_backend_imap::{Credential, StreamConnector, managesieve, read_quota_beside, smtp};
 use nomailer_core::backend::import::MailImport;
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailChange, EmailPage, EmailSummary, MailBackend,
@@ -237,7 +237,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &Credential::Password(self.settings.password.clone()),
         )
         .await?;
         self.delivery_receipts = features.dsn;
@@ -261,7 +261,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &Credential::Password(self.settings.password.clone()),
         )
         .await
     }
@@ -279,7 +279,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &Credential::Password(self.settings.password.clone()),
         )
         .await
     }
@@ -671,7 +671,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &Credential::Password(self.settings.password.clone()),
             &envelope,
             &delivery,
         )
@@ -718,7 +718,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &Credential::Password(self.settings.password.clone()),
             &envelope,
             &report.raw,
         )

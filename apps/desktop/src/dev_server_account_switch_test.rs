@@ -164,7 +164,7 @@ fn dev_server_account_switch_imap() {
         tauri::async_runtime::block_on(async move {
             let app = shared;
             let tag = tag();
-            let account = mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
+            let account = mail::add_imap_account(&app, s.address.clone(), &s.user, s.credential.password().unwrap_or_default())
                 .await
                 .unwrap();
             let id = account.id;
@@ -237,7 +237,7 @@ fn dev_server_account_switch_imap() {
                 &app,
                 id,
                 &imap_form,
-                &s.password,
+                s.credential.password().unwrap_or_default(),
                 SaveChoices::default(),
                 "jmap to imap",
             )

@@ -73,6 +73,14 @@ pub struct AccountDto {
     /// in (card p5-12), matched on the stored host names.
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in_profile: Option<SignInProfileDto>,
+    /// `oauth` for an account that signs in through the browser (card
+    /// ux-62, D84); absent for one that signs in with a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in: Option<&'static str>,
+    /// Its organization turned sending from mail apps off (SMTP AUTH) when
+    /// it was added; cleared once a message is sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sending_off: bool,
     /// For a CalDAV and CardDAV account (card p5-15): its servers, for the
     /// account's Server tab.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,8 +128,8 @@ pub struct SignInProfileDto {
     service_name: &'static str,
     account_name: &'static str,
     requirement: &'static str,
-    /// `"app_password"`.
-    password_kind: &'static str,
+    /// `"app_password"` or `"oauth"` (card ux-62, D84).
+    method: &'static str,
     /// Always `https:`.
     help_url: &'static str,
 }
@@ -133,7 +141,7 @@ impl From<&nomailer_backend_imap::SignInProfile> for SignInProfileDto {
             service_name: p.service_name,
             account_name: p.account_name,
             requirement: p.requirement,
-            password_kind: p.password_kind.as_str(),
+            method: p.method.as_str(),
             help_url: p.help_url,
         }
     }
@@ -169,6 +177,9 @@ impl From<Account> for AccountDto {
             can_create_folders: crate::subscription::provides_mail(&a.session_url),
             leaves_on_server: downloads_mail(&a.session_url) && leaves_on_server(&a.session_url),
             sign_in_profile: mail::sign_in_profile(&a.session_url).map(SignInProfileDto::from),
+            sign_in: nomailer_backend_imap::AccountAddress::signs_in_with_oauth(&a.session_url)
+                .then_some("oauth"),
+            sending_off: false,
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
                 match nomailer_backend_dav::DavAddress::parse(&a.session_url) {
                     Some(d) => d.host().to_owned(),
@@ -465,7 +476,9 @@ pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
         .filter(|a| crate::subscription::provides_mail(&a.session_url))
         .collect();
     let senders: Vec<i64> = senders.iter().map(|a| a.id.0).collect();
-    let default = effective_default(app.settings.get().default_account, &senders);
+    let saved = app.settings.get();
+    let default = effective_default(saved.default_account, &senders);
+    let sending_off = saved.sending_off;
     // In the order the user chose (card ux-38, D50); the default above
     // stays the oldest account when none is saved.
     let order = app.store.account_order().map_err(|e| store_error(&e))?;
@@ -483,6 +496,7 @@ pub fn list_accounts(app: AppState<'_>) -> Result<Vec<AccountDto>, String> {
             let behalf =
                 nomailer_core::share::may_send_on_behalf(&app.store, a.id).unwrap_or(false);
             let mut dto = AccountDto::from(a);
+            dto.sending_off = sending_off.contains(&dto.id);
             dto.send_on_behalf = behalf;
             dto.is_default = Some(dto.id) == default;
             dto.calendar = calendar;
@@ -983,6 +997,131 @@ pub async fn add_imap_account(
     push.watch(account.id);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
+}
+
+/// What an OAuth sign-in step answers (card ux-62, D84): `ok`, or the
+/// problem the dialog shows.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthStepDto {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signed_in_as: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<AccountDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<crate::oauth_sign_in::Problem>,
+}
+
+impl OAuthStepDto {
+    fn problem(problem: crate::oauth_sign_in::Problem) -> Self {
+        Self {
+            ok: false,
+            signed_in_as: None,
+            account: None,
+            problem: Some(problem),
+        }
+    }
+}
+
+/// Starts a Microsoft sign-in in the browser (card ux-62, D84); a running
+/// one ends first. Fails when no page could be opened.
+#[tauri::command]
+pub async fn start_oauth_sign_in(
+    app: AppState<'_>,
+    target: crate::oauth_sign_in::Target,
+) -> Result<(), FailureDto> {
+    crate::oauth_sign_in::start(&app, target)
+        .await
+        .map_err(oauth_failure)
+}
+
+/// Opens the running sign-in's page again.
+#[tauri::command]
+pub async fn reopen_oauth_sign_in(app: AppState<'_>) -> Result<(), FailureDto> {
+    crate::oauth_sign_in::reopen(&app)
+        .await
+        .map_err(oauth_failure)
+}
+
+fn oauth_failure(problem: crate::oauth_sign_in::Problem) -> FailureDto {
+    use crate::oauth_sign_in::Problem;
+    FailureDto::from(match problem {
+        Problem::NotConfigured => "This build of NoMailer cannot sign in to Microsoft.".to_owned(),
+        Problem::Network => {
+            "NoMailer could not wait for the browser on this computer. Try again.".to_owned()
+        }
+        Problem::Other { message } => message,
+        _ => "The sign-in could not start. Try again.".to_owned(),
+    })
+}
+
+/// Ends the running sign-in and forgets what it received.
+#[tauri::command]
+pub async fn cancel_oauth_sign_in(app: AppState<'_>) -> Result<(), String> {
+    crate::oauth_sign_in::cancel(&app).await;
+    Ok(())
+}
+
+/// Waits for the browser (at most five minutes) and redeems the code.
+#[tauri::command]
+pub async fn wait_oauth_sign_in(app: AppState<'_>) -> Result<OAuthStepDto, String> {
+    let app = Arc::clone(&app);
+    Ok(match crate::oauth_sign_in::wait(&app).await {
+        Ok(signed_in_as) => OAuthStepDto {
+            ok: true,
+            signed_in_as: Some(signed_in_as),
+            account: None,
+            problem: None,
+        },
+        Err(problem) => OAuthStepDto::problem(problem),
+    })
+}
+
+/// Checks the mailbox with the token and adds the account, or stores the
+/// new sign-in of an existing one.
+#[tauri::command]
+pub async fn finish_oauth_sign_in(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    push: PushState<'_>,
+    options: crate::oauth_sign_in::FinishOptions,
+) -> Result<OAuthStepDto, String> {
+    use crate::oauth_sign_in::Finished;
+    let app = Arc::clone(&app);
+    let finished = blocking(move || {
+        let result = block_on(crate::oauth_sign_in::finish(&app, &options));
+        Ok(result.map(|f| match f {
+            Finished::Added(account) => (account.id, Some(account_dto(&app, account))),
+            Finished::SignedInAgain(id) => (id, None),
+        }))
+    })
+    .await?;
+    Ok(match finished {
+        Ok((id, account)) => {
+            if account.is_some() {
+                push.watch(id);
+            } else {
+                push.enable(id);
+            }
+            crate::windows::notify(&handle, "accounts");
+            OAuthStepDto {
+                ok: true,
+                signed_in_as: None,
+                account,
+                problem: None,
+            }
+        }
+        Err(problem) => OAuthStepDto::problem(problem),
+    })
+}
+
+/// The DTO of a stored account with its local settings.
+fn account_dto(app: &App, account: nomailer_core::model::Account) -> AccountDto {
+    let sending_off = app.settings.get().sending_off.contains(&account.id.0);
+    let mut dto = AccountDto::from(account);
+    dto.sending_off = sending_off;
+    dto
 }
 
 /// Replaces the stored password of an account once its servers accept the
@@ -3729,7 +3868,7 @@ mod sign_in_profile_tests {
             .unwrap();
         let json = serde_json::to_value(&profile).unwrap();
         assert_eq!(json["providerName"], "Google");
-        assert_eq!(json["passwordKind"], "app_password");
+        assert_eq!(json["method"], "app_password");
         assert_eq!(
             json["helpUrl"],
             "https://support.google.com/accounts/answer/185833"

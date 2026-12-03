@@ -1787,6 +1787,10 @@ pub fn describe(e: &MailError) -> String {
             }
             "tooLarge" => "The message is larger than the server accepts.".into(),
             "overQuota" => "The mailbox is full.".into(),
+            // The SMTP server's `535 5.7.139` (card ux-62, D84).
+            "smtpAuthDisabled" => "Your organization turned off sending from mail apps \
+                 (SMTP AUTH). Your admin can turn it on for your mailbox."
+                .into(),
             _ => "The server refused the message.".into(),
         },
         MailError::Unconfirmed => {

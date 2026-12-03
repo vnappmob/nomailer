@@ -37,6 +37,7 @@ fn dev_server_accounts_add_sync_and_remove() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let (url, user, password) = (
         var("NOMAILER_DEV_URL"),

@@ -36,6 +36,7 @@ fn dev_server_report_has_no_identifying_text() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let (url, user, password) = (
         var("NOMAILER_DEV_URL"),

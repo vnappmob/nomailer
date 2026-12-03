@@ -884,6 +884,12 @@
         <span aria-hidden="true"></span>
         <p class="behalf-note">{onBehalfNote(identities.find((i) => i.id === identityId), onBehalfOf)}</p>
       {/if}
+      {#if from.find((g) => g.accountId === accountId)?.sendingOff}
+        <span aria-hidden="true"></span>
+        <p class="sending-off-note" role="note">
+          Your organization turned off sending from mail apps for this account. Messages you send wait in the Outbox until your admin turns it on.
+        </p>
+      {/if}
     {:else}
       <span class="muted">No sending address yet; sync the account.</span>
     {/if}
@@ -1245,6 +1251,11 @@
   }
   .actions .danger {
     color: var(--danger);
+  }
+  .sending-off-note {
+    margin: 0;
+    color: var(--sun-text);
+    font-size: var(--text-sm);
   }
   .behalf-note {
     display: flex;

@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use nomailer_backend_imap::{AccountAddress, ImapAccount, ImapSettings, SieveProbe};
+use nomailer_backend_imap::{AccountAddress, Credential, ImapAccount, ImapSettings, SieveProbe};
 use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_backend_pop3::{Pop3Account, Pop3Address, Pop3Settings};
 use nomailer_core::backend::mail::MailboxRole;
@@ -51,6 +51,9 @@ pub struct App {
     pub handle: OnceLock<tauri::AppHandle>,
     /// Idle IMAP sessions per account (card p5-06).
     pub imap_pools: crate::imap_pool::ImapPools,
+    /// Microsoft sign-in (card ux-62): access tokens and the running
+    /// sign-in, in process memory only.
+    pub oauth: crate::oauth::OAuth,
 }
 
 impl App {
@@ -337,6 +340,31 @@ pub async fn discover_found(app: &App, email: &str) -> Result<DiscoveredServer, 
                     username: None,
                 });
             }
+            // Microsoft 365 and Outlook.com publish no SRV records; their MX
+            // host names the provider (card ux-62, D84). Never matched in a
+            // build without a registered client id.
+            if let Some((_, domain)) = email.rsplit_once('@')
+                && let Ok(mx) = nomailer_core::shell::Dns::mx(&dns, domain).await
+                && let Some(found) = nomailer_backend_imap::sign_in::profile_for_mx(&mx)
+            {
+                let address = AccountAddress {
+                    imap: found.imap,
+                    smtp: found.smtp,
+                    address: email.trim().to_owned(),
+                };
+                return Ok(DiscoveredServer {
+                    sign_in_profile: Some(found.profile),
+                    session_url: address.to_url(),
+                    servers: vec![
+                        FoundServer::of("imap", &address.imap),
+                        FoundServer::of("smtp", &address.smtp),
+                    ],
+                    host: address.imap.host,
+                    via: "the mail (MX) record of your email domain",
+                    protocol: "imap",
+                    username: None,
+                });
+            }
             // Then the autoconfig files of the domain and of its MX host's
             // domain (card p2-auto-01).
             let mut list: Vec<String> = tried
@@ -524,7 +552,7 @@ async fn check_imap(
     let settings = ImapSettings {
         address: address.clone(),
         user: username.to_owned(),
-        password: password.to_owned(),
+        credential: Credential::Password(password.to_owned()),
         name: None,
     };
     // The server's text is not logged: it may name the account.
@@ -602,6 +630,11 @@ async fn check_stored(app: &App, account: &Account, password: &str) -> Result<()
 /// refused changes" in the architecture document.
 pub async fn update_password(app: &App, id: AccountId, password: &str) -> Result<(), Failure> {
     let account = account(app, id)?;
+    if AccountAddress::signs_in_with_oauth(&account.session_url) {
+        return Err(Failure::other(
+            "This account signs in with Microsoft in your browser. Choose Sign in again.",
+        ));
+    }
     let password = &password_for(&account.session_url, password);
     // After the spaces of an app password are gone: one of only spaces is empty.
     if password.is_empty() {
@@ -736,6 +769,16 @@ pub async fn add_pop3_account_checked(
     .map_err(Failure::other)
 }
 
+/// Stores a checked account with its secret (a password, or the refresh
+/// token of an OAuth account, card ux-62).
+pub(crate) async fn store_new_account(
+    app: &App,
+    new: &NewAccount,
+    secret: &str,
+) -> Result<Account, String> {
+    store_account(app, new, secret).await
+}
+
 /// Stores a checked account and puts its password in the Keychain.
 async fn store_account(app: &App, new: &NewAccount, password: &str) -> Result<Account, String> {
     let id = app.store.create_account(new).map_err(|e| store_error(&e))?;
@@ -769,6 +812,7 @@ pub async fn remove_account(app: &App, id: AccountId) -> Result<(), String> {
         .lock()
         .map_err(|_| "An earlier sync failed unexpectedly; restart NoMailer.".to_owned())?;
     remove_account_from(&app.store, &app.secrets, id).await?;
+    app.oauth.tokens.forget(id.0);
     // A later account with the same id is probed again.
     forget_sessions(app, id).await;
     Ok(())
@@ -843,8 +887,14 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
     } else if !crate::subscription::provides_mail(&account.session_url) {
         crate::subscription::connect(app, account, &password)
             .map(|b| AccountBackend::NoMail(Box::new(b)))
+    } else if AccountAddress::signs_in_with_oauth(&account.session_url) {
+        // The stored secret is the refresh token (card ux-62, D84).
+        drop(password);
+        connect_imap_oauth(app, account)
+            .await
+            .map(|b| AccountBackend::Imap(Box::new(b)))
     } else if AccountAddress::is_imap(&account.session_url) {
-        connect_imap(app, account, password)
+        connect_imap(app, account, Credential::Password(password))
             .await
             .map(|b| AccountBackend::Imap(Box::new(b)))
     } else if Pop3Address::is_pop3(&account.session_url) {
@@ -890,10 +940,56 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
     }
 }
 
+/// The OAuth client for an account address's servers, when this build has
+/// a registered client id (card ux-62, D84).
+pub(crate) fn oauth_client(session_url: &str) -> Result<crate::oauth::Client<'static>, MailError> {
+    nomailer_backend_imap::sign_in::oauth_provider(sign_in_profile(session_url))
+        .and_then(crate::oauth::Client::of)
+        .ok_or(MailError::Unsupported(
+            "Microsoft sign-in in this build of NoMailer",
+        ))
+}
+
+/// An access token for an OAuth account, renewed when it expires within
+/// five minutes or `refused` names it.
+pub(crate) async fn access_token(
+    app: &App,
+    account: &Account,
+    refused: Option<&str>,
+) -> Result<String, MailError> {
+    let client = oauth_client(&account.session_url)?;
+    app.oauth
+        .tokens
+        .access_token(
+            account.id.0,
+            &account.secret_key(),
+            &app.secrets,
+            &app.http,
+            &SystemClock,
+            &client,
+            refused,
+        )
+        .await
+}
+
+/// Connects to an OAuth account with its access token; when the server
+/// refuses a token that had not expired, renews it once and tries again
+/// (D84).
+async fn connect_imap_oauth(app: &App, account: &Account) -> Result<ImapBackend, MailError> {
+    let token = access_token(app, account, None).await?;
+    match connect_imap(app, account, Credential::Bearer(token.clone())).await {
+        Err(MailError::Authentication) => {
+            let renewed = access_token(app, account, Some(&token)).await?;
+            connect_imap(app, account, Credential::Bearer(renewed)).await
+        }
+        other => other,
+    }
+}
+
 async fn connect_imap(
     app: &App,
     account: &Account,
-    password: String,
+    credential: Credential,
 ) -> Result<ImapBackend, MailError> {
     let address = AccountAddress::parse(&account.session_url)
         .map_err(|e| MailError::Protocol(e.to_string()))?;
@@ -903,7 +999,7 @@ async fn connect_imap(
     let settings = ImapSettings {
         address,
         user: account.username.clone(),
-        password,
+        credential,
         name,
     };
     let mut backend = ImapAccount::connect_pooled(
@@ -1290,6 +1386,7 @@ pub async fn forget_password(app: &App, id: AccountId) {
         .flatten()
         .map_or_else(|| secret_key(id), |a| a.secret_key());
     app.secrets.forget(&key).await;
+    app.oauth.tokens.forget(id.0);
 }
 
 async fn connect(app: &App, account: &Account) -> Result<AccountBackend, String> {

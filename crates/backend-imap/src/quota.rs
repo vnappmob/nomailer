@@ -38,7 +38,8 @@ pub async fn read_quota_beside<C: StreamConnector>(
         };
         // Either port may be dropped by a firewall; each costs a short
         // wait, not the shell's general connect timeout (card p2-36).
-        match ImapMailBackend::connect(&Beside(connector), &endpoint, user, password).await {
+        let credential = crate::Credential::Password(password.to_owned());
+        match ImapMailBackend::connect(&Beside(connector), &endpoint, user, &credential).await {
             Ok(mut backend) => {
                 let quota = backend.quota().await;
                 backend.logout().await;

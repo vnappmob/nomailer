@@ -1,0 +1,9 @@
+# SMTP AUTH turned off for the mailbox or organization: 535 5.7.139. The
+# text follows community reports of Exchange Online's reply (the
+# SmtpClientAuthentication wording); unverified.
+S: 220 smtp.example.test Microsoft ESMTP MAIL Service ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test Hello
+S: 250 AUTH LOGIN XOAUTH2
+C: AUTH XOAUTH2 dXNlcj11c2VyQGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciBzeW50aGV0aWMtYWNjZXNzLXRva2VuAQE=
+S: 535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Mailbox. Visit https://aka.ms/smtp_auth_disabled for more information.

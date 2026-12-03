@@ -130,6 +130,25 @@ impl AccountAddress {
 }
 
 /// A host with an optional port. Only ASCII host names and IP literals.
+impl AccountAddress {
+    /// The stored address of an account that signs in with OAuth (card
+    /// ux-62, D84): [`Self::to_url`] with `auth=oauth`, so the account keeps
+    /// its method even if the profile table changes.
+    #[must_use]
+    pub fn to_oauth_url(&self) -> String {
+        format!("{}&auth=oauth", self.to_url())
+    }
+
+    /// Whether a stored IMAP address says the account signs in with OAuth.
+    #[must_use]
+    pub fn signs_in_with_oauth(url: &str) -> bool {
+        Self::is_imap(url)
+            && url
+                .split_once('?')
+                .is_some_and(|(_, q)| q.split('&').any(|p| p == "auth=oauth"))
+    }
+}
+
 fn endpoint(
     authority: &str,
     security: Security,
@@ -204,6 +223,25 @@ fn percent_decode(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_oauth_marker_survives_parsing() {
+        let a = AccountAddress::parse(
+            "imaps://outlook.office365.com:993/?smtp=submission://smtp.office365.com:587&address=u%40example.test",
+        )
+        .unwrap();
+        let url = a.to_oauth_url();
+        assert!(url.ends_with("&auth=oauth"));
+        assert!(AccountAddress::signs_in_with_oauth(&url));
+        assert_eq!(AccountAddress::parse(&url).unwrap(), a);
+        assert!(!AccountAddress::signs_in_with_oauth(&a.to_url()));
+        assert!(!AccountAddress::signs_in_with_oauth(
+            "pop3s://x/?auth=oauth"
+        ));
+        assert!(!AccountAddress::signs_in_with_oauth(
+            "imaps://x/?address=auth%3Doauth"
+        ));
+    }
 
     #[test]
     fn round_trips() {

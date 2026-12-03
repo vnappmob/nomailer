@@ -55,7 +55,7 @@ fn settings() -> ImapSettings {
         )
         .unwrap(),
         user: "user@example.test".into(),
-        password: "test-password".into(),
+        credential: crate::Credential::Password("test-password".into()),
         name: None,
     }
 }

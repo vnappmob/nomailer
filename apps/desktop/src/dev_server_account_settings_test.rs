@@ -51,6 +51,7 @@ pub(crate) fn test_app(name: &str) -> (App, std::path::PathBuf) {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     (app, dir)
 }
@@ -306,9 +307,14 @@ fn dev_server_account_settings_imap() {
     let outcome = std::thread::spawn(move || {
         tauri::async_runtime::block_on(async move {
             let app = shared;
-            let account = mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
-                .await
-                .unwrap();
+            let account = mail::add_imap_account(
+                &app,
+                s.address.clone(),
+                &s.user,
+                s.credential.password().unwrap_or_default(),
+            )
+            .await
+            .unwrap();
             let id = account.id;
             mail::sync(&app, id).await.unwrap();
             let fingerprint = app.store.server_fingerprint(id).unwrap();
@@ -337,7 +343,14 @@ fn dev_server_account_settings_imap() {
             }
             // No wrong password here: the mail server of this test mailbox may
             // ban an address after refused logins.
-            change_to(&app, id, &changed, Some(&s.password), "imap other ports").await;
+            change_to(
+                &app,
+                id,
+                &changed,
+                Some(s.credential.password().unwrap_or_default()),
+                "imap other ports",
+            )
+            .await;
             let stored = app.store.account(id).unwrap().unwrap();
             assert_ne!(stored.session_url, account.session_url);
             change_to(&app, id, &original, None, "imap back").await;

@@ -63,7 +63,7 @@ pub(crate) fn settings() -> ImapSettings {
             address: user.clone(),
         },
         user,
-        password: var("NOMAILER_DEV_IMAP_PASSWORD"),
+        credential: nomailer_backend_imap::Credential::Password(var("NOMAILER_DEV_IMAP_PASSWORD")),
         name: Some("nomailer test".into()),
     }
 }
@@ -279,12 +279,18 @@ fn dev_server_imap_app_add_read_send_change() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let s = settings();
     tauri::async_runtime::block_on(async {
-        let account = mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
-            .await
-            .unwrap();
+        let account = mail::add_imap_account(
+            &app,
+            s.address.clone(),
+            &s.user,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await
+        .unwrap();
         let id = account.id;
         let first = mail::sync(&app, id).await.unwrap();
         assert!(first.full);
@@ -384,10 +390,15 @@ fn dev_server_imap_backfill() {
     let app = crate::dev_server_backfill_test::app(&dir);
     let s = settings();
     tauri::async_runtime::block_on(async {
-        let id = crate::mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
-            .await
-            .unwrap()
-            .id;
+        let id = crate::mail::add_imap_account(
+            &app,
+            s.address.clone(),
+            &s.user,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await
+        .unwrap()
+        .id;
         // STATUS counts messages marked \Deleted, which the listing leaves
         // out, so the folder list's total is not compared directly.
         crate::dev_server_backfill_test::run(&app, id, false, &dir).await;

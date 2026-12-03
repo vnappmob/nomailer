@@ -29,6 +29,7 @@ pub mod message;
 pub mod mime;
 pub mod model;
 pub mod mute;
+pub mod oauth;
 pub mod pim;
 pub mod pin;
 pub mod prefetch;

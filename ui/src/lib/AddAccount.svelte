@@ -6,6 +6,8 @@
   import { foundRows, kindOf } from "./discovered";
   import HelpLink from "./HelpLink.svelte";
   import Icon from "./Icon.svelte";
+  import OAuthAdd from "./OAuthAdd.svelte";
+  import { oauthProfile } from "./oauthSignIn";
   import ServerSays from "./ServerSays.svelte";
   import { addHint, addRefused, addTip, appPassword } from "./signInProfile";
   import Sheet from "./Sheet.svelte";
@@ -57,6 +59,8 @@
   let errorSays = $state<string | null>(null);
   /** The found servers' provider expects an app password (card p5-12). */
   let profile = $derived(appPassword(found?.signInProfile));
+  /** The found servers' provider signs in on its own page in the browser (card ux-62): no password. */
+  let oauth = $derived(oauthProfile(found?.signInProfile));
   /** The provider's server refused the app password: the sheet stays on step 2 with the pinned block. */
   let refusal = $state<{ server: "incoming" | "outgoing"; serverSays: string | null } | null>(null);
   /** The password field is outlined in red until it is typed in. */
@@ -178,6 +182,8 @@
         // Nothing is sent but the domain until the user confirms the server.
         try {
           found = await bridge.discoverServer(email.trim());
+          // The password typed at step 1 is never sent for a provider that signs in on its own page.
+          if (oauthProfile(found.signInProfile)) password = "";
         } catch (e) {
           fallBackToGuess();
           throw e;
@@ -245,6 +251,13 @@
     found = null;
     refusal = null;
     passwordMarked = false;
+  }
+
+  /** "Set up manually…" from the OAuth step: the IMAP and SMTP fields, filled with guesses from the address. */
+  function manual() {
+    back();
+    if (bridge.offersImap) chooseKind("imap");
+    else chooseKind("jmap");
   }
 </script>
 
@@ -569,7 +582,19 @@
   </button>
 {/snippet}
 
-{#if sheet && oncancel}
+{#if found && oauth}
+  <OAuthAdd
+    {bridge}
+    email={email.trim()}
+    {found}
+    profile={oauth}
+    sheet={sheet && !!oncancel}
+    {onadded}
+    onchange={back}
+    onmanual={manual}
+    onclose={sheet ? oncancel : undefined}
+  />
+{:else if sheet && oncancel}
   {#if found}
     <Sheet
       icon="user"

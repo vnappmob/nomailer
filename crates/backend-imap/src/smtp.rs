@@ -12,6 +12,7 @@ use nomailer_core::backend::mail::MailError;
 use nomailer_core::mime::base64;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+use crate::credential::{Credential, xoauth2_payload};
 use crate::sign_in::SignInError;
 use crate::{Endpoint, Security, StreamConnector};
 
@@ -66,6 +67,10 @@ struct Reply {
     lines: Vec<String>,
 }
 
+/// The rejection of an `AUTH XOAUTH2` refused with `535 5.7.139`: SMTP AUTH
+/// is turned off for the mailbox or the organization (D84).
+pub const SMTP_AUTH_DISABLED: &str = "smtpAuthDisabled";
+
 /// Which step a reply answered, to pick the error for a refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -105,6 +110,8 @@ struct Conversation<T> {
     stream: BufReader<T>,
     /// The text of a refused `AUTH`, for the user (card p5-12).
     refused_auth: Option<String>,
+    /// The refusal of `AUTH` carried the enhanced status code `5.7.139`.
+    auth_disabled: bool,
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
@@ -112,6 +119,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
         Self {
             stream: BufReader::new(stream),
             refused_auth: None,
+            auth_disabled: false,
         }
     }
 
@@ -200,6 +208,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
             let error = refused(step, reply.code);
             if error == MailError::Authentication {
                 self.refused_auth = crate::sign_in::smtp_server_says(&reply.lines);
+                self.auth_disabled = reply
+                    .lines
+                    .first()
+                    .is_some_and(|l| l.trim_start().starts_with("5.7.139"));
             }
             Err(error)
         }
@@ -222,13 +234,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
         &mut self,
         extensions: &[String],
         user: &str,
-        password: &str,
+        credential: &Credential,
     ) -> Result<(), MailError> {
         let methods: Vec<&str> = extensions
             .iter()
             .filter_map(|e| e.strip_prefix("AUTH ").or_else(|| e.strip_prefix("AUTH=")))
             .flat_map(str::split_whitespace)
             .collect();
+        let password = match credential {
+            Credential::Password(password) => password,
+            Credential::Bearer(token) => {
+                return self.authenticate_xoauth2(&methods, user, token).await;
+            }
+        };
         if methods.contains(&"PLAIN") {
             let token = base64(format!("\0{user}\0{password}").as_bytes());
             self.command(&format!("AUTH PLAIN {token}"), Step::Auth, &[235])
@@ -245,6 +263,44 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Conversation<T> {
             ));
         }
         Ok(())
+    }
+
+    /// `AUTH XOAUTH2` with the initial response (D84). A refused token gets
+    /// a `334` with a base64 JSON status, answered with an empty line, after
+    /// which the server sends its final `535`. `535 5.7.139` means SMTP AUTH
+    /// is turned off for the mailbox or organization, which is not a wrong
+    /// token: it is [`MailError::Rejected`] with `smtpAuthDisabled`.
+    async fn authenticate_xoauth2(
+        &mut self,
+        methods: &[&str],
+        user: &str,
+        token: &str,
+    ) -> Result<(), MailError> {
+        if !methods.contains(&"XOAUTH2") {
+            return Err(MailError::Unsupported(
+                "an SMTP server without token sign-in (AUTH XOAUTH2)",
+            ));
+        }
+        let payload = xoauth2_payload(user, token).ok_or(MailError::Unsupported(
+            "a user name or token containing control characters",
+        ))?;
+        let first = self
+            .command(
+                &format!("AUTH XOAUTH2 {}", base64(&payload)),
+                Step::Auth,
+                &[235, 334],
+            )
+            .await;
+        let result = match first {
+            Ok(reply) if reply.code == 334 => self.command("", Step::Auth, &[235]).await.map(drop),
+            other => other.map(drop),
+        };
+        match result {
+            Err(MailError::Authentication) if self.auth_disabled => {
+                Err(MailError::Rejected(SMTP_AUTH_DISABLED.into()))
+            }
+            other => other,
+        }
     }
 
     /// Sends the envelope and the message. Errors before the end of the
@@ -339,10 +395,10 @@ async fn session<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
     transfer: Option<(&Envelope, &[u8])>,
 ) -> Result<Features, MailError> {
-    session_reporting(connector, endpoint, user, password, transfer, &mut None).await
+    session_reporting(connector, endpoint, user, credential, transfer, &mut None).await
 }
 
 /// [`session`], putting the text of a refused `AUTH` into `said`.
@@ -350,7 +406,7 @@ async fn session_reporting<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
     transfer: Option<(&Envelope, &[u8])>,
     said: &mut Option<String>,
 ) -> Result<Features, MailError> {
@@ -363,7 +419,7 @@ async fn session_reporting<C: StreamConnector>(
             let mut talk = Conversation::new(stream);
             talk.expect(Step::Greeting, &[220]).await?;
             let extensions = talk.hello().await?;
-            let result = finish(&mut talk, &extensions, user, password, transfer).await;
+            let result = finish(&mut talk, &extensions, user, credential, transfer).await;
             *said = talk.refused_auth.take();
             result
         }
@@ -387,7 +443,7 @@ async fn session_reporting<C: StreamConnector>(
             let mut talk = Conversation::new(stream);
             // RFC 3207: what was learnt before TLS is discarded.
             let extensions = talk.hello().await?;
-            let result = finish(&mut talk, &extensions, user, password, transfer).await;
+            let result = finish(&mut talk, &extensions, user, credential, transfer).await;
             *said = talk.refused_auth.take();
             result
         }
@@ -408,11 +464,11 @@ async fn finish<T: AsyncRead + AsyncWrite + Unpin>(
     talk: &mut Conversation<T>,
     extensions: &[String],
     user: &str,
-    password: &str,
+    credential: &Credential,
     transfer: Option<(&Envelope, &[u8])>,
 ) -> Result<Features, MailError> {
     let features = Features::of(extensions);
-    talk.authenticate(extensions, user, password).await?;
+    talk.authenticate(extensions, user, credential).await?;
     if let Some((envelope, message)) = transfer {
         // RFC 1870: a server that states a maximum message size is not asked
         // to take a larger message; the user gets `tooLarge` at once.
@@ -438,9 +494,11 @@ pub async fn check<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
 ) -> Result<(), MailError> {
-    probe(connector, endpoint, user, password).await.map(|_| ())
+    probe(connector, endpoint, user, credential)
+        .await
+        .map(|_| ())
 }
 
 /// [`check`], keeping what the server said when it refused the sign-in
@@ -453,14 +511,16 @@ pub async fn check_reporting<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
 ) -> Result<(), SignInError> {
     let mut said = None;
-    session_reporting(connector, endpoint, user, password, None, &mut said)
+    session_reporting(connector, endpoint, user, credential, None, &mut said)
         .await
         .map(|_| ())
         .map_err(|error| SignInError {
-            server_says: if error == MailError::Authentication {
+            server_says: if error == MailError::Authentication
+                || error == MailError::Rejected(SMTP_AUTH_DISABLED.into())
+            {
                 said
             } else {
                 None
@@ -478,9 +538,9 @@ pub async fn probe<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
 ) -> Result<Features, MailError> {
-    session(connector, endpoint, user, password, None).await
+    session(connector, endpoint, user, credential, None).await
 }
 
 /// Submits one message. Returns what the server offers, from its `EHLO`
@@ -498,7 +558,7 @@ pub async fn submit<C: StreamConnector>(
     connector: &C,
     endpoint: &Endpoint,
     user: &str,
-    password: &str,
+    credential: &Credential,
     envelope: &Envelope,
     message: &[u8],
 ) -> Result<Features, MailError> {
@@ -516,7 +576,7 @@ pub async fn submit<C: StreamConnector>(
         connector,
         endpoint,
         user,
-        password,
+        credential,
         Some((envelope, message)),
     )
     .await
@@ -528,7 +588,8 @@ pub(crate) mod mock {
     //! client must send next (`C: <data>` stands for a whole message after
     //! `DATA`, which is kept for inspection), `S: <line>` is the server's
     //! answer. Server lines before the first `C:` are the greeting. A
-    //! `S: <close>` line closes the connection instead of answering.
+    //! `S: <close>` line closes the connection instead of answering. `C:`
+    //! alone is an empty client line.
 
     use std::collections::VecDeque;
     use std::io;
@@ -562,7 +623,13 @@ pub(crate) mod mock {
                 if line.trim().is_empty() || line.starts_with('#') {
                     continue;
                 }
-                if let Some(c) = line.strip_prefix("C: ") {
+                let client = if line == "C:" {
+                    // An empty line, as the answer to a SASL challenge.
+                    Some("")
+                } else {
+                    line.strip_prefix("C: ")
+                };
+                if let Some(c) = client {
                     match command.take() {
                         None => greeting = std::mem::take(&mut reply),
                         Some(prev) => script.push_back((prev, std::mem::take(&mut reply))),
@@ -691,6 +758,10 @@ mod tests {
     const USER: &str = "alice@example.test";
     const PASSWORD: &str = "test-password";
 
+    fn pw() -> Credential {
+        Credential::Password(PASSWORD.into())
+    }
+
     fn endpoint(security: Security) -> Endpoint {
         Endpoint {
             host: "smtp.example.test".into(),
@@ -722,7 +793,7 @@ mod tests {
             &connector,
             &endpoint(security),
             USER,
-            PASSWORD,
+            &pw(),
             envelope,
             b"Subject: hi\r\n\r\n.leading dot\r\nend",
         )
@@ -754,7 +825,7 @@ mod tests {
             &connector,
             &endpoint(Security::Tls),
             USER,
-            PASSWORD,
+            &pw(),
             &env,
             b"x",
         )
@@ -864,7 +935,7 @@ mod tests {
             &connector,
             &endpoint(Security::Tls),
             USER,
-            PASSWORD,
+            &pw(),
             &env,
             b"x",
         )
@@ -876,7 +947,7 @@ mod tests {
     async fn an_endless_reply_line_is_refused() {
         let long = format!("S: 220 {}\n", "x".repeat(100_000));
         let connector = TestConnector::smtp(SmtpMock::from_transcript(&long));
-        let r = check(&connector, &endpoint(Security::Tls), USER, PASSWORD).await;
+        let r = check(&connector, &endpoint(Security::Tls), USER, &pw()).await;
         assert_eq!(
             r,
             Err(MailError::Protocol("SMTP reply line too long".into()))

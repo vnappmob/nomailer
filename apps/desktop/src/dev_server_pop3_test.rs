@@ -175,6 +175,7 @@ fn dev_server_pop3() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let a = address();
     let password = var("NOMAILER_DEV_IMAP_PASSWORD");

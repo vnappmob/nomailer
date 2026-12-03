@@ -36,7 +36,7 @@ use crate::managesieve;
 use crate::pool::{SessionPool, Taken};
 use crate::refs::EmailRef;
 use crate::smtp::{self, Envelope};
-use crate::{AccountAddress, ImapMailBackend, InboxWatch, StreamConnector};
+use crate::{AccountAddress, Credential, ImapMailBackend, InboxWatch, StreamConnector};
 
 /// What the shell knows about the account.
 #[derive(Clone)]
@@ -44,8 +44,9 @@ pub struct ImapSettings {
     pub address: AccountAddress,
     /// The user name for both servers.
     pub user: String,
-    /// Kept in memory only for the life of the connection (invariant 8).
-    pub password: String,
+    /// The password or access token for both servers (D84). Kept in
+    /// memory only for the life of the connection (invariant 8).
+    pub credential: Credential,
     /// The display name mail is sent with.
     pub name: Option<String>,
 }
@@ -218,7 +219,7 @@ where
             &connector,
             &settings.address.imap,
             &settings.user,
-            &settings.password,
+            &settings.credential,
         )
         .await?;
         Ok(Self::with_session(
@@ -242,7 +243,7 @@ where
             &connector,
             &settings.address.imap,
             &settings.user,
-            &settings.password,
+            &settings.credential,
         )
         .await?;
         Ok(Self::with_session(
@@ -303,7 +304,7 @@ where
             &connector,
             &settings.address.imap,
             &settings.user,
-            &settings.password,
+            &settings.credential,
         )
         .await?;
         Ok(Self::with_session(
@@ -362,7 +363,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
         )
         .await
     }
@@ -378,7 +379,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
         )
         .await
     }
@@ -395,7 +396,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
         )
         .await?;
         self.delivery_receipts = features.dsn;
@@ -466,11 +467,18 @@ where
     /// The ManageSieve session, opened when there is none.
     async fn sieve_client(&mut self) -> Result<&mut managesieve::Client<C::Stream>, MailError> {
         if self.sieve_session.is_none() {
+            // ManageSieve is signed in to with a password only; an account
+            // signed in with a token keeps its rules on this computer.
+            let Some(password) = self.settings.credential.password() else {
+                return Err(MailError::Unsupported(
+                    "rules on the server for this sign-in",
+                ));
+            };
             let client = managesieve::connect(
                 &self.connector,
                 &self.settings.address.imap.host,
                 &self.settings.user,
-                &self.settings.password,
+                password,
             )
             .await?;
             self.sieve_session = Some(client);
@@ -523,7 +531,7 @@ impl<C: StreamConnector, R, K> ImapAccount<C, R, K> {
             &self.connector,
             &self.settings.address.imap,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
         )
         .await?;
         self.imap = Some(imap);
@@ -721,7 +729,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
             &envelope,
             &delivery,
         )
@@ -783,7 +791,7 @@ where
             &self.connector,
             &self.settings.address.smtp,
             &self.settings.user,
-            &self.settings.password,
+            &self.settings.credential,
             &envelope,
             &report.raw,
         )
