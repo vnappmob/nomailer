@@ -513,6 +513,21 @@ ALTER TABLE drafts ADD COLUMN importance INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE account_quota ADD COLUMN unlimited INTEGER NOT NULL DEFAULT 0;
 ",
+    // Schema 30: an index on the child side of every foreign key that had
+    // none. Deleting a parent row looks up its children through the key;
+    // without an index each deleted row scanned the whole child table, so
+    // clearing a large account's mail (D81, `email_correspondents`) took
+    // minutes while holding the store, and the app stopped responding. The
+    // import tables get theirs in `import::SCHEMA`, which creates them.
+    r"
+CREATE INDEX IF NOT EXISTS email_correspondents_by_email ON email_correspondents (email_id);
+CREATE INDEX IF NOT EXISTS pim_participants_by_object ON pim_participants (object_id);
+CREATE INDEX IF NOT EXISTS pim_memberships_by_collection ON pim_memberships (collection_id);
+CREATE INDEX IF NOT EXISTS pim_blobs_by_account ON pim_blobs (account_id);
+CREATE INDEX IF NOT EXISTS drafts_by_account ON drafts (account_id);
+CREATE INDEX IF NOT EXISTS drafts_by_identity ON drafts (identity_id);
+CREATE INDEX IF NOT EXISTS operations_by_account ON operations (account_id);
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -2772,6 +2787,54 @@ mod tests {
     use super::*;
 
     const RAW: &[u8] = b"Subject: x\r\nContent-Type: text/plain\r\n\r\nThe zanzibar budget.\r\n";
+
+    /// Every foreign key can be looked up by an index on the child side, so
+    /// deleting parent rows (clearing an account's mail, D81) costs a lookup
+    /// per row rather than a scan of the child table per row. Without one,
+    /// clearing a large account took minutes and held the store, which froze
+    /// the app (0.1.12).
+    #[test]
+    fn every_foreign_key_has_an_index() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn().unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut missing = Vec::new();
+        for table in &tables {
+            let columns: Vec<String> = conn
+                .prepare(&format!(
+                    "SELECT \"from\" FROM pragma_foreign_key_list('{table}')"
+                ))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for column in columns {
+                let plan: Vec<String> = conn
+                    .prepare(&format!(
+                        "EXPLAIN QUERY PLAN SELECT 1 FROM \"{table}\" WHERE \"{column}\" = 1"
+                    ))
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                if plan.iter().any(|step| step.starts_with("SCAN")) {
+                    missing.push(format!("{table}.{column}"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "foreign keys without an index: {missing:?}"
+        );
+    }
 
     /// A database as slice 2 left it: schema version 2 with one account,
     /// mailbox, email and fetched body.

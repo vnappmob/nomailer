@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS import_items (
     class       TEXT,
     left_out    TEXT
 );
+-- An index for each foreign key, so deleting a job or an account does not
+-- scan these tables once per deleted row.
+CREATE INDEX IF NOT EXISTS import_jobs_by_account ON import_jobs (account_id);
+CREATE INDEX IF NOT EXISTS import_folders_by_job ON import_folders (job_id);
+CREATE INDEX IF NOT EXISTS import_folders_by_parent ON import_folders (parent_id);
 CREATE INDEX IF NOT EXISTS import_items_by_state ON import_items(folder_id, state, position);
 ";
 
