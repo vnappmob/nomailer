@@ -24,6 +24,8 @@
     "allow-add-subscription",
     "allow-change-subscription-address",
     "allow-refresh-subscription",
+    "allow-discover-dav",
+    "allow-add-dav-account",
     "allow-remove-account",
     "allow-get-notifications",
     "allow-set-notifications",

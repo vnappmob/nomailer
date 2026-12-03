@@ -70,19 +70,19 @@ jobs:
           fi
 
       - name: clippy, native
-        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst --all-targets -- -D warnings
+        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst --all-targets -- -D warnings
 
       - name: clippy, wasm32
-        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
 
       - name: build, native
-        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm
+        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm
 
       - name: build, wasm32
-        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown
+        run: cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown
 
       - name: test, native
-        run: cargo test -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst
+        run: cargo test -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-sqlite -p nomailer-store-mem -p nomailer-store-tests -p nomailer-wasm -p nomailer-backend-imap -p nomailer-import-pst
 
       - name: "Invariant 3: core dependencies"
         run: |

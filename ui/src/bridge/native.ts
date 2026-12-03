@@ -73,6 +73,7 @@ import type {
   SyncErrorEvent,
   SyncReport,
   SubscriptionPreview,
+  DavDiscovery,
 } from "./types";
 
 /** Calls a command that rejects with `{kind, message}` and turns that into a `BridgeError`. */
@@ -130,6 +131,9 @@ export const nativeBridge: CoreBridge = {
   changeSubscriptionAddress: (accountId, address) =>
     invokeChecked<SubscriptionPreview>("change_subscription_address", { accountId, address }),
   refreshSubscription: (accountId) => invokeChecked<SyncReport>("refresh_subscription", { accountId }),
+  offersDav: true,
+  discoverDav: (address, url) => invokeChecked<DavDiscovery>("discover_dav", { address, url }),
+  addDavAccount: (request) => invokeChecked<Account>("add_dav_account", { request }),
   removeAccount: (accountId) => invoke<void>("remove_account", { accountId }),
   getNotifications: () => invoke<boolean>("get_notifications"),
   setNotifications: (enabled) => invoke<void>("set_notifications", { enabled }),

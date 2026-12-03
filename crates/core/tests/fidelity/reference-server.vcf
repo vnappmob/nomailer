@@ -1,0 +1,10 @@
+BEGIN:VCARD
+VERSION:4.0
+JSPROP;JSPTR="emails/e1/@type":"EmailAddress"
+EMAIL;TYPE=WORK;PROP-ID=e1:lan.nguyen@example.test
+KIND:INDIVIDUAL
+JSPROP;JSPTR="name/@type":"Name"
+FN:Lan Nguyen
+N;JSCOMPS=";1;0":Nguyen;Lan;;;;;
+UID:urn:uuid:951a1027-40ec-436c-a750-fec3225ecf31
+END:VCARD

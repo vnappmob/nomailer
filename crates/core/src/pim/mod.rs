@@ -10,6 +10,7 @@ pub mod attach;
 pub mod contact;
 pub mod edit;
 pub mod event;
+pub mod icalendar;
 pub mod import;
 pub mod invite;
 pub mod itip;
@@ -21,6 +22,7 @@ pub mod schedule;
 pub mod search;
 pub mod store;
 pub mod sync;
+pub mod vcard;
 
 use serde_json::{Map, Value};
 

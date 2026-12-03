@@ -156,11 +156,11 @@ run_step "UI: build with the stub bridge" npm --prefix ui run build:e2e
 run_step "invariant 4: Tauri APIs only in ui/src/bridge" check_tauri_imports
 
 run_step "clippy: workspace, native" cargo clippy --workspace --all-targets -- -D warnings
-run_step "clippy: portable crates, wasm32" cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
+run_step "clippy: portable crates, wasm32" cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
 
-run_step "build: portable crates, native" cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm
-run_step "check: portable crates, wasm32" cargo check -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown
-run_step "test: portable crates, native" cargo test -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm
+run_step "build: portable crates, native" cargo build -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm
+run_step "check: portable crates, wasm32" cargo check -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown
+run_step "test: portable crates, native" cargo test -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm
 run_step "test: stores (SQLite, in-memory, shared conformance suite), native" cargo test -p nomailer-store-sqlite -p nomailer-store-tests
 run_step "test: IMAP + SMTP adapter, native" cargo test -p nomailer-backend-imap
 run_step "test: PST import, native" cargo test -p nomailer-import-pst

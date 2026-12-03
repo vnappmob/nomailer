@@ -21,6 +21,7 @@ mod config;
 mod connector;
 mod contacts;
 mod copy;
+mod dav;
 #[cfg(test)]
 mod dev_server_account_settings_test;
 #[cfg(test)]
@@ -43,6 +44,8 @@ mod dev_server_contacts_test;
 mod dev_server_conversation_test;
 #[cfg(test)]
 mod dev_server_copy_folder_test;
+#[cfg(test)]
+mod dev_server_dav_test;
 #[cfg(test)]
 mod dev_server_directory_test;
 #[cfg(test)]
@@ -340,6 +343,8 @@ fn main() {
             subscription::add_subscription,
             subscription::change_subscription_address,
             subscription::refresh_subscription,
+            dav::discover_dav,
+            dav::add_dav_account,
             commands::add_imap_account,
             commands::add_pop3_account,
             commands::remove_account,

@@ -156,7 +156,10 @@ impl From<ConnectError> for Failure {
 }
 
 pub fn mail_error(e: &MailError) -> String {
-    // A calendar subscription's own failures (card l-01).
+    // The own failures of accounts without mail (cards p5-15, l-01).
+    if let Some(described) = nomailer_backend_dav::describe(e) {
+        return described.to_owned();
+    }
     if let Some(described) = nomailer_backend_ics::describe(e) {
         return described.to_owned();
     }
@@ -582,6 +585,10 @@ async fn check_stored(app: &App, account: &Account, password: &str) -> Result<()
         let address = Pop3Address::parse(url)
             .map_err(|e| Failure::other(format!("The stored server address is not valid: {e}.")))?;
         check_pop3(&address, &account.username, password).await
+    } else if nomailer_backend_dav::is_dav(url) {
+        crate::dav::check(app, account, password).await
+    } else if !crate::subscription::provides_mail(url) {
+        Err(Failure::other("A calendar subscription has no password."))
     } else {
         check_jmap(app, url, &account.username, password)
             .await
@@ -809,7 +816,7 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
             transient: false,
         })?
         .ok_or_else(|| {
-            if crate::subscription::provides_mail(&account.session_url) {
+            if !nomailer_backend_ics::is_subscription(&account.session_url) {
                 ConnectError {
                     message: "The password for this account is missing from the Keychain. \
                          Enter it in Settings, Accounts."
@@ -831,9 +838,11 @@ async fn connect_with(app: &App, account: &Account) -> Result<AccountBackend, Co
         })?;
     // The stored address picks the backend; nothing after this point
     // branches on the protocol (invariant 5).
-    let connected = if !crate::subscription::provides_mail(&account.session_url) {
+    let connected = if nomailer_backend_dav::is_dav(&account.session_url) {
+        crate::dav::connect(app, account, &password).map(|b| AccountBackend::NoMail(Box::new(b)))
+    } else if !crate::subscription::provides_mail(&account.session_url) {
         crate::subscription::connect(app, account, &password)
-            .map(|b| AccountBackend::Ics(Box::new(b)))
+            .map(|b| AccountBackend::NoMail(Box::new(b)))
     } else if AccountAddress::is_imap(&account.session_url) {
         connect_imap(app, account, password)
             .await
@@ -1324,6 +1333,10 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
         .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let started = Instant::now();
     let account = account(app, id)?;
+    if nomailer_backend_dav::is_dav(&account.session_url) {
+        // Calendars and contacts alone, when their refresh is due (D83).
+        return crate::dav::refresh(app, &account, all).await;
+    }
     if !crate::subscription::provides_mail(&account.session_url) {
         // No mail: the calendar alone, when its refresh is due (D59).
         return crate::subscription::refresh(app, &account, false).await;
@@ -1615,6 +1628,9 @@ pub async fn refresh_subscription(app: &App, id: AccountId) -> Result<SyncReport
         .lock()
         .map_err(|_| Failure::other("An earlier sync failed unexpectedly; restart NoMailer."))?;
     let account = account(app, id)?;
+    if nomailer_backend_dav::is_dav(&account.session_url) {
+        return crate::dav::refresh(app, &account, true).await;
+    }
     if crate::subscription::provides_mail(&account.session_url) {
         return Err(Failure::other(
             "This account is not a calendar subscription.",
@@ -1802,6 +1818,9 @@ pub fn modules_of(app: &App, id: AccountId) -> (bool, bool) {
 /// as offered); mail from the stored server address, so an account without
 /// mail never shows in the Mail module, not even before its first sync.
 pub fn groups_of(app: &App, account: &Account) -> (bool, bool, bool) {
+    if let Some(dav) = nomailer_backend_dav::DavAddress::parse(&account.session_url) {
+        return (false, dav.cal.is_some(), dav.card.is_some());
+    }
     if !crate::subscription::provides_mail(&account.session_url) {
         return (false, true, false);
     }
