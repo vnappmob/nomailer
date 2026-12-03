@@ -37,10 +37,14 @@ async fn open(transcript: &str) -> (ImapMailBackend<TestStream>, MockStream) {
         smtp: None,
         sieve: None,
     };
-    let backend =
-        ImapMailBackend::connect(&connector, &imap_endpoint(Security::Tls), USER, PASSWORD)
-            .await
-            .unwrap();
+    let backend = ImapMailBackend::connect(
+        &connector,
+        &imap_endpoint(Security::Tls),
+        USER,
+        &crate::Credential::Password(PASSWORD.into()),
+    )
+    .await
+    .unwrap();
     (backend, mock)
 }
 
@@ -64,7 +68,7 @@ async fn starttls_comes_before_the_login() {
         &connector,
         &imap_endpoint(Security::StartTls),
         USER,
-        PASSWORD,
+        &crate::Credential::Password(PASSWORD.into()),
     )
     .await
     .unwrap();
@@ -84,7 +88,7 @@ async fn no_starttls_means_no_login() {
         &connector,
         &imap_endpoint(Security::StartTls),
         USER,
-        PASSWORD,
+        &crate::Credential::Password(PASSWORD.into()),
     )
     .await
     .unwrap_err();
@@ -278,7 +282,7 @@ fn settings() -> ImapSettings {
         )
         .unwrap(),
         user: USER.into(),
-        password: PASSWORD.into(),
+        credential: crate::Credential::Password(PASSWORD.into()),
         name: Some("User Example".into()),
     }
 }

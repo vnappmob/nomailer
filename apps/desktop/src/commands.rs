@@ -84,8 +84,8 @@ pub struct SignInProfileDto {
     service_name: &'static str,
     account_name: &'static str,
     requirement: &'static str,
-    /// `"app_password"`.
-    password_kind: &'static str,
+    /// `"app_password"` or `"oauth"` (card ux-62, D84).
+    method: &'static str,
     /// Always `https:`.
     help_url: &'static str,
 }
@@ -97,7 +97,7 @@ impl From<&nomailer_backend_imap::SignInProfile> for SignInProfileDto {
             service_name: p.service_name,
             account_name: p.account_name,
             requirement: p.requirement,
-            password_kind: p.password_kind.as_str(),
+            method: p.method.as_str(),
             help_url: p.help_url,
         }
     }

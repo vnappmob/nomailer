@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use nomailer_backend_imap::{AccountAddress, ImapAccount, ImapSettings, SieveProbe};
+use nomailer_backend_imap::{AccountAddress, Credential, ImapAccount, ImapSettings, SieveProbe};
 use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_backend_pop3::{Pop3Account, Pop3Address, Pop3Settings};
 use nomailer_core::backend::mail::MailboxRole;
@@ -521,7 +521,7 @@ async fn check_imap(
     let settings = ImapSettings {
         address: address.clone(),
         user: username.to_owned(),
-        password: password.to_owned(),
+        credential: Credential::Password(password.to_owned()),
         name: None,
     };
     // The server's text is not logged: it may name the account.
@@ -894,7 +894,7 @@ async fn connect_imap(
     let settings = ImapSettings {
         address,
         user: account.username.clone(),
-        password,
+        credential: Credential::Password(password),
         name,
     };
     let mut backend = ImapAccount::connect_pooled(

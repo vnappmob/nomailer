@@ -1,0 +1,14 @@
+# XOAUTH2 after STARTTLS: the capabilities are asked for again over TLS.
+S: * OK Test server ready
+C: STARTTLS
+S: {tag} OK Begin TLS
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 AUTH=XOAUTH2
+S: {tag} OK CAPABILITY completed
+C: AUTHENTICATE XOAUTH2
+S: + 
+C: dXNlcj11c2VyQGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciBzeW50aGV0aWMtYWNjZXNzLXRva2VuAQE=
+S: {tag} OK done
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1
+S: {tag} OK CAPABILITY completed

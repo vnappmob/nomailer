@@ -204,7 +204,13 @@ async fn check_on_server(
 async fn steps(dir: &Path, app: &mut App, created: &mut Created) -> Result<(), String> {
     let s = settings();
     let tag = new_message_id(&OsRandom, &s.address.address)[..8].to_owned();
-    let account = mail::add_imap_account(app, s.address.clone(), &s.user, &s.password).await?;
+    let account = mail::add_imap_account(
+        app,
+        s.address.clone(),
+        &s.user,
+        s.credential.password().unwrap_or_default(),
+    )
+    .await?;
     let id = account.id;
     created.account = Some(id);
     // The first sync probes ManageSieve (inline in a harness).

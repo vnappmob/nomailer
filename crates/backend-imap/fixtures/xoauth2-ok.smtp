@@ -1,0 +1,12 @@
+# AUTH XOAUTH2 accepted (card ux-62). Written by hand from Microsoft's
+# documentation; unverified against Exchange Online.
+S: 220 smtp.example.test Microsoft ESMTP MAIL Service ready
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test Hello
+S: 250-SIZE 157286400
+S: 250-AUTH LOGIN XOAUTH2
+S: 250 ENHANCEDSTATUSCODES
+C: AUTH XOAUTH2 dXNlcj11c2VyQGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciBzeW50aGV0aWMtYWNjZXNzLXRva2VuAQE=
+S: 235 2.7.0 Authentication successful
+C: QUIT
+S: 221 2.0.0 Service closing transmission channel

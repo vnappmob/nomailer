@@ -87,7 +87,7 @@ fn settings() -> ImapSettings {
         )
         .unwrap(),
         user: USER.into(),
-        password: PASSWORD.into(),
+        credential: crate::Credential::Password(PASSWORD.into()),
         name: None,
     }
 }
@@ -113,9 +113,13 @@ async fn pooled(connector: &SeqConnector, pool: &SessionPool<MockStream>, now: I
 
 async fn session(transcript: &str) -> (ImapMailBackend<MockStream>, MockStream) {
     let mock = MockStream::from_transcript(transcript);
-    let backend = ImapMailBackend::login(mock.clone(), USER, PASSWORD)
-        .await
-        .unwrap();
+    let backend = ImapMailBackend::login(
+        mock.clone(),
+        USER,
+        &crate::Credential::Password(PASSWORD.into()),
+    )
+    .await
+    .unwrap();
     (backend, mock)
 }
 

@@ -87,9 +87,13 @@ fn stored(store: &MemStore, mailbox: MailboxId) -> Vec<RemoteEmailId> {
 #[tokio::test]
 async fn an_icloud_like_server_is_backfilled_checked_and_repaired() {
     let stream = MockStream::from_transcript(include_str!("../fixtures/list-ids-icloud.imap"));
-    let mut b = ImapMailBackend::login(stream.clone(), "user@example.org", "test-password")
-        .await
-        .unwrap();
+    let mut b = ImapMailBackend::login(
+        stream.clone(),
+        "user@example.org",
+        &crate::Credential::Password("test-password".into()),
+    )
+    .await
+    .unwrap();
     let (store, account, mailbox) = synced_store();
 
     // One page lists 5, 3, 2; only 3 and 2 are fetched.

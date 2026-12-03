@@ -41,9 +41,14 @@ fn dev_server_imap_quota() {
             through_imap.limited().map_or(0, |q| q.percent())
         );
 
-        let beside = read_quota_beside(&TcpConnector, &s.address.imap.host, &s.user, &s.password)
-            .await
-            .expect("the IMAP server beside a POP3 account");
+        let beside = read_quota_beside(
+            &TcpConnector,
+            &s.address.imap.host,
+            &s.user,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await
+        .expect("the IMAP server beside a POP3 account");
         println!(
             "pop3 beside imap: status={} percent={}",
             status_name(beside),

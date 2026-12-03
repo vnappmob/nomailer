@@ -33,3 +33,14 @@ capabilities like those an iCloud Mail session is expected to show
 iCloud Mail). Two syncs: the first is the baseline, the second brings two
 new Inbox messages for the local rules to file. Written by hand; the user
 is `user@example.test`.
+
+## Token sign-in (card ux-62)
+
+`xoauth2-*.imap` are `AUTHENTICATE XOAUTH2` sessions (D84): accepted,
+refused with a base64 JSON challenge, on a server that does not list
+`AUTH=XOAUTH2`, and after `STARTTLS`. They are written by hand from
+Microsoft's documentation of IMAP, POP and SMTP with OAuth and the shape of
+the `XOAUTH2` error status; no Microsoft 365 or Outlook.com test mailbox
+exists yet, so Exchange Online's real replies are unverified until a
+recorded session replaces them. The user is `user@example.test` and the
+token `synthetic-access-token`.

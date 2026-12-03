@@ -1,0 +1,5 @@
+# A submission server without XOAUTH2: the token is never sent.
+S: 220 smtp.example.test ESMTP
+C: EHLO [127.0.0.1]
+S: 250-smtp.example.test
+S: 250 AUTH PLAIN LOGIN

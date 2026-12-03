@@ -143,10 +143,15 @@ fn dev_server_copy_folder() {
     let s = crate::dev_server_imap_test::settings();
     let mut ids: Option<(AccountId, AccountId)> = None;
     let mut ok = block(async {
-        let imap = mail::add_imap_account(&app, s.address.clone(), &s.user, &s.password)
-            .await
-            .unwrap()
-            .id;
+        let imap = mail::add_imap_account(
+            &app,
+            s.address.clone(),
+            &s.user,
+            s.credential.password().unwrap_or_default(),
+        )
+        .await
+        .unwrap()
+        .id;
         let jmap = mail::add_account(
             &app,
             &var("NOMAILER_DEV_URL"),

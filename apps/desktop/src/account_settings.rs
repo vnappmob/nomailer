@@ -562,7 +562,12 @@ async fn smtp_check(e: &Endpoint, user: &str, password: &str) -> ServerCheck {
     let check = check_of("outgoing", "SMTP", e);
     let result = tokio::time::timeout(
         SIGN_IN_TIMEOUT,
-        nomailer_backend_imap::smtp::check_reporting(&TcpConnector, e, user, password),
+        nomailer_backend_imap::smtp::check_reporting(
+            &TcpConnector,
+            e,
+            user,
+            &nomailer_backend_imap::Credential::Password(password.to_owned()),
+        ),
     )
     .await
     .unwrap_or_else(|_| Err(MailError::Network("timed out".into()).into()));
@@ -624,7 +629,7 @@ async fn sign_in(
             let settings = ImapSettings {
                 address: address.clone(),
                 user: username.to_owned(),
-                password: password.to_owned(),
+                credential: nomailer_backend_imap::Credential::Password(password.to_owned()),
                 name,
             };
             let imap = tokio::time::timeout(

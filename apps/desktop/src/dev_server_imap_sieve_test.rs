@@ -49,9 +49,14 @@ async fn connect() -> ImapBackend {
 async fn sieve()
 -> managesieve::Client<<TcpConnector as nomailer_backend_imap::StreamConnector>::Stream> {
     let s = settings();
-    managesieve::connect(&TcpConnector, &s.address.imap.host, &s.user, &s.password)
-        .await
-        .unwrap()
+    managesieve::connect(
+        &TcpConnector,
+        &s.address.imap.host,
+        &s.user,
+        s.credential.password().unwrap_or_default(),
+    )
+    .await
+    .unwrap()
 }
 
 /// What the test created, for the cleanup.

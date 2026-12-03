@@ -1,0 +1,15 @@
+# AUTHENTICATE XOAUTH2 refused: the server sends a base64 JSON status as a
+# challenge, the client answers with an empty line, the server ends with
+# NO. The JSON follows the documented shape of the XOAUTH2 error; Microsoft
+# documents only "NO AUTHENTICATE failed." Unverified against Exchange
+# Online.
+S: * OK The Microsoft Exchange IMAP4 service is ready.
+C: CAPABILITY
+S: * CAPABILITY IMAP4 IMAP4rev1 AUTH=PLAIN AUTH=XOAUTH2 SASL-IR
+S: {tag} OK CAPABILITY completed.
+C: AUTHENTICATE XOAUTH2
+S: + 
+C: dXNlcj11c2VyQGV4YW1wbGUudGVzdAFhdXRoPUJlYXJlciBzeW50aGV0aWMtYWNjZXNzLXRva2VuAQE=
+S: + eyJzdGF0dXMiOiI0MDEiLCJzY2hlbWVzIjoiYmVhcmVyIiwic2NvcGUiOiJodHRwczovL21haWwuZXhhbXBsZS50ZXN0LyJ9
+C:
+S: {tag} NO AUTHENTICATE failed.

@@ -8,8 +8,9 @@
 //!   lines that follow, so literals need no hand-counted sizes.
 //! - `L: <line>` is a line inside a literal.
 //! - `C: <command>` is the next command the client must send, without its
-//!   tag. A command that ends in a literal is written with `{*}` in place
-//!   of the literal's size; the mock answers `+ Ready`, reads the literal
+//!   tag; `C:` alone is an empty line (the answer to a SASL challenge). A
+//!   command that ends in a literal is written with `{*}` in place of the
+//!   literal's size; the mock answers `+ Ready`, reads the literal
 //!   (kept for inspection, see [`MockStream::literals`]) and then answers
 //!   with the block. A line without a tag (`DONE`) gets the tag of the
 //!   command before it.
@@ -92,6 +93,10 @@ impl MockStream {
             if let Some(rest) = line.strip_prefix("C: ") {
                 flush(&command, &mut block);
                 command = Some(rest.to_owned());
+            } else if line == "C:" {
+                // An empty client line, as the answer to a SASL challenge.
+                flush(&command, &mut block);
+                command = Some(String::new());
             } else if let Some(rest) = line.strip_prefix("S: ") {
                 block.push(('S', rest));
             } else if let Some(rest) = line.strip_prefix("L: ") {
