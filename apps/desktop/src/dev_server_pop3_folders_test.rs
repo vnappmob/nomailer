@@ -71,6 +71,7 @@ fn dev_server_pop3_folders() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let result = tauri::async_runtime::block_on(async {
         let mut created = Created::default();

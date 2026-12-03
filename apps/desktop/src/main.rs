@@ -134,6 +134,8 @@ mod menu;
 mod native;
 mod notices;
 mod notify;
+mod oauth;
+mod oauth_sign_in;
 mod platform;
 mod push;
 mod receipts;
@@ -261,6 +263,7 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Star
         settings: config::Settings::load(&dir),
         handle: std::sync::OnceLock::new(),
         imap_pools: imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     Ok((app, woken))
 }
@@ -341,6 +344,11 @@ fn main() {
             subscription::change_subscription_address,
             subscription::refresh_subscription,
             commands::add_imap_account,
+            commands::start_oauth_sign_in,
+            commands::reopen_oauth_sign_in,
+            commands::cancel_oauth_sign_in,
+            commands::wait_oauth_sign_in,
+            commands::finish_oauth_sign_in,
             commands::add_pop3_account,
             commands::remove_account,
             commands::get_notifications,

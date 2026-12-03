@@ -749,12 +749,22 @@ fn typed_for(form: &ConnectionSettings, typed: Option<&str>) -> Option<String> {
     })
 }
 
+/// Why the server settings of an OAuth account are not changed here.
+pub const OAUTH_FIXED: &str = "This account signs in with Microsoft in your browser; \
+     its server settings are set by Microsoft. To use other settings, remove the account \
+     and add it again.";
+
 /// The password to test with: the one typed, or the stored one.
 async fn password_for(
     app: &App,
     account: &Account,
     typed: Option<&str>,
 ) -> Result<String, Failure> {
+    // The stored secret of an OAuth account is its refresh token, never a
+    // password to send (card ux-62, D84).
+    if nomailer_backend_imap::AccountAddress::signs_in_with_oauth(&account.session_url) {
+        return Err(Failure::other(OAUTH_FIXED));
+    }
     if let Some(typed) = typed.filter(|p| !p.is_empty()) {
         return Ok(typed.to_owned());
     }

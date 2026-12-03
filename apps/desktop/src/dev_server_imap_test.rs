@@ -279,6 +279,7 @@ fn dev_server_imap_app_add_read_send_change() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let s = settings();
     tauri::async_runtime::block_on(async {

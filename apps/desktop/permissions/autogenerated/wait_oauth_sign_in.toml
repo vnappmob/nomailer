@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wait-oauth-sign-in"
+description = "Enables the wait_oauth_sign_in command without any pre-configured scope."
+commands.allow = ["wait_oauth_sign_in"]
+
+[[permission]]
+identifier = "deny-wait-oauth-sign-in"
+description = "Denies the wait_oauth_sign_in command without any pre-configured scope."
+commands.deny = ["wait_oauth_sign_in"]

@@ -60,6 +60,7 @@ fn open_app(dir: &Path) -> App {
         settings: Settings::load(dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     }
 }
 

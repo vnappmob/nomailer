@@ -121,6 +121,7 @@ fn dev_server_imap_bench() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let address = address();
     let user = var("NOMAILER_DEV_IMAP_USER");

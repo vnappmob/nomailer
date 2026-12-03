@@ -51,6 +51,7 @@ pub(crate) fn test_app(name: &str) -> (App, std::path::PathBuf) {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     (app, dir)
 }

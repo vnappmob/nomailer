@@ -226,6 +226,10 @@ pub struct Stored {
     /// and quota, so a restart does not dial port 4190 again before it is
     /// due (card p2-36).
     pub sieve_checks: BTreeMap<String, crate::imap_pool::SieveCheck>,
+    /// Accounts added while their organization had turned sending from mail
+    /// apps off (SMTP AUTH, card ux-62, D84); cleared once a message from
+    /// the account is sent.
+    pub sending_off: Vec<i64>,
 }
 
 /// One category of an account's master list: its name as the user wrote it
@@ -259,6 +263,7 @@ impl Default for Stored {
             pending_uploads: Vec::new(),
             attachment_limits: BTreeMap::new(),
             sieve_checks: BTreeMap::new(),
+            sending_off: Vec::new(),
         }
     }
 }

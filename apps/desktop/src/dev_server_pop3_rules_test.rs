@@ -84,6 +84,7 @@ fn dev_server_pop3_rules() {
         settings: Settings::load(&dir),
         handle: OnceLock::new(),
         imap_pools: crate::imap_pool::ImapPools::default(),
+        oauth: crate::oauth::OAuth::default(),
     };
     let result = tauri::async_runtime::block_on(async {
         let mut client = sieve().await?;
