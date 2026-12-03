@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Calendars and contacts from a CalDAV and CardDAV server.** For mail accounts whose server brings no calendars or contacts, Settings, Add account, Calendars and contacts finds the calendar and contacts server from your email address, or takes its address and your user name, and adds an account that shows its calendars in Calendar and its address books in Contacts. In this version they are read-only: changes made elsewhere arrive within 15 minutes, or at once with Sync (F9). The password is kept in the system keychain and can be changed in the account's Server tab.
+
 ## [0.1.14] - 2026-12-03
 
 ### Added

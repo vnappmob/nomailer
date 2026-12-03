@@ -42,16 +42,46 @@ use crate::platform::SystemClock;
 /// The subscription backend on the shell's HTTP client.
 pub type IcsSubscription = nomailer_backend_ics::Subscription<ReqwestHttp>;
 
-/// A subscription as an account backend: the core's mail traits answer
+/// The DAV backend on the shell's HTTP client (card p5-15, D83).
+pub type DavPim = nomailer_backend_dav::DavAccount<ReqwestHttp>;
+
+/// The calendars and contacts of an account without mail.
+pub enum NoMailPim {
+    /// A calendar subscription (card l-01, D59).
+    Ics(Box<IcsSubscription>),
+    /// A CalDAV and CardDAV account (card p5-15, D83).
+    Dav(Box<DavPim>),
+}
+
+/// An account without mail (a calendar subscription or a CalDAV and
+/// CardDAV account) as an account backend: the core's mail traits answer
 /// that there is no mail, so the forwarding in `backend.rs` stays uniform;
 /// every mail path skips such an account before it gets this far.
-pub struct IcsBackend {
-    inner: IcsSubscription,
+pub struct NoMailBackend {
+    inner: NoMailPim,
     capabilities: MailCapabilities,
 }
 
-impl IcsBackend {
-    pub fn new(inner: IcsSubscription) -> Self {
+/// Forwards a call to the backend inside.
+macro_rules! inner {
+    ($self:ident, $b:ident => $call:expr) => {
+        match &mut $self.inner {
+            NoMailPim::Ics($b) => $call,
+            NoMailPim::Dav($b) => $call,
+        }
+    };
+}
+
+impl NoMailBackend {
+    /// What a DAV account's sync left out, for the log.
+    pub fn dav_skipped(&self) -> Option<nomailer_backend_dav::Skipped> {
+        match &self.inner {
+            NoMailPim::Dav(b) => Some(b.skipped()),
+            NoMailPim::Ics(_) => None,
+        }
+    }
+
+    pub fn new(inner: NoMailPim) -> Self {
         Self {
             inner,
             capabilities: MailCapabilities {
@@ -72,20 +102,21 @@ impl IcsBackend {
 }
 
 /// Whether an account's backend provides the Mail group: every kind but a
-/// calendar subscription. Known from the stored server address, so the UI
-/// can tell before the first sync.
+/// calendar subscription and a CalDAV and CardDAV account. Known from the
+/// stored server address, so the UI can tell before the first sync.
 #[must_use]
 pub fn provides_mail(session_url: &str) -> bool {
     !nomailer_backend_ics::is_subscription(session_url)
+        && !nomailer_backend_dav::is_dav(session_url)
 }
 
-const NO_MAIL: &str = "mail in a calendar subscription";
+const NO_MAIL: &str = "mail in an account without mail";
 
 fn no_mail() -> MailError {
     MailError::Unsupported(NO_MAIL)
 }
 
-impl MailBackend for IcsBackend {
+impl MailBackend for NoMailBackend {
     fn capabilities(&self) -> &MailCapabilities {
         &self.capabilities
     }
@@ -140,7 +171,7 @@ impl MailBackend for IcsBackend {
     }
 }
 
-impl MailChanges for IcsBackend {
+impl MailChanges for NoMailBackend {
     async fn change_email(
         &mut self,
         _email: &RemoteEmailId,
@@ -150,7 +181,7 @@ impl MailChanges for IcsBackend {
     }
 }
 
-impl MailSubmission for IcsBackend {
+impl MailSubmission for NoMailBackend {
     async fn identities(&mut self) -> Result<Vec<RemoteIdentity>, MailError> {
         Err(no_mail())
     }
@@ -186,7 +217,7 @@ impl MailSubmission for IcsBackend {
     }
 }
 
-impl AutoReplies for IcsBackend {
+impl AutoReplies for NoMailBackend {
     fn auto_replies_supported(&self) -> bool {
         false
     }
@@ -200,9 +231,9 @@ impl AutoReplies for IcsBackend {
     }
 }
 
-impl SieveScripts for IcsBackend {}
+impl SieveScripts for NoMailBackend {}
 
-impl MailImport for IcsBackend {
+impl MailImport for NoMailBackend {
     async fn create_mailbox(
         &mut self,
         _name: &str,
@@ -219,20 +250,23 @@ impl MailImport for IcsBackend {
     }
 }
 
-impl PimBackend for IcsBackend {
+impl PimBackend for NoMailBackend {
     fn pim_capabilities(&self, kind: PimKind) -> Option<PimCapabilities> {
-        self.inner.pim_capabilities(kind)
+        match &self.inner {
+            NoMailPim::Ics(b) => b.pim_capabilities(kind),
+            NoMailPim::Dav(b) => b.pim_capabilities(kind),
+        }
     }
 
     async fn list_collections(
         &mut self,
         kind: PimKind,
     ) -> Result<Vec<RemoteCollection>, MailError> {
-        self.inner.list_collections(kind).await
+        inner!(self, b => b.list_collections(kind).await)
     }
 
     async fn object_state(&mut self, kind: PimKind) -> Result<SyncToken, MailError> {
-        self.inner.object_state(kind).await
+        inner!(self, b => b.object_state(kind).await)
     }
 
     async fn list_objects(
@@ -241,7 +275,7 @@ impl PimBackend for IcsBackend {
         after: Option<&PageCursor>,
         limit: u32,
     ) -> Result<ObjectPage, MailError> {
-        self.inner.list_objects(kind, after, limit).await
+        inner!(self, b => b.list_objects(kind, after, limit).await)
     }
 
     async fn get_objects(
@@ -249,7 +283,7 @@ impl PimBackend for IcsBackend {
         kind: PimKind,
         ids: &[RemoteObjectId],
     ) -> Result<Vec<RemoteObject>, MailError> {
-        self.inner.get_objects(kind, ids).await
+        inner!(self, b => b.get_objects(kind, ids).await)
     }
 
     async fn object_changes(
@@ -257,7 +291,7 @@ impl PimBackend for IcsBackend {
         kind: PimKind,
         since: &SyncToken,
     ) -> Result<ObjectChangesOutcome, MailError> {
-        self.inner.object_changes(kind, since).await
+        inner!(self, b => b.object_changes(kind, since).await)
     }
 
     async fn find_object(
@@ -265,7 +299,7 @@ impl PimBackend for IcsBackend {
         kind: PimKind,
         uid: &str,
     ) -> Result<Option<RemoteObjectId>, MailError> {
-        self.inner.find_object(kind, uid).await
+        inner!(self, b => b.find_object(kind, uid).await)
     }
 
     async fn create_object(
@@ -275,9 +309,7 @@ impl PimBackend for IcsBackend {
         body: &Map<String, Value>,
         notify: bool,
     ) -> Result<RemoteObjectId, MailError> {
-        self.inner
-            .create_object(kind, collections, body, notify)
-            .await
+        inner!(self, b => b.create_object(kind, collections, body, notify).await)
     }
 
     async fn update_object(
@@ -288,9 +320,7 @@ impl PimBackend for IcsBackend {
         patch: &Map<String, Value>,
         notify: bool,
     ) -> Result<(), MailError> {
-        self.inner
-            .update_object(kind, id, collections, patch, notify)
-            .await
+        inner!(self, b => b.update_object(kind, id, collections, patch, notify).await)
     }
 
     async fn set_collection_color(
@@ -299,7 +329,7 @@ impl PimBackend for IcsBackend {
         id: &RemoteCollectionId,
         color: &str,
     ) -> Result<(), MailError> {
-        self.inner.set_collection_color(kind, id, color).await
+        inner!(self, b => b.set_collection_color(kind, id, color).await)
     }
 
     async fn destroy_object(
@@ -308,7 +338,7 @@ impl PimBackend for IcsBackend {
         id: &RemoteObjectId,
         notify: bool,
     ) -> Result<(), MailError> {
-        self.inner.destroy_object(kind, id, notify).await
+        inner!(self, b => b.destroy_object(kind, id, notify).await)
     }
 }
 
@@ -318,7 +348,7 @@ impl PimBackend for IcsBackend {
 /// # Errors
 ///
 /// The stored address cannot be read.
-pub fn connect(app: &App, account: &Account, secret: &str) -> Result<IcsBackend, MailError> {
+pub fn connect(app: &App, account: &Account, secret: &str) -> Result<NoMailBackend, MailError> {
     let address = Address::parse(secret)?;
     // Before the first fetch, so nothing the fetch logs can carry it.
     crate::logging::learn_subscription(address.url());
@@ -327,13 +357,15 @@ pub fn connect(app: &App, account: &Account, secret: &str) -> Result<IcsBackend,
         .pim_object_state(account.id, PimKind::Calendar)
         .ok()
         .flatten();
-    Ok(IcsBackend::new(nomailer_backend_ics::Subscription::new(
-        app.http.clone(),
-        address,
-        account.name.clone(),
-        since.as_deref(),
-        SystemClock.now_unix_millis(),
-    )))
+    Ok(NoMailBackend::new(NoMailPim::Ics(Box::new(
+        nomailer_backend_ics::Subscription::new(
+            app.http.clone(),
+            address,
+            account.name.clone(),
+            since.as_deref(),
+            SystemClock.now_unix_millis(),
+        ),
+    ))))
 }
 
 /// Teaches the log redactor the address of every subscription, at start,
@@ -341,7 +373,7 @@ pub fn connect(app: &App, account: &Account, secret: &str) -> Result<IcsBackend,
 /// cannot be read is skipped; `connect` learns it before the first fetch.
 pub async fn learn_addresses(app: &App) {
     for account in app.store.accounts().unwrap_or_default() {
-        if provides_mail(&account.session_url) {
+        if !nomailer_backend_ics::is_subscription(&account.session_url) {
             continue;
         }
         if let Ok(Some(secret)) = app.secrets.get(&account.secret_key()).await {
@@ -543,7 +575,7 @@ pub async fn change_address(app: &App, id: AccountId, input: &str) -> Result<Pre
         .account(id)
         .map_err(|e| Failure::other(store_error(&e)))?
         .ok_or_else(|| Failure::other("The account no longer exists."))?;
-    if provides_mail(&account.session_url) {
+    if !nomailer_backend_ics::is_subscription(&account.session_url) {
         return Err(Failure::other(
             "This account is not a calendar subscription.",
         ));
@@ -824,6 +856,7 @@ mod tests {
         assert!(!provides_mail("ics://cal.example.test"));
         assert!(provides_mail("https://mail.example.test/jmap"));
         assert!(provides_mail("imap://x"));
+        assert!(!provides_mail("dav://dav.example.test/?cal=x"));
     }
 
     #[test]

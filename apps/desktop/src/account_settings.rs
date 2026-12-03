@@ -686,7 +686,7 @@ async fn close(backend: AccountBackend) {
     match backend {
         AccountBackend::Imap(b) => (*b).logout().await,
         AccountBackend::Pop3(b) => (*b).logout().await,
-        AccountBackend::Jmap(_) | AccountBackend::Ics(_) => {}
+        AccountBackend::Jmap(_) | AccountBackend::NoMail(_) => {}
     }
 }
 

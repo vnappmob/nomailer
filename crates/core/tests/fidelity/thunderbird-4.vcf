@@ -1,0 +1,24 @@
+BEGIN:VCARD
+VERSION:4.0
+PRODID:-//Sabre//Sabre VObject 4.5.0//EN
+UID:2c1d0e9f-8a7b-4c6d-9e5f-a4b3c2d1e0f9
+FN:Binh Tran
+N:Tran;Binh;;;
+EMAIL;PREF=1;TYPE=work:binh@example.test
+TEL;TYPE="cell,voice";VALUE=uri:tel:+84-90-000-0003
+ADR;TYPE=work;LABEL="2 Example Road\nExample City":;;2 Example Road;Example City;;10000;VN
+ORG:Example Ltd
+ROLE:Engineer
+BDAY;VALUE=date:--0615
+ANNIVERSARY:20150620
+GENDER:F
+LANG;PREF=1:vi
+IMPP;PREF=1:xmpp:binh@example.test
+GEO:geo:10.77,106.70
+TZ:Asia/Ho_Chi_Minh
+KIND:individual
+PHOTO:https://photos.example.test/binh.jpg
+NOTE;LANGUAGE=en:Synthetic card.
+X-THUNDERBIRD-ETAG:"synthetic"
+REV:20261201T090000Z
+END:VCARD

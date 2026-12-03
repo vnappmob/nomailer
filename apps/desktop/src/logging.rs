@@ -74,6 +74,21 @@ impl FileLog {
                 r.learn(&imap.smtp.host);
                 r.learn_address(&imap.address);
             }
+            // A DAV account's homes name its servers and, in their paths,
+            // the user, often percent-encoded (card p5-15).
+            if let Some(dav) = nomailer_backend_dav::DavAddress::parse(&account.session_url) {
+                r.learn_address(&dav.address);
+                for home in dav.cal.iter().chain(dav.card.iter()) {
+                    r.learn(home.hostname());
+                    for segment in home.path().split('/').filter(|s| s.contains('%')) {
+                        r.learn(segment);
+                        r.learn(&nomailer_backend_dav::url::decoded(segment));
+                    }
+                }
+                for name in [&dav.address, &account.username] {
+                    r.learn(&nomailer_backend_dav::url::encode_component(name));
+                }
+            }
         }
     }
 
@@ -388,6 +403,42 @@ mod tests {
         }
         assert!(lines[0].contains("WARN sync failed for"));
         assert!(lines[1].chars().count() < 450);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_dav_account_is_redacted_also_percent_encoded() {
+        let d = dir("dav");
+        let log = FileLog::open(&d);
+        let dav = nomailer_backend_dav::DavAddress {
+            cal: nomailer_backend_dav::url::Url::parse(
+                "https://dav.example.test/dav/cal/alice%40example.test/",
+            )
+            .ok(),
+            card: None,
+            address: "alice@example.test".into(),
+            via: nomailer_backend_dav::Via::Srv,
+        };
+        log.learn_account(&Account {
+            id: nomailer_core::model::AccountId(1),
+            name: "Calendars and contacts".into(),
+            session_url: dav.session_url(),
+            username: "alice@example.test".into(),
+            mail_state: None,
+            parent: None,
+            remote_account: None,
+            owner_email: None,
+            colour: None,
+        });
+        log.log(
+            Level::Warn,
+            "sync",
+            "PROPFIND /dav/cal/alice%40example.test/ at dav.example.test refused",
+        );
+        let line = &log.recent_lines(1)[0];
+        for needle in ["alice", "example", "dav.example"] {
+            assert!(!line.contains(needle), "{needle}: {line}");
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

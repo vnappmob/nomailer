@@ -4,7 +4,10 @@
   import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "../lib/rowDrag";
   import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
   import SubscribeForm from "../lib/SubscribeForm.svelte";
+  import DavForm from "../lib/DavForm.svelte";
+  import AddKind, { type AddKindValue } from "../lib/AddKind.svelte";
   import { calendarOnly, hasMail, mailAccounts as withMail } from "../lib/subscriptions";
+  import { domainOf, serverSummary } from "../lib/dav";
   import {
     getBridge,
     type Account,
@@ -267,7 +270,7 @@
   /** The account whose details sheet is open (cards ux-64, ux-65). */
   let detailsFor = $state<number | null>(null);
   const detailsAccount = $derived(detailsFor === null ? undefined : accounts.find((x) => x.id === detailsFor));
-  type DetailsTab = "general" | "server" | "sharing" | "subscription" | "remove";
+  type DetailsTab = "general" | "server" | "sharing" | "subscription" | "dav" | "remove";
   /** The tab of the details sheet that is showing. */
   let detailsTab = $state<DetailsTab>("general");
   /** The tab last shown for each account in this window; the sheet opens on it again (card ux-65). */
@@ -289,6 +292,7 @@
   let checkFor = $state<number | null>(null);
   /** The tabs that apply to an account: a subscription has no server or sharing. */
   function detailsTabs(a: Account): { id: DetailsTab; label: string }[] {
+    if (a.dav) return [{ id: "general", label: "General" }, { id: "dav", label: "Server" }, { id: "remove", label: "Remove" }];
     if (!hasMail(a)) return [{ id: "general", label: "General" }, { id: "subscription", label: "Subscription" }, { id: "remove", label: "Remove" }];
     const tabs: { id: DetailsTab; label: string }[] = [{ id: "general", label: "General" }, { id: "server", label: "Server" }];
     if (shared[a.id]) tabs.push({ id: "sharing", label: "Sharing" });
@@ -344,12 +348,27 @@
 
   let adding = $state(false);
   /** What Add account adds: a mail account or a calendar subscription (card l-01). */
-  let addKind = $state<"mail" | "subscription">("mail");
+  let addKind = $state<AddKindValue>("mail");
   /** The subscription whose address is being changed. */
   let changingAddress = $state<number | null>(null);
   /** A subscription being refreshed (Refresh now). */
   let refreshingSub = $state<number | null>(null);
   let subscriptionNote = $state<string | null>(null);
+  /** A DAV account's new password while it is typed (card p5-15), and what came of saving it. */
+  let davPassword = $state<{ id: number; text: string; busy: boolean; note: string | null; failed: boolean } | null>(null);
+
+  async function saveDavPassword(a: Account) {
+    const p = davPassword;
+    if (!bridge || !p || p.id !== a.id || p.text === "" || p.busy) return;
+    davPassword = { ...p, busy: true, note: null, failed: false };
+    try {
+      await bridge.updatePassword(a.id, p.text);
+      davPassword = { id: a.id, text: "", busy: false, note: "The new password was accepted and saved.", failed: false };
+    } catch (e) {
+      davPassword = { ...p, busy: false, note: e instanceof Error ? e.message : String(e), failed: true };
+    }
+  }
+
   /** The address typed after Change address… (card ux-68: the field in place, Save address in the footer). */
   let addressDraft = $state("");
   let addressError = $state<string | null>(null);
@@ -1376,26 +1395,23 @@
             <p class="lead">
               {bridge?.settings.passwordsKept === "memory"
                 ? "The mail accounts in this browser tab. Passwords stay in the tab's memory only and are gone when it closes."
-                : "The mail accounts and calendar subscriptions on this computer. Passwords and calendar addresses are kept in the system keychain."}
+                : "The mail accounts, calendars and contacts, and calendar subscriptions on this computer. Passwords and calendar addresses are kept in the system keychain."}
             </p>
           </div>
           <button class="primary" data-add-account onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
         </div>
         {#if adding && bridge}
           {#snippet kindSwitch()}
-            {#if bridge?.offersSubscriptions}
-              <Segmented
-                label="What to add"
-                value={addKind}
-                options={[
-                  { value: "mail", label: "Email account" },
-                  { value: "subscription", label: "Calendar subscription" },
-                ]}
-                onchange={(v) => (addKind = v)}
-              />
-            {/if}
+            <AddKind
+              value={addKind}
+              offersDav={bridge?.offersDav ?? false}
+              offersSubscriptions={bridge?.offersSubscriptions ?? false}
+              onchange={(v) => (addKind = v)}
+            />
           {/snippet}
-          {#if addKind === "subscription"}
+          {#if addKind === "dav"}
+            <DavForm {bridge} lead={kindSwitch} onadded={() => void added()} oncancel={cancelAdd} onsubscribe={() => (addKind = "subscription")} />
+          {:else if addKind === "subscription"}
             <Sheet icon="calendar" step="Add account · calendar subscription" title="Subscribe to a calendar" onclose={cancelAdd}>
               {@render kindSwitch()}
               <SubscribeForm {bridge} sheet onadded={() => void added()} oncancel={cancelAdd} />
@@ -1436,8 +1452,8 @@
                     ></button
                   >
                 {/if}
-                <span class="initial" class:coloured={colour !== null} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"
-                  >{accountInitials(a)}</span
+                <span class="initial" class:coloured={colour !== null} class:dav={!!a.dav} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"
+                  >{#if a.dav}<Icon name="calendar" size={14} />{:else}{accountInitials(a)}{/if}</span
                 >
                 <button
                   type="button"
@@ -1489,7 +1505,9 @@
             onclose={requestClose}
           >
             {#snippet lead()}
-              <span class="initial big" class:coloured={colour !== null} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true">{accountInitials(a)}</span>
+              <span class="initial big" class:coloured={colour !== null} class:dav={!!a.dav} style={colour === null ? "" : `--acct: var(--cal-${colour});`} aria-hidden="true"
+                >{#if a.dav}<Icon name="calendar" size={18} />{:else}{accountInitials(a)}{/if}</span
+              >
             {/snippet}
             {#snippet status()}
               <span class="ad-sync {health.level}" data-details-sync={health.level}
@@ -1776,6 +1794,60 @@
                           </div>
                         </div>
                       </div>
+                    {:else if tab === "dav" && a.dav}
+                      <!-- Card p5-15, slice 1 (settings-acct-sheet-dav without pairing or Repair). -->
+                      {@const dav = a.dav}
+                      {@const pw = davPassword?.id === a.id ? davPassword : null}
+                      <div class="dav-sum" data-dav-summary={a.id}>
+                        <Icon name="globe" />
+                        <div><b>CalDAV and CardDAV · {a.host}</b><small>{serverSummary(dav, domainOf(dav.address))}</small></div>
+                      </div>
+                      <div class="af" data-dav-server={a.id}>
+                        <div class="af-g">
+                          <div class="af-h">Servers</div>
+                          {#if dav.calendars}
+                            <div class="af-l">Calendars</div>
+                            <div class="af-c"><span class="af-v dav-url" data-dav-calendars>{dav.calendars}</span></div>
+                          {/if}
+                          {#if dav.contacts}
+                            <div class="af-l">Contacts</div>
+                            <div class="af-c"><span class="af-v dav-url" data-dav-contacts>{dav.contacts}</span></div>
+                          {/if}
+                        </div>
+                        <div class="af-g">
+                          <div class="af-h">Sign-in</div>
+                          <div class="af-l">User name</div>
+                          <div class="af-c"><span class="af-v">{a.username}</span></div>
+                          <div class="af-l"><label for="ad-dav-password">Password</label></div>
+                          <div class="af-c">
+                            <span class="af-v"
+                              ><input
+                                id="ad-dav-password"
+                                type="password"
+                                autocomplete="new-password"
+                                placeholder="Saved in the system keychain"
+                                value={pw?.text ?? ""}
+                                disabled={pw?.busy}
+                                aria-invalid={pw?.failed ?? false}
+                                aria-describedby="ad-dav-password-help"
+                                oninput={(e) => (davPassword = { id: a.id, text: e.currentTarget.value, busy: false, note: null, failed: false })}
+                                onkeydown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void saveDavPassword(a);
+                                  }
+                                }}
+                                data-dav-password-field
+                              />{#if pw && pw.text !== ""}<button type="button" data-save-dav-password disabled={pw.busy} onclick={() => void saveDavPassword(a)}
+                                  >{pw.busy ? "Checking…" : "Save password"}</button
+                                >{/if}</span
+                            >
+                            <span class="af-help" class:error={pw?.failed ?? false} id="ad-dav-password-help" role={pw?.note ? "status" : undefined}
+                              ><Icon name="lock" size={12} />{pw?.note ?? "Kept in the system keychain. A new password is kept only if the server accepts it."}</span
+                            >
+                          </div>
+                        </div>
+                      </div>
                     {:else if tab === "subscription"}
                       <!-- The form pattern of the sheet (card ux-68, settings-acct-sheet-subscription). -->
                       {@const editingAddress = changingAddress === a.id}
@@ -1854,6 +1926,9 @@
                             {#if outbox > 0}
                               <li data-remove-outbox>{outbox === 1 ? "One message" : `${outbox} messages`} in the Outbox, which will not be sent</li>
                             {/if}
+                          {:else if a.dav}
+                            <li>Its events and contacts stored on this computer</li>
+                            <li>The saved password in the system keychain</li>
                           {:else}
                             <li>Its events stored on this computer</li>
                             <li>The saved calendar address in the system keychain</li>
@@ -1868,6 +1943,9 @@
                               {@const p = providerOf(a.signInProfile)}
                               <li data-remove-oauth-access>NoMailer's access in your {p} account. Remove it in the security settings of your {p} account.</li>
                             {/if}
+                          {:else if a.dav}
+                            <li>Calendars and contacts on the server</li>
+                            <li>Your other accounts</li>
                           {:else}
                             <li>The published calendar; nothing is sent anywhere</li>
                           {/if}
@@ -3473,5 +3551,41 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
+  }
+  /* Card p5-15: a CalDAV and CardDAV account (settings-acct-sheet-dav, settings-acct-sheet-list-dav). */
+  .initial.dav {
+    display: grid;
+    place-items: center;
+  }
+  .dav-sum {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    margin: var(--space-4) var(--space-5) 0;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+    color: var(--text-secondary);
+  }
+  .dav-sum > div {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  .dav-sum b {
+    color: var(--text);
+    font-weight: var(--weight-strong);
+    overflow-wrap: anywhere;
+  }
+  .dav-sum small {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .dav-url {
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--text-sm);
   }
 </style>

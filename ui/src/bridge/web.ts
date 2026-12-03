@@ -183,6 +183,9 @@ export const bridge: CoreBridge = {
   addSubscription: notYet("Calendar subscriptions"),
   changeSubscriptionAddress: notYet("Calendar subscriptions"),
   refreshSubscription: notYet("Calendar subscriptions"),
+  offersDav: false,
+  discoverDav: notYet("CalDAV and CardDAV accounts"),
+  addDavAccount: notYet("CalDAV and CardDAV accounts"),
   addImapAccount: () =>
     Promise.reject(
       new Error(

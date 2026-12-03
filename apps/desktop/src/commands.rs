@@ -81,6 +81,42 @@ pub struct AccountDto {
     /// it was added; cleared once a message is sent.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sending_off: bool,
+    /// For a CalDAV and CardDAV account (card p5-15): its servers, for the
+    /// account's Server tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dav: Option<DavDto>,
+}
+
+/// A CalDAV and CardDAV account's servers as the Server tab shows them.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DavDto {
+    /// The calendar home's URL, when the server offers calendars.
+    calendars: Option<String>,
+    /// The address-book home's URL, when it offers contacts.
+    contacts: Option<String>,
+    /// The address the server was found from.
+    address: String,
+    /// `"srv"`, `"well-known"`, `"mail-host"` or `"manual"`.
+    via: &'static str,
+}
+
+impl DavDto {
+    fn of(session_url: &str) -> Option<Self> {
+        let d = nomailer_backend_dav::DavAddress::parse(session_url)?;
+        Some(Self {
+            calendars: d
+                .cal
+                .as_ref()
+                .map(nomailer_backend_dav::url::Url::as_string),
+            contacts: d
+                .card
+                .as_ref()
+                .map(nomailer_backend_dav::url::Url::as_string),
+            address: d.address.clone(),
+            via: d.via.as_str(),
+        })
+    }
 }
 
 /// A sign-in profile as the UI reads it (card p5-12): names for its
@@ -145,11 +181,16 @@ impl From<Account> for AccountDto {
                 .then_some("oauth"),
             sending_off: false,
             host: (!crate::subscription::provides_mail(&a.session_url)).then(|| {
-                a.session_url
-                    .split_once("://")
-                    .map_or("", |(_, h)| h)
-                    .to_owned()
+                match nomailer_backend_dav::DavAddress::parse(&a.session_url) {
+                    Some(d) => d.host().to_owned(),
+                    None => a
+                        .session_url
+                        .split_once("://")
+                        .map_or("", |(_, h)| h)
+                        .to_owned(),
+                }
             }),
+            dav: DavDto::of(&a.session_url),
         }
     }
 }

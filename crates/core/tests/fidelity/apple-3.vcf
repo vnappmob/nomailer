@@ -1,0 +1,25 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//macOS 15.1//EN
+N:Example;Ana;Maria;Dr.;
+FN:Dr. Ana Maria Example
+ORG:Example Corp;Research
+TITLE:Lead scientist
+EMAIL;type=INTERNET;type=WORK;type=pref:ana@example.test
+EMAIL;type=INTERNET;type=HOME:ana.home@example.test
+TEL;type=CELL;type=VOICE;type=pref:+84 90 000 0001
+TEL;type=WORK;type=VOICE:+84 28 0000 0002
+item1.ADR;type=HOME;type=pref:;;1 Example Street;Example Town;;70000;Vietnam
+item1.X-ABADR:vn
+item2.URL;type=pref:https://ana.example.test
+item2.X-ABLabel:_$!<HomePage>!$_
+BDAY:1990-04-01
+NOTE:Met at the synthetic conference.\nSecond line.
+CATEGORIES:Friends,Research
+NICKNAME:Ana
+X-SOCIALPROFILE;type=mastodon:https://social.example.test/@ana
+PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==
+UID:3B4C5D6E-7F80-4192-A3B4-C5D6E7F80912
+REV:2026-12-01T09:00:00Z
+X-ABUID:3B4C5D6E-7F80-4192-A3B4-C5D6E7F80912:ABPerson
+END:VCARD

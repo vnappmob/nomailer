@@ -17,6 +17,8 @@ nomailer-backend-imap.workspace = true
 nomailer-backend-pop3.workspace = true
 # Calendar subscriptions, accounts without mail (card l-01, D59).
 nomailer-backend-ics.workspace = true
+# CalDAV and CardDAV accounts without mail (card p5-15, D83).
+nomailer-backend-dav.workspace = true
 nomailer-store-sqlite.workspace = true
 # PST import (native only; D24).
 nomailer-import-pst = { path = "../../crates/import-pst" }
