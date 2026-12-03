@@ -18,9 +18,9 @@ Run from the repository root. Requirements: the stable Rust toolchain with the `
 | Same, without the desktop shell build | `scripts/ci.sh --fast` |
 | Format check (workspace members; the vendored crates keep their upstream formatting) | `cargo fmt --check` |
 | Lints, native | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Lints, `wasm32` | `cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings` |
+| Lints, `wasm32` | `cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings` |
 | Build, native | `cargo build --workspace` |
-| Check, `wasm32` | `cargo check -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown` |
+| Check, `wasm32` | `cargo check -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown` |
 | Tests | `cargo test --workspace` |
 | End-to-end tests against a JMAP test server (opt-in; credentials only in the environment; they send mail to the test account itself, and the calendar tests create and delete synthetic events and a contact card) | `NOMAILER_DEV_URL=… NOMAILER_DEV_USER=… NOMAILER_DEV_PASSWORD=… cargo test -p nomailer-desktop -- --ignored dev_server` |
 | Problem report against a JMAP test server; fails if the report or log holds the account, server or password (opt-in; same variables as above, `NOMAILER_DEV_REPORT_OUT=<file>` keeps the report) | `NOMAILER_DEV_URL=… NOMAILER_DEV_USER=… NOMAILER_DEV_PASSWORD=… cargo test -p nomailer-desktop -- --ignored dev_server_report` |

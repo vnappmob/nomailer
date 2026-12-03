@@ -6,6 +6,7 @@ members = [
   "crates/backend-pop3",
   "crates/backend-jmap",
   "crates/backend-ics",
+  "crates/backend-dav",
   "crates/import-pst",
   "crates/store-sqlite",
   "crates/store-mem",
@@ -30,6 +31,7 @@ publish = false
 nomailer-core = { path = "crates/core" }
 nomailer-backend-jmap = { path = "crates/backend-jmap" }
 nomailer-backend-ics = { path = "crates/backend-ics" }
+nomailer-backend-dav = { path = "crates/backend-dav" }
 nomailer-backend-imap = { path = "crates/backend-imap" }
 nomailer-backend-pop3 = { path = "crates/backend-pop3" }
 nomailer-store-sqlite = { path = "crates/store-sqlite" }

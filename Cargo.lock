@@ -2928,6 +2928,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nomailer-backend-dav"
+version = "0.1.14"
+dependencies = [
+ "base64 0.23.1",
+ "nomailer-core",
+ "nomailer-store-mem",
+ "quick-xml",
+ "serde_json",
+]
+
+[[package]]
 name = "nomailer-backend-ics"
 version = "0.1.14"
 dependencies = [
