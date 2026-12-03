@@ -41,7 +41,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={(e) => e.key === "Escape" && oncancel()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="scope-title">
+  <div class="dialog dlg-s" role="dialog" aria-modal="true" aria-labelledby="scope-title">
   <form onsubmit={submit}>
     <h2 id="scope-title">{verb} recurring event</h2>
     <p class="muted">“{title || "(No title)"}” repeats. Which events should this apply to?</p>
@@ -67,9 +67,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(30rem, 92vw);
-  }
   p {
     margin: 0 0 var(--space-4);
     font-size: var(--text-md);
@@ -110,7 +107,7 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-5);
+    margin-top: var(--dlg-foot-gap);
   }
   .visually-hidden {
     position: absolute;

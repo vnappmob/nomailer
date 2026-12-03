@@ -183,7 +183,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && oncancel()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="move-title">
+  <div class="dialog dlg-s" role="dialog" aria-modal="true" aria-labelledby="move-title">
     <h2 id="move-title">{title}</h2>
     {#if !goTo}
       <p class="muted from">
@@ -310,7 +310,6 @@
 
 <style>
   .dialog {
-    width: min(30rem, 92vw);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -429,7 +428,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    margin-top: var(--space-3);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   .spacer {
     flex: 1;

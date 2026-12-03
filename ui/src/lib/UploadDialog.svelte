@@ -48,7 +48,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && oncancel()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="up-title" aria-describedby="up-text" data-upload-dialog>
+  <div class="dialog dlg-s" role="dialog" aria-modal="true" aria-labelledby="up-title" aria-describedby="up-text" data-upload-dialog>
   <form
     class="frame"
     onsubmit={(e) => {
@@ -78,9 +78,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(26rem, 92vw);
-  }
   .frame {
     display: flex;
     flex-direction: column;
@@ -108,6 +105,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
 </style>

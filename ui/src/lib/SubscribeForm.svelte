@@ -108,7 +108,7 @@
 </script>
 
 {#snippet body()}
-  <form class="subscribe" class:dialog aria-labelledby="subscribe-title" role={dialog ? "dialog" : undefined} aria-modal={dialog ? "true" : undefined} onsubmit={submit} data-subscribe-form>
+  <form class="subscribe" class:dialog class:dlg-m={dialog} aria-labelledby="subscribe-title" role={dialog ? "dialog" : undefined} aria-modal={dialog ? "true" : undefined} onsubmit={submit} data-subscribe-form>
     <h2 id="subscribe-title" class:sheet-title={sheet}>{changing ? `Change the address of ${change?.name}` : "Subscribe to a calendar"}</h2>
     <p class="hint">
       {changing
@@ -186,9 +186,6 @@
     flex-direction: column;
     gap: var(--space-3);
   }
-  .subscribe.dialog {
-    width: min(30rem, 92vw);
-  }
   h2,
   p {
     margin: 0;
@@ -251,6 +248,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
 </style>

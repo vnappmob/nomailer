@@ -39,7 +39,7 @@
 }} />
 
 <div class="backdrop" role="dialog" aria-modal="true" aria-label="Save as template">
-  <form class="dialog" onsubmit={submit}>
+  <form class="dialog dlg-s" onsubmit={submit}>
     <h2>Save as template</h2>
     <p class="hint">The subject, the text and the recipients are saved, without the signature. Templates are kept on the server and shown in Insert template.</p>
     <label>
@@ -57,9 +57,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(26rem, 92vw);
-  }
   .hint {
     margin: 0 0 var(--space-4);
     font-size: var(--text-sm);
@@ -78,6 +75,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-5);
+    margin-top: var(--dlg-foot-gap);
   }
 </style>

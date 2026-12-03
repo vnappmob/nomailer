@@ -141,7 +141,7 @@
 }} />
 
 <div class="backdrop" role="dialog" aria-modal="true" aria-label={quick ? "Quick text" : "Template"}>
-  <form class="dialog" onsubmit={submit}>
+  <form class="dialog dlg-l" onsubmit={submit}>
     <h2>{existing ? "Edit" : "New"} {quick ? "quick text" : "template"}</h2>
     <label>
       Name
@@ -243,7 +243,6 @@
 
 <style>
   .dialog {
-    width: min(44rem, 94vw);
     max-height: 92vh;
     overflow: auto;
     display: flex;
@@ -347,6 +346,7 @@
     font-size: var(--text-md);
   }
   .buttons {
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-4));
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);

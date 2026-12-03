@@ -5144,7 +5144,7 @@
 {#if categoriesDialog}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="backdrop" onkeydown={(e) => e.key === "Escape" && (categoriesDialog = false)}>
-    <div class="dialog categories-dialog" role="dialog" aria-modal="true" aria-labelledby="categories-title">
+    <div class="dialog dlg-s categories-dialog" role="dialog" aria-modal="true" aria-labelledby="categories-title">
       <h2 id="categories-title">Categories</h2>
       <CategoryList list={categoryList} onsave={saveCategories} />
       <div class="dialog-buttons">
@@ -5219,13 +5219,10 @@
 {/if}
 
 <style>
-  .categories-dialog {
-    width: min(28rem, 92vw);
-  }
   .dialog-buttons {
     display: flex;
     justify-content: flex-end;
-    margin-top: var(--space-4);
+    margin-top: var(--dlg-foot-gap);
   }
   /* ---- The shell (D28): title bar, module rail, command bar, panes, status bar ---- */
   .app {

@@ -116,7 +116,7 @@
 <svelte:window onkeydown={key} />
 
 <div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Import calendar or contacts from a file">
+  <div class="dialog dlg-l" role="dialog" aria-modal="true" aria-label="Import calendar or contacts from a file">
     <h2>Import a calendar or contacts</h2>
 
     {#if result && file}
@@ -249,7 +249,6 @@
 
 <style>
   .dialog {
-    width: min(42rem, 92vw);
     max-height: 88vh;
     overflow: auto;
     display: flex;
@@ -295,6 +294,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
 </style>

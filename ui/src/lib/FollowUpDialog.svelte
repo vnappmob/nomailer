@@ -40,7 +40,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={(e) => e.key === "Escape" && oncancel()}>
-  <div class="dialog" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="follow-up-title">
+  <div class="dialog dlg-s" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="follow-up-title">
     <h2 id="follow-up-title">Custom follow-up</h2>
     <div class="row">
       <span class="label">Due date</span>
@@ -61,9 +61,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(24rem, 92vw);
-  }
   .row {
     display: flex;
     align-items: center;
@@ -91,6 +88,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-5);
+    margin-top: var(--dlg-foot-gap);
   }
 </style>

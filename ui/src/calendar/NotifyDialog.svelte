@@ -29,7 +29,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={(e) => e.key === "Escape" && oncancel()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="notify-title">
+  <div class="dialog dlg-s" role="dialog" aria-modal="true" aria-labelledby="notify-title">
     <h2 id="notify-title">{action === "delete" ? "Cancel meeting" : "Send the update?"}</h2>
     <p class="muted">
       {#if action === "delete"}
@@ -50,9 +50,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(32rem, 92vw);
-  }
   p {
     margin: 0;
     font-size: var(--text-md);
@@ -61,7 +58,7 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-5);
+    margin-top: var(--dlg-foot-gap);
     flex-wrap: wrap;
   }
 </style>

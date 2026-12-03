@@ -77,7 +77,7 @@
 <svelte:window onkeydown={keydown} />
 
 <div class="backdrop" role="dialog" aria-modal="true" aria-label="Automatic replies">
-  <form class="dialog" onsubmit={submit}>
+  <form class="dialog dlg-m" onsubmit={submit}>
     <h2>Automatic replies</h2>
     <p class="hint">
       The server answers people who write to you while you are away, even when NoMailer is closed.
@@ -144,7 +144,7 @@
 </div>
 
 <style>
-  .dialog {    width: min(30rem, 92vw);
+  .dialog {
     overflow: auto;
     display: flex;
     flex-direction: column;
@@ -198,6 +198,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-4));
   }
 </style>

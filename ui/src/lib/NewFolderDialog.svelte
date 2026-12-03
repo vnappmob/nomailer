@@ -69,7 +69,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && oncancel()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="nf-title" data-new-folder>
+  <div class="dialog dlg-s" role="dialog" aria-modal="true" aria-labelledby="nf-title" data-new-folder>
     <form class="frame" onsubmit={submit}>
       <h2 id="nf-title">New folder</h2>
       <div class="field">
@@ -110,9 +110,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(25rem, 92vw);
-  }
   .frame {
     display: flex;
     flex-direction: column;
@@ -146,6 +143,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
 </style>

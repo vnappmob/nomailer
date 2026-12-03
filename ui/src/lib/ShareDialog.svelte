@@ -125,7 +125,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="share-title">
+  <div class="dialog dlg-m" role="dialog" aria-modal="true" aria-labelledby="share-title">
     <h2 id="share-title">{shareTitle(name)}</h2>
     <form class="add" onsubmit={add}>
       <div class="search">
@@ -206,7 +206,6 @@
 
 <style>
   .dialog {
-    width: min(32rem, 94vw);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -292,7 +291,7 @@
   .buttons {
     display: flex;
     justify-content: flex-end;
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   .visually-hidden {
     position: absolute;
