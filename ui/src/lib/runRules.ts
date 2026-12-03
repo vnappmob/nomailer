@@ -20,17 +20,19 @@ export interface RunChoice {
 }
 
 /** Why a rule cannot run on stored mail, or null when it can. */
-export function cannotRun(row: RuleRow, rules: Pick<Rules, "folders">): string | null {
+export function cannotRun(row: RuleRow, rules: Pick<Rules, "folders" | "folderRoles">): string | null {
   const rule = row.rule;
   if (!rule) return "Created in webmail";
   if (rule.action === "move" && (rule.folder === "" || !rules.folders.includes(rule.folder))) return "Folder not found";
+  // A delete moves to the Trash folder, which the account must have.
+  if (rule.action === "delete" && rules.folderRoles && !rules.folderRoles.includes("trash")) return "Folder not found";
   // Cc is not kept with stored messages, so a rule on it can only run on new mail.
   if (rule.conditions.some((c) => c.kind === "cc")) return "Runs on new mail only";
   return null;
 }
 
 /** The dialog's list: rules that are on are chosen; rules that are off can be chosen, as in Outlook. */
-export function runChoices(rules: Pick<Rules, "rows" | "folders">): RunChoice[] {
+export function runChoices(rules: Pick<Rules, "rows" | "folders" | "folderRoles">): RunChoice[] {
   return rules.rows.map((row) => {
     const why = cannotRun(row, rules);
     return {

@@ -34,8 +34,8 @@ const row = (block, name, r, enabled = true) => ({
   webmail: r === null,
 });
 const rules = {
-  folders: ["Inbox", "Receipts", "Family"],
-  folderRoles: ["inbox", null, null],
+  folders: ["Inbox", "Receipts", "Family", "Deleted Items"],
+  folderRoles: ["inbox", null, null, "trash"],
   rows: [
     row(0, "Receipts", rule()),
     row(1, "Club notices", rule({ folder: "Club" })),
@@ -59,6 +59,12 @@ test("rules that are on are chosen; off rules can be chosen; a missing folder or
 
 test("a rule only webmail can read cannot run here", () => {
   assert.equal(cannotRun(row(9, "x", null), rules), "Created in webmail");
+});
+
+test("a delete rule needs a Trash folder", () => {
+  const del = row(5, "Delete", rule({ action: "delete", folder: "" }));
+  assert.equal(cannotRun(del, { folders: ["Inbox"], folderRoles: ["inbox"] }), "Folder not found");
+  assert.equal(cannotRun(del, { folders: ["Inbox", "Trash"], folderRoles: ["inbox", "trash"] }), null);
 });
 
 test("Run in starts at the Inbox", () => {

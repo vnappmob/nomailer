@@ -939,10 +939,17 @@ fn restore_sieve(app: &App, id: AccountId) {
 fn known_sieve(app: &App, id: AccountId) -> Option<SieveProbe> {
     restore_sieve(app, id);
     app.imap_pools.sieve(id).or_else(|| {
-        app.store.rules(id).ok().flatten().map(|r| SieveProbe {
-            offered: r.supported,
-            extensions: r.extensions,
-        })
+        // Rules kept on this computer record what the editor offers, not
+        // what a server offered (card p5-14): no probe to go by.
+        app.store
+            .rules(id)
+            .ok()
+            .flatten()
+            .filter(|r| !matches!(r.script, nomailer_core::model::RulesScript::Local { .. }))
+            .map(|r| SieveProbe {
+                offered: r.supported,
+                extensions: r.extensions,
+            })
     })
 }
 
