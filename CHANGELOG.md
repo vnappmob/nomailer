@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **The app no longer freezes when it opens after updating to 0.1.12 with a Gmail account.** The first start of 0.1.12 removes the old per-label copies of a Gmail account's messages; on a large mailbox this took many minutes, during which the app did not respond. It now takes seconds. Other large deletions, such as removing an account, are faster too.
+
 ## [0.1.12] - 2026-12-03
 
 ### Fixed
