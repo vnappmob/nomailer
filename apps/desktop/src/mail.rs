@@ -585,6 +585,10 @@ async fn check_stored(app: &App, account: &Account, password: &str) -> Result<()
         let address = Pop3Address::parse(url)
             .map_err(|e| Failure::other(format!("The stored server address is not valid: {e}.")))?;
         check_pop3(&address, &account.username, password).await
+    } else if nomailer_backend_dav::is_dav(url) {
+        crate::dav::check(app, account, password).await
+    } else if !crate::subscription::provides_mail(url) {
+        Err(Failure::other("A calendar subscription has no password."))
     } else {
         check_jmap(app, url, &account.username, password)
             .await

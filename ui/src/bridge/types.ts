@@ -52,8 +52,26 @@ export interface CoreBridge {
   addSubscription(address: string, name: string, colour: number | null): Promise<Account>;
   /** Changes a subscription's address after a test fetch, then refreshes it. */
   changeSubscriptionAddress(accountId: number, address: string): Promise<SubscriptionPreview>;
-  /** Refresh now: fetches a subscription at once. Rejects with a `BridgeError`. */
+  /** Refresh now: fetches a subscription, or a CalDAV and CardDAV account, at once. Rejects with a `BridgeError`. */
   refreshSubscription(accountId: number): Promise<SyncReport>;
+  /**
+   * The shell offers CalDAV and CardDAV accounts (card p5-15, D83): the
+   * desktop app.
+   */
+  readonly offersDav: boolean;
+  /**
+   * Looks for calendars and contacts from an address, or at a server URL
+   * (`url`, `https:` only); sends no password and saves nothing. Rejects
+   * with a `BridgeError` for an address or URL that cannot be used.
+   */
+  discoverDav(address: string, url: string | null): Promise<DavDiscovery>;
+  /**
+   * Adds a CalDAV and CardDAV account after the user chose Add: the password
+   * goes only to the hosts shown, the account is stored and its calendars
+   * and contacts are filled. Rejects with a `BridgeError`; nothing is saved
+   * then.
+   */
+  addDavAccount(request: NewDavAccount): Promise<Account>;
   /**
    * The shell can add IMAP accounts (the desktop app; browsers cannot open
    * connections to mail servers).
@@ -1475,6 +1493,8 @@ export interface Account {
   mail?: boolean;
   /** For an account without mail: the host of its address, for Settings. */
   host?: string | null;
+  /** For a CalDAV and CardDAV account (card p5-15): its servers, for the Server tab. */
+  dav?: DavServers | null;
   /**
    * The account's mail is downloaded (POP3): its folders and mail are on
    * this computer only, and the user creates folders of their own here
@@ -1510,6 +1530,46 @@ export interface SignInProfile {
   passwordKind: "app_password";
   /** The provider's page on creating the password; `https:`. */
   helpUrl: string;
+}
+
+/** How a CalDAV and CardDAV server was found (card p5-15). */
+export type DavVia = "srv" | "well-known" | "mail-host" | "manual";
+
+/** What discovery found from an address or URL (card p5-15). */
+export interface DavDiscovery {
+  status: "found" | "none" | "google";
+  /** The address's domain, or the host of the URL entered. */
+  domain: string;
+  /** The calendars' host, when found. */
+  calHost: string | null;
+  /** The contacts' host, when found. */
+  cardHost: string | null;
+  via: DavVia | null;
+  /** The mail server's host, when found there. */
+  mailHost: string | null;
+  /** Where discovery looked, in order: the DNS records of a domain, or a URL. */
+  looked: { dns: string | null; url: string | null }[];
+}
+
+/** What Add sends for a CalDAV and CardDAV account (card p5-15). */
+export interface NewDavAccount {
+  address: string;
+  /** The server URL entered, when the user entered one. */
+  url: string | null;
+  /** The hosts the sheet showed; the password goes nowhere else. */
+  hosts: string[];
+  /** A user name other than the address, when entered. */
+  username: string | null;
+  password: string;
+}
+
+/** A CalDAV and CardDAV account's servers (card p5-15). */
+export interface DavServers {
+  calendars: string | null;
+  contacts: string | null;
+  /** The address the server was found from. */
+  address: string;
+  via: DavVia;
 }
 
 /** What a published calendar holds, from a test fetch (card l-01). */

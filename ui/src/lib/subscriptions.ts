@@ -12,6 +12,8 @@ interface Groups {
   mail?: boolean;
   calendar?: boolean;
   contacts?: boolean;
+  /** Set for a CalDAV and CardDAV account (card p5-15), which is never a subscription. */
+  dav?: unknown;
 }
 
 /** The account provides mail; missing counts as yes (older shells). */
@@ -26,7 +28,7 @@ export function mailAccounts<T extends Groups>(accounts: readonly T[]): T[] {
 
 /** An account with calendars only, as a calendar subscription is. */
 export function calendarOnly(a: Groups): boolean {
-  return a.mail === false && a.contacts === false && a.calendar !== false;
+  return a.mail === false && a.contacts === false && a.calendar !== false && !a.dav;
 }
 
 /** The light palette of `--cal-1` … `--cal-8` in `app.css`. */

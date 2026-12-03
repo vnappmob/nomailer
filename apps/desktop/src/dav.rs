@@ -133,6 +133,27 @@ pub async fn refresh(app: &App, account: &Account, force: bool) -> Result<SyncRe
     Ok(total)
 }
 
+/// Signs in to a stored DAV account with `password` by listing its
+/// collections, for a password update; nothing is stored.
+///
+/// # Errors
+///
+/// The server refused the password or could not be reached.
+pub async fn check(app: &App, account: &Account, password: &str) -> Result<(), Failure> {
+    use nomailer_core::backend::pim::PimBackend as _;
+    let mut backend =
+        connect(app, account, password).map_err(|e| Failure::new(e.kind(), mail_error(&e)))?;
+    for kind in [PimKind::Calendar, PimKind::Contacts] {
+        if backend.pim_capabilities(kind).is_some() {
+            backend
+                .list_collections(kind)
+                .await
+                .map_err(|e| Failure::new(e.kind(), mail_error(&e)))?;
+        }
+    }
+    Ok(())
+}
+
 /// The host of a mail account whose address has `domain`, to look for
 /// `/.well-known/` there too (D83, "Discovery").
 fn mail_host_for(app: &App, domain: &str) -> Option<String> {
