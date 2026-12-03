@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.14] - 2026-12-03
+
 ### Added
 
 - **Rules for IMAP accounts whose server keeps none, such as iCloud Mail.** Settings, Rules now works for these accounts: the rules are kept on this computer and run on new mail in the Inbox while NoMailer is open, and what they do (move, mark as read, flag, delete) is made on the server, so your phone and webmail show the result. Mail that arrived while NoMailer was closed is sorted the next time it opens, and the status bar says how many messages were moved. Run now… on the Rules page runs chosen rules on mail already in a folder. If the server later starts to keep rules, the rules on this computer stop running and are listed so you can add them again or delete them.
@@ -195,7 +197,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.13...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.14...HEAD
+[0.1.14]: https://github.com/vnappmob/nomailer/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/vnappmob/nomailer/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/vnappmob/nomailer/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/vnappmob/nomailer/compare/v0.1.10...v0.1.11
