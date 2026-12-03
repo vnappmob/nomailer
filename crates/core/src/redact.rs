@@ -199,46 +199,34 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
 
 /// Prefixes of words that are tokens whatever precedes them (card ux-62,
 /// D84): `eyJ` starts the base64url of a JSON object (a JWT, such as an ID
-/// or access token), `dXNlcj` the base64 of `user=` (an `XOAUTH2` string).
-const TOKEN_PREFIXES: &[&str] = &["eyJ", "dXNlcj"];
+/// or access token), `dXNlcj` the base64 of `user=` (an `XOAUTH2` string),
+/// `EwA`, `EwB` and `EwC` the opaque access tokens Microsoft issues for
+/// personal accounts.
+const TOKEN_PREFIXES: &[&str] = &["eyJ", "dXNlcj", "EwA", "EwB", "EwC"];
+
+/// Words at least this long are tokens when they hold both letters and
+/// digits, whatever they start with (refresh tokens have no fixed prefix).
+const LONG_WORD: usize = 40;
 
 /// Replaces words that start with one of [`TOKEN_PREFIXES`] and are long
-/// enough to be a token.
+/// enough to be a token, and any long word of letters and digits.
 fn token_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        let next = TOKEN_PREFIXES
-            .iter()
-            .filter_map(|p| word_start(text, at, p))
-            .min();
-        let Some(start) = next else { break };
-        let len = text[start..]
-            .find(is_token_boundary)
-            .unwrap_or(text.len() - start);
-        out.push_str(&text[at..start]);
-        if len >= 16 {
-            out.push_str("<secret>");
-        } else {
-            out.push_str(&text[start..start + len]);
-        }
-        at = start + len.max(1);
+    let mut rest = text;
+    while !rest.is_empty() {
+        let skip = rest.find(|c| !is_token_boundary(c)).unwrap_or(rest.len());
+        out.push_str(&rest[..skip]);
+        rest = &rest[skip..];
+        let len = rest.find(is_token_boundary).unwrap_or(rest.len());
+        let word = &rest[..len];
+        let prefixed = len >= 16 && TOKEN_PREFIXES.iter().any(|p| word.starts_with(p));
+        let long = len >= LONG_WORD
+            && word.bytes().any(|b| b.is_ascii_digit())
+            && word.bytes().any(|b| b.is_ascii_alphabetic());
+        out.push_str(if prefixed || long { "<secret>" } else { word });
+        rest = &rest[len..];
     }
-    out.push_str(&text[at..]);
     out
-}
-
-/// The next place at or after `from` where a word starts with `prefix`.
-fn word_start(text: &str, from: usize, prefix: &str) -> Option<usize> {
-    let mut at = from;
-    while let Some(found) = text[at..].find(prefix) {
-        let i = at + found;
-        if i == 0 || text[..i].chars().last().is_some_and(is_token_boundary) {
-            return Some(i);
-        }
-        at = i + prefix.len();
-    }
-    None
 }
 
 /// A character that cannot be part of a base64 or base64url token.
@@ -495,6 +483,24 @@ mod tests {
         assert_eq!(
             rd.redact("keyJson eyJhbGciOiJSUzI1NiJ9.e30.c2ln"),
             "keyJson <secret>"
+        );
+    }
+
+    #[test]
+    fn opaque_and_long_tokens_are_dropped() {
+        let rd = Redactor::new();
+        assert_eq!(
+            rd.redact("got EwBwA8l6BAAUO9chh8cJscQLmU+LSWpbnr0vmwwAAYhKPTz1 back"),
+            "got <secret> back"
+        );
+        assert_eq!(
+            rd.redact("refresh 0.AXoAbCdEf12345GhIjKlMnOpQrStUvWxYz0123456789-_ end"),
+            "refresh <secret> end"
+        );
+        // Plain long words without digits and short ones stay.
+        assert_eq!(
+            rd.redact("internationalizationandlocalizationofthingsinwords x1"),
+            "internationalizationandlocalizationofthingsinwords x1"
         );
     }
 
