@@ -63,7 +63,7 @@ Four commitments:
 ### After 1.0
 
 - IMAP + SMTP and POP3 adapters for mailboxes on servers without JMAP are built early (D33, D34) and used by the desktop app; their phases (P5, P6) close after 1.0 on their own exit criteria.
-- CalDAV and CardDAV for accounts on servers without JMAP calendars and contacts (D59).
+- CalDAV and CardDAV for accounts on servers without JMAP calendars and contacts (D59); started early in the desktop app (D83).
 - iOS and Android.
 - OAuth sign-in for Gmail and Microsoft 365.
 - OpenPGP or S/MIME.

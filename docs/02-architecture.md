@@ -79,7 +79,7 @@ A trait that abstracts persistence.
 
 ### Backends
 
-Protocol access is split into three capability groups, each a trait: **Mail**, **Contacts** and **Calendar**. An account is one connection with one secret, and its backend provides one or more of the groups. A JMAP account provides all three from one connection; an IMAP or POP3 account provides Mail; an account without mail provides only Calendar or Contacts from another endpoint, such as a calendar subscription or, later, a CalDAV or CardDAV server, and can be linked to a mail account (D59).
+Protocol access is split into three capability groups, each a trait: **Mail**, **Contacts** and **Calendar**. An account is one connection with one secret, and its backend provides one or more of the groups. A JMAP account provides all three from one connection; an IMAP or POP3 account provides Mail; an account without mail provides only Calendar or Contacts from another endpoint, such as a calendar subscription or a CalDAV or CardDAV server, and can be paired with a mail account (D59, D83; see [CalDAV and CardDAV](#caldav-and-carddav-card-p5-15-d83)).
 
 Each backend declares what it can do. The core and UI branch on capabilities, never on protocol names.
 
@@ -1531,7 +1531,7 @@ Against the pre-production reference server on 2026-11-21, with a test account a
 
 ### Not covered
 
-Shared calendars and address books (Q8), free/busy lookup, alerts as notifications, tasks, `RANGE=THISANDFUTURE` edits from the UI, attachments of events and photos of contacts, and CalDAV and CardDAV (`backend-dav`, after 1.0, D14).
+Shared calendars and address books (Q8), free/busy lookup, alerts as notifications, tasks, `RANGE=THISANDFUTURE` edits from the UI, attachments of events and photos of contacts, and CalDAV and CardDAV (`backend-dav`, after 1.0 under D14; designed since as [CalDAV and CardDAV](#caldav-and-carddav-card-p5-15-d83), D83).
 
 ## P3: calendar UI
 
@@ -3193,6 +3193,143 @@ Built as above in `crates/backend-ics` and `apps/desktop/src/subscription.rs`, w
 
 A link to a mail account; CalDAV and CardDAV (P5, D59); subscriptions in the web client; adding a subscription by dropping or opening a `webcal:` link from another app.
 
+## CalDAV and CardDAV (card p5-15, D83)
+
+Calendars and contacts over CalDAV (RFC 4791) and CardDAV (RFC 6352) for people whose mail account brings none: IMAP and POP3 accounts, and JMAP accounts whose session offers no calendars or contacts. The account is an account without mail (D59), paired with the mail account it was found from. Desktop only. Design only; nothing in this section is built yet. Statements marked "checked" were run against a server; everything else is a design or is unverified and listed under [Open technical questions](#open-technical-questions).
+
+### What the reference server does (checked 2026-12-03)
+
+Read-only probes with a test account on the pre-production reference server (Stalwart); nothing was written.
+
+| Probe | Result |
+|---|---|
+| `GET` and `PROPFIND` of `/.well-known/caldav` and `/.well-known/carddav` without credentials | `307` to `/dav/cal` and `/dav/card` on the same host; no credentials asked before the redirect |
+| `OPTIONS` on `/dav/cal`, `/dav/card` and the homes | `DAV: 1, 2, 3, access-control, extended-mkcol, calendar-access, calendar-auto-schedule, calendar-no-timezone, addressbook`; `MKCALENDAR`, `MOVE`, `REPORT`, `ACL` allowed |
+| `PROPFIND` `current-user-principal` on `/dav/cal/` | A principal under `/dav/pal/`; `calendar-home-set` under `/dav/cal/`, `addressbook-home-set` under `/dav/card/`, `schedule-inbox-URL` and `schedule-outbox-URL` under `/dav/itip/`, one `mailto:` in `calendar-user-address-set` |
+| `PROPFIND` depth 1 on each home | One collection `default/` each; `getctag` and `sync-token` on homes and collections; `supported-report-set` lists `sync-collection`, `calendar-multiget` / `addressbook-multiget`, `calendar-query` / `addressbook-query` and `free-busy-query`; `current-user-privilege-set` includes `write-content`, `bind`, `unbind`; no `calendar-color` on an unchanged calendar; the calendar's `supported-calendar-component-set` includes `VEVENT` and `VTODO` |
+| `REPORT` `sync-collection` with an empty token | `207`; the collection itself is one of the responses (with a `404` propstat for the property it lacks) besides its objects; a `sync-token` is returned |
+| The same token again | `207` with no responses |
+| A token the server never issued | `207` with the full listing, not the `DAV:valid-sync-token` error of RFC 6578 section 3.2 |
+| `GET` of an object | `ETag` present; events are `text/calendar` (iCalendar 2.0 with `VTIMEZONE`), cards `text/vcard` with `VERSION:4.0`; object names are server-made (an `.ics` name for events, none for cards), not the `UID` |
+
+Objects created over JMAP appear over DAV and the other way round (one store; P0 findings), so the same test account can check DAV against what JMAP wrote.
+
+The maintainers' other test mailbox (the IMAP and POP3 server of card p5-01) offers no DAV: its host's web server answers `405` to `PROPFIND /.well-known/caldav`, and the test domain publishes no records (checked 2026-12-03). Public DNS (checked 2026-12-03): `_caldavs._tcp.icloud.com` and `_caldavs._tcp.me.com` point to `caldav.icloud.com`, `_carddavs._tcp.icloud.com` to `contacts.icloud.com`, Fastmail and Yahoo publish `_caldavs` records too; none of these publish a TXT record with a context path.
+
+### The account
+
+An account without mail (D59), not an extension of the mail account.
+
+- **Why not one account.** D59 keeps one connection and one secret per account row so that changing settings (D51), Repair, removal, the account's error state and the problem report keep working per row. A mail account that also held a DAV connection would have two hosts, possibly two secrets and two failure states in one row: an iCloud account whose app password is refused for CalDAV but not IMAP, or a Dovecot host whose DAV server is down, would need a second error state, a second Repair and a second Change settings for one row. The protocol switch of D51 slices 3 and 4 (IMAP to JMAP, POP3 to IMAP) would also have to carry or drop the DAV half. A separate row costs a second secret item and a pairing link, and the calendar subscriptions (card l-01) already showed that the UI handles accounts without mail.
+- **Row.** `session_url` names the endpoints found, in the style of the IMAP account's URL: `dav://caldav.example.test/?cal=https%3A%2F%2Fcaldav.example.test%2Fdav%2Fcal%2Fuser%2F&card=https%3A%2F%2Fcontacts.example.test%2Fdav%2Fcard%2Fuser%2F&address=user%40example.test`. `cal` and `card` are the calendar home and address-book home (either may be missing when the server offers only one group), `address` the user's address. The scheme `dav` marks the kind for `backend.rs` alone, as `ics` does for subscriptions. `username` is the sign-in name. The principal is not kept; Repair finds it again.
+- **Pairing.** A new nullable column `accounts.paired_with` (references `accounts(id)` `ON DELETE SET NULL`), set when the account was found from a mail account, and `accounts.paired_secret`, true when the user chose to use the mail account's password. It is not `parent_id` (shared accounts, D40): a paired account has its own secret, is removed by the user like any account, and outlives its mail account. A numbered migration adds both columns. Pairing is used for: grouping in Settings > Accounts (the paired account listed under its mail account), the iMIP fallback for invitations (below), offering to update the password with the mail account's, and asking, when the mail account is removed, whether to remove the paired calendars and contacts too.
+- **Secret.** The password (or app password) in the OS secret store under the account's own key (invariant 8). When the user accepts "use the same password" in the pairing offer, the shell copies the mail account's secret into the new item; nothing reads one account's item for another. Update password on a mail account with a paired account whose `paired_secret` is true offers to update both, and each is tested before saving (the staging item of D51).
+- **Capabilities.** The backend provides the Calendar group, the Contacts group or both, from what discovery found. The UI branches on these, as for subscriptions: no rail icon, no Mail section, no mail pages in Settings.
+- **One account, both groups.** CalDAV and CardDAV of one provider share credentials, so one account covers both even when the hosts differ (iCloud). A server that needs different credentials for each needs two accounts, added by hand.
+
+### Discovery
+
+Discovery runs in the backend crate on the shell's `HttpClient` and `Dns` (invariant 3), from an address and, when it comes from a mail account, that account's server host. It sends no credentials until the user has seen the host (the rule of "The password is sent after the user confirms").
+
+1. **Candidates**, for each of `caldavs` and `carddavs`, in order: the SRV record `_caldavs._tcp.<domain>` (RFC 6764 section 3; `_caldav._tcp` without TLS is not used), `https://<domain>/.well-known/caldav` (RFC 6764 section 5), and `https://<mail host>/.well-known/caldav` with the mail account's IMAP, POP3 or JMAP host. The TXT record with a context path (RFC 6764 section 4) is not read in the first slices, because the shell's `Dns` trait offers SRV and MX only and none of the providers checked publish one; the SRV target is then asked for `/.well-known/caldav`. No provider table supplies hosts (D38 and D78 stand).
+2. **Redirects without credentials.** The `.well-known` request is a `PROPFIND` depth 0 without `Authorization`. A redirect to another host is followed by the backend itself (the shell's client follows only within an origin), to `https:` only, at most five times, as `backend-ics` does. The host reached is the **context host**.
+3. **Confirmation.** The UI shows the context host for each group and how it was found. Only after the user confirms are credentials sent, by Basic authentication over `https:` only.
+4. **Principal.** `PROPFIND` depth 0 of `current-user-principal` (RFC 5397) on the context path, then on the principal `calendar-home-set` (RFC 4791 section 6.2.1), `addressbook-home-set` (RFC 6352 section 7.1.1), `schedule-outbox-URL` (RFC 6638) and `calendar-user-address-set`. A `401` is a sign-in failure, except that a `401` whose `WWW-Authenticate` offers no `Basic` scheme (only `Bearer`, as OAuth-only servers such as Google's answer; unverified for Google) is reported as "This server needs a sign-in NoMailer does not offer yet" and no password is sent again. A server that answers without a principal or without the home sets does not offer that group.
+5. **Other hosts.** Homes on another host than the context host (iCloud is expected to answer with partition hosts; unverified) get the credentials only when that host is the context host or shares its parent domain (the context host without its first label: `caldav.icloud.com` allows `*.icloud.com`). Anything else fails discovery with "This server sent your calendars to another site. Add them by hand if you trust it."
+6. **Manual.** Add account > Calendars and contacts takes an address, or under Advanced a server URL (an `https:` URL used as the context path), and runs steps 3 to 5.
+
+Discovery runs: after an IMAP, POP3 or JMAP-without-calendars account is added (the pairing offer), from the Account details sheet of such an account ("Find calendars and contacts"), and from Add account. Repair on a DAV account runs it again from the stored address and changes the homes when they moved (D51's rules for the same account: same collections by href).
+
+### The backend
+
+A crate `crates/backend-dav` implementing `PimBackend` on the shell's `HttpClient`, building for `wasm32` like `backend-ics` (CI checks it) although only the desktop offers it. XML is read and written with `quick-xml`, already a dependency of the core; no new dependency is expected. Server ids are opaque (D21):
+
+| Core | DAV |
+|---|---|
+| `RemoteCollectionId` | The collection's href |
+| `RemoteObjectId` | The object's href |
+| Objects state (`SyncToken`) | A JSON object per kind: for each collection href its `sync-token`, or, for a collection without `sync-collection`, its `getctag` and a map of object href to `getetag` |
+| `object_in_several_collections` | False |
+| `find_by_uid` | True: `calendar-query` with a `UID` text match (RFC 4791 section 9.7.5) or `addressbook-query` on `UID` (RFC 6352 section 10.5) |
+| `blobs` | False (attachments by URL and inline photos are kept in the body, not as blobs) |
+| `server_scheduling` | See "Scheduling" below |
+
+- **Collections.** `PROPFIND` depth 1 on each home: collections whose `resourcetype` has `calendar` (with `VEVENT` in `supported-calendar-component-set`, or none given) or `addressbook`. `displayname` names it; `calendar-color` (the Apple namespace, `#RRGGBB` or `#RRGGBBAA`) is its colour; `current-user-privilege-set` gives `may_write` (`write-content` and `bind`, or `write`, or `all`) and `may_delete` (`unbind`); the principal's `schedule-default-calendar-URL` (RFC 6638), else the first writable collection, is the default. A collection that offers only `VTODO` is left out. The same request returns `sync-token` and `getctag`, so a collection whose value has not changed is not asked for changes.
+- **Listing.** `list_objects` pages over the collections with `PROPFIND` depth 1 (`getetag`) per collection; the cursor is the collection's index and the position in it. `get_objects` uses `calendar-multiget` or `addressbook-multiget` per collection, at most 100 hrefs per request.
+- **Changes.** `REPORT sync-collection` (RFC 6578) with `sync-level` 1 per changed collection: a response with a `200` propstat is an updated object, a `404` status a destroyed one, and the collection's own href is skipped (checked above). A `507` on the request URI means truncated results: the new token is stored and `has_more` set. A `DAV:valid-sync-token` error, a `403` or `409` on the report, is a reset. A new collection's objects are reported as updated; a vanished collection's objects as destroyed. Collections without `sync-collection` are compared by `getctag`, then by listing `getetag` against the stored map. The core already fetches created and updated ids alike.
+- **A token the server does not know.** The reference server answers it with the full listing (checked above), which reports no removals, so an event deleted elsewhere could stay. The backend therefore reports a reset once a day per account (the generic reset lists everything and removes what the listing lacks) and whenever the user runs Repair.
+- **Bodies.** iCalendar is read with the core's reader (`ical-rs`, D20) into JSCalendar, as for imports and subscriptions; only `VEVENT` with its overrides and `VTIMEZONE`s is kept; an object of another component is skipped and counted, never deleted. vCard 3.0 and 4.0 are read into JSContact by a mapping in the core that follows RFC 9555 and keeps every vCard property it does not map in `vCardProps` (RFC 9555 section 2.15.1), so a card written back keeps photos, URLs, categories and the properties of other clients. The importer's vCard reader (`pim::import::read_vcf`), which drops what the contact form does not model, is not used for DAV. Whether `ical-rs` keeps unmapped iCalendar properties across a round trip (the `iCalendar` property of the JSCalendar conversion draft, `draft-ietf-calext-jscalendar-icalendar`, section 5.1, not yet an RFC) is the first thing slice 0 checks.
+- **Limits.** 1 MiB per object (larger ones are skipped and counted), 20,000 objects per collection.
+
+### Writes through the operation queue
+
+Every write is a queued `SaveObject` or `DestroyObject` of P3 (invariant 2); the backend maps the core's patch semantics (last writer wins per top-level property) onto whole-resource writes.
+
+- **Update.** `GET` the resource (body and `ETag`), read it, apply the patch of top-level properties, write it back as iCalendar or vCard, `PUT` with `If-Match: <ETag>`. A `412` (changed meanwhile) repeats the `GET`, patch and `PUT` up to twice; then the operation is retried later with the queue's backoff. So another client's change to a property the user did not edit survives, as with JMAP's `/set` patch. A `PUT` that returns no `ETag` (RFC 4791 section 5.3.4 allows it when the server changed the data) needs nothing: the next update reads the resource again.
+- **Create.** `PUT` to `<collection><name>.ics` (or `.vcf`) with `If-None-Match: *`, where the name is derived from the `uid` (letters, digits and `-` only; otherwise a hash of it). A `412` means it exists: `find_object` finds it by `uid` and the operation becomes an update, which makes a repeated create idempotent as P3 requires. The `Location` of a `201`, when given, is the object's href.
+- **Destroy.** `DELETE` without `If-Match`, as JMAP's destroy is unconditional; `404` is `NotFound` and finishes the operation.
+- **Moving to another calendar or address book.** `MOVE` with `Destination` and `Overwrite: F`; when the server refuses (`403`, `502` for another host), `PUT` into the new collection and `DELETE` from the old, in that order.
+- **Colour.** `PROPPATCH` of `calendar-color`. New collections for imports: `MKCALENDAR` and extended `MKCOL` (RFC 5689); refused means imports go into an existing collection.
+- **Failures.** `401` is the account's sign-in error (card ux-05); `403` (read-only, quota), `415` and `422` refuse and roll back as other refused writes do; `507` (insufficient storage) refuses with "The server has no room for this change."; network errors, `429` and `5xx` retry.
+
+### Recurrence and time zones
+
+No change to the core: events arrive as JSCalendar with their recurrence rule and overrides (`RECURRENCE-ID` components become `recurrenceOverrides`), are expanded by the core (D20, D32) and written back as one resource with its overrides, as RFC 4791 section 4.1 requires. Writes carry the `VTIMEZONE` of each zone used; servers that advertise `calendar-no-timezone` (RFC 7809; the reference server does) accept zones by IANA name too, which the writer does not rely on.
+
+### Scheduling
+
+- **Replies and proposals** stay iMIP from the core through a mail account's queue (P3), as for every account. The account used is the paired mail account, else any of the user's accounts with an identity for the participant's address; without one, the invitation card says the answer cannot be sent.
+- **Server scheduling (RFC 6638).** When the calendar home's `DAV` header names `calendar-auto-schedule` and the principal has a `schedule-outbox-URL`, the server sends invitations for writes of the organizer. To keep the P3 rule that editing never notifies by itself, a write without `notify` marks every `ATTENDEE` with `SCHEDULE-AGENT=CLIENT` (RFC 6638 section 7.1) and a write with `notify` sends them without it (`SERVER`, the default). The backend then declares `server_scheduling`. Whether servers honour `SCHEDULE-AGENT=CLIENT` on every write is unverified; until slice 4 has checked it on a server, the backend does not declare `server_scheduling` there.
+- **Without server scheduling,** the core builds the `REQUEST` and `CANCEL` itself (`pim::itip`, which builds `REPLY` and `COUNTER` today) and sends them through the paired mail account's queue. A new capability, `PimCapabilities::imip_scheduling`, says that the account's invitations go out as mail, so the editor offers Send for an organizer who has a paired mail account with an identity for the organizer address. Without a paired mail account nothing is offered, as today.
+- **Free/busy** of other people: a `VFREEBUSY` request `POST`ed to the schedule outbox (RFC 6638 section 5) where offered, otherwise `NotAvailable`; the user's own row stays local.
+
+### Sync timing
+
+DAV has no push in a standard the servers checked offer. A DAV account syncs as an account without mail through the side-step timing of D79: every 15 minutes, on Sync (F9), at start-up and when connectivity returns, after the queue wrote to it, and when the Calendar or Contacts module is opened and the last sync is more than five minutes old. Collections whose `sync-token` or `getctag` did not change cost one `PROPFIND` per home.
+
+### Out of scope
+
+- Google calendars and contacts: Google's CalDAV and CardDAV need OAuth sign-in, which is not planned before 1.0. A Google calendar can still be subscribed to read-only by its secret address (card l-01).
+- Sharing calendars and address books with others (WebDAV ACL, CalDAV sharing extensions); collections other people share with the user appear when the server lists them in the user's home, with the rights it reports.
+- Tasks (`VTODO`), journals, and calendars that hold only tasks.
+- Digest authentication, client certificates, OAuth for any DAV server.
+- Push for DAV (the WebDAV-Push draft).
+- The web client: DAV servers rarely allow cross-origin requests, as with subscriptions.
+- Changing which mail account a DAV account is paired with, other than by removing and adding it.
+
+### The UI
+
+Brief for the designer (Design Reference first, per the maintainers' process):
+
+- **Pairing offer.** After an IMAP or POP3 account (or a JMAP account without calendars and contacts) is added and its first sync starts, discovery runs; when it finds something, a sheet says "Calendars and contacts found on <host>" with the groups found, "Use the same password" (checked; unchecked shows a password field, with the app-password note of D78 when the mail account's profile has one), Add and Not now. Not now is remembered per mail account.
+- **Account details sheet** (card ux-65) of a mail account: a "Calendars and contacts" row: the paired account with its state, or "Find calendars and contacts" for an account with neither.
+- **Add account:** "Calendars and contacts (CalDAV, CardDAV)" beside "Calendar subscription".
+- **States:** searching, found (with host and how it was found), nothing offered, another site (step 5), sign-in failed (with the server's words), syncing, error.
+- **Calendar and Contacts modules:** the paired account's calendars and address books under the mail account's name, writable.
+
+### Tests
+
+- Recorded multistatus responses from the reference server, anonymised to `example.test`, and synthetic iCalendar and vCard objects from other clients' published examples, through a scripted `HttpClient` and the in-memory store: discovery (SRV, `.well-known`, redirects to `http:` refused, another site refused, `401`), sync (initial, incremental, `404`s, the collection's own entry, `507`, invalid token, ctag fallback), every write path with `412`, `404`, `MOVE` refused.
+- Round-trip fixtures: every iCalendar and vCard fixture read and written back keeps every property (slice 0 decides what "keeps" can mean for iCalendar).
+- Opt-in tests against the reference server with the JMAP test variables (`NOMAILER_DEV_URL`, `NOMAILER_DEV_USER`, `NOMAILER_DEV_PASSWORD`), since the server answers DAV on the same host:
+  - `dev_server_dav`: discovery from the address, the collections, an initial sync, then a tagged synthetic event and card created over JMAP must reach the DAV account's store through an incremental sync, and their deletion likewise; prints counts only; sends no mail; deletes what it created.
+  - `dev_server_dav_write`: a tagged event (without attendees) and card created, edited and deleted through the queue; a conflicting JMAP edit of another property between the `GET` and the `PUT` must survive; moved between two tagged calendars it creates and deletes; checks over JMAP; deletes everything also after a failed step.
+  - `dev_server_dav_scheduling`: a tagged meeting with a sub-address of the test account as attendee, written with and without `notify`; checks which `METHOD` arrives in the Inbox, and that nothing arrives for a write without `notify` (the `SCHEDULE-AGENT=CLIENT` question).
+  - `dev_server_dav_pairing`: the reference server's own IMAP with the IMAP test variables pointed at it: add the IMAP account, run the pairing discovery, add the DAV account with the same password, sync, remove both; temporary database and the `.test` Keychain service.
+- iCloud, Fastmail and Nextcloud: no test accounts; listed as unverified until a maintainer has one.
+
+### Slices
+
+| Slice | Contents | Size |
+|---|---|---|
+| 0 | Fidelity check, no product code: round trips of iCalendar written by Apple Calendar, Thunderbird, Outlook exports and the reference server through `ical-rs`, and of vCard 3.0 and 4.0; decides whether iCalendar needs the raw text kept beside the JSCalendar body | S |
+| 1 | `backend-dav` read-only: discovery, sign-in, collections, sync with `sync-collection` and the ctag fallback, the RFC 9555 vCard mapping in the core; Add account > Calendars and contacts by address or URL; calendars and address books shown read-only; `dev_server_dav` | L |
+| 2 | Writes: create, update with `If-Match`, delete, move, colour, new collections for imports; editing in the Calendar and Contacts modules; `dev_server_dav_write` | M |
+| 3 | Pairing: `paired_with`, the offer after adding a mail account, the Account details row, same-password updates, removal with the mail account, Repair; `dev_server_dav_pairing` | M |
+| 4 | Scheduling: RFC 6638 where it is offered and checked, otherwise `REQUEST` and `CANCEL` built by the core and sent through the paired mail account; free/busy through the outbox; `dev_server_dav_scheduling` | M |
+
+S is up to three days, M about a week, L about two weeks: five to six weeks in all, within D59's estimate of six to eight. Slices 1 and 3 change the UI and need approved screens first; slice 2 reuses the existing editors; slice 4 changes the editor's Send rules.
+
 ## Snooze and pin (card ux-56, D61)
 
 Two everyday list features of modern clients. Both are kept on the server, so every device and other clients see their effect, and both go through the operation queue (invariant 2). Built 2026-11-28 in the core (`crates/core/src/snooze.rs`, `crates/core/src/pin.rs`), both stores, both mail backends, the desktop shell and the web shell.
@@ -3473,6 +3610,11 @@ Each of these is answered in phase P0, in writing, before feature work begins.
 | From which macOS version does the app's WKWebView know `text-wrap-mode`, which the frame's `WRAP_GUARD` uses to let inline code marked `nowrap` wrap (card ux-75)? It works in the WKWebView of the macOS that ran the shell checks on 2026-12-01; the app supports macOS 11. | On an older WebKit such code still overflows the pane and the frame scrolls sideways, as before the card; `pre` and long strings still wrap there. |
 | Do JMAP servers other than the reference server accept `Identity`, `VacationResponse` and `SieveScript` in the event stream's `types` when their session offers those capabilities (card p2-35, D79)? A server that refuses the whole stream for them would leave the account on the five-minute fallback. Verified only on the reference server, which also reports a change of automatic replies as a `SieveScript` change. | Open the stream again without them after a refusal, remembered per account |
 | Is an IMAP account opened while its IDLE stream is open current enough? IDLE watches the Inbox only, so its other folders can be up to the five-minute poll behind; opening such an account syncs it only when its last sync is over five minutes old (card p2-34). (Unverified with pilot users.) | Count a stream as current for the Inbox only, or poll the open folder |
+| Card p5-15, D83: does `ical-rs` 0.7.1 keep iCalendar properties and parameters it does not map (`X-` properties, `ATTENDEE` parameters such as `SCHEDULE-STATUS`, `ATTACH`, `VALARM` extensions) when an event read from a CalDAV server is written back, for example in the `iCalendar` property of `draft-ietf-calext-jscalendar-icalendar` section 5.1 (a draft, not an RFC, as of 2026-12-03)? (Unverified; slice 0.) | Keep the server's iCalendar text beside the JSCalendar body and apply the patch to the text for the properties the core edits |
+| Card p5-15, D83: does iCloud accept an app password with the full address over CalDAV and CardDAV, and to which hosts does it send the principal and homes? Apple's page on app-specific passwords (support.apple.com/en-us/102654, read 2026-12-03) names calendar and contacts apps and requires two-factor authentication, but names no server; the SRV records point to `caldav.icloud.com` and `contacts.icloud.com` (checked 2026-12-03); partition hosts in another form than `*.icloud.com` would fail the other-site rule. (Unverified; no iCloud test account.) | Widen the rule to the registrable domain with a public-suffix list, or ask the user to confirm the second host |
+| Card p5-15, D83: the reference server answers `sync-collection` with a token it never issued by listing everything (checked 2026-12-03) instead of the `DAV:valid-sync-token` error of RFC 6578 section 3.2, so removals are missed. Do other servers do the same, and is a daily reset enough? (Unverified.) | Compare a `getetag` listing with the store at every sync of a changed collection |
+| Card p5-15, D83: do servers with `calendar-auto-schedule` (the reference server, iCloud, Fastmail) send nothing for a write whose attendees carry `SCHEDULE-AGENT=CLIENT` (RFC 6638 section 7.1), and send a `CANCEL` for a `DELETE` by the organizer when they do not? (Unverified; slice 4.) | Do not declare `server_scheduling`; send `REQUEST` and `CANCEL` as iMIP from the core through the paired mail account |
+| Card p5-15, D83: how many DAV servers pilot users might meet (Dovecot hosts with SabreDAV or Radicale beside them, Nextcloud) need Digest authentication, or have no `sync-collection`? (Unverified.) | Add Digest in the backend; the ctag and etag fallback already covers servers without `sync-collection` |
 
 ## P0 findings
 
