@@ -1,20 +1,23 @@
 ---
-// Home page: one message (a familiar mail client on open standards), a screenshot of the app,
-// download, a few points and a short feature list. Detail lives in the docs (Starlight, /docs/).
-// Claim only what the app does today; the docs in /docs of the repository are the source.
-// The screenshots come from site/scripts/screenshots.mjs (synthetic data only).
+// Home page: the message (a familiar client for mail, calendar and contacts on open standards), download,
+// the servers it works with, what it does today, privacy, moving in, and the platforms.
+// Claim only what the linked release does; the docs in /docs of the repository are the source.
+// Detail lives in the docs (Starlight, /docs/). The screenshots come from site/scripts/screenshots.mjs
+// (synthetic data only).
 import Icon from "../components/Icon.astro";
 
 import { disclaimer } from "../disclaimer";
 const site = "https://nomailer.vnappmob.com/";
 const repo = "https://github.com/vnappmob/nomailer";
 
+const description =
+  "An open-source, offline-first desktop client for mail, calendar and contacts. JMAP first, with IMAP and POP3: many accounts in one window, rules, snooze, templates, meeting invitations and PST import, on open standards.";
+
 const ld = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   name: "NoMailer",
-  description:
-    "An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring.",
+  description,
   applicationCategory: "CommunicationApplication",
   operatingSystem: "macOS, Windows, Linux",
   url: site,
@@ -23,11 +26,54 @@ const ld = {
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   author: { "@type": "Organization", name: "VNAppMob", url: "https://github.com/vnappmob" },
 };
-const shots = [
-  { id: "mail", alt: "The Mail module: folders, the message list and the reading pane" },
-  { id: "calendar", alt: "The Calendar module in the work week view" },
-  { id: "contacts", alt: "The Contacts module with a contact card open" },
+
+const servers = [
+  {
+    name: "JMAP",
+    tag: "The best fit",
+    lines: [
+      "Mail, calendars and contacts from one account",
+      "Changes pushed by the server",
+      "Rules and automatic replies on the server",
+      "Sharing, and send later held by the server",
+    ],
+  },
+  {
+    name: "IMAP + SMTP",
+    tag: "Most providers",
+    lines: [
+      "Folders and flags in step with your other devices",
+      "Gmail labels: each message shown once",
+      "Rules on the server, or on this computer when it keeps none",
+      "Gmail and iCloud Mail with an app password",
+    ],
+  },
+  {
+    name: "POP3 + SMTP",
+    tag: "Older mailboxes",
+    lines: [
+      "Mail downloaded to your computer",
+      "Your own folders, kept on this computer",
+      "Rules that file mail as it is downloaded",
+      "Upload it all to a server when you move",
+    ],
+  },
 ];
+
+const everyday = [
+  { icon: "clock", title: "Snooze", text: "Hide a message until later today, tomorrow or a time you pick; it comes back unread." },
+  { icon: "pin", title: "Pin", text: "Keep a message or conversation at the top of its folder, on every device." },
+  { icon: "flag", title: "Follow-up flags", text: "Flags with a due date and a reminder, plus categories and High or Low importance." },
+  { icon: "template", title: "Templates", text: "Save a message as a template and start from it, with its subject and recipients." },
+  { icon: "quickText", title: "Quick text", text: "Insert a saved snippet from a menu or by typing its trigger. Kept on the server." },
+  { icon: "rules", title: "Rules", text: "File, flag and mark mail as it arrives, in step with webmail rules. Block a sender." },
+  { icon: "send", title: "Send later, undo send", text: "Schedule a message, or hold it for a few seconds in case you change your mind." },
+  { icon: "bell", title: "Automatic replies", text: "Out-of-office replies kept on a JMAP server, so they run while your computer is off." },
+  { icon: "search", title: "Search", text: "This folder, this account or all of them, with each result's account shown." },
+  { icon: "offline", title: "Works offline", text: "Read, write, file and delete without a connection; it is all sent when you're back." },
+  { icon: "user", title: "Shared mailboxes", text: "Open mailboxes and calendars others share with you, and send on their behalf." },
+  { icon: "keyboard", title: "Keyboard first", text: "The shortcuts business users already know, F6 between panes and F9 to sync." },
+] as const;
 ---
 
 <!doctype html>
@@ -36,10 +82,7 @@ const shots = [
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>NoMailer: an open-standards client for mail, calendar and contacts</title>
-    <meta
-      name="description"
-      content="An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring."
-    />
+    <meta name="description" content={description} />
     <link rel="canonical" href={site} />
     <meta property="og:type" content="website" />
     <meta property="og:url" content={site} />
@@ -69,6 +112,8 @@ const shots = [
     <header class="nav">
       <a class="brand" href="/"><img src="/icon.svg" alt="" width="30" height="30" />NoMailer</a>
       <nav>
+        <a href="#features" class="wide">Features</a>
+        <a href="#privacy" class="wide">Privacy</a>
         <a href="/docs/">Docs</a>
         <a href={repo} class="gh">GitHub</a>
       </nav>
@@ -79,25 +124,25 @@ const shots = [
         <a class="badge" id="ver-badge" href={`${repo}/blob/main/CHANGELOG.md`}><b>What's new</b></a>
         <h1>Mail, calendar and contacts.<br /><span>Where you expect them.</span></h1>
         <p class="lead">
-          An open-source desktop client built on open standards: JMAP first, with IMAP and POP3 too. A self-hostable
-          alternative to Exchange-based mail and calendaring, with the layout business users already know.
+          A free, open-source desktop client built on open standards: JMAP first, with IMAP and POP3 too. All your
+          accounts in one window, with the three-pane layout and keyboard shortcuts business users already know.
         </p>
         <div class="cta">
           <a id="dl-main" class="btn primary" href={`${repo}/releases/latest`}>
             <span id="dl-label">Download</span>
             <small id="dl-meta">for macOS, Windows (preview) and Linux (preview)</small>
           </a>
-          <a class="btn" href="/docs/">Read the docs</a>
+          <a class="btn" href="/docs/">Get started</a>
         </div>
         <p class="other" id="dl-other"></p>
-        <p class="trust">Free and open source (Apache-2.0) · no account, no tracking</p>
+        <p class="trust">Apache-2.0 · no account to create · no analytics · signed and notarized on macOS</p>
 
         <figure class="shot">
           <picture>
             <source srcset="/screenshots/mail-dark.png" media="(prefers-color-scheme: dark)" />
             <img
               src="/screenshots/mail-light.png"
-              alt="The Mail module: folders, the message list and the reading pane"
+              alt="The Mail module: three accounts in All Inboxes, the message list with a pinned and a flagged message, and a message open in the reading pane"
               width="1280"
               height="800"
             />
@@ -105,11 +150,11 @@ const shots = [
         </figure>
       </section>
 
-      <section class="points">
+      <section class="points" aria-label="In short">
         <div>
           <span class="emo"><Icon name="panes" /></span>
           <h3>Nothing to relearn</h3>
-          <p>Three panes, a reading pane, a command bar and the keyboard shortcuts business users already know.</p>
+          <p>Folders, the message list and a reading pane; a command bar, conversations, and the familiar keys.</p>
         </div>
         <div>
           <span class="emo"><Icon name="sync" /></span>
@@ -117,76 +162,234 @@ const shots = [
           <p>Everything you see comes from a copy on your computer. Changes made offline are sent when you're back.</p>
         </div>
         <div>
-          <span class="emo"><Icon name="import" /></span>
-          <h3>Bring your old mail</h3>
-          <p>Import PST data files from Outlook with their folders, then keep everything on your server.</p>
+          <span class="emo"><Icon name="inboxes" /></span>
+          <h3>Every account, one window</h3>
+          <p>Work, personal and shared mailboxes side by side, with All Inboxes, Unread and Flagged across them.</p>
         </div>
       </section>
 
-      <section class="gallery" aria-labelledby="gallery-title">
-        <h2 id="gallery-title">One window for your day</h2>
-        <div class="shots">
+      <section class="servers" aria-labelledby="servers-title">
+        <p class="eyebrow">Your server, your choice</p>
+        <h2 id="servers-title">Works with the mail server you already have</h2>
+        <p class="sub">
+          Type your email address: NoMailer finds the server from your domain's published settings and shows what it
+          found before it sends your password. Or enter the settings by hand.
+        </p>
+        <ul class="server-cards">
           {
-            shots.slice(1).map((s) => (
-              <figure class="shot small">
-                <picture>
-                  <source srcset={`/screenshots/${s.id}-dark.png`} media="(prefers-color-scheme: dark)" />
-                  <img src={`/screenshots/${s.id}-light.png`} alt={s.alt} width="1280" height="800" />
-                </picture>
-                <figcaption>{s.id === "calendar" ? "Calendar, with meeting invitations" : "Contacts, with groups"}</figcaption>
-              </figure>
+            servers.map((s) => (
+              <li>
+                <div class="server-head">
+                  <b>{s.name}</b>
+                  <span>{s.tag}</span>
+                </div>
+                <ul>
+                  {s.lines.map((l) => (
+                    <li>
+                      <Icon name="check" size={16} />
+                      {l}
+                    </li>
+                  ))}
+                </ul>
+              </li>
             ))
           }
+        </ul>
+        <p class="more-link"><a href="/docs/accounts/">Adding accounts →</a></p>
+      </section>
+
+      <section id="features" class="feature solo" aria-labelledby="mail-title">
+        <div class="feature-text">
+          <p class="eyebrow">Mail</p>
+          <h2 id="mail-title">Everyday mail, the way you expect it</h2>
+          <p>
+            Conversations or single messages, a reading pane on the right or below, Favourites and search folders across
+            accounts. Drag a folder to another of your accounts to copy it there.
+          </p>
+          <ul class="ticks">
+            <li><Icon name="check" size={16} />Sanitized HTML mail, with pictures from senders held back</li>
+            <li><Icon name="check" size={16} />Signatures with pictures, drafts, attachments and previews</li>
+            <li><Icon name="check" size={16} />Delivery and read receipts, unsubscribe in one click</li>
+            <li><Icon name="check" size={16} />Recent mail downloaded in the background, within a limit you set</li>
+          </ul>
         </div>
       </section>
 
-      <section class="more" aria-labelledby="more-title">
-        <h2 id="more-title">And the rest of what you'd expect</h2>
+      <section class="grid-section" aria-label="Mail features">
         <ul class="features">
+          {
+            everyday.map((f) => (
+              <li>
+                <div>
+                  <i>
+                    <Icon name={f.icon} />
+                  </i>
+                  <b>{f.title}</b>
+                  <span>{f.text}</span>
+                </div>
+              </li>
+            ))
+          }
+        </ul>
+      </section>
+
+      <section class="feature" aria-labelledby="cal-title">
+        <div class="feature-text">
+          <p class="eyebrow">Calendar</p>
+          <h2 id="cal-title">Meetings that work with everyone else's</h2>
+          <p>
+            Day, work week, week and month views with recurring events and reminders. Invitations are sent and answered
+            as standard iCalendar email, so people on other systems can reply.
+          </p>
+          <ul class="ticks">
+            <li><Icon name="check" size={16} />A scheduling assistant with free/busy, rooms and resources</li>
+            <li><Icon name="check" size={16} />Accept, decline or propose a new time from the reading pane</li>
+            <li><Icon name="check" size={16} />Subscribe to published calendars from a webcal address</li>
+            <li><Icon name="check" size={16} />Colours, attachments, categories, Show as and Private</li>
+          </ul>
+        </div>
+        <figure class="shot side">
+          <picture>
+            <source srcset="/screenshots/calendar-dark.png" media="(prefers-color-scheme: dark)" />
+            <img
+              src="/screenshots/calendar-light.png"
+              alt="The Calendar module in the work week view, with a work, a personal and a subscribed calendar"
+              width="1280"
+              height="800"
+              loading="lazy"
+            />
+          </picture>
+        </figure>
+      </section>
+
+      <section class="feature reverse" aria-labelledby="contacts-title">
+        <div class="feature-text">
+          <p class="eyebrow">Contacts</p>
+          <h2 id="contacts-title">People, groups and the whole organization</h2>
+          <p>
+            Address books and contact groups with photos, recent mail and upcoming meetings on each card. Recipients
+            are suggested as you type.
+          </p>
+          <ul class="ticks">
+            <li><Icon name="check" size={16} />The organization's directory: people, lists, rooms</li>
+            <li><Icon name="check" size={16} />Pick recipients from a dialog, as in a classic address book</li>
+            <li><Icon name="check" size={16} />Import and export <code>.vcf</code> and CSV</li>
+          </ul>
+        </div>
+        <figure class="shot side">
+          <picture>
+            <source srcset="/screenshots/contacts-dark.png" media="(prefers-color-scheme: dark)" />
+            <img
+              src="/screenshots/contacts-light.png"
+              alt="The Contacts module with a contact card open"
+              width="1280"
+              height="800"
+              loading="lazy"
+            />
+          </picture>
+        </figure>
+      </section>
+
+      <section id="privacy" class="privacy" aria-labelledby="privacy-title">
+        <p class="eyebrow">Privacy</p>
+        <h2 id="privacy-title">Your mail is nobody else's business</h2>
+        <ul class="features four">
           <li>
-            <a href="/docs/accounts/"
-              ><i><Icon name="inboxes" /></i><b>Your server</b><span
-                >JMAP from your email address, or IMAP and POP3 with SMTP.</span
-              ></a
-            >
-          </li>
-          <li>
-            <a href="/docs/migrating/"
-              ><i><Icon name="move" /></i><b>Migrating to NoMailer</b><span
-                >PST import, plus calendars and contacts from .ics, .vcf and CSV.</span
-              ></a
-            >
-          </li>
-          <li>
-            <a href="/docs/shortcuts/"
-              ><i><Icon name="keyboard" /></i><b>Keyboard first</b><span
-                >The shortcuts you know, F6 between panes, F9 to sync.</span
-              ></a
-            >
-          </li>
-          <li>
-            <a href="/docs/privacy/"
+            <a href="/docs/privacy/#remote-images"
               ><i><Icon name="imageOff" /></i><b>Remote images held back</b><span
-                >Pictures that report when you open a message load only when you say so.</span
+                >Pictures that tell a sender you opened a message load only when you say so. Never in Junk.</span
               ></a
             >
           </li>
           <li>
-            <a href="/docs/"
-              ><i><Icon name="calendar" /></i><b>Meetings</b><span
-                >Send and answer invitations, propose a new time, check free/busy.</span
+            <a href="/docs/privacy/#remote-images"
+              ><i><Icon name="shield" /></i><b>Trackers blocked</b><span
+                >Images that only report opening stay blocked, even after Show images, and are counted.</span
+              ></a
+            >
+          </li>
+          <li>
+            <a href="/docs/privacy/#stored-on-your-computer"
+              ><i><Icon name="lock" /></i><b>Passwords in the keychain</b><span
+                >Kept in your system's secret store, never in the database, settings or logs.</span
               ></a
             >
           </li>
           <li>
             <a href="/docs/privacy/"
-              ><i><Icon name="lock" /></i><b>Private by design</b><span
-                >Passwords in your system's keychain, no analytics, no accounts.</span
+              ><i><Icon name="computer" /></i><b>No account, no analytics</b><span
+                >NoMailer talks to your mail servers, and to GitHub to look for updates. Nothing else.</span
               ></a
             >
           </li>
         </ul>
-        <p class="more-link"><a href="/docs/">Read the docs →</a></p>
+      </section>
+
+      <section class="move" aria-labelledby="move-title">
+        <div class="move-text">
+          <p class="eyebrow">Moving in</p>
+          <h2 id="move-title">Bring your old mail with you</h2>
+          <p>
+            Switching from another client does not mean starting from an empty Inbox, or giving up the mail that only
+            lives on your computer.
+          </p>
+          <p class="more-link left"><a href="/docs/migrating/">Migrating to NoMailer →</a></p>
+        </div>
+        <ul class="move-list">
+          <li>
+            <Icon name="import" /><div>
+              <b>Outlook data files (PST)</b><span
+                >Choose folders from a preview; folders, read state, flags and attachments come across. Resumes without
+                duplicates.</span
+              >
+            </div>
+          </li>
+          <li>
+            <Icon name="calendar" /><div>
+              <b>Calendars and contacts</b><span><code>.ics</code>, <code>.vcf</code> and Outlook's CSV export.</span>
+            </div>
+          </li>
+          <li>
+            <Icon name="move" /><div>
+              <b>From one account to another</b><span
+                >Copy a folder with its subfolders between your accounts, or upload a POP mailbox to a new server.</span
+              >
+            </div>
+          </li>
+          <li>
+            <Icon name="mail" /><div>
+              <b>Files in and out</b><span>Open and save <code>.eml</code>, export folders as <code>.mbox</code>.</span>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="platforms" aria-labelledby="platforms-title">
+        <h2 id="platforms-title">Get NoMailer</h2>
+        <ul class="platform-cards">
+          <li>
+            <b>macOS</b><span class="state ok">Main platform</span>
+            <p>Signed with a Developer ID and notarized by Apple. Built and used here every day.</p>
+          </li>
+          <li>
+            <b>Windows</b><span class="state">Preview</span>
+            <p>The same app, with far less use behind it. The installer is not code-signed yet.</p>
+          </li>
+          <li>
+            <b>Linux</b><span class="state">Preview</span>
+            <p>An AppImage, plus <code>.deb</code> and <code>.rpm</code> packages. Less tested than macOS.</p>
+          </li>
+        </ul>
+        <p class="note">
+          Updates are signed and checked before they are installed (<a href="/docs/code-signing/">code signing</a>). The
+          repository also holds a web client and a <a href={`${repo}/blob/main/docs/07-deploying-the-web-client.md`}
+            >guide to hosting it</a
+          > next to a JMAP server; it has not been tried in a production deployment yet.
+        </p>
+        <div class="cta">
+          <a class="btn primary" href={`${repo}/releases/latest`}><span>All downloads</span><small>GitHub Releases</small></a>
+          <a class="btn" href={repo}><span>Source code</span><small>Apache License 2.0</small></a>
+        </div>
       </section>
     </main>
 
