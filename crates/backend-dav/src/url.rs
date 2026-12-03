@@ -117,11 +117,22 @@ impl Url {
     }
 }
 
+/// Second-level labels under which country domains register names
+/// (`com.au`, `co.uk`, `com.vn`). Without a public-suffix list, a parent
+/// such as `com.au` would otherwise let credentials reach any site
+/// registered under it.
+const SECOND_LEVEL: &[&str] = &[
+    "ac", "co", "com", "edu", "gov", "govt", "ltd", "ne", "net", "nom", "or", "org", "plc",
+];
+
 /// The parent domain of a host: the host without its first label, when
-/// that still has a dot (`caldav.icloud.com` gives `icloud.com`).
+/// that still has a dot (`caldav.icloud.com` gives `icloud.com`), and is
+/// not a country's second level such as `com.au`.
 fn parent(hostname: &str) -> Option<&str> {
     let (_, rest) = hostname.split_once('.')?;
-    rest.contains('.').then_some(rest)
+    let (first, tld) = rest.split_once('.')?;
+    let public = !tld.contains('.') && tld.len() == 2 && SECOND_LEVEL.contains(&first);
+    (!public).then_some(rest)
 }
 
 /// Whether credentials confirmed for `context` may go to `other` (D83 step
@@ -234,6 +245,19 @@ mod tests {
         assert!(!host_allowed(
             &short,
             &Url::parse("https://a.example.test/").unwrap()
+        ));
+        // A country's second level is not a parent domain.
+        for (ctx, other) in [
+            ("https://dav.com.au/", "https://evil.com.au/"),
+            ("https://dav.co.uk/", "https://evil.co.uk/"),
+        ] {
+            let ctx = Url::parse(ctx).unwrap();
+            assert!(!host_allowed(&ctx, &Url::parse(other).unwrap()));
+        }
+        let au = Url::parse("https://dav.example.com.au/").unwrap();
+        assert!(host_allowed(
+            &au,
+            &Url::parse("https://p1.example.com.au/").unwrap()
         ));
     }
 
