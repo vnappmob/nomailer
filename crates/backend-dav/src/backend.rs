@@ -1,5 +1,5 @@
-//! A DAV account as a Calendar and Contacts backend, read-only in slice 1
-//! (D83, "Sync").
+//! A DAV account as a Calendar and Contacts backend (D83, "The backend"
+//! and "Writes through the operation queue").
 //!
 //! Server ids: a collection's id is its href and an object's id is its
 //! href, as paths on the home's host (an absolute URL when the server puts
@@ -10,6 +10,15 @@
 //!
 //! The generic PIM sync calls [`PimBackend::list_collections`] first; the
 //! listing is kept for the object methods of the same sync.
+//!
+//! Writes (slice 2) are whole resources: an update reads the resource with
+//! its `ETag`, applies the patch, writes it back merged with the text it
+//! read (`pim::icalendar::write_event`) and `PUT`s it with `If-Match`; a
+//! `412` repeats that twice before the queue retries later. A create
+//! `PUT`s to a name made from the `uid` with `If-None-Match: *`, so a
+//! create repeated after a lost answer finds its own object and becomes an
+//! update. A move is `MOVE` (else a copy and a delete), which changes the
+//! object's href: [`PimBackend::moved_id`] gives the new one.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,6 +48,8 @@ const MAX_LISTING: usize = 64 * 1024 * 1024;
 /// `sync-collection` rounds of one collection in one call before the rest
 /// is left for the next call.
 const MAX_ROUNDS: usize = 50;
+/// Reads and writes of one update after a `412` before the queue retries.
+const WRITE_TRIES: usize = 3;
 
 /// What was left out of a sync, for the status line.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,7 +82,110 @@ pub struct DavAccount<H> {
     full: HashMap<PimKind, Vec<RemoteObjectId>>,
     /// The collection of each object seen in this sync.
     owner: HashMap<String, String>,
+    /// The new href of each object an update moved.
+    moved: HashMap<String, String>,
     skipped: Skipped,
+}
+
+/// What a `PUT` did.
+enum Put {
+    Done {
+        location: Option<String>,
+    },
+    /// `412`: the condition failed (changed meanwhile, or exists).
+    Precondition,
+    /// The resource or its collection is gone.
+    Gone,
+}
+
+/// What an update found.
+enum Updated {
+    Done,
+    Gone,
+}
+
+fn media(kind: PimKind) -> &'static str {
+    match kind {
+        PimKind::Calendar => "text/calendar; charset=utf-8",
+        PimKind::Contacts => "text/vcard; charset=utf-8",
+    }
+}
+
+/// The resource name of a new object: its `uid` when that is letters,
+/// digits and `-` only, otherwise a hash of it (D83, "Create").
+#[must_use]
+pub fn object_name(kind: PimKind, uid: &str) -> String {
+    let ext = match kind {
+        PimKind::Calendar => "ics",
+        PimKind::Contacts => "vcf",
+    };
+    let plain = !uid.is_empty()
+        && uid.len() <= 120
+        && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if plain {
+        format!("{uid}.{ext}")
+    } else {
+        // FNV-1a, 64 bits: stable across runs and platforms.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in uid.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("nomailer-{h:016x}.{ext}")
+    }
+}
+
+/// `YYYYMMDDTHHMMSSZ` for milliseconds since the Unix epoch.
+fn stamp(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// The collection part of an object's url (up to its last `/`).
+fn parent_of(url: &Url) -> Result<Url, MailError> {
+    let path = url.path();
+    let cut = path.trim_end_matches('/').rfind('/').unwrap_or(0);
+    Ok(url.join(&path[..=cut])?)
+}
+
+/// The last segment of an object's url.
+fn name_of(url: &Url) -> String {
+    url.path()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A refused write, by status.
+fn refused(status: u16) -> MailError {
+    MailError::Rejected(
+        match status {
+            403 => "forbidden",
+            413 => "tooLarge",
+            507 => "noRoom",
+            _ => "invalidProperties",
+        }
+        .into(),
+    )
 }
 
 fn kind_home(address: &DavAddress, kind: PimKind) -> Option<&Url> {
@@ -98,6 +212,7 @@ impl<H: HttpClient> DavAccount<H> {
             listed: HashMap::new(),
             full: HashMap::new(),
             owner: HashMap::new(),
+            moved: HashMap::new(),
             skipped: Skipped::default(),
         }
     }
@@ -141,10 +256,235 @@ impl<H: HttpClient> DavAccount<H> {
                 body,
                 auth: Some(&auth),
                 max_body: MAX_LISTING,
+                content_type: None,
+                headers: Vec::new(),
             },
         )
         .await?;
         Ok((got.response.status, got.url, got.response.body))
+    }
+
+    /// Sends a request with a body of `content_type` and these headers;
+    /// returns the status, the response's headers and its body.
+    async fn send_raw(
+        &self,
+        kind: PimKind,
+        method: &str,
+        url: Url,
+        body: String,
+        content_type: Option<&str>,
+        headers: Vec<(&'static str, String)>,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), MailError> {
+        let auth = self.auth_for(kind)?;
+        let got = request::send(
+            &self.http,
+            Req {
+                method,
+                url,
+                depth: None,
+                body,
+                auth: Some(&auth),
+                max_body: MAX_OBJECT * 2,
+                content_type,
+                headers,
+            },
+        )
+        .await?;
+        Ok((got.response.status, got.response.headers, got.response.body))
+    }
+
+    /// The resource's text and `ETag`, or `None` when it is gone.
+    async fn fetch(
+        &self,
+        kind: PimKind,
+        url: &Url,
+    ) -> Result<Option<(String, Option<String>)>, MailError> {
+        let (status, headers, body) = self
+            .send_raw(kind, "GET", url.clone(), String::new(), None, Vec::new())
+            .await?;
+        match status {
+            200 => {
+                let etag = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("ETag"))
+                    .map(|(_, v)| v.clone());
+                Ok(Some((String::from_utf8_lossy(&body).into_owned(), etag)))
+            }
+            404 | 410 => Ok(None),
+            403 => Err(MailError::Rejected("forbidden".into())),
+            other => Err(MailError::Protocol(format!("the server answered {other}"))),
+        }
+    }
+
+    /// Writes an object's text: a create (`If-None-Match: *`) or an update
+    /// (`If-Match` with the `ETag` read, when the server gave one).
+    async fn put(
+        &self,
+        kind: PimKind,
+        url: &Url,
+        text: String,
+        etag: Option<&str>,
+        create: bool,
+    ) -> Result<Put, MailError> {
+        let mut headers = Vec::new();
+        if create {
+            headers.push(("If-None-Match", "*".to_owned()));
+        } else if let Some(e) = etag {
+            headers.push(("If-Match", e.to_owned()));
+        }
+        let (status, got, _) = self
+            .send_raw(kind, "PUT", url.clone(), text, Some(media(kind)), headers)
+            .await?;
+        match status {
+            200..=299 => Ok(Put::Done {
+                location: got
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("Location"))
+                    .map(|(_, v)| v.clone()),
+            }),
+            412 => Ok(Put::Precondition),
+            404 | 409 | 410 => Ok(Put::Gone),
+            400 | 403 | 413 | 415 | 422 | 507 => Err(refused(status)),
+            other => Err(MailError::Protocol(format!("the server answered {other}"))),
+        }
+    }
+
+    /// An object's text: the body written for its kind, merged with the
+    /// text the server held for an update.
+    fn encode(
+        &self,
+        kind: PimKind,
+        body: &Map<String, Value>,
+        old: Option<&str>,
+        patched: &[String],
+    ) -> Result<String, MailError> {
+        match kind {
+            PimKind::Calendar => icalendar::write_event(body, old, patched, &stamp(self.now_ms))
+                .map_err(|_| MailError::Rejected("invalidProperties".into())),
+            PimKind::Contacts => {
+                let mut card = body.clone();
+                card.remove("id");
+                card.remove("addressBookIds");
+                Ok(vcard::write(&card))
+            }
+        }
+    }
+
+    /// Reads the object at `url`, applies `patch` and writes it back with
+    /// `If-Match`, up to [`WRITE_TRIES`] times while it changes meanwhile.
+    async fn write_update(
+        &mut self,
+        kind: PimKind,
+        url: &Url,
+        patch: &Map<String, Value>,
+    ) -> Result<Updated, MailError> {
+        let patched: Vec<String> = patch.keys().cloned().collect();
+        for _ in 0..WRITE_TRIES {
+            let Some((text, etag)) = self.fetch(kind, url).await? else {
+                return Ok(Updated::Gone);
+            };
+            let old = match kind {
+                PimKind::Calendar => icalendar::read_event(text.as_bytes()).ok(),
+                PimKind::Contacts => vcard::read(&text).ok(),
+            }
+            .ok_or_else(|| MailError::Protocol("the server's copy cannot be read".into()))?;
+            let merged = nomailer_core::pim::apply_patch(Some(&old), patch);
+            let out = self.encode(kind, &merged, Some(&text), &patched)?;
+            match self.put(kind, url, out, etag.as_deref(), false).await? {
+                Put::Done { .. } => return Ok(Updated::Done),
+                Put::Gone => return Ok(Updated::Gone),
+                Put::Precondition => {}
+            }
+        }
+        Err(MailError::Network(
+            "the item kept changing on the server".into(),
+        ))
+    }
+
+    /// Moves an object into `target` (a collection url) and returns its new
+    /// url: `MOVE`, else a copy and a delete of the original.
+    async fn move_to(&mut self, kind: PimKind, url: &Url, target: &Url) -> Result<Url, MailError> {
+        let dest = target.join(&name_of(url))?;
+        let home = kind_home(&self.address, kind)
+            .ok_or(MailError::Unsupported("this kind on this account"))?;
+        if !host_allowed(home, &dest) {
+            return Err(MailError::Rejected(request::code::OTHER_SITE.into()));
+        }
+        let (status, _, _) = self
+            .send_raw(
+                kind,
+                "MOVE",
+                url.clone(),
+                String::new(),
+                None,
+                vec![
+                    ("Destination", dest.as_string()),
+                    ("Overwrite", "F".to_owned()),
+                ],
+            )
+            .await?;
+        match status {
+            200..=299 => return Ok(dest),
+            // An earlier move whose answer was lost.
+            404 | 410 if self.fetch(kind, &dest).await?.is_some() => return Ok(dest),
+            404 | 410 => return Err(MailError::NotFound),
+            // Refused, another host, or the name is taken: copy instead.
+            403 | 405 | 412 | 501 | 502 => {}
+            other => return Err(MailError::Protocol(format!("the server answered {other}"))),
+        }
+        let Some((text, _)) = self.fetch(kind, url).await? else {
+            return Err(MailError::NotFound);
+        };
+        let mut dest = dest;
+        match self.put(kind, &dest, text.clone(), None, true).await? {
+            Put::Done { location } => {
+                if let Some(l) = location {
+                    dest = dest.join(&l)?;
+                }
+            }
+            Put::Precondition => {
+                // Another object has the name: take one made from it.
+                dest = target.join(&format!("{}-{}", self.now_ms, name_of(url)))?;
+                if !matches!(
+                    self.put(kind, &dest, text, None, true).await?,
+                    Put::Done { .. }
+                ) {
+                    return Err(MailError::Rejected("forbidden".into()));
+                }
+            }
+            Put::Gone => {
+                return Err(MailError::InvalidReference(
+                    "the calendar or address book is gone".into(),
+                ));
+            }
+        }
+        self.delete(kind, url).await.or_else(|e| match e {
+            MailError::NotFound => Ok(()),
+            e => Err(e),
+        })?;
+        Ok(dest)
+    }
+
+    async fn delete(&self, kind: PimKind, url: &Url) -> Result<(), MailError> {
+        let (status, _, _) = self
+            .send_raw(kind, "DELETE", url.clone(), String::new(), None, Vec::new())
+            .await?;
+        match status {
+            200..=299 => Ok(()),
+            404 | 410 => Err(MailError::NotFound),
+            403 => Err(MailError::Rejected("forbidden".into())),
+            other => Err(MailError::Protocol(format!("the server answered {other}"))),
+        }
+    }
+
+    /// A collection's url from its id; ends with `/`.
+    fn collection_url(&self, kind: PimKind, id: &str) -> Result<Url, MailError> {
+        let url = self.resolve(kind, id)?;
+        if url.path().ends_with('/') {
+            Ok(url)
+        } else {
+            Ok(url.join(&format!("{}/", url.path()))?)
+        }
     }
 
     async fn multistatus(
@@ -384,6 +724,27 @@ fn colour(text: &str) -> Option<String> {
     }
 }
 
+/// Whether the user may write and delete in a collection, from its
+/// `current-user-privilege-set` (RFC 3744 section 5.4); a server that does
+/// not say allows both, and a refused write is rolled back.
+fn privileges(r: &xml::Response) -> (bool, bool) {
+    let Some(set) = r.prop(DAV, "current-user-privilege-set") else {
+        return (true, true);
+    };
+    let mut names = Vec::new();
+    for p in set.children_named(DAV, "privilege") {
+        for c in &p.children {
+            if c.ns == DAV {
+                names.push(c.name.as_str());
+            }
+        }
+    }
+    let has = |n: &str| names.contains(&n) || names.contains(&"all");
+    let write = has("write") || (has("write-content") && has("bind"));
+    let delete = has("write") || has("unbind");
+    (write, delete)
+}
+
 /// Whether a collection holds events: a calendar whose component set, when
 /// given, includes `VEVENT`.
 fn holds_events(r: &xml::Response) -> bool {
@@ -407,7 +768,7 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         kind_home(&self.address, kind)?;
         Some(PimCapabilities {
             object_in_several_collections: false,
-            find_by_uid: false,
+            find_by_uid: true,
             server_scheduling: false,
             blobs: false,
         })
@@ -428,6 +789,7 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
             "ap:calendar-color",
             "ap:calendar-order",
             "c:supported-calendar-component-set",
+            "d:current-user-privilege-set",
         ];
         let (at, m) = self
             .multistatus(kind, "PROPFIND", home.clone(), "1", xml::propfind(&props))
@@ -466,6 +828,7 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
                         .map(crate::url::decoded)
                         .unwrap_or_default()
                 });
+            let (may_write, may_delete) = privileges(r);
             let order = r
                 .prop(APPLE, "calendar-order")
                 .and_then(|o| o.trimmed().parse::<i64>().ok());
@@ -476,10 +839,10 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
                     .prop(APPLE, "calendar-color")
                     .and_then(|c| colour(&c.text)),
                 sort_order: order.unwrap_or(i64::try_from(out.len()).unwrap_or(i64::MAX)),
-                is_default: out.is_empty(),
+                is_default: may_write && !out.iter().any(|c: &RemoteCollection| c.is_default),
                 is_visible: true,
-                may_write: false,
-                may_delete: false,
+                may_write,
+                may_delete,
                 may_share: false,
                 share_with: None,
             });
@@ -692,55 +1055,279 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
 
     async fn find_object(
         &mut self,
-        _kind: PimKind,
-        _uid: &str,
+        kind: PimKind,
+        uid: &str,
     ) -> Result<Option<RemoteObjectId>, MailError> {
-        Ok(None)
+        if self.listed(kind).is_empty() {
+            self.list_collections(kind).await?;
+        }
+        let wanted = object_name(kind, uid);
+        let mut hits = Vec::new();
+        for col in self.listed(kind).to_vec() {
+            let (_, m) = match self
+                .multistatus(
+                    kind,
+                    "REPORT",
+                    col.url.clone(),
+                    "1",
+                    xml::uid_query(kind == PimKind::Calendar, uid),
+                )
+                .await
+            {
+                Ok(x) => x,
+                Err(MailError::InvalidReference(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            for r in m.responses {
+                if same_path(&r.href, col.url.path()) || r.status.is_some_and(|s| s != 200) {
+                    continue;
+                }
+                if let Ok(url) = col.url.join(&r.href) {
+                    let id = self.object_id(kind, &url, &col.id);
+                    if name_of(&url) == wanted {
+                        return Ok(Some(RemoteObjectId(id)));
+                    }
+                    hits.push(id);
+                }
+            }
+        }
+        // A calendar's text match is a substring match: an object named
+        // after the uid was taken above; otherwise the only hit.
+        Ok((hits.len() == 1)
+            .then(|| hits.pop())
+            .flatten()
+            .map(RemoteObjectId))
     }
 
     async fn create_object(
         &mut self,
-        _kind: PimKind,
-        _collections: &[RemoteCollectionId],
-        _body: &Map<String, Value>,
+        kind: PimKind,
+        collections: &[RemoteCollectionId],
+        body: &Map<String, Value>,
         _notify: bool,
     ) -> Result<RemoteObjectId, MailError> {
-        Err(MailError::Unsupported("changing CalDAV and CardDAV data"))
+        let col = collections
+            .first()
+            .ok_or_else(|| MailError::InvalidReference("no calendar or address book".into()))?;
+        let col_url = self.collection_url(kind, &col.0)?;
+        let uid = body.get("uid").and_then(Value::as_str).unwrap_or_default();
+        let url = col_url.join(&object_name(kind, uid))?;
+        let text = self.encode(kind, body, None, &[])?;
+        let home = kind_home(&self.address, kind)
+            .ok_or(MailError::Unsupported("this kind on this account"))?
+            .clone();
+        match self.put(kind, &url, text, None, true).await? {
+            Put::Done { location } => {
+                let at = match location {
+                    Some(l) => url.join(&l)?,
+                    None => url,
+                };
+                Ok(RemoteObjectId(Self::id_of(&home, &at)))
+            }
+            Put::Precondition => {
+                // It exists: an earlier attempt reached the server (its
+                // answer was lost). Write the whole body over it.
+                match self.write_update(kind, &url, body).await? {
+                    Updated::Done => Ok(RemoteObjectId(Self::id_of(&home, &url))),
+                    Updated::Gone => Err(MailError::Network(
+                        "the item vanished while it was saved".into(),
+                    )),
+                }
+            }
+            Put::Gone => Err(MailError::InvalidReference(
+                "the calendar or address book is gone".into(),
+            )),
+        }
     }
 
     async fn update_object(
         &mut self,
-        _kind: PimKind,
-        _id: &RemoteObjectId,
-        _collections: Option<&[RemoteCollectionId]>,
-        _patch: &Map<String, Value>,
+        kind: PimKind,
+        id: &RemoteObjectId,
+        collections: Option<&[RemoteCollectionId]>,
+        patch: &Map<String, Value>,
         _notify: bool,
     ) -> Result<(), MailError> {
-        Err(MailError::Unsupported("changing CalDAV and CardDAV data"))
+        let home = kind_home(&self.address, kind)
+            .ok_or(MailError::Unsupported("this kind on this account"))?
+            .clone();
+        let mut url = self.resolve(kind, &id.0)?;
+        let target = match collections.and_then(<[RemoteCollectionId]>::first) {
+            Some(c) => Some(self.collection_url(kind, &c.0)?),
+            None => None,
+        };
+        let updated = if patch.is_empty() {
+            Updated::Done
+        } else {
+            self.write_update(kind, &url, patch).await?
+        };
+        if matches!(updated, Updated::Gone) {
+            // A move whose answer was lost leaves the object in the target.
+            let Some(t) = &target else {
+                return Err(MailError::NotFound);
+            };
+            let there = t.join(&name_of(&url))?;
+            if there == url {
+                return Err(MailError::NotFound);
+            }
+            let found = if patch.is_empty() {
+                self.fetch(kind, &there).await?.is_some()
+            } else {
+                matches!(self.write_update(kind, &there, patch).await?, Updated::Done)
+            };
+            if !found {
+                return Err(MailError::NotFound);
+            }
+            url = there;
+        }
+        if let Some(t) = &target
+            && !same_path(parent_of(&url)?.path(), t.path())
+        {
+            url = self.move_to(kind, &url, t).await?;
+        }
+        let now = Self::id_of(&home, &url);
+        if now != id.0 {
+            self.moved.insert(id.0.clone(), now);
+        }
+        Ok(())
+    }
+
+    fn moved_id(&mut self, _kind: PimKind, id: &RemoteObjectId) -> Option<RemoteObjectId> {
+        self.moved.remove(&id.0).map(RemoteObjectId)
     }
 
     async fn set_collection_color(
         &mut self,
-        _kind: PimKind,
-        _id: &RemoteCollectionId,
-        _color: &str,
+        kind: PimKind,
+        id: &RemoteCollectionId,
+        color: &str,
     ) -> Result<(), MailError> {
-        Err(MailError::Unsupported("changing CalDAV and CardDAV data"))
+        if kind != PimKind::Calendar {
+            return Err(MailError::Unsupported("colours of address books"));
+        }
+        let url = self.collection_url(kind, &id.0)?;
+        // Apple's form, `#RRGGBBAA`, which other clients read too.
+        let hex = color.trim().trim_start_matches('#').to_ascii_uppercase();
+        let value = if hex.len() == 6 {
+            format!("#{hex}FF")
+        } else {
+            format!("#{hex}")
+        };
+        let (status, _, body) = self
+            .send_raw(
+                kind,
+                "PROPPATCH",
+                url,
+                xml::set_color(&value),
+                None,
+                Vec::new(),
+            )
+            .await?;
+        match status {
+            207 => {
+                let m = xml::multistatus(&body).map_err(protocol)?;
+                if m.responses
+                    .iter()
+                    .any(|r| r.prop(APPLE, "calendar-color").is_some())
+                {
+                    Ok(())
+                } else {
+                    Err(MailError::Rejected("forbidden".into()))
+                }
+            }
+            200 | 204 => Ok(()),
+            404 | 410 => Err(MailError::NotFound),
+            403 => Err(MailError::Rejected("forbidden".into())),
+            other => Err(MailError::Protocol(format!("the server answered {other}"))),
+        }
+    }
+
+    async fn create_collection(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+    ) -> Result<RemoteCollectionId, MailError> {
+        let home = kind_home(&self.address, kind)
+            .ok_or(MailError::Unsupported("this kind on this account"))?
+            .clone();
+        let slug: String = name
+            .chars()
+            .filter_map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    Some(c.to_ascii_lowercase())
+                } else if c == ' ' || c == '-' {
+                    Some('-')
+                } else {
+                    None
+                }
+            })
+            .take(40)
+            .collect();
+        let slug = if slug.trim_matches('-').is_empty() {
+            "imported".to_owned()
+        } else {
+            slug
+        };
+        let calendar = kind == PimKind::Calendar;
+        for n in 0..5 {
+            let segment = if n == 0 {
+                format!("{slug}-{}/", self.now_ms)
+            } else {
+                format!("{slug}-{}-{n}/", self.now_ms)
+            };
+            let url = home.join(&segment)?;
+            let (status, _, _) = self
+                .send_raw(
+                    kind,
+                    if calendar { "MKCALENDAR" } else { "MKCOL" },
+                    url.clone(),
+                    xml::make_collection(calendar, name),
+                    None,
+                    Vec::new(),
+                )
+                .await?;
+            match status {
+                200..=299 => return Ok(RemoteCollectionId(Self::id_of(&home, &url))),
+                // The name is taken (or an earlier attempt made it).
+                405 if n < 4 => {}
+                403 | 405 | 409 | 415 | 501 | 507 => {
+                    return Err(MailError::Unsupported(
+                        "creating a calendar or address book",
+                    ));
+                }
+                other => return Err(MailError::Protocol(format!("the server answered {other}"))),
+            }
+        }
+        Err(MailError::Unsupported(
+            "creating a calendar or address book",
+        ))
     }
 
     async fn destroy_object(
         &mut self,
-        _kind: PimKind,
-        _id: &RemoteObjectId,
+        kind: PimKind,
+        id: &RemoteObjectId,
         _notify: bool,
     ) -> Result<(), MailError> {
-        Err(MailError::Unsupported("changing CalDAV and CardDAV data"))
+        let url = self.resolve(kind, &id.0)?;
+        // Unconditional, as JMAP's destroy is.
+        self.delete(kind, &url).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_and_stamps() {
+        assert_eq!(object_name(PimKind::Calendar, "abc-1"), "abc-1.ics");
+        let hashed = object_name(PimKind::Contacts, "urn:uuid:x@y");
+        assert!(hashed.starts_with("nomailer-") && hashed.ends_with(".vcf"));
+        assert_eq!(hashed, object_name(PimKind::Contacts, "urn:uuid:x@y"));
+        assert_eq!(stamp(1_793_000_000_000), "20261026T073320Z");
+        assert_eq!(stamp(0), "19700101T000000Z");
+    }
 
     #[test]
     fn colours_are_css() {

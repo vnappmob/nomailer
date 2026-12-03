@@ -570,6 +570,10 @@ impl PimBackend for AccountBackend {
         forward!(self, b => b.update_object(kind, id, collections, patch, notify).await)
     }
 
+    fn moved_id(&mut self, kind: PimKind, id: &RemoteObjectId) -> Option<RemoteObjectId> {
+        forward!(self, b => b.moved_id(kind, id))
+    }
+
     async fn set_collection_color(
         &mut self,
         kind: PimKind,

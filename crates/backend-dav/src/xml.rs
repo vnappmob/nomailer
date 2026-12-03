@@ -319,6 +319,48 @@ pub fn multiget(calendar: bool, hrefs: &[String]) -> String {
     format!("{HEAD}<{root} {NS}><d:prop><d:getetag/><{data}/></d:prop>{hrefs}</{root}>")
 }
 
+/// A `calendar-query` or `addressbook-query` for objects whose `UID` is
+/// `uid` (RFC 4791 section 9.7.5, RFC 6352 section 10.5). A calendar's
+/// text match is a substring match; the caller checks the hits.
+#[must_use]
+pub fn uid_query(calendar: bool, uid: &str) -> String {
+    let uid = escape(uid);
+    if calendar {
+        format!(
+            r#"{HEAD}<c:calendar-query {NS}><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">{uid}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
+        )
+    } else {
+        format!(
+            r#"{HEAD}<a:addressbook-query {NS}><d:prop><d:getetag/></d:prop><a:filter><a:prop-filter name="UID"><a:text-match collation="i;octet" match-type="equals">{uid}</a:text-match></a:prop-filter></a:filter></a:addressbook-query>"#
+        )
+    }
+}
+
+/// A `PROPPATCH` setting a calendar's Apple `calendar-color`.
+#[must_use]
+pub fn set_color(color: &str) -> String {
+    format!(
+        "{HEAD}<d:propertyupdate {NS}><d:set><d:prop><ap:calendar-color>{}</ap:calendar-color></d:prop></d:set></d:propertyupdate>",
+        escape(color)
+    )
+}
+
+/// The body of a `MKCALENDAR` (RFC 4791 section 5.3.1) for a calendar of
+/// events, or of an extended `MKCOL` (RFC 5689) for an address book.
+#[must_use]
+pub fn make_collection(calendar: bool, name: &str) -> String {
+    let name = escape(name);
+    if calendar {
+        format!(
+            r#"{HEAD}<c:mkcalendar {NS}><d:set><d:prop><d:displayname>{name}</d:displayname><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set></d:prop></d:set></c:mkcalendar>"#
+        )
+    } else {
+        format!(
+            "{HEAD}<d:mkcol {NS}><d:set><d:prop><d:resourcetype><d:collection/><a:addressbook/></d:resourcetype><d:displayname>{name}</d:displayname></d:prop></d:set></d:mkcol>"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

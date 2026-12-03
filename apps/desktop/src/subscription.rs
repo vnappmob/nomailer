@@ -323,6 +323,10 @@ impl PimBackend for NoMailBackend {
         inner!(self, b => b.update_object(kind, id, collections, patch, notify).await)
     }
 
+    fn moved_id(&mut self, kind: PimKind, id: &RemoteObjectId) -> Option<RemoteObjectId> {
+        inner!(self, b => b.moved_id(kind, id))
+    }
+
     async fn set_collection_color(
         &mut self,
         kind: PimKind,
@@ -330,6 +334,14 @@ impl PimBackend for NoMailBackend {
         color: &str,
     ) -> Result<(), MailError> {
         inner!(self, b => b.set_collection_color(kind, id, color).await)
+    }
+
+    async fn create_collection(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+    ) -> Result<RemoteCollectionId, MailError> {
+        inner!(self, b => b.create_collection(kind, name).await)
     }
 
     async fn destroy_object(
