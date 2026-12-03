@@ -1,0 +1,99 @@
+# An IMAP server without ManageSieve whose account runs its rules on this
+# computer on arrival (card p5-14, D82): iCloud-like capabilities (CONDSTORE
+# without QRESYNC, no X-GM-EXT-1; what iCloud Mail offers is unverified).
+# Written by hand; synthetic, example.test.
+#
+# First sync: the Inbox holds UIDs 1 and 2 (the baseline, never run);
+# Receipts and Trash are empty.
+S: * OK Test server ready
+C: LOGIN "user@example.test" "test-password"
+S: {tag} OK Logged in
+C: CAPABILITY
+S: * CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE CONDSTORE LIST-STATUS SPECIAL-USE
+S: {tag} OK CAPABILITY completed
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 2 UNSEEN 2 UIDNEXT 3 UIDVALIDITY 1700000101 HIGHESTMODSEQ 100)
+S: * LIST (\HasNoChildren) "/" "Receipts"
+S: * STATUS "Receipts" (MESSAGES 0 UNSEEN 0 UIDNEXT 1 UIDVALIDITY 1700000102 HIGHESTMODSEQ 100)
+S: * LIST (\HasNoChildren \Trash) "/" "Deleted Messages"
+S: * STATUS "Deleted Messages" (MESSAGES 0 UNSEEN 0 UIDNEXT 1 UIDVALIDITY 1700000103 HIGHESTMODSEQ 100)
+S: {tag} OK LIST completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000101] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 2 EXISTS
+S: * OK [UIDVALIDITY 1700000101] UIDs valid
+S: * OK [UIDNEXT 3] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH 1 2
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:2 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])
+S: * 1 FETCH (UID 1 FLAGS () INTERNALDATE "02-Dec-2026 08:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Older receipt" (("Harbor Shop" NIL "receipts" "harbor-shop.example.test")) NIL NIL (("Minh" NIL "user" "example.test")) NIL NIL NIL "<r1@example.test>"))
+S: * 2 FETCH (UID 2 FLAGS () INTERNALDATE "02-Dec-2026 09:00:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Hello" (("Thu Ha" NIL "thu" "example.test")) NIL NIL (("Minh" NIL "user" "example.test")) NIL NIL NIL "<h2@example.test>"))
+S: {tag} OK FETCH completed
+C: SELECT "Receipts" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000102] UIDs valid
+S: * OK [UIDNEXT 1] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "Receipts" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000102] UIDs valid
+S: * OK [UIDNEXT 1] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH
+S: {tag} OK SEARCH completed
+C: SELECT "Deleted Messages" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000103] UIDs valid
+S: * OK [UIDNEXT 1] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: SELECT "Deleted Messages" (CONDSTORE)
+S: * 0 EXISTS
+S: * OK [UIDVALIDITY 1700000103] UIDs valid
+S: * OK [UIDNEXT 1] Predicted next UID
+S: * OK [HIGHESTMODSEQ 100] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UNDELETED
+S: * SEARCH
+S: {tag} OK SEARCH completed
+#
+# Second sync: UIDs 3 (from the shop, a receipt) and 4 (a message with the
+# team on Cc) arrived in the Inbox; the other folders have not changed.
+C: LIST "" "*" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ))
+S: * LIST (\HasNoChildren) "/" "INBOX"
+S: * STATUS "INBOX" (MESSAGES 4 UNSEEN 4 UIDNEXT 5 UIDVALIDITY 1700000101 HIGHESTMODSEQ 120)
+S: * LIST (\HasNoChildren) "/" "Receipts"
+S: * STATUS "Receipts" (MESSAGES 0 UNSEEN 0 UIDNEXT 1 UIDVALIDITY 1700000102 HIGHESTMODSEQ 100)
+S: * LIST (\HasNoChildren \Trash) "/" "Deleted Messages"
+S: * STATUS "Deleted Messages" (MESSAGES 0 UNSEEN 0 UIDNEXT 1 UIDVALIDITY 1700000103 HIGHESTMODSEQ 100)
+S: {tag} OK LIST completed
+C: SELECT "INBOX" (CONDSTORE)
+S: * 4 EXISTS
+S: * OK [UIDVALIDITY 1700000101] UIDs valid
+S: * OK [UIDNEXT 5] Predicted next UID
+S: * OK [HIGHESTMODSEQ 120] Highest
+S: {tag} OK [READ-WRITE] SELECT completed
+C: UID SEARCH UID 3:*
+S: * SEARCH 3 4
+S: {tag} OK SEARCH completed
+C: UID FETCH 1:2 (UID FLAGS) (CHANGEDSINCE 100)
+S: {tag} OK FETCH completed
+C: UID SEARCH UID 1:2 UNDELETED
+S: * SEARCH 1 2
+S: {tag} OK SEARCH completed
+C: UID FETCH 3:4 (UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (REFERENCES IMPORTANCE X-PRIORITY PRIORITY)])
+S: * 3 FETCH (UID 3 FLAGS () INTERNALDATE "03-Dec-2026 08:30:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Your order 5520 has shipped" (("Harbor Shop" NIL "receipts" "harbor-shop.example.test")) NIL NIL (("Minh" NIL "user" "example.test")) NIL NIL NIL "<r3@example.test>"))
+S: * 4 FETCH (UID 4 FLAGS () INTERNALDATE "03-Dec-2026 08:40:00 +0000" RFC822.SIZE 300 ENVELOPE (NIL "Plan for Friday" (("Mai Vo" NIL "mai" "example.test")) NIL NIL (("Minh" NIL "user" "example.test")) (("Team" NIL "team" "example.test")) NIL NIL "<p4@example.test>"))
+S: {tag} OK FETCH completed

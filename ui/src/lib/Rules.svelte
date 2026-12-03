@@ -14,7 +14,7 @@
    */
   import type { ConditionKind, Rule, RuleEdit, RuleParts, RuleRow, Rules, RulesConflict } from "../bridge";
   import { copyName, notCopiedText, roStrip } from "./ruleView";
-  import { LOCAL_HELP, LOCAL_LINE, ruleSummary } from "../settings/summary";
+  import { ARRIVAL_DIALOG_LINE, ARRIVAL_HELP, LOCAL_HELP, LOCAL_LINE, ruleSummary } from "../settings/summary";
   import { CHOOSE_FOLDER, folderNotFound, rulePicker } from "./popFolders";
   import HelpTip from "./HelpTip.svelte";
   import Icon from "./Icon.svelte";
@@ -143,7 +143,7 @@
   }
 
   function summaryOf(item: Item): string {
-    return item.rule ? ruleSummary(item.rule, current.local, current.folders) : item.summary;
+    return item.rule ? ruleSummary(item.rule, current.local, current.folders, current.arrival) : item.summary;
   }
 
   /** The folder list: grouped with "New folder…" for local rules (card p6-03), else as the server names them. */
@@ -465,6 +465,12 @@
   {:else if editing !== null}
     <div class="dialog narrow">
       <h2>{editing === -1 ? "New rule" : "Edit rule"}</h2>
+      {#if current.arrival}
+        <!-- Rules that run here on new mail (card p5-14, D82): the form says so too. -->
+        <div class="sync" data-arrival-rules>
+          <Icon name="info" size={14} /><span>{ARRIVAL_DIALOG_LINE}</span><HelpTip label="About rules for this account" text={ARRIVAL_HELP} />
+        </div>
+      {/if}
       {#if draftWebmail}
         <div class="sync">
           <Icon name="info" size={14} /><span>Created in webmail</span><HelpTip label="About this rule" text={EDIT_HELP} />
@@ -546,7 +552,11 @@
   {:else}
     <div class="dialog">
       <h2>Rules</h2>
-      {#if current.local}
+      {#if current.arrival}
+        <div class="sync" data-arrival-rules>
+          <Icon name="info" size={14} /><span>{ARRIVAL_DIALOG_LINE}</span><HelpTip label="About rules for this account" text={ARRIVAL_HELP} />
+        </div>
+      {:else if current.local}
         <div class="sync" data-local-rules>
           <Icon name="computer" size={14} /><span>{LOCAL_LINE}</span><HelpTip label="About rules for this account" text={LOCAL_HELP} />
         </div>

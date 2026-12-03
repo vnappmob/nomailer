@@ -36,6 +36,16 @@ pub struct RemoteEmailId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncToken(pub String);
 
+/// Where a message stands in the order its mailbox received mail (card
+/// p5-14, D82). Places compare only within one `epoch`; a new epoch means
+/// the old places say nothing about the new ones (for IMAP, a new
+/// `UIDVALIDITY`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrivalMark {
+    pub epoch: String,
+    pub place: u64,
+}
+
 /// Opaque position in a mailbox listing, issued by the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageCursor(pub String);
@@ -508,6 +518,14 @@ pub trait MailBackend {
     /// document.
     fn downloads_mail(&self) -> bool {
         false
+    }
+
+    /// The message's place in the order its mailbox received mail, read
+    /// from its id without I/O, for rules that run on new mail once (card
+    /// p5-14, D82). `None` when the backend has no such order.
+    fn arrival_mark(&self, id: &RemoteEmailId) -> Option<ArrivalMark> {
+        let _ = id;
+        None
     }
 
     /// The mailboxes that are views of messages other mailboxes hold (Gmail

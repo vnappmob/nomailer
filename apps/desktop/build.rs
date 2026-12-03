@@ -151,6 +151,8 @@ fn main() {
             "dismiss_rules_failure",
             "count_rule_matches",
             "run_rule_now",
+            "run_local_rules",
+            "delete_kept_rules",
             "list_address_books",
             "folder_shares",
             "collection_shares",

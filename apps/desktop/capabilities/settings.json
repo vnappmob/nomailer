@@ -60,6 +60,8 @@
     "allow-get-rules",
     "allow-set-rules",
     "allow-unblock-sender",
+    "allow-run-local-rules",
+    "allow-delete-kept-rules",
     "allow-dismiss-rules-failure",
     "allow-preview-problem-report",
     "allow-save-problem-report",

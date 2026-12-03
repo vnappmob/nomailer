@@ -43,6 +43,8 @@ mod mock;
 #[cfg(test)]
 mod pool_tests;
 #[cfg(test)]
+mod rules_arrival_tests;
+#[cfg(test)]
 mod rw_tests;
 #[cfg(test)]
 mod sieve_tests;

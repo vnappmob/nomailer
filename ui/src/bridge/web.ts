@@ -369,6 +369,11 @@ export const bridge: CoreBridge = {
   dismissRulesFailure: (accountId) => call(() => core.dismissRulesFailure(accountId)),
   countRuleMatches: (mailboxId, rule) => call(() => core.countRuleMatches(mailboxId, JSON.stringify(rule))),
   runRuleNow: (mailboxId, rule) => call(() => core.runRuleNow(mailboxId, JSON.stringify(rule))),
+  // The web client has no IMAP accounts, so no rules that run on this computer (card p5-14).
+  runLocalRules: () => Promise.reject(new Error("Run rules now is not available in the web client.")),
+  deleteKeptRules: () => Promise.reject(new Error("Not available in the web client.")),
+  onRulesSorted: () => Promise.resolve(() => {}),
+  onRulesProgress: () => Promise.resolve(() => {}),
   // Push and its fallback sync by themselves (card p4-11).
   onSyncError: async (handler) => {
     await ready;

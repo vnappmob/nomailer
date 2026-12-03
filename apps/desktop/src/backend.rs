@@ -178,6 +178,13 @@ impl MailBackend for AccountBackend {
         forward!(self, b => b.downloads_mail())
     }
 
+    fn arrival_mark(
+        &self,
+        id: &RemoteEmailId,
+    ) -> Option<nomailer_core::backend::mail::ArrivalMark> {
+        forward!(self, b => b.arrival_mark(id))
+    }
+
     async fn release_downloaded(&mut self, downloaded: &[RemoteEmailId]) -> Result<(), MailError> {
         forward!(self, b => b.release_downloaded(downloaded).await)
     }
@@ -431,6 +438,10 @@ impl SieveScripts for AccountBackend {
 
     fn rules_run_locally(&self) -> bool {
         forward!(self, b => b.rules_run_locally())
+    }
+
+    fn rules_on_arrival(&self) -> bool {
+        forward!(self, b => b.rules_on_arrival())
     }
 
     fn sieve_extensions(&self) -> Vec<String> {

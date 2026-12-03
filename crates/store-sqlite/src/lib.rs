@@ -19,11 +19,11 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::importance::Importance;
 use nomailer_core::model::LinkedAccount;
 use nomailer_core::model::{
-    Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
-    DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity, IdentityId, ListSort,
-    LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript, RulesState,
-    SearchFilters, SortKey, UnifiedView, ViewEmail,
+    Account, AccountId, ArrivalState, AttachmentId, AutoRepliesState, Conversation, Draft,
+    DraftAttachment, DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity,
+    IdentityId, ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation,
+    OperationId, PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript,
+    RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
 };
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
@@ -2546,6 +2546,18 @@ impl Store for SqliteStore {
 
     fn set_local_rules(&self, account: AccountId, text: &str) -> Result<bool, StoreError> {
         rules::set_local(&*self.conn()?, account, text)
+    }
+
+    fn arrival_mark(&self, account: AccountId) -> Result<Option<ArrivalState>, StoreError> {
+        rules::arrival(&*self.conn()?, account)
+    }
+
+    fn set_arrival_mark(
+        &self,
+        account: AccountId,
+        state: Option<&ArrivalState>,
+    ) -> Result<bool, StoreError> {
+        rules::set_arrival(&*self.conn()?, account, state)
     }
 
     fn set_mailbox_listing(

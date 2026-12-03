@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use nomailer_core::backend::import::MailImport;
 use nomailer_core::backend::mail::{
-    ChangesOutcome, EmailChange, EmailPage, EmailSummary, IdCount, IdPage, MailBackend,
-    MailCapabilities, MailChanges, MailError, MailboxChange, MailboxRole, PageCursor, PageRequest,
-    RemoteEmailId, RemoteMailbox, RemoteMailboxId, SyncScope, SyncToken,
+    ArrivalMark, ChangesOutcome, EmailChange, EmailPage, EmailSummary, IdCount, IdPage,
+    MailBackend, MailCapabilities, MailChanges, MailError, MailboxChange, MailboxRole, PageCursor,
+    PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, SyncScope, SyncToken,
 };
 use nomailer_core::backend::pim::{
     ObjectChangesOutcome, ObjectPage, PimBackend, PimCapabilities, PimKind, RemoteCollection,
@@ -143,6 +143,10 @@ where
     /// The ManageSieve session, opened on first use and kept for the life
     /// of this value.
     sieve_session: Option<managesieve::Client<C::Stream>>,
+    /// The shell found that the server keeps no rules (a definite answer of
+    /// the last probe), so the rules run on this computer on arrival (card
+    /// p5-14, D82).
+    rules_on_arrival: bool,
 }
 
 /// What the IMAP host's ManageSieve server offers (card p5-08, D71).
@@ -337,6 +341,7 @@ where
             delivery_receipts: false,
             sieve: None,
             sieve_session: None,
+            rules_on_arrival: false,
         }
     }
 
@@ -441,6 +446,23 @@ where
         self.sieve = Some(probe);
     }
 
+    /// What the shell knows of whether the server keeps rules: `true` when
+    /// the last ManageSieve probe was a definite "no rules" (card p5-14,
+    /// D82). The account then runs its rules on this computer, unless its
+    /// mail is in several label folders at once (Gmail, D81) or a probe
+    /// on this value found rules.
+    pub fn set_rules_on_arrival(&mut self, on: bool) {
+        self.rules_on_arrival = on;
+    }
+
+    /// Rules run on this computer on arrival, see
+    /// [`Self::set_rules_on_arrival`].
+    fn local_rules_mode(&self) -> bool {
+        self.rules_on_arrival
+            && !self.gmail
+            && !self.sieve.as_ref().is_some_and(SieveProbe::supports_rules)
+    }
+
     /// The ManageSieve session, opened when there is none.
     async fn sieve_client(&mut self) -> Result<&mut managesieve::Client<C::Stream>, MailError> {
         if self.sieve_session.is_none() {
@@ -537,6 +559,16 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
 
     async fn views(&mut self) -> Result<Vec<RemoteMailboxId>, MailError> {
         read!(self, |b| b.views().await)
+    }
+
+    /// The UID and, as the epoch, the `UIDVALIDITY` and mailbox the id
+    /// carries (card p5-14, D82).
+    fn arrival_mark(&self, id: &RemoteEmailId) -> Option<ArrivalMark> {
+        let r = crate::refs::EmailRef::decode(id).ok()?;
+        Some(ArrivalMark {
+            epoch: format!("{}.{}", r.uid_validity, r.mailbox),
+            place: u64::from(r.uid),
+        })
     }
 
     async fn quota(&mut self) -> Result<QuotaStatus, MailError> {
@@ -828,6 +860,14 @@ where
         self.sieve.as_ref().is_some_and(SieveProbe::supports_rules)
     }
 
+    fn rules_run_locally(&self) -> bool {
+        self.local_rules_mode()
+    }
+
+    fn rules_on_arrival(&self) -> bool {
+        self.local_rules_mode()
+    }
+
     fn sieve_extensions(&self) -> Vec<String> {
         self.sieve
             .as_ref()
@@ -842,6 +882,10 @@ where
     }
 
     async fn sieve_scripts(&mut self) -> Result<Vec<SieveScriptInfo>, MailError> {
+        if self.local_rules_mode() {
+            // No server to read: the rules are on this computer (D82).
+            return Err(MailError::Unsupported("sieve scripts"));
+        }
         let result = match self.sieve_client().await {
             Ok(client) => client.list_scripts().await,
             Err(e) => Err(e),
@@ -858,6 +902,10 @@ where
     }
 
     async fn sieve_content(&mut self, id: &str) -> Result<String, MailError> {
+        if self.local_rules_mode() {
+            // No server to read: the rules are on this computer (D82).
+            return Err(MailError::Unsupported("sieve scripts"));
+        }
         let result = match self.sieve_client().await {
             Ok(client) => client.get_script(id).await,
             Err(e) => Err(e),
@@ -887,6 +935,10 @@ where
     }
 
     async fn delete_sieve_script(&mut self, id: &str) -> Result<(), MailError> {
+        if self.local_rules_mode() {
+            // No server to read: the rules are on this computer (D82).
+            return Err(MailError::Unsupported("sieve scripts"));
+        }
         // Only our own script is ever deleted; another program's script is
         // at most deactivated (card p5-08).
         if id != nomailer_core::queue::RULES_SCRIPT {

@@ -22,12 +22,12 @@ use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::importance::Importance;
 use nomailer_core::model::LinkedAccount;
 use nomailer_core::model::{
-    Account, AccountId, AttachmentId, AutoRepliesState, Conversation, Draft, DraftAttachment,
-    DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator, Identity, IdentityId,
-    ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation, OperationId,
-    OperationKind, OperationState, PendingReport, QuotaStatus, ReadFilter, ReplySignature,
-    RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
-    on_computer,
+    Account, AccountId, ArrivalState, AttachmentId, AutoRepliesState, Conversation, Draft,
+    DraftAttachment, DraftContent, DraftId, DraftStatus, EmailId, EmailListItem, EmailLocator,
+    Identity, IdentityId, ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft,
+    Operation, OperationId, OperationKind, OperationState, PendingReport, QuotaStatus, ReadFilter,
+    ReplySignature, RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView,
+    ViewEmail, on_computer,
 };
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
@@ -170,6 +170,7 @@ struct State {
     rules: HashMap<AccountId, RulesState>,
     /// Rules that run on this computer (card p6-02, D73).
     local_rules: HashMap<AccountId, String>,
+    arrival_marks: HashMap<AccountId, ArrivalState>,
     operations: BTreeMap<OperationId, Operation>,
     quotas: HashMap<AccountId, QuotaStatus>,
     /// Principals the server reported, per account (cards p4-16, p4-17).
@@ -233,6 +234,7 @@ impl State {
         self.auto_replies.remove(&account);
         self.rules.remove(&account);
         self.local_rules.remove(&account);
+        self.arrival_marks.remove(&account);
         self.operations.retain(|_, o| o.account != account);
         self.account_positions.remove(&account);
         self.fingerprints.remove(&account);
@@ -2981,6 +2983,27 @@ impl Store for MemStore {
                 return false;
             }
             s.local_rules.insert(account, text.to_owned());
+            true
+        })
+    }
+
+    fn arrival_mark(&self, account: AccountId) -> Result<Option<ArrivalState>, StoreError> {
+        self.with(|s| s.arrival_marks.get(&account).cloned())
+    }
+
+    fn set_arrival_mark(
+        &self,
+        account: AccountId,
+        state: Option<&ArrivalState>,
+    ) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if !s.accounts.contains_key(&account) {
+                return false;
+            }
+            match state {
+                Some(state) => s.arrival_marks.insert(account, state.clone()),
+                None => s.arrival_marks.remove(&account),
+            };
             true
         })
     }

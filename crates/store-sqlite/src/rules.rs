@@ -6,7 +6,9 @@
 //! the numbered migrations. Rows and queued saves written before D72 are
 //! still read.
 
-use nomailer_core::model::{AccountId, OperationKind, RulesSave, RulesScript, RulesState};
+use nomailer_core::model::{
+    AccountId, ArrivalState, OperationKind, RulesSave, RulesScript, RulesState,
+};
 use nomailer_core::rules::script::{Blocked, Row, RulesEdit, from_rule_set};
 use nomailer_core::rules::{
     Condition, DEFAULT_FOLDER_SEPARATOR, Disposition, Field, Rule, RuleSet, legacy_text,
@@ -33,6 +35,8 @@ const RESERVED: &str = "reserved";
 /// Rules that run on this computer (card p6-02, D73); `foreign_name` and
 /// `foreign_text` hold the server's active script when it could be read.
 const LOCAL: &str = "local";
+/// Local rules that apply on arrival, through the queue (card p5-14, D82).
+const LOCAL_ARRIVAL: &str = "local-arrival";
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS rules (
@@ -48,6 +52,12 @@ CREATE TABLE IF NOT EXISTS rules (
 CREATE TABLE IF NOT EXISTS local_rules (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     text       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rules_arrival (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    epoch      TEXT NOT NULL,
+    mark       INTEGER NOT NULL,
+    at         INTEGER NOT NULL
 );
 ";
 
@@ -238,8 +248,9 @@ pub fn get(conn: &Connection, account: AccountId) -> Result<Option<RulesState>, 
             text: text.unwrap_or_default(),
             ours,
         },
-        LOCAL => RulesScript::Local {
+        LOCAL | LOCAL_ARRIVAL => RulesScript::Local {
             server: name.zip(text),
+            arrival: kind == LOCAL_ARRIVAL,
         },
         _ => RulesScript::None,
     };
@@ -275,8 +286,8 @@ pub fn replace(
             true,
             ours.as_deref(),
         ),
-        RulesScript::Local { server } => (
-            LOCAL,
+        RulesScript::Local { server, arrival } => (
+            if *arrival { LOCAL_ARRIVAL } else { LOCAL },
             server.as_ref().map(|(n, _)| n.as_str()),
             server.as_ref().map(|(_, t)| t.as_str()),
             true,
@@ -389,6 +400,61 @@ pub fn set_local(conn: &Connection, account: AccountId, text: &str) -> Result<bo
         )
         .map_err(err)?;
     Ok(changed > 0)
+}
+
+/// The account's arrival mark (card p5-14, D82).
+pub fn arrival(conn: &Connection, account: AccountId) -> Result<Option<ArrivalState>, StoreError> {
+    conn.query_row(
+        "SELECT epoch, mark, at FROM rules_arrival WHERE account_id = ?1",
+        [account.0],
+        |r| {
+            Ok(ArrivalState {
+                epoch: r.get(0)?,
+                mark: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                at: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// Records or drops the account's arrival mark; false if the account does
+/// not exist.
+pub fn set_arrival(
+    conn: &Connection,
+    account: AccountId,
+    state: Option<&ArrivalState>,
+) -> Result<bool, StoreError> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
+            [account.0],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !exists {
+        return Ok(false);
+    }
+    match state {
+        Some(state) => conn.execute(
+            "INSERT INTO rules_arrival (account_id, epoch, mark, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(account_id) DO UPDATE SET
+                 epoch = excluded.epoch, mark = excluded.mark, at = excluded.at",
+            params![
+                account.0,
+                state.epoch,
+                i64::try_from(state.mark).unwrap_or(i64::MAX),
+                state.at
+            ],
+        ),
+        None => conn.execute(
+            "DELETE FROM rules_arrival WHERE account_id = ?1",
+            [account.0],
+        ),
+    }
+    .map_err(err)?;
+    Ok(true)
 }
 
 #[cfg(test)]

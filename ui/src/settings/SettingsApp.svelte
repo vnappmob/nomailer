@@ -44,6 +44,8 @@
   import ProblemReport from "../lib/ProblemReport.svelte";
   import TimeField from "../lib/TimeField.svelte";
   import Rules from "../lib/Rules.svelte";
+  import RunRulesNow from "../lib/RunRulesNow.svelte";
+  import AskDialog from "../lib/AskDialog.svelte";
   import HelpTip from "../lib/HelpTip.svelte";
   import Segmented from "../lib/Segmented.svelte";
   import Signatures from "../lib/Signatures.svelte";
@@ -76,7 +78,22 @@
     type CalendarPrefs,
   } from "../calendar/prefs";
   import { loadContactSort, saveContactSort, type ContactSort } from "../lib/contactPrefs";
-  import { LOCAL_HELP, LOCAL_LINE, MISSING_FOOT, MISSING_HELP, MISSING_TITLE, ruleSummary } from "./summary";
+  import {
+    ARRIVAL_CAPTION,
+    ARRIVAL_CAPTION_HELP,
+    ARRIVAL_HELP,
+    ARRIVAL_LINE,
+    CHECKING_LINE,
+    KEPT_TEXT,
+    LOCAL_HELP,
+    LOCAL_LINE,
+    MISSING_FOOT,
+    MISSING_HELP,
+    MISSING_TITLE,
+    keptConfirm,
+    keptTitle,
+    ruleSummary,
+  } from "./summary";
   import { CHANNELS, channelNote, progressText } from "./updates";
   import { searchSettings } from "./search";
   import { rovingToolbar } from "../lib/roving";
@@ -1107,6 +1124,29 @@
   }
 
   let unblockError = $state<string | null>(null);
+  /** Run rules now is open (card p5-14). */
+  let runningRules = $state(false);
+  /** "Delete these rules" asks first (card p5-14). */
+  let deletingKept = $state(false);
+  let keptError = $state<string | null>(null);
+
+  async function execLocalRules(blocks: number[], folder: string, subfolders: boolean, run: boolean) {
+    return bridge!.runLocalRules(accountId!, blocks, folder, subfolders, run);
+  }
+
+  /** Deletes the rules kept on this computer after the server began to keep rules (card p5-14, D82). */
+  async function deleteKept() {
+    if (!bridge || accountId === null) return;
+    keptError = null;
+    try {
+      await bridge.deleteKeptRules(accountId);
+      deletingKept = false;
+      await loadMail();
+    } catch (e) {
+      keptError = errorText(e);
+      deletingKept = false;
+    }
+  }
 
   /** Removes a blocked sender (card p4-19); saved through the rules like any rule change. */
   async function unblock(address: string) {
@@ -2259,19 +2299,30 @@
         <div class="head">
           <div>
             <h1>Rules</h1>
-            {#if rulesState?.local}
+            {#if rulesState?.arrival}
+              <p class="lead" data-arrival-rules>{ARRIVAL_LINE}<HelpTip label="About rules for this account" text={ARRIVAL_HELP} /></p>
+            {:else if rulesState?.local}
               <p class="lead" data-local-rules>{LOCAL_LINE}<HelpTip label="About rules for this account" text={LOCAL_HELP} /></p>
+            {:else if rulesState?.checking}
+              <p class="lead" data-rules-checking>{CHECKING_LINE}</p>
             {:else}
               <p class="lead">Rules run on the server.<HelpTip label="About rules" text="They apply on every device, even when NoMailer is closed, and stay in step with webmail." /></p>
             {/if}
           </div>
-          <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
-            {rulesState && rulesState.rows.length > 0 ? "Edit rules…" : "New rule…"}
-          </button>
+          <div class="head-actions">
+            {#if rulesState?.arrival && rulesState.rows.length > 0}
+              <button onclick={() => (runningRules = true)} data-run-rules-now-open>Run now…</button>
+            {/if}
+            <button class="primary" disabled={!rulesState?.supported} onclick={() => (editingRules = true)}>
+              {rulesState && rulesState.rows.length > 0 ? "Edit rules…" : "New rule…"}
+            </button>
+          </div>
         </div>
         {@render accountPicker()}
         {#if rulesState === null}
           <p class="desc">{account ? "Loading…" : "Add an account first."}</p>
+        {:else if !rulesState.supported && rulesState.checking}
+          <section class="section"><p class="row desc">{CHECKING_LINE}</p></section>
         {:else if !rulesState.supported}
           <section class="section"><p class="row desc">This server doesn't support rules.</p></section>
         {:else}
@@ -2310,14 +2361,42 @@
                         data-folder-missing>Folder not found</span
                       >{/if}</span
                   >
-                  <span class="desc">{row.rule ? ruleSummary(row.rule, rulesState.local, rulesState.folders) : row.summary}</span>
+                  <span class="desc">{row.rule ? ruleSummary(row.rule, rulesState.local, rulesState.folders, rulesState.arrival) : row.summary}</span>
                 </div>
               </div>
             {:else}
               <p class="row desc">No rules yet.</p>
             {/each}
           </section>
-          <p class="desc hint"><Icon name="info" size={14} />Rules run from top to bottom.</p>
+          {#if rulesState.arrival}
+            <p class="desc hint" data-arrival-caption>
+              <Icon name="info" size={14} />{ARRIVAL_CAPTION}<HelpTip label="Why other devices see it first" text={ARRIVAL_CAPTION_HELP} />
+            </p>
+          {:else}
+            <p class="desc hint"><Icon name="info" size={14} />Rules run from top to bottom.</p>
+          {/if}
+          {#if rulesState.kept && rulesState.kept.length > 0}
+            {@const kept = rulesState.kept}
+            <div class="kept-strip" role="note" data-kept-rules>
+              <Icon name="info" size={14} />
+              <div><b>{keptTitle(kept.length)}</b><span>{KEPT_TEXT}</span></div>
+            </div>
+            <section class="section kept" aria-labelledby="kept-title">
+              <h2 id="kept-title">Kept on this computer · not running</h2>
+              {#each kept as row (row.block)}
+                <div class="row">
+                  <div class="text">
+                    <span class="label">{row.name}</span>
+                    <span class="desc">{row.rule ? ruleSummary(row.rule, false) : row.summary}</span>
+                  </div>
+                </div>
+              {/each}
+            </section>
+            <div class="kept-foot">
+              <button onclick={() => (deletingKept = true)} data-delete-kept>Delete these rules</button>
+              {#if keptError}<p class="notice note" role="alert">{keptError}</p>{/if}
+            </div>
+          {/if}
           <section class="section" aria-labelledby="blocked-title">
             <h2 id="blocked-title">Blocked senders</h2>
             {#each rulesState.blocked as address (address)}
@@ -2568,6 +2647,24 @@
     onnewfolder={account?.downloadsMail ? newRuleFolder : undefined}
   />
 {/if}
+{#if runningRules && rulesState?.arrival}
+  <RunRulesNow
+    rules={rulesState}
+    exec={execLocalRules}
+    ondone={() => { runningRules = false; void loadMail(); }}
+    oncancel={() => (runningRules = false)}
+  />
+{/if}
+{#if deletingKept && rulesState?.kept}
+  <AskDialog
+    title="Delete these rules"
+    text={keptConfirm(rulesState.kept.length)}
+    action="Delete"
+    danger
+    onconfirm={() => void deleteKept()}
+    oncancel={() => (deletingKept = false)}
+  />
+{/if}
 {#if ruleFolder && account}
   {@const open = ruleFolder}
   <NewFolderDialog
@@ -2758,6 +2855,38 @@
     font-size: var(--text-md);
   }
   /* Webmail filters that keep mail from a POP account (card p6-02; screen settings-rules-pop). */
+  .head-actions {
+    display: flex;
+    gap: 8px;
+  }
+  /* Rules kept on this computer after the server began to keep rules (card p5-14). */
+  .kept-strip {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    font-size: var(--text-md);
+  }
+  .kept-strip > div {
+    display: grid;
+    gap: 2px;
+  }
+  .kept-strip span {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .kept .label,
+  .kept .desc {
+    color: var(--text-tertiary);
+    font-weight: 500;
+  }
+  .kept-foot {
+    margin: calc(-1 * var(--space-3)) 0 var(--space-5);
+  }
   .missing-mail {
     margin: 0 0 12px;
     padding: 10px 14px;

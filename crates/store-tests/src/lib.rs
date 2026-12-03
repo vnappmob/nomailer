@@ -31,7 +31,7 @@ use nomailer_core::backend::submit::{
 };
 use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
-    AccountId, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
+    AccountId, ArrivalState, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
     LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind, OperationState, PendingReport,
     QuotaStatus, QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesSave,
     RulesScript, SearchFilters, SortKey,
@@ -104,6 +104,7 @@ macro_rules! conformance {
             rule_saves_replace_each_other_and_keep_the_server_support,
             rules_scripts_keep_their_state,
             local_rules_are_kept_apart_from_the_server_state,
+            the_arrival_mark_is_kept_per_account,
             folders_made_here_survive_a_replaced_folder_list,
             mail_only_in_folders_is_listed_for_deletion,
             a_folder_change_and_local_rules_are_stored_together,
@@ -3096,9 +3097,17 @@ pub fn rules_scripts_keep_their_state<S: Store>(store: &S) {
             text: "vacation \"x\";".into(),
             ours: Some("stop;".into()),
         },
-        RulesScript::Local { server: None },
+        RulesScript::Local {
+            server: None,
+            arrival: false,
+        },
         RulesScript::Local {
             server: Some(("roundcube".into(), "fileinto \"A\";\r\n".into())),
+            arrival: false,
+        },
+        RulesScript::Local {
+            server: None,
+            arrival: true,
         },
     ] {
         store
@@ -3143,6 +3152,44 @@ pub fn local_rules_are_kept_apart_from_the_server_state<S: Store>(store: &S) {
     assert_eq!(store.local_rules(AccountId(9999)).unwrap(), None);
     store.delete_account(account).unwrap();
     assert_eq!(store.local_rules(account).unwrap(), None);
+}
+
+/// The mark of rules that run on arrival (card p5-14, D82): stored per
+/// account, replaced, dropped, and gone with the account.
+pub fn the_arrival_mark_is_kept_per_account<S: Store>(store: &S) {
+    let account = account(store);
+    let other = self::account(store);
+    assert_eq!(store.arrival_mark(account).unwrap(), None);
+    let first = ArrivalState {
+        epoch: "1700000001".into(),
+        mark: 41,
+        at: 1_800_000_000_000,
+    };
+    assert!(store.set_arrival_mark(account, Some(&first)).unwrap());
+    assert_eq!(store.arrival_mark(account).unwrap(), Some(first.clone()));
+    assert_eq!(store.arrival_mark(other).unwrap(), None);
+    let next = ArrivalState {
+        epoch: "1700000002".into(),
+        mark: u64::from(u32::MAX) + 7,
+        at: 1_800_000_060_000,
+    };
+    assert!(store.set_arrival_mark(account, Some(&next)).unwrap());
+    assert_eq!(store.arrival_mark(account).unwrap(), Some(next.clone()));
+    // A sync of the server's rules state leaves it alone.
+    store
+        .replace_rules(account, true, &[], "/", &RulesScript::None)
+        .unwrap();
+    assert_eq!(store.arrival_mark(account).unwrap(), Some(next));
+    assert!(store.set_arrival_mark(account, None).unwrap());
+    assert_eq!(store.arrival_mark(account).unwrap(), None);
+    assert!(
+        !store
+            .set_arrival_mark(AccountId(9999), Some(&first))
+            .unwrap()
+    );
+    assert!(store.set_arrival_mark(other, Some(&first)).unwrap());
+    store.delete_account(other).unwrap();
+    assert_eq!(store.arrival_mark(other).unwrap(), None);
 }
 
 /// Folders the user made on an account that keeps its folders in the

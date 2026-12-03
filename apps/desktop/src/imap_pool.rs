@@ -36,6 +36,13 @@ pub struct SieveCheck {
     pub retry_soon: bool,
     pub offered: bool,
     pub extensions: Vec<String>,
+    /// No definite answer yet: a connection that failed or was refused
+    /// once (card p5-14, D82). A record without it, written before, is
+    /// definite unless it was to be retried soon.
+    pub pending: bool,
+    /// Probes in a row whose connection failed or was refused; the second
+    /// is a definite "no rules" (card p5-14, D82).
+    pub failures: u32,
 }
 
 impl SieveCheck {
@@ -51,6 +58,12 @@ impl SieveCheck {
     /// before it was made.
     fn due(&self, now_ms: i64) -> bool {
         now_ms < self.at || now_ms.saturating_sub(self.at) >= self.ttl_ms()
+    }
+
+    /// Whether the record is a definite answer: not a first failed
+    /// connection, nor a passing failure written before card p5-14.
+    fn definite(&self) -> bool {
+        !self.pending && !self.retry_soon
     }
 
     fn probe(&self) -> SieveProbe {
@@ -106,6 +119,32 @@ impl ImapPools {
         self.sieve
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the account's server keeps no rules, as the last probe
+    /// found: `Some(true)` for a definite "no rules", `Some(false)` when it
+    /// keeps them, `None` while there is no definite answer (card p5-14,
+    /// D82).
+    pub fn sieve_without_rules(&self, account: AccountId) -> Option<bool> {
+        self.sieve_lock()
+            .checks
+            .get(&account)
+            .filter(|c| c.definite())
+            .map(|c| !c.probe().supports_rules())
+    }
+
+    /// Probes in a row whose connection failed or was refused, as recorded.
+    pub fn sieve_failures(&self, account: AccountId) -> u32 {
+        self.sieve_lock()
+            .checks
+            .get(&account)
+            .map_or(0, |c| c.failures)
+    }
+
+    /// Whether the account has a pool: it is an IMAP account this run
+    /// connected to.
+    pub fn has_pool(&self, account: AccountId) -> bool {
+        self.lock().contains_key(&account)
     }
 
     /// The account's last ManageSieve probe, however old.
@@ -176,6 +215,7 @@ impl ImapPools {
         account: AccountId,
         probe: SieveProbe,
         retry_soon: bool,
+        pending: bool,
         now_ms: i64,
         claim: Option<u64>,
     ) -> Option<SieveCheck> {
@@ -186,11 +226,18 @@ impl ImapPools {
             }
             state.probing.remove(&account);
         }
+        let failures = if pending {
+            state.checks.get(&account).map_or(0, |c| c.failures) + 1
+        } else {
+            0
+        };
         let check = SieveCheck {
             at: now_ms,
             retry_soon,
             offered: probe.offered,
             extensions: probe.extensions,
+            pending,
+            failures,
         };
         state.checks.insert(account, check.clone());
         Some(check)
@@ -253,7 +300,7 @@ mod tests {
     fn a_probe_stands_across_a_restart() {
         let first_run = ImapPools::default();
         let kept_probe = first_run
-            .remember_sieve(AccountId(3), offered(), false, T0, None)
+            .remember_sieve(AccountId(3), offered(), false, false, T0, None)
             .unwrap();
         let next_run = ImapPools::default();
         next_run.restore_sieve(AccountId(3), kept(kept_probe));
@@ -266,7 +313,7 @@ mod tests {
     fn a_failed_probe_kept_from_an_earlier_run_is_tried_again_sooner() {
         let first_run = ImapPools::default();
         let kept_probe = first_run
-            .remember_sieve(AccountId(3), SieveProbe::default(), true, T0, None)
+            .remember_sieve(AccountId(3), SieveProbe::default(), true, false, T0, None)
             .unwrap();
         let next_run = ImapPools::default();
         next_run.restore_sieve(AccountId(3), kept(kept_probe));
@@ -292,7 +339,7 @@ mod tests {
     #[test]
     fn a_clock_set_back_makes_the_probe_due() {
         let pools = ImapPools::default();
-        pools.remember_sieve(AccountId(1), offered(), false, T0, None);
+        pools.remember_sieve(AccountId(1), offered(), false, false, T0, None);
         assert!(pools.sieve_due(AccountId(1), T0 - HOUR));
     }
 
@@ -304,7 +351,7 @@ mod tests {
         assert!(!pools.sieve_due(AccountId(1), T0));
         // Another account is not held up.
         let two = pools.claim_sieve(AccountId(2), T0).unwrap();
-        pools.remember_sieve(AccountId(1), offered(), false, T0, Some(one));
+        pools.remember_sieve(AccountId(1), offered(), false, false, T0, Some(one));
         assert!(!pools.sieve_due(AccountId(1), T0 + HOUR));
         pools.abandon_sieve(AccountId(2), two);
         assert!(pools.sieve_due(AccountId(2), T0));
@@ -314,7 +361,7 @@ mod tests {
     fn a_kept_probe_is_not_restored_after_the_sessions_were_dropped() {
         let pools = ImapPools::default();
         let kept_probe = pools
-            .remember_sieve(AccountId(1), offered(), false, T0, None)
+            .remember_sieve(AccountId(1), offered(), false, false, T0, None)
             .unwrap();
         tauri::async_runtime::block_on(pools.remove(AccountId(1)));
         pools.restore_sieve(AccountId(1), kept(kept_probe));
@@ -331,12 +378,19 @@ mod tests {
         tauri::async_runtime::block_on(pools.remove(AccountId(1)));
         let fresh = pools.claim_sieve(AccountId(1), T0).unwrap();
         assert_eq!(
-            pools.remember_sieve(AccountId(1), offered(), false, T0, Some(stale)),
+            pools.remember_sieve(AccountId(1), offered(), false, false, T0, Some(stale)),
             None
         );
         pools.abandon_sieve(AccountId(1), stale);
         assert!(!pools.sieve_due(AccountId(1), T0), "the fresh claim stands");
-        pools.remember_sieve(AccountId(1), SieveProbe::default(), false, T0, Some(fresh));
+        pools.remember_sieve(
+            AccountId(1),
+            SieveProbe::default(),
+            false,
+            false,
+            T0,
+            Some(fresh),
+        );
         assert_eq!(pools.sieve(AccountId(1)), Some(SieveProbe::default()));
     }
 
@@ -344,7 +398,7 @@ mod tests {
     fn an_old_claim_does_not_give_up_a_newer_one() {
         let pools = ImapPools::default();
         let one = pools.claim_sieve(AccountId(1), T0).unwrap();
-        pools.remember_sieve(AccountId(1), offered(), true, T0, Some(one));
+        pools.remember_sieve(AccountId(1), offered(), true, false, T0, Some(one));
         let two = pools.claim_sieve(AccountId(1), T0 + HOUR).unwrap();
         pools.abandon_sieve(AccountId(1), one);
         assert!(!pools.sieve_due(AccountId(1), T0 + HOUR));
@@ -355,7 +409,14 @@ mod tests {
     #[test]
     fn a_kept_probe_does_not_replace_one_of_this_run() {
         let pools = ImapPools::default();
-        pools.remember_sieve(AccountId(1), SieveProbe::default(), false, T0 + HOUR, None);
+        pools.remember_sieve(
+            AccountId(1),
+            SieveProbe::default(),
+            false,
+            false,
+            T0 + HOUR,
+            None,
+        );
         pools.restore_sieve(
             AccountId(1),
             kept(SieveCheck {
@@ -365,5 +426,58 @@ mod tests {
             }),
         );
         assert_eq!(pools.sieve(AccountId(1)), Some(SieveProbe::default()));
+    }
+
+    /// Whether rules run on this computer (card p5-14, D82) needs a
+    /// definite answer: a network failure before any answer is none.
+    #[test]
+    fn only_a_definite_no_means_rules_on_this_computer() {
+        let pools = ImapPools::default();
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), None);
+        pools.remember_sieve(AccountId(1), SieveProbe::default(), true, true, T0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), None);
+        pools.remember_sieve(AccountId(1), SieveProbe::default(), false, false, T0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), Some(true));
+        pools.remember_sieve(AccountId(1), offered(), false, false, T0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), Some(false));
+        // Offered without the extensions rules need is a definite no too.
+        let thin = SieveProbe {
+            offered: true,
+            extensions: vec!["fileinto".into()],
+        };
+        pools.remember_sieve(AccountId(1), thin, false, false, T0, None);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), Some(true));
+    }
+
+    /// A record kept before card p5-14 has no `pending` and is definite.
+    #[test]
+    fn an_older_record_is_definite() {
+        let old: SieveCheck =
+            serde_json::from_str(r#"{"at":1,"retry_soon":false,"offered":false,"extensions":[]}"#)
+                .unwrap();
+        assert!(!old.pending);
+        let pools = ImapPools::default();
+        pools.restore_sieve(AccountId(2), kept(old));
+        assert_eq!(pools.sieve_without_rules(AccountId(2)), Some(true));
+        // One to be retried soon was a passing failure: no answer.
+        let passing: SieveCheck =
+            serde_json::from_str(r#"{"at":1,"retry_soon":true,"offered":false,"extensions":[]}"#)
+                .unwrap();
+        pools.restore_sieve(AccountId(3), kept(passing));
+        assert_eq!(pools.sieve_without_rules(AccountId(3)), None);
+    }
+
+    /// Failed connections in a row are counted; a definite answer resets them.
+    #[test]
+    fn failed_probes_are_counted() {
+        let pools = ImapPools::default();
+        pools.remember_sieve(AccountId(1), offered(), true, true, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 1);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), None);
+        pools.remember_sieve(AccountId(1), offered(), true, true, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 2);
+        pools.remember_sieve(AccountId(1), SieveProbe::default(), false, false, T0, None);
+        assert_eq!(pools.sieve_failures(AccountId(1)), 0);
+        assert_eq!(pools.sieve_without_rules(AccountId(1)), Some(true));
     }
 }
