@@ -163,7 +163,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keydown} onmousedown={(e) => e.target === e.currentTarget && onclose(null)}>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="create-rule-title">
+  <div class="dialog dlg-m" role="dialog" aria-modal="true" aria-labelledby="create-rule-title">
     <h2 id="create-rule-title">Create rule</h2>
     <p class="muted based">
       Based on “{message.subject?.trim() || "(no subject)"}”{#if message.from[0]}{" from "}{message.from[0].name || message.from[0].email}{/if}.
@@ -235,7 +235,6 @@
 
 <style>
   .dialog {
-    width: min(34rem, 94vw);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -305,7 +304,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   .grow {
     flex: 1;

@@ -37,7 +37,7 @@
 <svelte:window onkeydown={key} />
 
 <div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Problem report">
+  <div class="dialog dlg-l" role="dialog" aria-modal="true" aria-label="Problem report">
     <h2>Problem report</h2>
     <p class="muted">
       This is exactly what will be saved. It has no email addresses, server names, subjects, message
@@ -62,7 +62,7 @@
 </div>
 
 <style>
-  .dialog {    width: min(46rem, 92vw);
+  .dialog {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
@@ -88,6 +88,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-4));
   }
 </style>

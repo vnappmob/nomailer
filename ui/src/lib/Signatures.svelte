@@ -305,7 +305,7 @@
 <svelte:window onkeydown={keydown} />
 
 <div class="backdrop" role="dialog" aria-modal="true" aria-label="Signatures">
-  <form class="dialog" onsubmit={submit}>
+  <form class="dialog dlg-l" onsubmit={submit}>
     <h2>Signatures</h2>
     {#if progress.error}
       <p role="alert" class="error">
@@ -474,7 +474,6 @@
 
 <style>
   .dialog {
-    width: min(44rem, 94vw);
     overflow: auto;
     display: flex;
     flex-direction: column;
@@ -636,6 +635,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-4));
   }
 </style>

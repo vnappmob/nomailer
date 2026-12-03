@@ -34,7 +34,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={(e) => e.key === "Escape" && oncancel()}>
-  <div class="dialog" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="snooze-title">
+  <div class="dialog dlg-s" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="snooze-title">
     <h2 id="snooze-title">Snooze until</h2>
     <p class="hint">The message leaves this folder and comes back to the Inbox, unread, at this time.</p>
     <div class="row">
@@ -49,9 +49,6 @@
 </div>
 
 <style>
-  .dialog {
-    width: min(24rem, 92vw);
-  }
   .hint {
     margin: 0 0 var(--space-3);
     color: var(--text-secondary);
@@ -72,6 +69,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-5);
+    margin-top: var(--dlg-foot-gap);
   }
 </style>

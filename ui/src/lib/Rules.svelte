@@ -399,7 +399,7 @@
     {@const item = list[viewing]!}
     {@const p = item.parts}
     {@const strip = roStrip(item.reason, item.canToggle)}
-    <div class="dialog narrow" data-rule-view={item.name}>
+    <div class="dialog dlg-m" data-rule-view={item.name}>
       <h2>View rule</h2>
       <div class="rs-strip" data-ro-strip>
         <Icon name="lock" size={14} />
@@ -463,7 +463,7 @@
       </div>
     </div>
   {:else if editing !== null}
-    <div class="dialog narrow">
+    <div class="dialog dlg-m">
       <h2>{editing === -1 ? "New rule" : "Edit rule"}</h2>
       {#if current.arrival}
         <!-- Rules that run here on new mail (card p5-14, D82): the form says so too. -->
@@ -550,7 +550,7 @@
       </div>
     </div>
   {:else}
-    <div class="dialog">
+    <div class="dialog dlg-l">
       <h2>Rules</h2>
       {#if current.arrival}
         <div class="sync" data-arrival-rules>
@@ -678,7 +678,7 @@
   {#if confirming !== null && list[confirming]}
     {@const doomed = list[confirming]}
     <div class="backdrop confirm" role="alertdialog" aria-modal="true" aria-label="Delete rule">
-      <div class="dialog narrow">
+      <div class="dialog dlg-s">
         <h2>Delete this rule?</h2>
         <p>“{doomed?.name}” was created in webmail; it is removed there too.</p>
         <div class="buttons">
@@ -692,14 +692,10 @@
 
 <style>
   .dialog {
-    width: min(40rem, 94vw);
     overflow: auto;
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-  }
-  .dialog.narrow {
-    width: min(34rem, 94vw);
   }
   h2 {
     margin: 0;
@@ -728,7 +724,7 @@
   .acts {
     display: flex;
     gap: var(--space-3);
-    margin-top: var(--space-3);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   fieldset {
     border: 1px solid var(--line);
@@ -914,7 +910,7 @@
     justify-content: flex-end;
     align-items: center;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   .confirm {
     z-index: 60;

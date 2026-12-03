@@ -467,7 +467,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={(e) => e.key === "Escape" && oncancel()}>
-  <div class="dialog editor" role="dialog" aria-modal="true" aria-label={heading}>
+  <div class="dialog dlg-xl editor" role="dialog" aria-modal="true" aria-label={heading}>
   <form class="form" onsubmit={save}>
     <fieldset disabled={busy || readOnly}>
       <legend class="visually-hidden">{heading}</legend>
@@ -765,9 +765,6 @@
 {/if}
 
 <style>
-  .editor {
-    width: min(52rem, 94vw);
-  }
   .form {
     display: flex;
     flex-direction: column;
@@ -974,6 +971,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-4));
   }
   .note {
     flex: 1;

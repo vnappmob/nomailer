@@ -176,7 +176,7 @@
 <svelte:window onkeydown={key} />
 
 <div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={copying ? "Copy to another account" : "Import a data file"}>
+  <div class="dialog dlg-l" role="dialog" aria-modal="true" aria-label={copying ? "Copy to another account" : "Import a data file"}>
     <h2>{copying ? "Copy to another account" : "Import a data file (.pst)"}</h2>
 
     {#if job}
@@ -397,7 +397,6 @@
 
 <style>
   .dialog {
-    width: min(46rem, 92vw);
     max-height: 88vh;
     display: flex;
     flex-direction: column;
@@ -480,6 +479,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
 </style>

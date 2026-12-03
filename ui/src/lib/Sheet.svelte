@@ -24,7 +24,7 @@
     footer,
     lead,
     status,
-    width,
+    size = "m",
     tabs,
     panel = false,
   }: {
@@ -44,8 +44,8 @@
     lead?: Snippet;
     /** Shown at the right of the header, before the close button. */
     status?: Snippet;
-    /** The dialog's width, as CSS; default 500px. */
-    width?: string;
+    /** The modal standard's width (docs/06-design-system.md, "Dialogs"): s 440, m 560 or l 680 px. */
+    size?: "s" | "m" | "l";
     /** A tab bar under the header. */
     tabs?: Snippet;
     /** The content is a body and a footer of its own: no padding, no scrolling, and `footer` is not used. */
@@ -141,8 +141,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions (Escape closes and Tab stays inside, as in a modal dialog) -->
 <div class="backdrop sheet-backdrop" onkeydown={keys} use:toBody>
   <div
-    class="dialog sheet"
-    style:width={width}
+    class="dialog sheet dlg-{size}"
     role="dialog"
     aria-modal="true"
     aria-label={label}
@@ -166,7 +165,6 @@
     overscroll-behavior: contain;
   }
   .sheet {
-    width: min(500px, 94vw);
     padding: 0;
     display: flex;
     flex-direction: column;
@@ -179,7 +177,7 @@
     display: flex;
     gap: var(--space-4);
     align-items: flex-start;
-    padding: var(--space-5) var(--space-5) var(--space-1) var(--space-6);
+    padding: var(--space-5) var(--dlg-pad) var(--space-4);
   }
   .tile {
     flex: none;
@@ -239,7 +237,7 @@
   .bd {
     display: grid;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-6) 0;
+    padding: var(--space-3) var(--dlg-pad) 0;
     overflow: auto;
   }
   .sft {
@@ -248,7 +246,7 @@
     align-items: center;
     justify-content: flex-end;
     margin-top: var(--space-4);
-    padding: var(--space-3) var(--space-6) var(--space-4);
+    padding: var(--space-5) var(--dlg-pad);
     border-top: 1px solid var(--line);
     background: var(--surface-sunken);
   }

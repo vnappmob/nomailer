@@ -1479,7 +1479,7 @@
             label="Account details"
             title={a.name}
             hint={mail ? `${a.username}${line ? ` · ${line}` : ""}` : `${calendarOnly(a) ? "Calendar subscription" : "Calendars and contacts"}${a.host ? ` · ${a.host}` : ""}`}
-            width="min(680px, 94vw)"
+            size="l"
             panel
             onclose={requestClose}
           >
@@ -3106,7 +3106,7 @@
     display: flex;
     gap: 2px;
     margin-top: var(--space-2);
-    padding: 0 var(--space-5);
+    padding: 0 14px;
     border-bottom: 1px solid var(--line);
   }
   .ad-tab {

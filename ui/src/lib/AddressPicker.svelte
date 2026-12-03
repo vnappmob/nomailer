@@ -247,7 +247,7 @@
 
 <div class="backdrop" use:portal>
   <div
-    class="dialog picker"
+    class="dialog dlg-m picker"
     role="dialog"
     aria-modal="true"
     aria-labelledby="{uid}-title"
@@ -368,7 +368,6 @@
   .picker {
     display: grid;
     gap: var(--space-3);
-    width: min(40rem, calc(100vw - 2rem));
   }
   .visually-hidden {
     position: absolute;
@@ -520,6 +519,7 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-3));
   }
   .avatar {
     display: grid;

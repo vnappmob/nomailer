@@ -327,7 +327,7 @@ async function expectFooterButtons(sheet: Locator, names: string[]) {
   await expect(foot.getByRole("button")).toHaveText(names);
   const footBox = (await foot.boundingBox())!;
   const last = (await foot.getByRole("button").last().boundingBox())!;
-  expect(footBox.x + footBox.width - (last.x + last.width)).toBeLessThan(24);
+  expect(footBox.x + footBox.width - (last.x + last.width)).toBeLessThanOrEqual(24);
 }
 
 test("Sharing uses the label column; the note sits under the values", async ({ page }) => {

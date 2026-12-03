@@ -89,7 +89,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && oncancel()}>
-  <div class="dialog" bind:this={box} role="dialog" aria-modal="true" aria-labelledby="rrn-title" data-run-rules-now>
+  <div class="dialog dlg-m" bind:this={box} role="dialog" aria-modal="true" aria-labelledby="rrn-title" data-run-rules-now>
     <h2 id="rrn-title">Run rules now</h2>
     <p class="hint">Runs the rules you choose on mail already in a folder. Moves, flags and the rest are made on the server.</p>
     <div class="list" role="group" aria-label="Rules to run">
@@ -132,7 +132,6 @@
 
 <style>
   .dialog {
-    width: min(34rem, 94vw);
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
@@ -194,6 +193,6 @@
     display: flex;
     justify-content: flex-end;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: calc(var(--dlg-foot-gap) - var(--space-2));
   }
 </style>
