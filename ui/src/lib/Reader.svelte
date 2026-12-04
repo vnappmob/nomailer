@@ -48,7 +48,10 @@
     zoom = 100,
     imagesEpoch = 0,
     onmute,
+    onopenevent,
   }: {
+    /** Shows a stored event in the Calendar module (an invitation card's Open in Calendar). */
+    onopenevent?: (eventId: number, recurrenceId: string | null) => void;
     /** Text zoom of the message, in percent (card p4-22). */
     zoom?: number;
     /** Changes when the privacy settings change; the conversation view renders its messages again. */
@@ -257,7 +260,7 @@
           {/key}
         {/if}
         {#if message && bridge.calendar.available && !readOnly}
-          <InvitationCard calendar={bridge.calendar} emailId={row.id} />
+          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} />
         {/if}
       </div>
       {#if error && notDownloaded}

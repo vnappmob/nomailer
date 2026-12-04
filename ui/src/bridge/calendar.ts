@@ -217,9 +217,43 @@ export interface Invitation {
   /** The stored event with the same identifier. */
   eventId: number | null;
   myStatus: string | null;
+  /**
+   * How the message compares with the stored event (card ux-84); null when
+   * nothing is stored, the message may not change it, or it invites to one
+   * occurrence. Absent from shells that predate it.
+   */
+  freshness?: InvitationFreshness | null;
+  /** Visible fields that differ from the stored event, in the card's order. */
+  changes?: InvitationField[];
+  /** The stored version compared with: the old values of `changes`. */
+  previous?: InvitationVersion | null;
+  /** The occurrence a message about one occurrence of a series names. */
+  recurrenceId?: string | null;
+  /** The message's `SEQUENCE`; above 0 for an organizer's update. */
+  sequence?: number;
 }
 
-export type InvitationResponse = "accepted" | "tentative" | "declined" | "remove";
+export type InvitationFreshness = "newer" | "same" | "older";
+export type InvitationField = "when" | "where" | "title" | "repeats" | "description";
+
+/** A version of a meeting as the invitation card shows it. */
+export interface InvitationVersion {
+  start: number | null;
+  end: number | null;
+  allDay: boolean;
+  recurring: boolean;
+  location: string | null;
+  title: string;
+  /** The first occurrence's recurrence id, to show it in the calendar. */
+  firstRecurrenceId: string | null;
+}
+
+/**
+ * `update` applies an organizer's update to the calendar and keeps the
+ * answer; `remove` takes a cancelled meeting (or its cancelled occurrence)
+ * out. Neither sends anything (card ux-84).
+ */
+export type InvitationResponse = "accepted" | "tentative" | "declined" | "update" | "remove";
 
 export interface RespondResult {
   /** A reply to the organizer was queued; it is sent at once when online. */

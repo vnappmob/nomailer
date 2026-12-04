@@ -996,6 +996,47 @@ pub struct InvitationDto {
     event_id: Option<i64>,
     /// The user's status in the stored event, else in the invitation.
     my_status: Option<String>,
+    /// How the message compares with the stored event (card ux-84):
+    /// `newer`, `same` or `older`; as the desktop shell.
+    freshness: Option<&'static str>,
+    /// The visible fields that differ from the stored event.
+    changes: Vec<&'static str>,
+    /// The stored version the message was compared with.
+    previous: Option<VersionDto>,
+    /// The occurrence a message about one occurrence of a series names.
+    recurrence_id: Option<String>,
+    /// The message's `SEQUENCE`: above 0, the organizer changed the
+    /// meeting since the first invitation.
+    sequence: u64,
+}
+
+/// A version of a meeting as the invitation card shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDto {
+    start: Option<i64>,
+    end: Option<i64>,
+    all_day: bool,
+    recurring: bool,
+    location: Option<String>,
+    title: String,
+    first_recurrence_id: Option<String>,
+}
+
+fn version_of(body: &Map<String, Value>, viewer: &ViewerZone) -> VersionDto {
+    let view = event::view(body);
+    let first = event::Series::read(body, 2200)
+        .ok()
+        .and_then(|s| s.instances(EARLIEST, LATEST, viewer).into_iter().next());
+    VersionDto {
+        start: first.as_ref().map(|i| i.start.saturating_mul(1000)),
+        end: first.as_ref().map(|i| i.end.saturating_mul(1000)),
+        all_day: view.all_day,
+        recurring: view.recurring,
+        location: view.locations.first().cloned(),
+        title: view.title,
+        first_recurrence_id: first.and_then(|i| i.recurrence_id),
+    }
 }
 
 fn stored_by_uid(app: &App, account: AccountId, uid: &str) -> Option<StoredObject> {
@@ -1063,6 +1104,13 @@ pub fn load_invitation(
         .as_ref()
         .and_then(|o| my_status(&event::view(&o.effective()), &r.me))
         .or_else(|| my_status(view, &r.me));
+    let recurrence_id = invite::recurrence_id(&r.invitation).map(str::to_owned);
+    let comparison = stored.as_ref().and_then(|o| {
+        let body = o.effective();
+        invite::may_touch(&body, &r.invitation, &r.me).ok()?;
+        (recurrence_id.is_none() || r.invitation.method == "CANCEL")
+            .then(|| invite::compare(&body, &r.invitation))
+    });
     Ok(Some(InvitationDto {
         method: r.invitation.method.clone(),
         title: view.title.clone(),
@@ -1076,6 +1124,19 @@ pub fn load_invitation(
         can_respond: r.invitation.method == "REQUEST" && mine.is_some() && writable,
         event_id: stored.map(|o| o.id.0),
         my_status,
+        freshness: comparison.as_ref().map(|c| c.freshness.as_str()),
+        changes: comparison
+            .as_ref()
+            .map(|c| c.changes.iter().map(|f| f.as_str()).collect())
+            .unwrap_or_default(),
+        previous: comparison.map(|c| version_of(&c.previous, &viewer)),
+        recurrence_id,
+        sequence: r
+            .invitation
+            .body
+            .get("sequence")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     }))
 }
 
@@ -1132,12 +1193,27 @@ fn queue_reply(app: &App, r: &Received, answer: &itip::Answer) -> Result<bool, S
     Ok(true)
 }
 
-/// Answers an invitation: `accepted` or `tentative` stores the event (or
-/// updates the stored one) with the user's status; `declined` removes a
-/// stored copy; `remove` takes a cancelled meeting out of the calendar.
-/// Everything goes through the queue. For the first three, a reply is sent
-/// to the organizer through the mail queue (architecture document, "P3:
-/// sending invitations and free/busy").
+/// Writes an organizer's update of the whole series into the stored copy
+/// `o` (card ux-84), as the desktop shell: one queued edit without
+/// `notify`; the caller decides whether a reply goes out.
+fn apply_update(
+    app: &App,
+    r: &Received,
+    o: &StoredObject,
+    status: &ParticipationStatus,
+) -> Result<(), String> {
+    let key = edit::my_participant(&r.invitation.body, &r.me)
+        .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
+    let body = invite::applied(&o.effective(), &r.invitation, &key, status)
+        .ok_or("You are not on the list of people invited.")?;
+    done(app, ops::edit_object(&app.store, &BrowserClock, o.id, body))
+}
+
+/// Answers an invitation, as the desktop shell's `respond_invitation`:
+/// `accepted`, `tentative`, `declined`, `update` (apply an organizer's
+/// update and keep the answer) or `remove` (a cancelled meeting, or its one
+/// cancelled occurrence). A reply goes to the organizer only when the
+/// answer changes (card ux-84).
 pub fn respond_invitation(
     app: &App,
     email_id: i64,
@@ -1156,20 +1232,63 @@ pub fn respond_invitation(
         invite::may_change(&o.effective(), &r.invitation, &r.me)
             .map_err(|why| format!("The meeting in your calendar was not changed: {why}."))?;
     }
+    let whole_series = invite::recurrence_id(&r.invitation).is_none();
+    // A message about one occurrence of a series in the calendar would
+    // replace or delete the whole series; only its cancellation is applied
+    // on its own (as an exclusion).
+    if !whole_series
+        && response.as_str() != "remove"
+        && stored
+            .as_ref()
+            .is_some_and(|o| event::is_recurring(&o.effective()))
+    {
+        return Err("This message is about one occurrence of a repeating meeting in your calendar, which NoMailer cannot answer on its own yet. Answer the meeting from Calendar.".into());
+    }
     let clock = BrowserClock;
+    let nothing_sent = RespondDto {
+        reply_queued: false,
+    };
     let status = match response.as_str() {
         "accepted" => ParticipationStatus::Accepted,
         "tentative" => ParticipationStatus::Tentative,
+        "update" => {
+            if r.invitation.method != "REQUEST" {
+                return Err("Only an invitation can update your calendar.".into());
+            }
+            if !whole_series {
+                return Err(
+                    "This update is for one occurrence and cannot be applied on its own yet. Answer it instead."
+                        .into(),
+                );
+            }
+            let o = stored
+                .ok_or("This meeting is not in your calendar, so there is nothing to update.")?;
+            let body = o.effective();
+            if invite::compare(&body, &r.invitation).freshness == invite::Freshness::Newer {
+                let current =
+                    invite::status_of(&body, &r.me).unwrap_or(ParticipationStatus::NeedsAction);
+                apply_update(app, &r, &o, &current)?;
+            }
+            return Ok(nothing_sent);
+        }
         "remove" => {
             if r.invitation.method != "CANCEL" {
                 return Err("Only a cancelled meeting can be removed.".into());
             }
             if let Some(o) = stored {
-                done(app, ops::delete_object(&app.store, &clock, o.id))?;
+                let body = o.effective();
+                let result = match invite::recurrence_id(&r.invitation) {
+                    Some(rid) if event::is_recurring(&body) => ops::edit_object(
+                        &app.store,
+                        &clock,
+                        o.id,
+                        edit::exclude_occurrence(&body, rid),
+                    ),
+                    _ => ops::delete_object(&app.store, &clock, o.id),
+                };
+                done(app, result)?;
             }
-            return Ok(RespondDto {
-                reply_queued: false,
-            });
+            return Ok(nothing_sent);
         }
         "declined" => {
             if r.invitation.method != "REQUEST" {
@@ -1187,13 +1306,32 @@ pub fn respond_invitation(
     if r.invitation.method != "REQUEST" {
         return Err("Only an invitation can be accepted.".into());
     }
+    if let Some(o) = stored.as_ref().filter(|_| whole_series) {
+        let body = o.effective();
+        if invite::status_of(&body, &r.me).as_ref() == Some(&status) {
+            if invite::compare(&body, &r.invitation).freshness == invite::Freshness::Newer {
+                apply_update(app, &r, o, &status)?;
+            }
+            return Ok(nothing_sent);
+        }
+    }
     let key = edit::my_participant(&r.invitation.body, &r.me)
         .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
-    let body: Map<String, Value> = edit::with_participation(&r.invitation.body, &key, &status)
-        .ok_or("You are not on the list of people invited.")?;
     let result = match stored {
-        Some(o) => ops::edit_object(&app.store, &clock, o.id, body),
+        Some(o) if whole_series => {
+            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
+                .ok_or("You are not on the list of people invited.")?;
+            ops::edit_object(&app.store, &clock, o.id, body)
+        }
+        Some(o) => {
+            let body = edit::with_participation(&r.invitation.body, &key, &status)
+                .ok_or("You are not on the list of people invited.")?;
+            ops::edit_object(&app.store, &clock, o.id, body)
+        }
         None => {
+            let body: Map<String, Value> =
+                edit::with_participation(&r.invitation.body, &key, &status)
+                    .ok_or("You are not on the list of people invited.")?;
             let calendars = app
                 .store
                 .collections(r.account, PimKind::Calendar)
