@@ -1,6 +1,6 @@
 /**
- * Whether the folder pane shows an account's mailbox space under the account
- * name (cards ux-70 and ux-71; mockups `mail-quota` and
+ * Whether the folder pane shows an account's mailbox space as a ring at the end
+ * of its header (cards ux-70, ux-71 and ux-79; mockups `mail-acct-quota` and
  * `settings-acct-sheet-general`, the "Folder pane" row of the Mailbox group).
  * One value per account, kept per installation in `localStorage` so that the
  * Settings window writes it and the main window reads it, like the calendar

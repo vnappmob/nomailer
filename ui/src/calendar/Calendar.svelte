@@ -39,6 +39,7 @@
   import { printDocument } from "../lib/print";
   import { calendarPrintDocument } from "../lib/printDoc";
   import { exportedText } from "../lib/filesInOut";
+  import AccountTitle from "../lib/AccountTitle.svelte";
   import { calendarPrintData } from "./printData";
 
   /**
@@ -779,8 +780,8 @@
           onclick={() => toggleCollapsed(account.id)}
         >
           <span class="chevron" class:open aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
-          <span class="acct-name">{head.name}</span>
-          {#if isLinked(account)}<span class="shared-pill">Shared</span>{:else if !head.name.includes("@")}<span class="acct-address">{head.username}</span>{/if}
+          <AccountTitle name={head.name} address={head.username} />
+          {#if isLinked(account)}<span class="shared-pill">Shared</span>{/if}
         </button>
         {#if line && !line.error}
           <div class="dav-st" data-dav-sync={account.id}><span class="spin-icon"><Icon name="sync" size={11} /></span>{line.text}</div>
@@ -1131,17 +1132,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .acct-address {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-tertiary);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-regular);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: right;
   }
   .cal {
     display: flex;

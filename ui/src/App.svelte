@@ -105,7 +105,10 @@
     type UnifiedName,
   } from "./lib/unified";
   import Outbox from "./lib/Outbox.svelte";
-  import { isLimited, quotaAccessibleName, quotaStaysVisible, quotaTone, quotaTooltip } from "./lib/quota";
+  import { isLimited } from "./lib/quota";
+  import { accountHeadLabel } from "./lib/accountHead";
+  import AccountTitle from "./lib/AccountTitle.svelte";
+  import QuotaRing from "./lib/QuotaRing.svelte";
   import { loadQuotaLine, saveQuotaLine } from "./lib/quotaPref";
   import { describeWhen, isScheduled } from "./lib/sendLater";
   import Reader from "./lib/Reader.svelte";
@@ -924,7 +927,7 @@
         ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
         : []),
       {
-        label: "Show mailbox space",
+        label: "Show mailbox space in the folder pane",
         separator: true,
         checked: quotas[a.id] !== undefined && quotaLineOn[a.id] !== false,
         disabled: quotas[a.id] === undefined,
@@ -4495,54 +4498,48 @@
                 {@const unreadHere = boxes.find((m) => m.role === "inbox")?.unread ?? 0}
                 {@const colour = accountColourStyle(accounts, a.id)}
                 {@const q = quotas[a.id]}
-                <button
-                  class="account"
-                  class:linked={isLinked(a)}
-                  class:current
-                  class:coloured={colour !== ""}
-                  class:drop={(current && dropTarget === -1) || dropCopyAccount === a.id}
-                  class:dragging={draggingAccount === a.id}
-                  class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
-                  style={colour}
-                  data-account={a.id}
-                  aria-expanded={!collapsed}
-                  title={a.username}
-                  data-reorder={isLinked(a) ? undefined : a.id}
-                  onpointerdown={(e) => accountPress(e, a)}
-                  onclick={() => toggleSection(a)}
-                  oncontextmenu={(e) => {
-                    e.preventDefault();
-                    accountMenu = { id: a.id, x: e.clientX, y: e.clientY };
-                  }}
-                  onkeydown={(e) => {
-                    if (e.key === "ArrowRight" && collapsed) toggleSection(a, false);
-                    else if (e.key === "ArrowLeft" && !collapsed) toggleSection(a, true);
-                    else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-                      const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                      accountMenu = { id: a.id, x: box.left + 24, y: box.bottom };
-                    } else return;
-                    e.preventDefault();
-                  }}
-                  ><Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} /><span class="account-name">{a.name}</span
-                  >{#if isLinked(a)}<span class="shared-pill">Shared</span>{:else if a.name !== a.username}<span class="address">{a.username}</span>{/if}{#if collapsed && unreadHere > 0}<span
-                      class="count"
-                      aria-label="{unreadHere} unread in the Inbox">{unreadHere}</span
-                    >{/if}</button
-                >
-                {#if q && quotaLineOn[a.id] !== false && (!collapsed || quotaStaysVisible(q))}
+                {@const ring = q && quotaLineOn[a.id] !== false ? q : null}
+                <div class="account-row" class:linked={isLinked(a)} class:has-ring={ring !== null}>
                   <button
-                    class="aq"
+                    class="account"
                     class:linked={isLinked(a)}
-                    class:warn={quotaTone(q) === "warn"}
-                    class:over={quotaTone(q) === "over"}
-                    data-quota-line={a.id}
-                    data-quota-tone={quotaTone(q)}
-                    aria-label={quotaAccessibleName(q, fileSize)}
-                    onclick={() => openSettings(detailsPage(a.id))}
-                    ><span class="aq-bar"><i style:width="{q.percent}%"></i></span><span class="aq-total">{fileSize(q.limit)}</span
-                    ><span class="aq-tip" role="tooltip" aria-hidden="true">{quotaTooltip(q, fileSize)}</span></button
+                    class:current
+                    class:coloured={colour !== ""}
+                    class:drop={(current && dropTarget === -1) || dropCopyAccount === a.id}
+                    class:dragging={draggingAccount === a.id}
+                    class:drop-before={draggingAccount !== null && dropAccountBefore === a.id}
+                    style={colour}
+                    data-account={a.id}
+                    aria-expanded={!collapsed}
+                    aria-label={accountHeadLabel(a.name, a.username)}
+                    data-reorder={isLinked(a) ? undefined : a.id}
+                    onpointerdown={(e) => accountPress(e, a)}
+                    onclick={() => toggleSection(a)}
+                    oncontextmenu={(e) => {
+                      e.preventDefault();
+                      accountMenu = { id: a.id, x: e.clientX, y: e.clientY };
+                    }}
+                    onkeydown={(e) => {
+                      if (e.key === "ArrowRight" && collapsed) toggleSection(a, false);
+                      else if (e.key === "ArrowLeft" && !collapsed) toggleSection(a, true);
+                      else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                        const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                        accountMenu = { id: a.id, x: box.left + 24, y: box.bottom };
+                      } else return;
+                      e.preventDefault();
+                    }}
+                    ><Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} /><AccountTitle
+                      name={a.name}
+                      address={a.username}
+                    />{#if isLinked(a)}<span class="shared-pill">Shared</span>{/if}{#if collapsed && unreadHere > 0}<span
+                        class="count"
+                        aria-label="{unreadHere} unread in the Inbox">{unreadHere}</span
+                      >{/if}</button
                   >
-                {/if}
+                  {#if ring}
+                    <QuotaRing quota={ring} size={fileSize} account={a.id} onopen={() => openSettings(detailsPage(a.id))} />
+                  {/if}
+                </div>
                 {#if !collapsed}
                   <ul class="account-folders" aria-label={a.name}>
                     {#each visibleRows(mailboxTree(boxes), openFolders) as node (node.mailbox.id)}
@@ -5562,12 +5559,17 @@
     overflow: auto;
     padding: var(--space-3);
   }
+  /* One line per account (card ux-79, mockup mail-acct-quota): colour bar, chevron, title, then the unread count of a collapsed account and the mailbox space ring, always last. */
+  .account-row {
+    position: relative;
+    margin-top: var(--space-2);
+  }
   .account {
     justify-content: flex-start;
     gap: var(--space-2);
     width: 100%;
     min-height: var(--nav-row-h);
-    margin-top: var(--space-2);
+    margin-top: 0;
     padding: 0 var(--space-2);
     border: 0;
     border-radius: var(--radius-sm);
@@ -5578,6 +5580,16 @@
   }
   .account:hover:not(:disabled) {
     background: var(--surface-hover);
+  }
+  /* The ring sits over the header's end; the header keeps that room so the count stops before it. */
+  .account-row.has-ring .account {
+    padding-right: calc(var(--space-2) + 16px + var(--space-3));
+  }
+  .account-row :global(.qr) {
+    position: absolute;
+    right: var(--space-2);
+    top: 50%;
+    margin-top: -8px;
   }
   /* The account colour as a 3 px bar at the header's edge, with two or more accounts (D50). */
   .account.coloured {
@@ -5597,8 +5609,8 @@
     padding-left: var(--space-3);
   }
   /* A linked account sits under the account it is reached through (D50). */
-  .account.linked,
-  .account.linked + ul {
+  .account-row.linked,
+  .account-row.linked + ul {
     margin-left: 14px;
     width: calc(100% - 14px);
   }
@@ -5606,102 +5618,9 @@
     flex: none;
     margin-left: auto;
   }
-  .account-name {
+  .account :global([data-account-title]) {
     color: var(--text);
     font-weight: var(--weight-strong);
-  }
-  .address {
-    flex: 1;
-    min-width: 0;
-    margin-left: var(--space-3);
-    font-size: var(--text-xs);
-    text-align: right;
-  }
-  .account-name,
-  .address {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* The mailbox space line under an account name (card ux-71, mockup mail-quota): a 4 px bar, the total right-aligned. */
-  .aq {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    width: 100%;
-    min-height: 0;
-    height: auto;
-    margin: 0;
-    padding: 0 var(--space-3) var(--space-1) 28px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: none;
-    box-shadow: none;
-    color: var(--text-tertiary);
-    font-size: var(--text-xs);
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    text-align: left;
-    cursor: pointer;
-  }
-  .aq.linked {
-    margin-left: 14px;
-    width: calc(100% - 14px);
-  }
-  .aq-bar {
-    flex: 1 1 auto;
-    min-width: 24px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--line);
-    overflow: hidden;
-  }
-  .aq-bar i {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-  }
-  .aq-total {
-    flex: none;
-    min-width: 38px;
-    text-align: right;
-  }
-  .aq:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 0;
-  }
-  .aq-tip {
-    display: none;
-    position: absolute;
-    z-index: 40;
-    top: calc(100% + 2px);
-    right: var(--space-2);
-    padding: 5px 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-2);
-    color: var(--text);
-    font-weight: 400;
-    line-height: 1.3;
-  }
-  .aq:hover .aq-tip,
-  .aq:focus-visible .aq-tip {
-    display: block;
-  }
-  .aq.warn {
-    color: var(--orange-text);
-  }
-  .aq.warn .aq-bar i {
-    background: var(--orange);
-  }
-  .aq.over {
-    color: var(--danger);
-  }
-  .aq.over .aq-bar i {
-    background: var(--danger);
   }
   /* A mailbox another user shares (cards p4-16, p4-17). */
   .shared-pill {
