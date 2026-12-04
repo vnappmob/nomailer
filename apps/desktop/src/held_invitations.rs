@@ -19,13 +19,22 @@
 //!
 //! The file survives a restart, so a change saved offline is still told to
 //! its attendees when the write is made later.
+//!
+//! The user's reply to someone else's meeting (`REPLY`) waits the same way
+//! when the app sends it as mail (card ux-86): Accept and Tentative wait for
+//! the calendar to hold the answer, Decline for the meeting to be gone. A
+//! refused write sends no reply. An answer that writes nothing to the
+//! calendar (declining a meeting it does not hold, proposing a new time) is
+//! not held, and an account whose server sends the reply itself has nothing
+//! to hold.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use nomailer_core::model::{AccountId, OperationId, OperationKind, OperationState};
-use nomailer_core::pim::{ObjectId, PimStore, itip};
+use nomailer_core::pim::event::ParticipationStatus;
+use nomailer_core::pim::{ObjectId, PimStore, StoredObject, invite, itip};
 use nomailer_core::shell::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -49,6 +58,52 @@ struct Held {
     mail: i64,
     before: Option<Map<String, Value>>,
     after: Option<Map<String, Value>>,
+    /// The user's reply to someone else's meeting, in place of the
+    /// organizer's messages (card ux-86). Absent in files written before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<Reply>,
+}
+
+/// A reply held for the calendar write of the answer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Reply {
+    /// The meeting the reply answers, as the organizer sent it or as the
+    /// calendar holds it.
+    invitation: Map<String, Value>,
+    /// The user as the meeting's attendee.
+    email: String,
+    name: Option<String>,
+    /// The answer's JSCalendar value: `accepted`, `tentative` or
+    /// `declined`.
+    status: String,
+    /// The answer removes the meeting from the calendar.
+    removes: bool,
+}
+
+impl Reply {
+    fn status(&self) -> ParticipationStatus {
+        match self.status.as_str() {
+            "accepted" => ParticipationStatus::Accepted,
+            "tentative" => ParticipationStatus::Tentative,
+            "declined" => ParticipationStatus::Declined,
+            other => ParticipationStatus::Other(other.to_owned()),
+        }
+    }
+
+    /// Whether the calendar server's copy `object` holds the answer.
+    fn reached(&self, object: Option<&StoredObject>) -> bool {
+        if self.removes {
+            return object.is_none();
+        }
+        object.is_some_and(|o| {
+            o.remote_id.is_some()
+                && !o.deleted
+                && o.server.as_ref().is_some_and(|s| {
+                    invite::status_of(s, std::slice::from_ref(&self.email)).as_ref()
+                        == Some(&self.status())
+                })
+        })
+    }
 }
 
 /// What to do with a held change now.
@@ -156,11 +211,14 @@ fn verdict(app: &App, held: &Held) -> Verdict {
         }
     }
     let object = app.store.object(ObjectId(held.object)).ok().flatten();
-    let reached = match &held.after {
+    let reached = match (&held.reply, &held.after) {
+        // A reply: the server's copy holds the answer. A refused write is
+        // rolled back to the answer before, which is not sent.
+        (Some(reply), _) => reply.reached(object.as_ref()),
         // Saved: the server holds the event, at this change's sequence or
         // a later one. A refused earlier write rolls back later edits too,
         // whose own operation then finds nothing to write.
-        Some(after) => object.is_some_and(|o| {
+        (None, Some(after)) => object.is_some_and(|o| {
             o.remote_id.is_some()
                 && !o.deleted
                 && o.server
@@ -168,7 +226,7 @@ fn verdict(app: &App, held: &Held) -> Verdict {
                     .is_some_and(|s| sequence(s) >= sequence(after))
         }),
         // Deleted: the server no longer has it.
-        None => object.is_none(),
+        (None, None) => object.is_none(),
     };
     if reached {
         Verdict::Send
@@ -200,11 +258,105 @@ pub fn hold(
         mail: mail.0,
         before: before.cloned(),
         after: after.cloned(),
+        reply: None,
     };
     with_list(app, |list| list.push(held))
         .map_err(|e| format!("The event was saved, but the invitations were not sent: {e}"))?;
     release(app);
     Ok(())
+}
+
+/// What [`hold_reply`] did with a reply.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplyHold {
+    /// Held until the calendar write is done.
+    Held,
+    /// Nothing waits: a Decline of a meeting the server never had (gone
+    /// from the store at once). The caller sends the reply now.
+    SendNow,
+    /// The answer's copy is already gone: the queue refused and rolled
+    /// back its creation before it could be held. Nothing is sent.
+    Dropped,
+}
+
+/// Holds the user's reply to someone else's meeting `object` until the
+/// calendar server has the answer (card ux-86), then queues it in `mail`'s
+/// queue. `removes` when the answer deletes the meeting (Decline). Call
+/// after the answer is queued and before the queue is woken.
+///
+/// An earlier held reply to the same meeting that waits for the same write
+/// is replaced: the write carries only the last answer, so only its reply
+/// is sent.
+pub fn hold_reply(
+    app: &App,
+    mail: AccountId,
+    object: ObjectId,
+    invitation: &Map<String, Value>,
+    me: &itip::Attendee,
+    status: &ParticipationStatus,
+    removes: bool,
+) -> Result<ReplyHold, String> {
+    let Some(account) = app.store.object(object).ok().flatten().map(|o| o.account) else {
+        return Ok(if removes {
+            ReplyHold::SendNow
+        } else {
+            ReplyHold::Dropped
+        });
+    };
+    let op = newest_op(app, account, object).map(|o| o.0);
+    let held = Held {
+        account: account.0,
+        object: object.0,
+        op,
+        mail: mail.0,
+        before: None,
+        after: None,
+        reply: Some(Reply {
+            invitation: invitation.clone(),
+            email: me.email.clone(),
+            name: me.name.clone(),
+            status: status.as_str().to_owned(),
+            removes,
+        }),
+    };
+    with_list(app, |list| {
+        if op.is_some() {
+            list.retain(|h| !(h.reply.is_some() && h.object == object.0 && h.op == op));
+        }
+        list.push(held);
+    })
+    .map_err(|e| format!("Your answer was saved, but it was not sent: {e}"))?;
+    release(app);
+    Ok(ReplyHold::Held)
+}
+
+/// Queues the messages of a held change whose calendar write is done.
+fn queue(app: &App, held: &Held) -> Result<(), itip::ItipError> {
+    let mail = AccountId(held.mail);
+    match &held.reply {
+        Some(reply) => itip::queue(
+            &app.store,
+            &OsRandom,
+            &SystemClock,
+            mail,
+            &reply.invitation,
+            &itip::Attendee {
+                email: reply.email.clone(),
+                name: reply.name.clone(),
+            },
+            &itip::Answer::Reply(reply.status()),
+        )
+        .map(|_| ()),
+        None => itip::queue_organizer(
+            &app.store,
+            &OsRandom,
+            &SystemClock,
+            mail,
+            held.before.as_ref(),
+            held.after.as_ref(),
+        )
+        .map(|_| ()),
+    }
 }
 
 /// Queues the messages of every held change whose calendar write is done,
@@ -233,8 +385,13 @@ pub fn release(app: &App) {
                 Verdict::Drop => logging::info(
                     "calendar",
                     &format!(
-                        "event {}: the calendar server does not have the change; its invitations are not sent",
-                        held.object
+                        "event {}: the calendar server does not have the change; its {} not sent",
+                        held.object,
+                        if held.reply.is_some() {
+                            "reply is"
+                        } else {
+                            "invitations are"
+                        }
                     ),
                 ),
             }
@@ -247,17 +404,10 @@ pub fn release(app: &App) {
         return;
     }
     for held in ready {
-        if let Err(e) = itip::queue_organizer(
-            &app.store,
-            &OsRandom,
-            &SystemClock,
-            AccountId(held.mail),
-            held.before.as_ref(),
-            held.after.as_ref(),
-        ) {
+        if let Err(e) = queue(app, &held) {
             logging::warn(
                 "calendar",
-                &format!("event {}: invitations not queued: {e}", held.object),
+                &format!("event {}: messages not queued: {e}", held.object),
             );
         }
     }
