@@ -33,6 +33,9 @@ pub fn start(app: Arc<App>, wake: Receiver<()>) {
     // reports it.
     let _ = app.store.reset_in_flight();
     std::thread::spawn(move || {
+        // Invitations held for a calendar write that finished before the
+        // app last quit (card ux-83).
+        crate::held_invitations::release(&app);
         loop {
             let now = SystemClock.now_unix_millis();
             let next = app.store.next_due().ok().flatten();
@@ -135,6 +138,8 @@ async fn run_account(app: &App, account: AccountId) {
     // The sync below takes the sync lock; never both at once.
     drop(held);
     announce_creates(app, account, creating);
+    // Invitations sent as mail wait for the calendar write (card ux-83).
+    crate::held_invitations::release(app);
     if sends_before > 0 && sends(&app.store.operations(account).unwrap_or_default()) < sends_before
     {
         let _ = app
