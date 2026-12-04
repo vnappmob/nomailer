@@ -934,7 +934,9 @@ impl Notify {
         after: Option<&Map<String, Value>>,
     ) -> Result<(), String> {
         if matches!(self, Self::Mail(_)) {
-            itip::organizer_messages(before, after, 0).map_err(|e| itip_error(&e))?;
+            let (before, after) = (before.map(with_uid), after.map(with_uid));
+            itip::organizer_messages(before.as_ref(), after.as_ref(), 0)
+                .map_err(|e| invitation_error(&e))?;
         }
         Ok(())
     }
@@ -1421,6 +1423,23 @@ pub struct RespondDto {
     reply_queued: bool,
 }
 
+/// `body` with a `uid`, as the store gives a new event one only when it
+/// is written: a check before the write must not fail for its lack.
+fn with_uid(body: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = body.clone();
+    out.entry("uid")
+        .or_insert_with(|| Value::String("unsaved@nomailer.invalid".into()));
+    out
+}
+
+/// An organizer's message that cannot be built or queued.
+fn invitation_error(e: &itip::ItipError) -> String {
+    match e {
+        itip::ItipError::Invalid(why) => format!("The invitations cannot be sent: {why}."),
+        itip::ItipError::Queue(e) => crate::mail::queue_error(e),
+    }
+}
+
 fn itip_error(e: &itip::ItipError) -> String {
     match e {
         itip::ItipError::Invalid(why) => format!("The answer cannot be sent: {why}."),
@@ -1874,4 +1893,45 @@ pub async fn save_event_attachment(
         crate::files::save_or_open_bytes(&found.name, &data, open, &format!("e{event_id}"))
     })
     .await
+}
+
+#[cfg(test)]
+mod invitation_check_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_meeting_sent_as_mail_passes_the_check_before_it_has_a_uid() {
+        let changes = edit::EventChanges {
+            title: "Synthetic meeting".into(),
+            description: None,
+            location: None,
+            start: "2027-03-15T10:00:00".into(),
+            end: "2027-03-15T11:00:00".into(),
+            time_zone: Some("Europe/Berlin".into()),
+            all_day: false,
+            repeat: edit::Choice::Keep,
+            reminder_minutes: edit::Choice::Keep,
+            categories: None,
+            show_as: None,
+            private: None,
+        };
+        let input = |email: &str| schedule::AttendeeInput {
+            email: email.into(),
+            name: None,
+            kind: None,
+        };
+        let body = schedule::with_attendees(
+            &edit::new_event(&changes).unwrap(),
+            &[input("ann@example.test")],
+            &input("me@example.test"),
+        );
+        assert!(!body.contains_key("uid"));
+        let notify = Notify::Mail(MailSender {
+            mail: AccountId(1),
+            email: "me@example.test".into(),
+            account_name: "Mail".into(),
+        });
+        assert_eq!(notify.check(None, Some(&body)), Ok(()));
+        assert_eq!(notify.check(Some(&body), None), Ok(()));
+    }
 }
