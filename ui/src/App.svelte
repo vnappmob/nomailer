@@ -2393,10 +2393,10 @@
   }
 
   /** Saves or opens an attachment; returns the text to show as status. */
-  async function attachmentAction(row: EmailRow, index: number, open: boolean): Promise<string | null> {
+  async function attachmentAction(emailId: number, index: number, open: boolean): Promise<string | null> {
     if (!bridge) return null;
     try {
-      const name = await bridge.saveAttachment(row.id, index, open);
+      const name = await bridge.saveAttachment(emailId, index, open);
       if (name === null) return null;
       return open ? `Opened ${name}.` : `Saved ${name}.`;
     } catch (e) {
@@ -4872,15 +4872,15 @@
                 onopened={(t) => void changeRead(t, true)}
                 onconfirm={destroySelected}
                 oncancel={() => (confirmDestroy = false)}
-                onattachment={(index, open) => attachmentAction(row, index, open)}
-                onsaveall={(indexes) => bridge!.saveAllAttachments(row.id, indexes)}
+                onattachment={(id, index, open) => attachmentAction(id, index, open)}
+                onsaveall={(id, indexes) => bridge!.saveAllAttachments(id, indexes)}
                 onshowimages={(choice) => void showImages(row, choice)}
                 onprivacy={() => void bridge?.openSettings("privacy")}
                 categories={categoryList}
                 oncategorize={(anchor) => openSubMenu(row, anchor, "categorize")}
                 onfollowup={(anchor) => openSubMenu(row, anchor, "followup")}
                 onprint={() => void printSelected()}
-                ondragattachment={bridge.canDragOut ? (index) => void bridge!.dragAttachment(row.id, index).catch((e: unknown) => (toast = { text: errorText(e) })) : undefined}
+                ondragattachment={bridge.canDragOut ? (id, index) => void bridge!.dragAttachment(id, index).catch((e: unknown) => (toast = { text: errorText(e) })) : undefined}
               />
             {:else}
               <div class="nothing">

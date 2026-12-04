@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Attachments show in the conversation view.** Each open message of a conversation now lists its attachments under its header, with Open, Save, Preview, Save all… and drag out, as when you read the message on its own.
+
 ## [0.1.15] - 2026-12-04
 
 ### Added

@@ -4,20 +4,18 @@
   import { shownAll } from "./categories";
   import { loadPrefs } from "./prefs";
   import { receiptNotice, type ReceiptNotice } from "./receiptBar";
-  import AttachmentPreview from "./AttachmentPreview.svelte";
+  import AttachmentBar from "./AttachmentBar.svelte";
   import ContextMenu from "./ContextMenu.svelte";
-  import { neighbour, previewKind } from "./preview";
   import { withZoom } from "./textZoom";
   import InvitationCard from "./InvitationCard.svelte";
   import Icon from "./Icon.svelte";
   import MessageHeader from "./MessageHeader.svelte";
   import Thread from "./Thread.svelte";
-  import { bodyPictureCount, bodyPictureToggle, canSaveAll, listedAttachments, saveAllNotice, savingAllText } from "./attachmentList";
   import { autoHeight } from "./autoHeight";
   import BodyLoading from "./BodyLoading.svelte";
   import RemoteNotice from "./RemoteNotice.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
-  import { fileKind, fileSize, longDate } from "./format";
+  import { longDate } from "./format";
 
   let {
     bridge,
@@ -88,7 +86,7 @@
     onconfirm: () => void;
     oncancel: () => void;
     /** Saves or opens an attachment; resolves to a short status text. */
-    onattachment: (index: number, open: boolean) => Promise<string | null>;
+    onattachment: (emailId: number, index: number, open: boolean) => Promise<string | null>;
     /** Loads this message's remote images, or trusts its sender or domain from now on (D52). */
     onshowimages?: (choice: ImageChoice) => void;
     /** Opens Settings, Privacy. */
@@ -96,21 +94,15 @@
     /** A message file or a message in a read-only view: no reply buttons, no invitation card (card p4-20). */
     readOnly?: boolean;
     /** Saves the attachments with these indexes into one folder (card ux-26); no "Save all…" without it. */
-    onsaveall?: (indexes: number[]) => Promise<SaveAllResult | null>;
+    onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
-    ondragattachment?: (index: number) => void;
+    ondragattachment?: (emailId: number, index: number) => void;
     /** Prints the message; a button shows beside the reply buttons when given. */
     onprint?: () => void;
   } = $props();
 
-  let attachmentStatus = $state<string | null>(null);
-  let attachmentBusy = $state(false);
-  /** The Open/Save menu of an attachment chip. */
-  let fileMenu = $state<{ index: number; x: number; y: number } | null>(null);
   /** The Forward menu (card p4-22). */
   let forwardMenu = $state<{ x: number; y: number } | null>(null);
-  /** The attachment shown in the preview (card p4-22). */
-  let previewing = $state<number | null>(null);
   /** Allowed images the frame could not load (card ux-45). */
   let failedImages = $state(0);
 
@@ -123,59 +115,10 @@
   // A new message starts without the previous one's status.
   $effect(() => {
     void row.id;
-    attachmentStatus = null;
-    fileMenu = null;
     forwardMenu = null;
-    previewing = null;
   });
 
-  /** The items of an attachment's menu; `index` is captured, since the menu closes before an item runs. */
-  function fileItems(index: number) {
-    return [
-      ...(!readOnly && previewable.includes(index)
-        ? [{ label: "Preview", onselect: () => { fileMenu = null; previewing = index; } }]
-        : []),
-      { label: "Open", onselect: () => { fileMenu = null; void handle(index, true); } },
-      { label: "Save…", onselect: () => { fileMenu = null; void handle(index, false); } },
-      ...(onsaveall && canSaveAll(files)
-        ? [{ label: "Save all…", onselect: () => { fileMenu = null; void saveAll(); } }]
-        : []),
-    ];
-  }
-
-  async function handle(index: number, open: boolean) {
-    attachmentBusy = true;
-    attachmentStatus = await onattachment(index, open);
-    attachmentBusy = false;
-  }
-
-  /** Saves every chip shown into one folder (card ux-26). */
-  async function saveAll() {
-    if (!onsaveall) return;
-    const indexes = files.map((f) => f.index);
-    attachmentBusy = true;
-    attachmentStatus = savingAllText(indexes.length);
-    try {
-      const result = await onsaveall(indexes);
-      attachmentStatus = result === null ? null : saveAllNotice(result, indexes.length);
-    } catch (e) {
-      attachmentStatus = e instanceof Error ? e.message : String(e);
-    }
-    attachmentBusy = false;
-  }
-
-  /** Pictures the body shows are listed only when asked for (p4-18); reset for each message. */
-  let showBodyPictures = $state(false);
-  $effect(() => {
-    void row.id;
-    showBodyPictures = false;
-  });
   let allFiles = $derived(message?.attachments ?? []);
-  let files = $derived(listedAttachments(allFiles, showBodyPictures));
-  let pictureToggle = $derived(bodyPictureToggle(bodyPictureCount(allFiles), showBodyPictures));
-  /** Attachments the viewer can show, in order, for its arrow keys. */
-  let previewable = $derived(files.filter((f) => previewKind(f.name, f.contentType) !== null).map((f) => f.index));
-  let previewFile = $derived(previewing === null ? null : (allFiles.find((f) => f.index === previewing) ?? null));
   const sender = $derived((message?.from ?? row.from)[0] ?? null);
   const tags = $derived(shownAll(row.categories, categories));
 
@@ -273,6 +216,9 @@
       {oncompose}
       {oncontact}
       {onaddcontact}
+      {onattachment}
+      {onsaveall}
+      {ondragattachment}
     />
   {:else}
     <!-- The message is one card, header and body together, as each message of a conversation (ux-46). -->
@@ -297,62 +243,18 @@
             importance={message?.importance ?? row.importance ?? null}
           />
         {/key}
-        {#if files.length > 0 || pictureToggle}
-          <ul class="attachments" aria-label="Attachments">
-            {#each files as file (file.index)}
-              {@const kind = fileKind(file.name, file.contentType)}
-              <li
-                class="chip"
-                draggable={ondragattachment ? "true" : undefined}
-                ondragstart={(e) => {
-                  if (!ondragattachment) return;
-                  // A page cannot start a file drag; the shell does it.
-                  e.preventDefault();
-                  ondragattachment(file.index);
-                }}
-              >
-                <button
-                  class="open"
-                  disabled={attachmentBusy}
-                  title="Open {file.name}"
-                  onclick={() => void handle(file.index, true)}
-                >
-                  <span class="kind tint-{kind.tint}" aria-hidden="true">{kind.label}</span>
-                  <span class="file">
-                    <span class="file-name">{file.name}</span>
-                    <span class="file-size">{fileSize(file.size)}{file.inline ? ", inline" : ""}</span>
-                  </span>
-                </button>
-                <button
-                  class="more"
-                  disabled={attachmentBusy}
-                  aria-label="More actions for {file.name}"
-                  aria-haspopup="menu"
-                  onclick={(e) => {
-                    const box = e.currentTarget.getBoundingClientRect();
-                    fileMenu = { index: file.index, x: box.left, y: box.bottom };
-                  }}><Icon name="chevronDown" size={14} /></button
-                >
-              </li>
-            {/each}
-            {#if onsaveall && canSaveAll(files)}
-              <li class="pictures-toggle">
-                <button class="quiet" disabled={attachmentBusy} onclick={() => void saveAll()}>
-                  <Icon name="import" size={14} />Save all…
-                </button>
-              </li>
-            {/if}
-            {#if pictureToggle}
-              <li class="pictures-toggle">
-                <button class="quiet" aria-pressed={showBodyPictures} onclick={() => (showBodyPictures = !showBodyPictures)}>
-                  <Icon name="image" size={14} />{pictureToggle}
-                </button>
-              </li>
-            {/if}
-          </ul>
-          {#if attachmentStatus}
-            <p class="file-status" role="status">{attachmentStatus}</p>
-          {/if}
+        {#if allFiles.length > 0}
+          {#key row.id}
+            <AttachmentBar
+              {bridge}
+              emailId={row.id}
+              attachments={allFiles}
+              {readOnly}
+              onattachment={(index, open) => onattachment(row.id, index, open)}
+              onsaveall={onsaveall && ((indexes) => onsaveall(row.id, indexes))}
+              ondrag={ondragattachment && ((index) => ondragattachment(row.id, index))}
+            />
+          {/key}
         {/if}
         {#if message && bridge.calendar.available && !readOnly}
           <InvitationCard calendar={bridge.calendar} emailId={row.id} />
@@ -464,10 +366,6 @@
   {/if}
 {/snippet}
 
-{#if fileMenu}
-  <ContextMenu x={fileMenu.x} y={fileMenu.y} label="Attachment" items={fileItems(fileMenu.index)} onclose={() => (fileMenu = null)} />
-{/if}
-
 {#if forwardMenu}
   <ContextMenu
     x={forwardMenu.x}
@@ -479,25 +377,6 @@
     ]}
     onclose={() => (forwardMenu = null)}
   />
-{/if}
-
-{#if previewFile}
-  {@const file = previewFile}
-  {@const prev = neighbour(previewable, file.index, -1)}
-  {@const next = neighbour(previewable, file.index, 1)}
-  {#key file.index}
-    <AttachmentPreview
-      name={file.name}
-      contentType={file.contentType}
-      size={file.size}
-      load={() => bridge.attachmentData(row.id, file.index)}
-      onopen={() => void handle(file.index, true)}
-      onsave={() => void handle(file.index, false)}
-      onprev={prev === null ? undefined : () => (previewing = prev)}
-      onnext={next === null ? undefined : () => (previewing = next)}
-      onclose={() => (previewing = null)}
-    />
-  {/key}
 {/if}
 
 <style>
@@ -548,107 +427,9 @@
   .muted-on {
     color: var(--accent);
   }
-  .tint-1 {
-    background: var(--cal-1-soft);
-    color: var(--cal-1-text);
-  }
-  .tint-2 {
-    background: var(--cal-2-soft);
-    color: var(--cal-2-text);
-  }
-  .tint-3 {
-    background: var(--cal-3-soft);
-    color: var(--cal-3-text);
-  }
-  .tint-4 {
-    background: var(--cal-4-soft);
-    color: var(--cal-4-text);
-  }
   .icon-only {
     width: var(--control-h);
     padding: 0;
-  }
-  .attachments {
-    list-style: none;
-    margin: var(--space-4) 0 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    font-size: var(--text-md);
-  }
-  .chip {
-    display: flex;
-    align-items: stretch;
-    max-width: 100%;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-1);
-    overflow: hidden;
-  }
-  .chip button {
-    border: 0;
-    border-radius: 0;
-    background: none;
-    box-shadow: none;
-  }
-  .chip button:hover:not(:disabled) {
-    background: var(--surface-hover);
-  }
-  .open {
-    gap: var(--space-3);
-    min-width: 0;
-    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2);
-    text-align: left;
-  }
-  .more {
-    padding: 0 var(--space-3);
-    border-left: 1px solid var(--line) !important;
-    color: var(--text-secondary);
-  }
-  .kind {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    flex-shrink: 0;
-    border-radius: var(--radius-sm);
-    font-size: 10px;
-    font-weight: var(--weight-strong);
-    letter-spacing: 0.02em;
-  }
-  .file {
-    display: grid;
-    min-width: 0;
-  }
-  .file-name {
-    font-weight: var(--weight-medium);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 16rem;
-  }
-  .file-size {
-    color: var(--text-tertiary);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-  .pictures-toggle {
-    display: flex;
-    align-items: center;
-  }
-  .pictures-toggle button {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
-  .file-status {
-    margin: var(--space-2) 0 0;
-    font-size: var(--text-sm);
-    color: var(--text-tertiary);
   }
   /* One message is one card on the canvas, header and body together, as each
      message of a conversation (ux-46). Not `overflow: hidden`: the contact

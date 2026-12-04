@@ -63,7 +63,7 @@
 
   const fail = (e: unknown) => (error = e instanceof Error ? e.message : String(e));
 
-  async function attachment(index: number, open: boolean): Promise<string | null> {
+  async function attachment(_id: number, index: number, open: boolean): Promise<string | null> {
     try {
       const name = await bridge.saveEmlAttachment(file.token, index, open);
       if (name === null) return null;

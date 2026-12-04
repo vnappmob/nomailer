@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import type { CoreBridge, EmailRow, Message } from "../bridge";
+  import type { CoreBridge, EmailRow, Message, SaveAllResult } from "../bridge";
+  import AttachmentBar from "./AttachmentBar.svelte";
   import { autoHeight, FRAME_START_HEIGHT } from "./autoHeight";
   import RemoteNotice from "./RemoteNotice.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
@@ -23,6 +24,9 @@
     oncompose,
     oncontact,
     onaddcontact,
+    onattachment,
+    onsaveall,
+    ondragattachment,
   }: {
     bridge: CoreBridge;
     /** The sender's initials or photo in each message's header. */
@@ -32,6 +36,12 @@
     oncompose?: (to: string) => void;
     oncontact?: (contactId: number) => void;
     onaddcontact?: (name: string | null, email: string) => void;
+    /** Saves or opens an attachment of a message; resolves to a short status text. */
+    onattachment: (emailId: number, index: number, open: boolean) => Promise<string | null>;
+    /** Saves attachments of a message into one folder (card ux-26); no "Save all…" without it. */
+    onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
+    /** Starts dragging an attachment of a message out of the window as a file (desktop only). */
+    ondragattachment?: (emailId: number, index: number) => void;
     /** Opens Settings, Privacy. */
     onprivacy?: () => void;
     /** Changes when the privacy settings change: loaded messages are rendered again (card ux-45). */
@@ -288,6 +298,19 @@
       </div>
       {#if open}
         {#if typeof m === "object"}
+          {#if m.attachments.length > 0}
+            <!-- The row of the reading pane, under the header and before the body. -->
+            <div class="files">
+              <AttachmentBar
+                {bridge}
+                emailId={row.id}
+                attachments={m.attachments}
+                onattachment={(index, opening) => onattachment(row.id, index, opening)}
+                onsaveall={onsaveall && ((indexes) => onsaveall(row.id, indexes))}
+                ondrag={ondragattachment && ((index) => ondragattachment(row.id, index))}
+              />
+            </div>
+          {/if}
           {#if m.html}
             <RemoteNotice
               message={m}
@@ -427,6 +450,11 @@
   }
   .open > .toggle {
     top: var(--space-4);
+  }
+  /* Under the header, which already ends with its own padding. */
+  .files {
+    margin-top: calc(-1 * var(--space-3));
+    padding: 0 var(--space-5) var(--space-4);
   }
   .body {
     display: block;
