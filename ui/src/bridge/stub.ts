@@ -60,7 +60,12 @@ declare global {
      * first; `unread` lists indexes) shown as the first Inbox row; bodies of
      * different lengths. For the conversation view's tests (ux-03).
      */
-    __nomailerStubConversation?: { size: number; unread?: number[] };
+    __nomailerStubConversation?: {
+      size: number;
+      unread?: number[];
+      /** File names attached to the message at each position (a synthetic conversation). */
+      attachments?: Record<number, string[]>;
+    };
     /**
      * The HTML body of every message the stub opens that is not part of the
      * synthetic conversation, wrapped in the stub's frame document. For the
@@ -275,7 +280,14 @@ function conversationMessage(id: number): Message | null {
     html: htmlDocument(`<p class="marker">Message ${i + 1}.</p>${paragraphs}`),
     blockedRemote: 0,
     remotePolicy: "ask",
-    attachments: [],
+    attachments: (window.__nomailerStubConversation?.attachments?.[i] ?? []).map((name, index) => ({
+      index,
+      name,
+      contentType: "text/plain",
+      size: 40,
+      inline: false,
+      shownInBody: false,
+    })),
   };
 }
 

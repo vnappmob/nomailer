@@ -109,7 +109,7 @@
     });
   }
 
-  async function attachment(index: number, open: boolean): Promise<string | null> {
+  async function attachment(_id: number, index: number, open: boolean): Promise<string | null> {
     if (!bridge) return null;
     try {
       const name = await bridge.saveAttachment(emailId, index, open);
@@ -244,9 +244,9 @@
           onconfirm={() => void remove()}
           oncancel={() => (confirmDelete = false)}
           onattachment={attachment}
-          onsaveall={(indexes) => bridge!.saveAllAttachments(emailId, indexes)}
+          onsaveall={(_id, indexes) => bridge!.saveAllAttachments(emailId, indexes)}
           onshowimages={(choice) => void showImages(choice)}
-          ondragattachment={bridge.canDragOut ? (index) => void act(() => bridge!.dragAttachment(emailId, index)) : undefined}
+          ondragattachment={bridge.canDragOut ? (_id, index) => void act(() => bridge!.dragAttachment(emailId, index)) : undefined}
         />
       </div>
     {:else}
