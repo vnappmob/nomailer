@@ -185,9 +185,10 @@ pub(crate) fn masks_private(app: &App, account: AccountId) -> bool {
 }
 
 /// The user's addresses in an account's events: its sending identities and
-/// its user name; for an account without mail paired with a mail account
-/// (card p5-15), also the address it was found from and the mail account's
-/// identities, which send its invitations.
+/// its user name; for an account without mail (card p5-15), also the address
+/// it was found from and the identities of the mail account that sends its
+/// invitations: the paired one, else the user's own mail accounts that have
+/// an identity for that address (card ux-81).
 fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
     let mut list: Vec<String> = app
         .store
@@ -208,10 +209,71 @@ fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
                     .into_iter()
                     .map(|i| i.email),
             );
+        } else if nomailer_backend_dav::is_dav(&a.session_url) {
+            let own = own_address(&a);
+            for mail in mail_accounts_with_identity(app, &own) {
+                list.extend(
+                    app.store
+                        .identities(mail)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|i| i.email),
+                );
+            }
         }
         list.push(a.username);
     }
     list
+}
+
+/// The address a calendar and contacts account was found from, else its user
+/// name.
+fn own_address(a: &nomailer_core::model::Account) -> String {
+    nomailer_backend_dav::DavAddress::parse(&a.session_url)
+        .map(|d| d.address)
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| a.username.clone())
+}
+
+/// The user's own accounts that send mail and have an identity for `address`,
+/// best first: the default account, then the order of the account list
+/// (card ux-81). Linked accounts and accounts without mail never qualify.
+fn mail_accounts_with_identity(app: &App, address: &str) -> Vec<AccountId> {
+    let order = app.store.account_order().unwrap_or_default();
+    let default = app.settings.get().default_account;
+    let mut found: Vec<AccountId> = app
+        .store
+        .accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| !a.is_linked() && crate::subscription::provides_mail(&a.session_url))
+        .filter(|a| has_identity(&app.store.identities(a.id).unwrap_or_default(), address))
+        .map(|a| a.id)
+        .collect();
+    found.sort_by_key(|id| {
+        (
+            Some(id.0) != default,
+            order.iter().position(|o| o == id).unwrap_or(usize::MAX),
+        )
+    });
+    found
+}
+
+/// The mail account that sends for `address` on behalf of `account`: its
+/// paired mail account when that has an identity for `address`, else the best
+/// of the user's own mail accounts that have one (card ux-81).
+fn mail_account_for(app: &App, account: AccountId, address: &str) -> Option<AccountId> {
+    if let Some(mail) = app
+        .store
+        .account(account)
+        .ok()
+        .flatten()
+        .and_then(|a| a.paired_with)
+        .filter(|m| has_identity(&app.store.identities(*m).unwrap_or_default(), address))
+    {
+        return Some(mail);
+    }
+    mail_accounts_with_identity(app, address).into_iter().next()
 }
 
 /// The mail account that sends a calendar account's invitations as iMIP
@@ -225,13 +287,14 @@ struct MailSender {
     account_name: String,
 }
 
-/// The paired mail account of an account whose invitations go out as mail,
-/// when it has an identity for `organizer`.
+/// The mail account that sends the invitations of an account whose
+/// invitations go out as mail, when it has an identity for `organizer`: the
+/// paired one, else one of the user's own mail accounts (card ux-81).
 fn mail_sender(app: &App, account: AccountId, organizer: &str) -> Option<MailSender> {
     if !crate::mail::schedules_by_mail(app, account) {
         return None;
     }
-    let mail = app.store.account(account).ok()??.paired_with?;
+    let mail = mail_account_for(app, account, organizer)?;
     let name = app.store.account(mail).ok()??.name;
     let identity = app
         .store
@@ -870,7 +933,7 @@ fn organizer_me(app: &App, account: AccountId) -> Result<AttendeeInput, String> 
         .map(|d| d.address)
         .filter(|e| !e.trim().is_empty())
         .unwrap_or(a.username);
-    let name = a.paired_with.and_then(|mail| {
+    let name = mail_account_for(app, account, &email).and_then(|mail| {
         app.store
             .identities(mail)
             .ok()?
@@ -1620,29 +1683,13 @@ pub fn propose_time(app: AppState<'_>, email_id: i64, start: i64, end: i64) -> R
 
 /// The account that sends the user's answer to a meeting in `account`'s
 /// calendar: the account itself when it sends mail, else its paired mail
-/// account (card p5-15), else any of the user's accounts with an identity
-/// for `email`.
+/// account (card p5-15), else any of the user's own mail accounts with an
+/// identity for `email`, the default account first (card ux-81).
 fn reply_account(app: &App, account: AccountId, email: &str) -> Option<AccountId> {
-    let sends = |id: AccountId| has_identity(&app.store.identities(id).unwrap_or_default(), email);
-    if sends(account) {
+    if has_identity(&app.store.identities(account).unwrap_or_default(), email) {
         return Some(account);
     }
-    if let Some(mail) = app
-        .store
-        .account(account)
-        .ok()
-        .flatten()
-        .and_then(|a| a.paired_with)
-        .filter(|m| sends(*m))
-    {
-        return Some(mail);
-    }
-    app.store
-        .accounts()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|a| has_identity(&app.store.identities(a.id).unwrap_or_default(), email))
-        .map(|a| a.id)
+    mail_account_for(app, account, email)
 }
 
 /// Whether one of `identities` sends from `email`: a reply must come
@@ -1955,5 +2002,202 @@ mod invitation_check_tests {
         let list = ["a@example.test"];
         assert!(!sends_from(list.into_iter(), "b@example.test"));
         assert!(sends_from(list.into_iter(), "A@example.test"));
+    }
+}
+
+#[cfg(test)]
+mod unpaired_sender_tests {
+    use super::*;
+    use nomailer_core::backend::submit::{RemoteIdentity, RemoteIdentityId};
+    use nomailer_core::model::NewAccount;
+
+    const MAIL_URL: &str = "https://mail.example.test/jmap";
+    const DAV_URL: &str = "dav://dav.example.test/?cal=https%3A%2F%2Fdav.example.test%2Fu%2F&address=ann%40example.test&via=manual&sched=none";
+
+    fn add(app: &App, name: &str, url: &str, user: &str) -> AccountId {
+        app.store
+            .create_account(&NewAccount {
+                name: name.into(),
+                session_url: url.into(),
+                username: user.into(),
+            })
+            .unwrap()
+    }
+
+    fn identify(app: &App, account: AccountId, email: &str) {
+        app.store
+            .replace_identities(
+                account,
+                &[RemoteIdentity {
+                    id: RemoteIdentityId(format!("i-{email}")),
+                    name: Some("Ann".into()),
+                    email: email.into(),
+                    text_signature: String::new(),
+                    html_signature: String::new(),
+                }],
+            )
+            .unwrap();
+    }
+
+    /// A calendar account on a server without scheduling, and a hook to
+    /// run with the app; the temporary directory goes afterwards.
+    fn with_app(name: &str, run: impl FnOnce(&App, AccountId)) {
+        let (app, dir) = crate::dev_server_account_settings_test::test_app(name);
+        let dav = add(&app, "Calendar", DAV_URL, "ann");
+        app.settings
+            .update(|s| s.imip_accounts.push(dav.0))
+            .unwrap();
+        run(&app, dav);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn mail_of(notify: Option<MailSender>) -> Option<AccountId> {
+        notify.map(|s| s.mail)
+    }
+
+    #[test]
+    fn an_unpaired_account_sends_through_a_mail_account_with_the_address() {
+        with_app("ux81-match", |app, dav| {
+            let other = add(app, "Other", MAIL_URL, "bob@example.test");
+            identify(app, other, "bob@example.test");
+            let mail = add(app, "Mail", MAIL_URL, "ann@example.test");
+            identify(app, mail, "ANN@example.test");
+            let sender = mail_sender(app, dav, "ann@example.test").unwrap();
+            assert_eq!(sender.mail, mail);
+            assert_eq!(sender.account_name, "Mail");
+            assert_eq!(
+                invitation_route(app, dav, "ann@example.test").0,
+                Some(SendsFromDto {
+                    email: "ANN@example.test".into(),
+                    account: "Mail".into()
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn no_matching_identity_is_still_no_mail_account_for_the_address() {
+        with_app("ux81-none", |app, dav| {
+            let mail = add(app, "Mail", MAIL_URL, "bob@example.test");
+            identify(app, mail, "bob@example.test");
+            assert!(mail_sender(app, dav, "ann@example.test").is_none());
+            assert_eq!(
+                invitation_route(app, dav, "ann@example.test"),
+                (None, Some("ann@example.test".into()))
+            );
+        });
+    }
+
+    #[test]
+    fn linked_accounts_and_accounts_without_mail_never_send() {
+        with_app("ux81-skip", |app, dav| {
+            let parent = add(app, "Mail", MAIL_URL, "bob@example.test");
+            let sub = add(app, "Calendar feed", "ics://feeds.example.test/a.ics", "x");
+            identify(app, sub, "ann@example.test");
+            let other = add(app, "Other", DAV_URL, "ann");
+            identify(app, other, "ann@example.test");
+            let linked = app
+                .store
+                .replace_linked_accounts(
+                    parent,
+                    &[nomailer_core::model::LinkedAccount {
+                        remote_account: "shared-1".into(),
+                        name: "Shared".into(),
+                        owner_email: Some("ann@example.test".into()),
+                    }],
+                )
+                .unwrap()[0];
+            identify(app, linked, "ann@example.test");
+            assert!(mail_sender(app, dav, "ann@example.test").is_none());
+        });
+    }
+
+    #[test]
+    fn the_paired_mail_account_wins_over_another_match() {
+        with_app("ux81-paired", |app, dav| {
+            let first = add(app, "First", MAIL_URL, "ann@example.test");
+            identify(app, first, "ann@example.test");
+            let paired = add(app, "Paired", MAIL_URL, "ann@example.test");
+            identify(app, paired, "ann@example.test");
+            app.store
+                .set_account_pairing(dav, Some(paired), true)
+                .unwrap();
+            assert_eq!(
+                mail_of(mail_sender(app, dav, "ann@example.test")),
+                Some(paired)
+            );
+        });
+    }
+
+    #[test]
+    fn the_default_account_wins_among_several_matches() {
+        with_app("ux81-default", |app, dav| {
+            let first = add(app, "First", MAIL_URL, "ann@example.test");
+            identify(app, first, "ann@example.test");
+            let second = add(app, "Second", MAIL_URL, "ann@example.test");
+            identify(app, second, "ann@example.test");
+            assert_eq!(
+                mail_of(mail_sender(app, dav, "ann@example.test")),
+                Some(first),
+                "the first in the list without a default"
+            );
+            app.store.set_account_order(&[second, first, dav]).unwrap();
+            assert_eq!(
+                mail_of(mail_sender(app, dav, "ann@example.test")),
+                Some(second),
+                "the list's order"
+            );
+            app.settings
+                .update(|s| s.default_account = Some(first.0))
+                .unwrap();
+            assert_eq!(
+                mail_of(mail_sender(app, dav, "ann@example.test")),
+                Some(first),
+                "the default"
+            );
+        });
+    }
+
+    #[test]
+    fn a_reply_from_an_unpaired_account_goes_through_the_matching_mail_account() {
+        with_app("ux81-reply", |app, dav| {
+            let mail = add(app, "Mail", MAIL_URL, "ann@example.test");
+            identify(app, mail, "ann@example.test");
+            assert_eq!(reply_account(app, dav, "Ann@example.test"), Some(mail));
+            assert_eq!(reply_account(app, dav, "carol@example.test"), None);
+        });
+    }
+
+    #[test]
+    fn my_addresses_includes_the_fallback_account_identities() {
+        with_app("ux81-me", |app, dav| {
+            let mail = add(app, "Mail", MAIL_URL, "ann@example.test");
+            app.store
+                .replace_identities(
+                    mail,
+                    &[
+                        RemoteIdentity {
+                            id: RemoteIdentityId("1".into()),
+                            name: None,
+                            email: "ann@example.test".into(),
+                            text_signature: String::new(),
+                            html_signature: String::new(),
+                        },
+                        RemoteIdentity {
+                            id: RemoteIdentityId("2".into()),
+                            name: None,
+                            email: "ann.alias@example.test".into(),
+                            text_signature: String::new(),
+                            html_signature: String::new(),
+                        },
+                    ],
+                )
+                .unwrap();
+            let unrelated = add(app, "Unrelated", MAIL_URL, "bob@example.test");
+            identify(app, unrelated, "bob@example.test");
+            let me = my_addresses(app, dav);
+            assert!(me.iter().any(|m| m == "ann.alias@example.test"));
+            assert!(!me.iter().any(|m| m == "bob@example.test"));
+        });
     }
 }
