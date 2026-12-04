@@ -649,21 +649,24 @@ async fn by_mail(org: &mut Side, guest: &mut Side, uids: &mut Vec<String>) {
     org.run_dav(&none, "imip: update saved").await;
     assert_eq!(org.run_mail().await, 1);
     let (raw, took) = guest.arrived(&needle, "Updated invitation", 1).await;
-    let sequence = nomailer_core::pim::invite::calendar_parts(&raw)
+    let sequence: Vec<String> = nomailer_core::pim::invite::calendar_parts(&raw)
         .iter()
-        .any(|p| {
+        .flat_map(|p| {
             String::from_utf8_lossy(p)
                 .lines()
-                .any(|l| l.trim() == "SEQUENCE:1")
-        });
+                .filter_map(|l| l.trim().strip_prefix("SEQUENCE:").map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     SystemClock.sleep(QUIET).await;
     let updates = Side::count(&guest.messages(&needle).await, "Updated invitation");
     println!(
-        "imip: update arrived in {took:?} method={} sequence 1={sequence} updates received={updates}",
+        "imip: update arrived in {took:?} method={} sequence={sequence:?} updates received={updates}",
         method(&raw)
     );
     assert_eq!(method(&raw), "REQUEST");
     assert_eq!(updates, 1, "the server sent an update of its own");
+    assert_eq!(sequence, ["1"]);
 
     // Cancellation.
     let before = effective(org, id);
