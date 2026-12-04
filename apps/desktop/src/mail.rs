@@ -1778,20 +1778,34 @@ pub fn backfills(app: &App, id: AccountId) -> bool {
     app.settings.get().backfill_accounts.contains(&id.0)
 }
 
-/// Records whether the account's server sends meeting invitations, for the
-/// event editor (invariant 5: the UI asks the capability).
-fn remember_scheduling(app: &App, id: AccountId, backend: &AccountBackend) {
+/// Records whether the account's server sends meeting invitations, or its
+/// invitations go out as mail (card p5-15), for the event editor
+/// (invariant 5: the UI asks the capability).
+pub(crate) fn remember_scheduling(app: &App, id: AccountId, backend: &AccountBackend) {
     use nomailer_core::backend::pim::{PimBackend, PimKind};
-    let can = backend
-        .pim_capabilities(PimKind::Calendar)
-        .is_some_and(|c| c.server_scheduling);
-    if app.settings.get().scheduling_accounts.contains(&id.0) == can {
+    let caps = backend.pim_capabilities(PimKind::Calendar);
+    let can = caps.as_ref().is_some_and(|c| c.server_scheduling);
+    let mail = caps.as_ref().is_some_and(|c| c.imip_scheduling);
+    let replies = caps.as_ref().is_some_and(|c| c.server_replies);
+    let settings = app.settings.get();
+    if settings.scheduling_accounts.contains(&id.0) == can
+        && settings.imip_accounts.contains(&id.0) == mail
+        && settings.server_reply_accounts.contains(&id.0) == replies
+    {
         return;
     }
     let _ = app.settings.update(|s| {
         s.scheduling_accounts.retain(|a| *a != id.0);
+        s.imip_accounts.retain(|a| *a != id.0);
+        s.server_reply_accounts.retain(|a| *a != id.0);
         if can {
             s.scheduling_accounts.push(id.0);
+        }
+        if mail {
+            s.imip_accounts.push(id.0);
+        }
+        if replies {
+            s.server_reply_accounts.push(id.0);
         }
     });
 }
@@ -1949,6 +1963,18 @@ pub fn has_mail(app: &App, id: AccountId) -> bool {
 /// found.
 pub fn can_schedule(app: &App, id: AccountId) -> bool {
     app.settings.get().scheduling_accounts.contains(&id.0)
+}
+
+/// Whether the account's invitations go out as mail through its paired mail
+/// account (card p5-15, D83), as the last sync found.
+pub fn schedules_by_mail(app: &App, id: AccountId) -> bool {
+    app.settings.get().imip_accounts.contains(&id.0)
+}
+
+/// Whether the account's server sends the user's replies to invitations
+/// itself, as the last sync found.
+pub fn replies_by_server(app: &App, id: AccountId) -> bool {
+    app.settings.get().server_reply_accounts.contains(&id.0)
 }
 
 /// Free/busy of `addresses` from the server (a read on a user action, like

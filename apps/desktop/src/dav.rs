@@ -201,6 +201,12 @@ async fn refresh_kinds(app: &App, id: AccountId, kinds: &[PimKind]) -> Result<Sy
         }
     }
     if let crate::backend::AccountBackend::NoMail(b) = &backend
+        && let Some(learned) = b.dav_address()
+    {
+        keep_learned(app, id, learned);
+    }
+    crate::mail::remember_scheduling(app, id, &backend);
+    if let crate::backend::AccountBackend::NoMail(b) = &backend
         && let Some(skipped) = b.dav_skipped()
         && skipped != nomailer_backend_dav::Skipped::default()
     {
@@ -213,6 +219,34 @@ async fn refresh_kinds(app: &App, id: AccountId, kinds: &[PimKind]) -> Result<Sy
         );
     }
     Ok(total)
+}
+
+/// Stores what a sync learned about the account's server (whether it
+/// schedules, for an account added before slice 4), when the stored address
+/// is still the one the sync started from.
+fn keep_learned(app: &App, id: AccountId, learned: &DavAddress) {
+    let Ok(Some(account)) = app.store.account(id) else {
+        return;
+    };
+    let Some(stored) = DavAddress::parse(&account.session_url) else {
+        return;
+    };
+    let same_servers = stored.cal == learned.cal && stored.card == learned.card;
+    if !same_servers || stored.scheduling == learned.scheduling {
+        return;
+    }
+    match app
+        .store
+        .change_connection(id, &learned.session_url(), &account.username, false)
+    {
+        Ok(()) => {
+            crate::logging::info("sync", &format!("account {}: dav scheduling learned", id.0))
+        }
+        Err(e) => crate::logging::warn(
+            "sync",
+            &format!("account {}: dav scheduling not stored: {e}", id.0),
+        ),
+    }
 }
 
 /// The DAV accounts whose refresh of `kind` is due because a module showing
@@ -780,11 +814,18 @@ pub async fn change_servers(
             "Enter the address of the calendars or the contacts.",
         ));
     }
+    // Another calendar server is asked again whether it schedules.
+    let scheduling = if cal == stored.cal {
+        stored.scheduling.clone()
+    } else {
+        nomailer_backend_dav::Scheduling::Unknown
+    };
     let next = DavAddress {
         cal,
         card,
         address: stored.address.clone(),
         via: stored.via,
+        scheduling,
     };
     let changed = next != stored;
     let mut trial = account.clone();

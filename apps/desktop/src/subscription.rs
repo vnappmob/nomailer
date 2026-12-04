@@ -81,6 +81,15 @@ impl NoMailBackend {
         }
     }
 
+    /// A DAV account's address with what its sync learned (card p5-15,
+    /// slice 4: whether the server schedules).
+    pub fn dav_address(&self) -> Option<&nomailer_backend_dav::DavAddress> {
+        match &self.inner {
+            NoMailPim::Dav(b) => Some(b.address()),
+            NoMailPim::Ics(_) => None,
+        }
+    }
+
     pub fn new(inner: NoMailPim) -> Self {
         Self {
             inner,

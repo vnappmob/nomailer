@@ -197,6 +197,7 @@
     "allow-delete-event",
     "allow-load-invitation",
     "allow-respond-invitation",
+    "allow-respond-event",
     "allow-propose-time",
     "allow-lookup-availability",
     "core:window:allow-start-dragging",

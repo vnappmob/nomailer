@@ -221,6 +221,7 @@ fn main() {
             "delete_event",
             "load_invitation",
             "respond_invitation",
+            "respond_event",
             "propose_time",
             "lookup_availability",
             "get_update_state",
