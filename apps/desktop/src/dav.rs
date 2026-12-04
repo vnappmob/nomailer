@@ -48,6 +48,9 @@ pub struct DavSyncDto {
     /// The kind of the last refresh's failure (`auth`, `network`, …), or
     /// `None` when it succeeded or none ended yet.
     pub error: Option<&'static str>,
+    /// When the last refresh started, milliseconds since the Unix epoch:
+    /// "Checked 10:38" (card ux-80, `cal-dav-sync-error`).
+    pub checked_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -75,6 +78,7 @@ fn dto(id: i64, r: Run) -> DavSyncDto {
         syncing: r.syncing,
         first: r.first,
         error: r.error,
+        checked_at: r.at,
     }
 }
 
@@ -222,8 +226,9 @@ async fn refresh_kinds(app: &App, id: AccountId, kinds: &[PimKind]) -> Result<Sy
 }
 
 /// Stores what a sync learned about the account's server (whether it
-/// schedules, for an account added before slice 4), when the stored address
-/// is still the one the sync started from.
+/// schedules, for an account added before slice 4; whether it creates
+/// calendars and address books, card ux-80), when the stored address is
+/// still the one the sync started from.
 fn keep_learned(app: &App, id: AccountId, learned: &DavAddress) {
     let Ok(Some(account)) = app.store.account(id) else {
         return;
@@ -232,7 +237,10 @@ fn keep_learned(app: &App, id: AccountId, learned: &DavAddress) {
         return;
     };
     let same_servers = stored.cal == learned.cal && stored.card == learned.card;
-    if !same_servers || stored.scheduling == learned.scheduling {
+    let unchanged = stored.scheduling == learned.scheduling
+        && stored.create_cal == learned.create_cal
+        && stored.create_card == learned.create_card;
+    if !same_servers || unchanged {
         return;
     }
     match app
@@ -240,11 +248,16 @@ fn keep_learned(app: &App, id: AccountId, learned: &DavAddress) {
         .change_connection(id, &learned.session_url(), &account.username, false)
     {
         Ok(()) => {
-            crate::logging::info("sync", &format!("account {}: dav scheduling learned", id.0))
+            crate::logging::info("sync", &format!("account {}: dav server learned", id.0));
+            // Whether it creates calendars and address books shows in the
+            // account list the windows hold (card ux-80).
+            if let Some(handle) = app.handle.get() {
+                crate::windows::notify(handle, "accounts");
+            }
         }
         Err(e) => crate::logging::warn(
             "sync",
-            &format!("account {}: dav scheduling not stored: {e}", id.0),
+            &format!("account {}: dav server not stored: {e}", id.0),
         ),
     }
 }
@@ -469,9 +482,11 @@ pub(crate) async fn save_new<S: nomailer_core::shell::SecretStore>(
     username: &str,
     password: &str,
 ) -> Result<Account, Failure> {
+    // Named after the login address (card ux-80): a paired account is shown
+    // under its mail account, a standalone one under this name.
     let id = store
         .create_account(&NewAccount {
-            name: "Calendars and contacts".into(),
+            name: username.to_owned(),
             session_url: dav.session_url(),
             username: username.to_owned(),
         })
@@ -544,6 +559,11 @@ pub struct NewDavAccount {
     /// the new account's own secret item.
     #[serde(default)]
     pub(crate) same_password: bool,
+    /// "Create a calendar and an address book on the server" (card ux-80,
+    /// `settings-add-account-dav-empty`): after the first refresh, each
+    /// kind the server has none of and can create gets one.
+    #[serde(default)]
+    pub(crate) create_missing: bool,
 }
 
 /// The mail account a new DAV account may be paired with: one of the
@@ -584,17 +604,20 @@ pub async fn add_dav_account(
 ) -> Result<crate::commands::AccountDto, crate::commands::FailureDto> {
     let app = std::sync::Arc::clone(&app);
     let account = crate::commands::blocking_checked(move || {
+        let create_missing = request.create_missing;
         let account = crate::commands::block_on(add_request(&app, request))?;
-        if let Err(e) =
-            crate::commands::block_on(crate::mail::refresh_subscription(&app, account.id))
-        {
-            crate::logging::warn(
+        match crate::commands::block_on(crate::mail::refresh_subscription(&app, account.id)) {
+            Ok(_) if create_missing => {
+                crate::collections::create_missing(&app, account.id);
+            }
+            Ok(_) => {}
+            Err(e) => crate::logging::warn(
                 "sync",
                 &format!(
                     "account {}: first refresh failed: {:?}",
                     account.id.0, e.kind
                 ),
-            );
+            ),
         }
         Ok(account)
     })
@@ -622,6 +645,7 @@ pub async fn add_request(app: &App, request: NewDavAccount) -> Result<Account, F
         password,
         paired_with,
         same_password,
+        create_missing: _,
     } = request;
     let mail = paired_with
         .map(|id| pairable(app, AccountId(id)))
