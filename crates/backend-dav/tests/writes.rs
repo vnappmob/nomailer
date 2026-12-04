@@ -139,6 +139,8 @@ fn address() -> DavAddress {
         address: USER.into(),
         via: Via::WellKnown,
         scheduling: Scheduling::None,
+        create_cal: None,
+        create_card: None,
     }
 }
 
@@ -679,10 +681,157 @@ fn colours_and_new_collections() {
     assert_eq!(sent[0].method, "MKCOL");
     assert!(body(&sent[0]).contains("<a:addressbook/>"));
     http.reply(403, &[], "");
+    assert_eq!(
+        now(b.create_collection(PimKind::Contacts, "No")),
+        Err(MailError::Rejected("forbidden".into()))
+    );
+    http.reply(501, &[], "");
     assert!(matches!(
         now(b.create_collection(PimKind::Contacts, "No")),
+        Err(MailError::Network(_))
+    ));
+}
+
+/// A calendar and an address book the user creates (card ux-80): the
+/// resource name carries the queued create's key, so a create repeated
+/// after a lost answer finds the collection it made.
+#[test]
+fn a_keyed_create_is_made_once() {
+    let http = Scripted::default();
+    let mut b = DavAccount::new(&http, address(), USER, PASSWORD, NOW);
+    http.reply(201, &[], "");
+    let made = now(b.create_collection_keyed(PimKind::Calendar, "My Calendar", "a1b2")).unwrap();
+    assert_eq!(made.0, "/dav/cal/user%40example.test/my-calendar-a1b2/");
+    let sent = http.take();
+    assert_eq!(sent[0].method, "MKCALENDAR");
+    assert!(body(&sent[0]).contains("<d:displayname>My Calendar</d:displayname>"));
+    assert!(body(&sent[0]).contains(r#"<c:comp name="VEVENT"/>"#));
+
+    // The first attempt reached the server but its answer was lost: the
+    // repeat finds the calendar there and returns it.
+    http.lost();
+    assert!(matches!(
+        now(b.create_collection_keyed(PimKind::Calendar, "My Calendar", "a1b2")),
+        Err(MailError::Network(_))
+    ));
+    http.reply(405, &[], "");
+    http.ms(&multistatus(
+        &[found(
+            "/dav/cal/user%40example.test/my-calendar-a1b2/",
+            "<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>",
+        )],
+        None,
+    ));
+    let again = now(b.create_collection_keyed(PimKind::Calendar, "My Calendar", "a1b2")).unwrap();
+    assert_eq!(again, made);
+    let sent = http.take();
+    assert_eq!(
+        sent.iter().map(|r| r.method.as_str()).collect::<Vec<_>>(),
+        ["MKCALENDAR", "MKCALENDAR", "PROPFIND"]
+    );
+
+    // An address book: extended MKCOL (RFC 5689).
+    http.reply(201, &[], "");
+    let book = now(b.create_collection_keyed(PimKind::Contacts, "Contacts", "c3")).unwrap();
+    assert_eq!(book.0, "/dav/card/user%40example.test/contacts-c3/");
+    let sent = http.take();
+    assert_eq!(sent[0].method, "MKCOL");
+    assert!(body(&sent[0]).contains("<d:mkcol "));
+    assert!(body(&sent[0]).contains("<a:addressbook/>"));
+
+    // A server that does not create collections: 405 and nothing there.
+    http.reply(405, &[], "");
+    http.reply(404, &[], "");
+    assert!(matches!(
+        now(b.create_collection_keyed(PimKind::Contacts, "Contacts", "c4")),
         Err(MailError::Unsupported(_))
     ));
+    // A refusal for the user's rights or the quota.
+    http.reply(403, &[], "");
+    assert_eq!(
+        now(b.create_collection_keyed(PimKind::Calendar, "Calendar", "d5")),
+        Err(MailError::Rejected("forbidden".into()))
+    );
+    http.reply(507, &[], "");
+    assert_eq!(
+        now(b.create_collection_keyed(PimKind::Calendar, "Calendar", "d6")),
+        Err(MailError::Rejected("overQuota".into()))
+    );
+    assert_eq!(http.left(), 0);
+    http.take();
+
+    // An account without an address-book home cannot create one.
+    let only_cal = DavAddress {
+        card: None,
+        ..address()
+    };
+    let mut b = DavAccount::new(&http, only_cal, USER, PASSWORD, NOW);
+    assert!(matches!(
+        now(b.create_collection_keyed(PimKind::Contacts, "Contacts", "e7")),
+        Err(MailError::Unsupported(_))
+    ));
+    assert!(http.take().is_empty());
+}
+
+/// Whether the server creates collections is asked with `OPTIONS` when a
+/// listing finds none and it is not known yet; a listing with collections
+/// asks nothing, and a failed `OPTIONS` leaves it unknown (card ux-80).
+#[test]
+fn creating_is_learned_from_an_empty_listing() {
+    let empty = |home: &str| {
+        multistatus(
+            &[found(
+                home,
+                "<D:resourcetype><D:collection/></D:resourcetype>",
+            )],
+            None,
+        )
+    };
+    let http = Scripted::default();
+    let mut b = DavAccount::new(&http, address(), USER, PASSWORD, NOW);
+    http.ms(&calendar_home());
+    assert_eq!(now(b.list_collections(PimKind::Calendar)).unwrap().len(), 3);
+    assert_eq!(b.address().create_cal, None);
+    assert_eq!(http.take().len(), 1);
+
+    http.ms(&empty("/dav/cal/user%40example.test/"));
+    http.reply(
+        200,
+        &[
+            ("DAV", "1, 2, 3, calendar-access"),
+            ("Allow", "OPTIONS, PROPFIND, MKCALENDAR, MKCOL"),
+        ],
+        "",
+    );
+    assert!(
+        now(b.list_collections(PimKind::Calendar))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(b.address().create_cal, Some(true));
+    let sent = http.take();
+    assert_eq!(sent[1].method, "OPTIONS");
+    assert_eq!(sent[1].url, CAL_HOME);
+    // Known now: the next empty listing asks nothing.
+    http.ms(&empty("/dav/cal/user%40example.test/"));
+    now(b.list_collections(PimKind::Calendar)).unwrap();
+    assert_eq!(http.take().len(), 1);
+
+    // Contacts: a failed OPTIONS leaves it unknown, a server without
+    // `extended-mkcol` cannot create address books.
+    http.ms(&empty("/dav/card/user%40example.test/"));
+    http.lost();
+    assert!(
+        now(b.list_collections(PimKind::Contacts))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(b.address().create_card, None);
+    http.ms(&empty("/dav/card/user%40example.test/"));
+    http.reply(200, &[("DAV", "1, 2, 3, addressbook")], "");
+    now(b.list_collections(PimKind::Contacts)).unwrap();
+    assert_eq!(b.address().create_card, Some(false));
+    assert_eq!(http.left(), 0);
 }
 
 fn scheduling_address() -> DavAddress {
@@ -1047,4 +1196,154 @@ fn an_update_sent_as_mail_keeps_its_raised_sequence() {
         copy = body(&http.take()[1]);
         assert!(copy.contains(&format!("SEQUENCE:{n}\r\n")), "{copy}");
     }
+}
+
+/// Creating a calendar and an address book through the queue (card ux-80):
+/// shown at once, created on the server, waiting while offline, and
+/// removed with a refusal kept for Try again.
+#[test]
+fn collections_the_user_creates_go_through_the_queue() {
+    let env = Env::new();
+    let random = Counter(Cell::new(0xab));
+    let id = ops::create_collection(
+        &env.store,
+        &random,
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        "  Family  ",
+        Some("#7C3AED"),
+    )
+    .unwrap();
+    let c = env.store.collection(id).unwrap().unwrap();
+    assert!(c.is_new());
+    assert_eq!(
+        (c.name.as_str(), c.effective_color()),
+        ("Family", Some("#7c3aed"))
+    );
+    assert_eq!(
+        ops::create_collection(
+            &env.store,
+            &random,
+            &env.clock,
+            env.account,
+            PimKind::Calendar,
+            " ",
+            None
+        ),
+        Err(ops::PimError::Invalid("enter a name"))
+    );
+
+    // Offline: the create waits, the placeholder stays.
+    let http = Scripted::default();
+    http.lost();
+    let r = env.run(&http);
+    assert_eq!((r.done, r.deferred), (0, 1));
+    assert!(env.store.collection(id).unwrap().unwrap().is_new());
+    let op = env.store.operations(env.account).unwrap().remove(0);
+    assert!(op.last_error.is_some() && op.attempts == 1);
+
+    // Back online: MKCALENDAR, then the colour.
+    env.clock.later();
+    let http = Scripted::default();
+    http.reply(201, &[], "");
+    http.reply(200, &[], "");
+    let r = env.run(&http);
+    assert_eq!(r.done, 1);
+    let sent = http.take();
+    assert_eq!(sent[0].method, "MKCALENDAR");
+    assert_eq!(
+        sent[0].url,
+        "https://dav.example.test/dav/cal/user%40example.test/family-abababababab/"
+    );
+    assert_eq!(sent[1].method, "PROPPATCH");
+    assert!(body(&sent[1]).contains("#7C3AEDFF"));
+    let c = env.store.collection(id).unwrap().unwrap();
+    assert!(!c.is_new());
+    assert_eq!(
+        c.remote_id.0,
+        "/dav/cal/user%40example.test/family-abababababab/"
+    );
+    assert_eq!(
+        (c.color.as_deref(), c.pending_color.as_deref()),
+        (Some("#7c3aed"), None)
+    );
+    assert!(env.store.operations(env.account).unwrap().is_empty());
+
+    // Refused: the placeholder goes, the refusal stays for Try again.
+    let book = ops::create_collection(
+        &env.store,
+        &random,
+        &env.clock,
+        env.account,
+        PimKind::Contacts,
+        "Contacts",
+        Some("#7c3aed"),
+    )
+    .unwrap();
+    assert_eq!(
+        env.store.collection(book).unwrap().unwrap().pending_color,
+        None
+    );
+    let http = Scripted::default();
+    http.reply(403, &[], "");
+    let r = env.run(&http);
+    assert_eq!((r.failed, r.rolled_back), (1, 1));
+    assert_eq!(http.take()[0].method, "MKCOL");
+    assert!(env.store.collection(book).unwrap().is_none());
+    let refused = ops::refused_creates(&env.store, env.account).unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].name, "Contacts");
+    assert_eq!(refused[0].reason, "the server does not allow it");
+
+    // Try again: a new placeholder and create; the refusal is gone.
+    let again = ops::retry_create(
+        &env.store,
+        &random,
+        &env.clock,
+        env.account,
+        refused[0].operation,
+    )
+    .unwrap();
+    assert!(env.store.collection(again).unwrap().unwrap().is_new());
+    assert!(
+        ops::refused_creates(&env.store, env.account)
+            .unwrap()
+            .is_empty()
+    );
+    let http = Scripted::default();
+    http.reply(201, &[], "");
+    assert_eq!(env.run(&http).done, 1);
+    assert!(!env.store.collection(again).unwrap().unwrap().is_new());
+    assert_eq!(
+        ops::retry_create(
+            &env.store,
+            &random,
+            &env.clock,
+            env.account,
+            refused[0].operation
+        ),
+        Err(ops::PimError::NotFound)
+    );
+
+    // A server that does not create collections.
+    let other = ops::create_collection(
+        &env.store,
+        &random,
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        "Other",
+        None,
+    )
+    .unwrap();
+    let http = Scripted::default();
+    http.reply(405, &[], "");
+    http.reply(404, &[], "");
+    assert_eq!(env.run(&http).failed, 1);
+    assert!(env.store.collection(other).unwrap().is_none());
+    assert_eq!(
+        ops::refused_creates(&env.store, env.account).unwrap()[0].reason,
+        "the server does not create them"
+    );
 }

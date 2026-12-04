@@ -154,7 +154,8 @@ pub trait PimStore {
     ) -> Result<(), StoreError>;
 
     /// Replaces the stored collections of a kind with the server's list.
-    /// Collections that disappeared are removed with their memberships.
+    /// Collections that disappeared are removed with their memberships;
+    /// placeholders of collections being created are kept (card ux-80).
     fn replace_collections(
         &self,
         account: AccountId,
@@ -177,6 +178,35 @@ pub trait PimStore {
         color: &str,
         now: i64,
     ) -> Result<(), StoreError>;
+
+    /// Stores a calendar or address book the user created as a placeholder
+    /// row (server id [`super::NEW_COLLECTION`] and `key`, writable, the
+    /// colour as its pending colour, after the stored ones) and queues
+    /// [`crate::model::OperationKind::CreateCollection`], in one
+    /// transaction (card ux-80). Returns the row's id.
+    fn add_new_collection(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        name: &str,
+        color: Option<&str>,
+        key: &str,
+        now: i64,
+    ) -> Result<CollectionId, StoreError>;
+
+    /// Records the server id of a created collection on its placeholder
+    /// row. When a sync already stored a row with that id (the create's
+    /// answer was lost), the placeholder is removed and that row is kept.
+    /// Returns the row that holds the collection.
+    fn confirm_new_collection(
+        &self,
+        id: CollectionId,
+        remote: &RemoteCollectionId,
+    ) -> Result<CollectionId, StoreError>;
+
+    /// Removes a placeholder row the server refused to create; a row the
+    /// server confirmed is left alone.
+    fn remove_new_collection(&self, id: CollectionId) -> Result<(), StoreError>;
 
     /// What the user did with reminders of the account's events: dismissed
     /// or snoozed, by alert.

@@ -821,6 +821,16 @@ pub async fn change_servers(
         nomailer_backend_dav::Scheduling::Unknown
     };
     let next = DavAddress {
+        create_cal: if cal == stored.cal {
+            stored.create_cal
+        } else {
+            None
+        },
+        create_card: if card == stored.card {
+            stored.create_card
+        } else {
+            None
+        },
         cal,
         card,
         address: stored.address.clone(),

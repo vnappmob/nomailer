@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::backend::mail::MailError;
 use crate::backend::pim::{PimBackend, PimKind, RemoteCollectionId, RemoteObjectId};
-use crate::model::{AccountId, Operation, OperationKind};
+use crate::model::{AccountId, Operation, OperationId, OperationKind, OperationState};
 use crate::queue::{RunReport, backoff_millis};
 use crate::shell::persistence::StoreError;
 use crate::shell::{Clock, Random, Store};
@@ -133,6 +133,126 @@ pub fn set_collection_color<S: PimStore, C: Clock>(
     }
     store.set_collection_color(id, &color.to_ascii_lowercase(), clock.now_unix_millis())?;
     Ok(())
+}
+
+/// The longest name of a calendar or address book the user creates.
+const MAX_COLLECTION_NAME: usize = 200;
+
+/// Stores a calendar or address book the user created (card ux-80): shown
+/// at once as a placeholder, created on the server by the queue. The name
+/// is trimmed; a colour is kept for calendars only and sent once the
+/// server has the calendar.
+///
+/// # Errors
+///
+/// Fails when the name is empty or too long, the colour is not `#rrggbb`,
+/// or the store fails.
+pub fn create_collection<S: PimStore, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    account: AccountId,
+    kind: PimKind,
+    name: &str,
+    color: Option<&str>,
+) -> Result<CollectionId, PimError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(PimError::Invalid("enter a name"));
+    }
+    if name.chars().count() > MAX_COLLECTION_NAME {
+        return Err(PimError::Invalid("the name is too long"));
+    }
+    let color = match (kind, color) {
+        (PimKind::Calendar, Some(c)) => {
+            if !is_hex_color(c) {
+                return Err(PimError::Invalid("choose a colour written as #rrggbb"));
+            }
+            Some(c.to_ascii_lowercase())
+        }
+        _ => None,
+    };
+    let mut bytes = [0_u8; 6];
+    random.fill_bytes(&mut bytes);
+    let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(store.add_new_collection(
+        account,
+        kind,
+        name,
+        color.as_deref(),
+        &key,
+        clock.now_unix_millis(),
+    )?)
+}
+
+/// A create of a calendar or address book the server refused, kept to be
+/// shown with Try again (card ux-80, `cal-dav-create`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCreate {
+    pub operation: OperationId,
+    pub kind: PimKind,
+    pub name: String,
+    pub color: Option<String>,
+    /// Why, in a few words, for "Couldn't create <name>: <reason>."
+    pub reason: String,
+}
+
+/// The account's refused creates of calendars or address books.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn refused_creates<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<RefusedCreate>, StoreError> {
+    Ok(store
+        .operations(account)?
+        .into_iter()
+        .filter(|o| o.state == OperationState::Failed)
+        .filter_map(|o| match o.kind {
+            OperationKind::CreateCollection {
+                kind, name, color, ..
+            } => Some(RefusedCreate {
+                operation: o.id,
+                kind,
+                name,
+                color,
+                reason: o.last_error.unwrap_or_default(),
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Try again for a refused create: drops the refused operation and stores
+/// the same calendar or address book again (card ux-80).
+///
+/// # Errors
+///
+/// Fails when the operation is not a refused create of the account, or as
+/// [`create_collection`].
+pub fn retry_create<S: Store + PimStore, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    account: AccountId,
+    operation: OperationId,
+) -> Result<CollectionId, PimError> {
+    let refused = refused_creates(store, account)?
+        .into_iter()
+        .find(|r| r.operation == operation)
+        .ok_or(PimError::NotFound)?;
+    store.finish_operation(operation)?;
+    create_collection(
+        store,
+        random,
+        clock,
+        account,
+        refused.kind,
+        &refused.name,
+        refused.color.as_deref(),
+    )
 }
 
 /// Stores a new event or card in `collections` and queues its creation.
@@ -650,6 +770,60 @@ pub async fn save_collection<B: PimBackend, S: PimStore>(
     Ok(())
 }
 
+/// Creates a calendar or address book the user asked for, then sends its
+/// colour (card ux-80). A colour the server refuses is dropped, as for a
+/// colour change; one that could not be sent is queued again.
+///
+/// # Errors
+///
+/// Returns the backend's error for the queue to retry or fail.
+async fn make_collection<B: PimBackend, S: PimStore>(
+    backend: &mut B,
+    store: &S,
+    collection: CollectionId,
+    kind: PimKind,
+    name: &str,
+    key: &str,
+    now: i64,
+) -> Result<(), PimOpError> {
+    let Some(row) = store.collection(collection)? else {
+        return Err(PimOpError::Gone);
+    };
+    if !row.is_new() {
+        return Ok(());
+    }
+    let remote = backend.create_collection_keyed(kind, name, key).await?;
+    let id = store.confirm_new_collection(collection, &remote)?;
+    if let Some(color) = row.pending_color {
+        match backend.set_collection_color(kind, &remote, &color).await {
+            Ok(()) => store.confirm_collection_color(id, &color)?,
+            Err(e) if e.is_transient() || e == MailError::Authentication => {
+                store.set_collection_color(id, &color, now)?;
+            }
+            Err(_) => store.discard_collection_color(id)?,
+        }
+    }
+    Ok(())
+}
+
+/// Why the server refused to create a calendar or address book, in a few
+/// words for "Couldn't create <name>: <reason>." (card ux-80).
+#[must_use]
+pub fn describe_create(e: &MailError) -> String {
+    match e {
+        MailError::Rejected(kind) => match kind.as_str() {
+            "forbidden" => "the server does not allow it".into(),
+            "overQuota" => "the account is full".into(),
+            _ => "the server refused it".into(),
+        },
+        MailError::Unsupported(_) => "the server does not create them".into(),
+        MailError::Protocol(_) | MailError::InvalidReference(_) => {
+            "the server gave an answer NoMailer could not use".into()
+        }
+        _ => "the server refused it".into(),
+    }
+}
+
 /// Removes an object from the server and then from the store. `notify`
 /// asks the server to send cancellations, when the backend can.
 ///
@@ -749,6 +923,59 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
                         report.rolled_back += 1;
                     }
                     Err(PimOpError::Invalid(why)) => {
+                        store.fail_operation(op.id, why)?;
+                        report.failed += 1;
+                        report.rolled_back += 1;
+                    }
+                }
+                continue;
+            }
+            OperationKind::CreateCollection {
+                collection,
+                kind,
+                name,
+                key,
+                ..
+            } => {
+                let result = make_collection(
+                    backend,
+                    store,
+                    *collection,
+                    *kind,
+                    name,
+                    key,
+                    clock.now_unix_millis(),
+                )
+                .await;
+                match result {
+                    Ok(()) | Err(PimOpError::Gone) => {
+                        store.finish_operation(op.id)?;
+                        report.done += 1;
+                    }
+                    Err(PimOpError::Store(e)) => return Err(e),
+                    Err(PimOpError::Mail(e))
+                        if e == MailError::Authentication || e.is_transient() =>
+                    {
+                        // Waits for the network: "Waiting to create …".
+                        let text = crate::queue::describe(&e);
+                        store.defer_operation(
+                            op.id,
+                            clock.now_unix_millis() + backoff_millis(attempts),
+                            &text,
+                        )?;
+                        report.deferred += 1;
+                        stopped = Some(text);
+                    }
+                    Err(PimOpError::Mail(e)) => {
+                        // The placeholder goes; the failed operation stays
+                        // for the red line and Try again.
+                        store.remove_new_collection(*collection)?;
+                        store.fail_operation(op.id, &describe_create(&e))?;
+                        report.failed += 1;
+                        report.rolled_back += 1;
+                    }
+                    Err(PimOpError::Invalid(why)) => {
+                        store.remove_new_collection(*collection)?;
                         store.fail_operation(op.id, why)?;
                         report.failed += 1;
                         report.rolled_back += 1;

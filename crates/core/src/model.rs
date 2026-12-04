@@ -751,6 +751,19 @@ pub enum OperationKind {
     /// Send a calendar's colour, chosen locally, to the server. Reads the
     /// collection's pending colour when it runs.
     SaveCollection(CollectionId),
+    /// Create a calendar or address book the user asked for (card ux-80).
+    /// `collection` is the placeholder row shown meanwhile; the name, the
+    /// colour and the key are kept here too, so a refused create can be
+    /// offered again after the placeholder is gone. The key names the
+    /// collection on the server, so a create repeated after a lost answer
+    /// finds the one it made.
+    CreateCollection {
+        collection: CollectionId,
+        kind: PimKind,
+        name: String,
+        color: Option<String>,
+        key: String,
+    },
     /// Send a read receipt (an MDN) with a null envelope sender and file
     /// its copy in Sent (card p4-14).
     SendReport(Box<PendingReport>),
@@ -783,6 +796,7 @@ impl OperationKind {
                 | Self::SetRules { .. }
                 | Self::SaveObject { .. }
                 | Self::SaveCollection(_)
+                | Self::CreateCollection { .. }
                 | Self::DestroyObject { .. }
         )
     }
@@ -793,7 +807,10 @@ impl OperationKind {
     pub fn is_pim(&self) -> bool {
         matches!(
             self,
-            Self::SaveObject { .. } | Self::SaveCollection(_) | Self::DestroyObject { .. }
+            Self::SaveObject { .. }
+                | Self::SaveCollection(_)
+                | Self::CreateCollection { .. }
+                | Self::DestroyObject { .. }
         )
     }
 
@@ -814,6 +831,7 @@ impl OperationKind {
             | Self::SetRules { .. }
             | Self::SaveObject { .. }
             | Self::SaveCollection(_)
+            | Self::CreateCollection { .. }
             | Self::DestroyObject { .. } => None,
         }
     }
