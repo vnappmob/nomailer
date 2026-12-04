@@ -9,6 +9,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 - **Create a calendar or an address book on an empty CalDAV and CardDAV server.** When the server of a calendars and contacts account has none yet, Calendar and Contacts say so under the account and offer Create a calendar… or Create an address book…, where the server allows it. The new calendar or address book shows at once and is created on the server when you are online; if the server refuses, the reason shows with Try again. Add account offers to create a "Calendar" and a "Contacts" when the server has none, ticked by default.
 - **Clearer first-sync errors for calendars and contacts accounts.** While such an account has nothing yet, a refused password, a server that cannot be reached and a server error each say what went wrong, with Update password…, Try again, Server settings… or Report a problem….
 
+### Fixed
+
+- **Invitations from a calendar account added by server address are sent through the mail account with the same address.** Such an account is not paired with a mail account; sending, updating and cancelling meetings and answering invitations now use one of your own mail accounts that has an identity for the right address, as the paired mail account does.
+
 ### Changed
 
 - A calendars and contacts account that is not paired with a mail account is named after its login address.
