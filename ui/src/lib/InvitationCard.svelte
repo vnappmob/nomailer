@@ -3,6 +3,20 @@
   import TimeField from "./TimeField.svelte";
   import type { CalendarBridge, Invitation, InvitationResponse } from "../bridge";
   import Icon from "./Icon.svelte";
+  import {
+    STATUS,
+    answerOf,
+    appliedLine,
+    cancelHint,
+    cardLabel,
+    cardState,
+    changeRows,
+    olderHint,
+    pillOf,
+    removeLabel,
+    tagOf,
+    updateHint,
+  } from "./invitationState";
 
   /**
    * A meeting invitation in the reading pane (P3). Nothing is added to a
@@ -11,7 +25,16 @@
    * proposal of a new time) goes to the organizer through the mail queue.
    * See "P3: sending invitations and free/busy" in the architecture document.
    */
-  let { calendar, emailId }: { calendar: CalendarBridge; emailId: number } = $props();
+  let {
+    calendar,
+    emailId,
+    onopenevent,
+  }: {
+    calendar: CalendarBridge;
+    emailId: number;
+    /** Shows a stored event in the Calendar module; no Open in Calendar without it. */
+    onopenevent?: (eventId: number, recurrenceId: string | null) => void;
+  } = $props();
 
   const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   let invitation = $state<Invitation | null>(null);
@@ -21,6 +44,10 @@
   let replied = $state(false);
   let proposing = $state(false);
   let proposed = $state(false);
+  /** When an update was applied in this view, for the line that says so (card ux-84). */
+  let applied = $state<Date | null>(null);
+  /** The cancelled meeting was removed in this view. */
+  let removed = $state(false);
   let propSpansMidnight = false;
   let propDate = $state("");
   let propStart = $state("");
@@ -41,22 +68,24 @@
     replied = false;
     proposing = false;
     proposed = false;
+    applied = null;
+    removed = false;
     error = null;
     void load();
   });
 
-  const STATUS: Record<string, string> = {
-    accepted: "Accepted",
-    tentative: "Tentatively accepted",
-    declined: "Declined",
-  };
-
   async function respond(response: InvitationResponse) {
     busy = true;
     error = null;
+    // Update calendar, and the answer the calendar already holds, apply
+    // the update and send nothing.
+    const before = invitation;
+    const applying = before !== null && cardState(before) === "update" && (response === "update" || response === answerOf(before));
     try {
       const result = await calendar.respondInvitation(emailId, response);
-      answered = response;
+      if (applying) applied = new Date();
+      else answered = response === "update" ? null : response;
+      if (response === "remove") removed = true;
       replied = result.replyQueued;
       await load();
     } catch (e) {
@@ -115,31 +144,82 @@
   }
 
   const inCalendar = $derived(invitation?.eventId !== null && invitation?.eventId !== undefined);
-  const mine = $derived(invitation?.myStatus && invitation.myStatus !== "needs-action" ? invitation.myStatus : null);
+  const mine = $derived(invitation ? answerOf(invitation) : null);
+  const kind = $derived(invitation ? cardState(invitation) : "other");
+  /** The current answer is outlined, not filled, where the card compares versions. */
+  const outlined = $derived(kind === "update" || applied !== null);
+
+  function openInCalendar(i: Invitation) {
+    if (i.eventId === null) return;
+    onopenevent?.(i.eventId, i.previous?.firstRecurrenceId ?? null);
+  }
 </script>
 
 {#if invitation}
   {@const i = invitation}
   {@const start = i.start === null ? null : new Date(i.start)}
-  <section class="invite" aria-label="Meeting invitation">
+  {@const tag = tagOf(i, kind)}
+  {@const pill = applied && i.eventId !== null ? { text: `In your calendar${mine ? ` · ${STATUS[mine] ?? mine}` : ""}`, tone: "ok" } : pillOf(i, kind)}
+  <section class="invite" aria-label={applied ? "Meeting invitation" : cardLabel(kind)}>
     {#if start}
       <span class="date" aria-hidden="true"
         ><span class="dow">{start.toLocaleDateString(undefined, { weekday: "short" })}</span><span class="num">{start.getDate()}</span></span
       >
     {/if}
     <div class="body">
-      <h3>{i.method === "CANCEL" ? "Cancelled: " : ""}{i.title || "(No title)"}</h3>
-      <p class="line">{when(i)}{i.recurring ? " · repeats" : ""}</p>
+      <h3>{i.title || "(No title)"}{#if tag}<span class="tag" class:x={tag === "Cancelled"}>{tag}</span>{/if}</h3>
+      <p class="line" class:gone={i.method === "CANCEL" && kind !== "older"}>{when(i)}{i.recurring ? " · repeats" : ""}</p>
       {#if i.location}<p class="line"><Icon name="info" size={14} />{i.location}</p>{/if}
       {#if i.organizer}<p class="line"><Icon name="user" size={14} />{i.organizer} (organiser){i.attendees > 0 ? ` · ${i.attendees} invited` : ""}</p>{/if}
-      {#if i.method === "REQUEST"}
-        <span class="pill" class:in={inCalendar}
-          ><Icon name="calendar" size={12} />{inCalendar ? `In your calendar${mine ? ` · ${STATUS[mine] ?? mine}` : ""}` : "Not in your calendar yet"}</span
+      {#if removed && kind === "cancelled-absent"}
+        <span class="pill neutral"><Icon name="calendar" size={12} />Not in your calendar</span>
+      {:else if pill}
+        <span class="pill {pill.tone}"
+          ><Icon name={pill.tone === "err" ? "close" : pill.tone === "neutral" ? "info" : "calendar"} size={12} />{pill.text}</span
         >
+      {/if}
+      {#if kind === "update"}
+        {@const rows = changeRows(i)}
+        {#if rows.length > 0}
+          <div class="changes">
+            <p class="changes-head">What changed</p>
+            <dl>
+              {#each rows as row (row.label)}
+                <dt>{row.label}</dt>
+                <dd aria-label={row.spoken}>
+                  {#if row.old !== null}<del>{row.old}</del><span class="arrow" aria-hidden="true">→</span>{/if}<ins>{row.new}</ins>
+                </dd>
+              {/each}
+            </dl>
+          </div>
+        {/if}
+      {/if}
+      {#if kind === "older"}
+        {#if onopenevent && i.eventId !== null}
+          <div class="actions">
+            <button onclick={() => openInCalendar(i)}><Icon name="calendar" size={14} />Open in Calendar</button>
+          </div>
+        {/if}
+        <p class="hint">{olderHint(i)}</p>
+      {:else if kind === "invitation" || kind === "update"}
         {#if i.canRespond}
           <div class="actions">
-            <button class="primary" disabled={busy} onclick={() => void respond("accepted")}><Icon name="check" size={14} />Accept</button>
-            <button disabled={busy} onclick={() => void respond("tentative")}>Tentative</button>
+            {#if kind === "update"}
+              <button class="primary" disabled={busy} onclick={() => void respond("update")}><Icon name="sync" size={14} />Update calendar</button>
+            {/if}
+            <button
+              class:primary={!outlined}
+              class:current={outlined && mine === "accepted"}
+              aria-pressed={outlined ? mine === "accepted" : undefined}
+              disabled={busy}
+              onclick={() => void respond("accepted")}><Icon name="check" size={14} />Accept</button
+            >
+            <button
+              class:current={outlined && mine === "tentative"}
+              aria-pressed={outlined ? mine === "tentative" : undefined}
+              disabled={busy}
+              onclick={() => void respond("tentative")}>Tentative</button
+            >
             <button disabled={busy} onclick={() => void respond("declined")}><Icon name="close" size={14} />Decline</button>
             {#if calendar.scheduling && i.organizer && i.start !== null && !i.allDay}
               <button disabled={busy} onclick={() => openProposal(i)}>Propose new time</button>
@@ -156,37 +236,44 @@
             </form>
           {/if}
           <p class="hint" role="status">
-            {#if answered}
-              {answered === "declined"
-                ? inCalendar ? "Declined." : "Declined; the meeting is not in your calendar."
-                : "Saved to your calendar."}
-            {/if}
-            {#if proposed}
-              Your proposal of a new time was sent to the organiser; it does not change your calendar.
-            {/if}
-            {#if !calendar.scheduling}
-              Your answer is saved in your calendar only. Sending it to the organiser is not available here; reply by mail if they need to know.
-            {:else if answered && replied}
-              Your answer was sent to the organiser. Works offline: sent when you reconnect.
-            {:else if answered}
-              Your answer is saved in your calendar; there is no organiser to send it to.
-            {:else if !proposed}
-              Your answer is saved in your calendar and sent to the organiser.
+            {#if applied}
+              <span class="applied"><Icon name="check" size={12} />{appliedLine(i, applied)}</span>
+            {:else if kind === "update"}
+              {updateHint(i)}
             {:else}
-              Works offline: sent when you reconnect.
+              {#if answered}
+                {answered === "declined"
+                  ? inCalendar ? "Declined." : "Declined; the meeting is not in your calendar."
+                  : "Saved to your calendar."}
+              {/if}
+              {#if proposed}
+                Your proposal of a new time was sent to the organiser; it does not change your calendar.
+              {/if}
+              {#if !calendar.scheduling}
+                Your answer is saved in your calendar only. Sending it to the organiser is not available here; reply by mail if they need to know.
+              {:else if answered && replied}
+                Your answer was sent to the organiser. Works offline: sent when you reconnect.
+              {:else if answered}
+                Your answer is saved in your calendar; there is no organiser to send it to.
+              {:else if !proposed}
+                Your answer is saved in your calendar and sent to the organiser.
+              {:else}
+                Works offline: sent when you reconnect.
+              {/if}
             {/if}
           </p>
         {:else}
           <p class="hint">You are not on the list of people invited, or this account has no calendar that can be changed, so NoMailer cannot answer here.</p>
         {/if}
-      {:else if i.method === "CANCEL"}
-        {#if inCalendar}
-          <div class="actions">
-            <button class="primary" disabled={busy} onclick={() => void respond("remove")}>Remove from calendar</button>
-          </div>
-        {:else}
-          <p class="hint">This meeting is not in your calendar.</p>
-        {/if}
+      {:else if kind === "cancelled"}
+        <div class="actions">
+          <button class="primary" disabled={busy} onclick={() => void respond("remove")}>{removeLabel(i)}</button>
+        </div>
+        <p class="hint">{cancelHint(i)}</p>
+      {:else if kind === "cancelled-locked"}
+        <p class="hint">This message cannot change the meeting in your calendar.</p>
+      {:else if kind === "cancelled-absent"}
+        {#if !removed}<p class="hint">This meeting is not in your calendar.</p>{/if}
       {:else}
         <p class="hint">A calendar message ({i.method.toLowerCase()}); nothing to answer.</p>
       {/if}
@@ -259,13 +346,107 @@
     color: var(--sun-text);
     border: 1px solid var(--sun-line);
   }
-  .pill.in {
+  .pill.ok,
+  .pill.neutral {
+    background: var(--surface-sunken);
+    border-color: var(--line);
+    color: var(--text-secondary);
+  }
+  .pill.ok {
+    color: var(--success);
+  }
+  .pill.err {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+    color: var(--danger);
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    margin-left: var(--space-3);
+    padding: 0 7px;
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    vertical-align: 2px;
     background: var(--accent-soft);
     color: var(--accent-soft-text);
-    border-color: transparent;
+  }
+  .tag.x {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .line.gone {
+    text-decoration: line-through;
+    color: var(--text-tertiary);
+  }
+  .changes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin-top: var(--space-2);
+  }
+  .changes-head {
+    margin: 0;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+  }
+  .changes dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 14px;
+    margin: 0;
+    padding: 10px 12px;
+    max-width: 560px;
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+    font-size: var(--text-md);
+  }
+  .changes dt {
+    padding-top: 1px;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-strong);
+    color: var(--text-tertiary);
+  }
+  .changes dd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 0;
+    color: var(--text);
+  }
+  .changes del {
+    color: var(--text-secondary);
+    text-decoration-thickness: 1px;
+  }
+  .changes .arrow {
+    color: var(--text-tertiary);
+  }
+  .changes ins {
+    text-decoration: none;
+    font-weight: var(--weight-strong);
+  }
+  .actions button.current {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--accent-soft-text);
+  }
+  .applied {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-secondary);
+  }
+  .applied :global(svg) {
+    color: var(--success);
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-3);
     margin-top: var(--space-3);
   }
@@ -276,8 +457,10 @@
   }
   .hint {
     margin: var(--space-2) 0 0;
+    max-width: 560px;
     font-size: var(--text-sm);
-    color: var(--text-tertiary);
+    line-height: 1.45;
+    color: var(--text-secondary);
   }
   .error {
     margin: 0;

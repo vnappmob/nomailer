@@ -4861,6 +4861,10 @@
                 senderImages={prefs.senderImages}
                 zoom={prefs.textZoom}
                 onmute={(muted) => void changeMute(row, muted)}
+                onopenevent={(eventId, recurrenceId) => {
+                  module = "calendar";
+                  eventToShow = { eventId, recurrenceId, at: Date.now() };
+                }}
                 accountId={account?.id ?? null}
                 oncompose={(to) => account && void composeTo(account.id, to)}
                 oncontact={(id) => account && showContact(account.id, id)}

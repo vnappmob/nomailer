@@ -1376,6 +1376,53 @@ pub struct InvitationDto {
     event_id: Option<i64>,
     /// The user's status in the stored event, else in the invitation.
     my_status: Option<String>,
+    /// How the message compares with the stored event (card ux-84):
+    /// `newer`, `same` or `older`. `None` when nothing is stored, the
+    /// message may not touch the stored event, or it is an invitation to
+    /// one occurrence (not applied separately).
+    freshness: Option<&'static str>,
+    /// The visible fields that differ from the stored event, in the card's
+    /// order: `when`, `where`, `title`, `repeats`, `description`. Their old
+    /// values are in `previous`, the new ones in this message.
+    changes: Vec<&'static str>,
+    /// The stored version the message was compared with.
+    previous: Option<VersionDto>,
+    /// The occurrence a message about one occurrence of a series names.
+    recurrence_id: Option<String>,
+    /// The message's `SEQUENCE`: above 0, the organizer changed the
+    /// meeting since the first invitation.
+    sequence: u64,
+}
+
+/// A version of a meeting as the invitation card shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDto {
+    /// Milliseconds since the Unix epoch, of the first occurrence.
+    start: Option<i64>,
+    end: Option<i64>,
+    all_day: bool,
+    recurring: bool,
+    location: Option<String>,
+    title: String,
+    /// The first occurrence's recurrence id, to show it in the calendar.
+    first_recurrence_id: Option<String>,
+}
+
+fn version_of(body: &Map<String, Value>, viewer: &ViewerZone) -> VersionDto {
+    let view = event::view(body);
+    let first = event::Series::read(body, 2200)
+        .ok()
+        .and_then(|s| s.instances(EARLIEST, LATEST, viewer).into_iter().next());
+    VersionDto {
+        start: first.as_ref().map(|i| i.start.saturating_mul(1000)),
+        end: first.as_ref().map(|i| i.end.saturating_mul(1000)),
+        all_day: view.all_day,
+        recurring: view.recurring,
+        location: view.locations.first().cloned(),
+        title: view.title,
+        first_recurrence_id: first.and_then(|i| i.recurrence_id),
+    }
 }
 
 fn stored_by_uid(app: &App, account: AccountId, uid: &str) -> Option<StoredObject> {
@@ -1406,18 +1453,48 @@ fn has_writable_calendar(app: &App, account: AccountId) -> bool {
 
 /// The account whose calendar holds the meetings a mail account receives:
 /// the account itself when it has a calendar to write to, else the
-/// calendars and contacts account paired with it (card p5-15), else the
-/// account itself.
+/// calendars and contacts account paired with it (card p5-15), else one
+/// paired with nothing whose address is one the mail account sends from
+/// (card ux-84, the counterpart of [`mail_account_for`]), else the account
+/// itself.
 fn calendar_account_for(app: &App, mail: AccountId) -> AccountId {
     if has_writable_calendar(app, mail) {
         return mail;
     }
-    app.store
-        .accounts()
-        .unwrap_or_default()
-        .into_iter()
+    let accounts = app.store.accounts().unwrap_or_default();
+    if let Some(a) = accounts
+        .iter()
         .find(|a| a.paired_with == Some(mail) && has_writable_calendar(app, a.id))
-        .map_or(mail, |a| a.id)
+    {
+        return a.id;
+    }
+    // Only one candidate, preferring the mail account's own sign-in
+    // address: an identity may be a delegate's address whose calendar the
+    // user also added.
+    let identities = app.store.identities(mail).unwrap_or_default();
+    let username = accounts
+        .iter()
+        .find(|a| a.id == mail)
+        .map(|a| a.username.clone())
+        .unwrap_or_default();
+    let candidates: Vec<(AccountId, String)> = accounts
+        .iter()
+        .filter(|a| a.paired_with.is_none() && a.id != mail)
+        .filter_map(|a| {
+            let d = nomailer_backend_dav::DavAddress::parse(&a.session_url)?;
+            (has_identity(&identities, &d.address) && has_writable_calendar(app, a.id))
+                .then_some((a.id, d.address))
+        })
+        .collect();
+    let own: Vec<AccountId> = candidates
+        .iter()
+        .filter(|(_, address)| address.eq_ignore_ascii_case(&username))
+        .map(|(id, _)| *id)
+        .collect();
+    match (own.as_slice(), candidates.as_slice()) {
+        ([one], _) | ([], [(one, _)]) => *one,
+        _ => mail,
+    }
 }
 
 /// The invitation in a stored message. Reads only the store: the body is
@@ -1450,24 +1527,37 @@ pub fn load_invitation(
     email_id: i64,
     zone: String,
 ) -> Result<Option<InvitationDto>, String> {
-    let Some(r) = received(&app, email_id)? else {
+    invitation_of(&app, email_id, &zone)
+}
+
+fn invitation_of(app: &App, email_id: i64, zone: &str) -> Result<Option<InvitationDto>, String> {
+    let Some(r) = received(app, email_id)? else {
         return Ok(None);
     };
     let view = &r.invitation.view;
-    let viewer = ViewerZone::named(&zone, 2200);
+    let viewer = ViewerZone::named(zone, 2200);
     let first = event::Series::read(&r.invitation.body, 2200)
         .ok()
         .and_then(|s| s.instances(EARLIEST, LATEST, &viewer).into_iter().next());
     let stored = view
         .uid
         .as_deref()
-        .and_then(|uid| stored_by_uid(&app, r.calendar, uid));
+        .and_then(|uid| stored_by_uid(app, r.calendar, uid));
     let mine = edit::my_participant(&r.invitation.body, &r.me);
-    let writable = has_writable_calendar(&app, r.calendar);
+    let writable = has_writable_calendar(app, r.calendar);
     let my_status = stored
         .as_ref()
         .and_then(|o| my_status(&event::view(&o.effective()), &r.me))
         .or_else(|| my_status(view, &r.me));
+    let recurrence_id = invite::recurrence_id(&r.invitation).map(str::to_owned);
+    let comparison = stored.as_ref().and_then(|o| {
+        let body = o.effective();
+        invite::may_touch(&body, &r.invitation, &r.me).ok()?;
+        // An invitation to one occurrence is answered as before; only its
+        // cancellation is removed on its own.
+        (recurrence_id.is_none() || r.invitation.method == "CANCEL")
+            .then(|| invite::compare(&body, &r.invitation))
+    });
     Ok(Some(InvitationDto {
         method: r.invitation.method.clone(),
         title: view.title.clone(),
@@ -1481,6 +1571,19 @@ pub fn load_invitation(
         can_respond: r.invitation.method == "REQUEST" && mine.is_some() && writable,
         event_id: stored.map(|o| o.id.0),
         my_status,
+        freshness: comparison.as_ref().map(|c| c.freshness.as_str()),
+        changes: comparison
+            .as_ref()
+            .map(|c| c.changes.iter().map(|f| f.as_str()).collect())
+            .unwrap_or_default(),
+        previous: comparison.map(|c| version_of(&c.previous, &viewer)),
+        recurrence_id,
+        sequence: r
+            .invitation
+            .body
+            .get("sequence")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
     }))
 }
 
@@ -1554,19 +1657,44 @@ fn queue_reply(app: &App, r: &Received, answer: &itip::Answer) -> Result<bool, S
     Ok(true)
 }
 
+/// Writes an organizer's update of the whole series into the stored copy
+/// `o` (card ux-84): the message's event with `status` as the user's
+/// answer and the user's own reminders, colour and keywords kept. One queued
+/// edit without `notify`, so the server is not asked to send anything; the
+/// caller decides whether a reply goes out.
+fn apply_update(
+    app: &App,
+    r: &Received,
+    o: &StoredObject,
+    status: &ParticipationStatus,
+) -> Result<(), String> {
+    let key = edit::my_participant(&r.invitation.body, &r.me)
+        .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
+    let body = invite::applied(&o.effective(), &r.invitation, &key, status)
+        .ok_or("You are not on the list of people invited.")?;
+    done(app, ops::edit_object(&app.store, &SystemClock, o.id, body))
+}
+
 /// Answers an invitation: `accepted` or `tentative` stores the event (or
 /// updates the stored one) with the user's status; `declined` removes a
-/// stored copy; `remove` takes a cancelled meeting out of the calendar.
-/// Everything goes through the queue. For the first three, a reply is sent
-/// to the organizer through the mail queue (architecture document, "P3:
-/// sending invitations and free/busy").
+/// stored copy; `update` applies an organizer's update to the stored copy
+/// and keeps the answer; `remove` takes a cancelled meeting, or the one
+/// cancelled occurrence of it, out of the calendar. Everything goes through
+/// the queue. A reply is sent to the organizer through the mail queue
+/// (architecture document, "P3: sending invitations and free/busy") only
+/// when the answer changes: `update`, `remove` and choosing the answer the
+/// calendar already holds send nothing (card ux-84).
 #[tauri::command]
 pub fn respond_invitation(
     app: AppState<'_>,
     email_id: i64,
     response: String,
 ) -> Result<RespondDto, String> {
-    let r = received(&app, email_id)?
+    respond(&app, email_id, &response)
+}
+
+fn respond(app: &App, email_id: i64, response: &str) -> Result<RespondDto, String> {
+    let r = received(app, email_id)?
         .ok_or("This message has no invitation, or it is not downloaded yet.")?;
     let uid = r
         .invitation
@@ -1574,38 +1702,78 @@ pub fn respond_invitation(
         .uid
         .clone()
         .ok_or("The invitation has no identifier and cannot be added.")?;
-    let stored = stored_by_uid(&app, r.calendar, &uid);
+    let stored = stored_by_uid(app, r.calendar, &uid);
     if let Some(o) = &stored {
         invite::may_change(&o.effective(), &r.invitation, &r.me)
             .map_err(|why| format!("The meeting in your calendar was not changed: {why}."))?;
     }
+    let whole_series = invite::recurrence_id(&r.invitation).is_none();
+    // A message about one occurrence of a series in the calendar would
+    // replace or delete the whole series; only its cancellation is applied
+    // on its own (as an exclusion).
+    if !whole_series
+        && response != "remove"
+        && stored
+            .as_ref()
+            .is_some_and(|o| event::is_recurring(&o.effective()))
+    {
+        return Err("This message is about one occurrence of a repeating meeting in your calendar, which NoMailer cannot answer on its own yet. Answer the meeting from Calendar.".into());
+    }
     let clock = SystemClock;
-    let status = match response.as_str() {
+    let nothing_sent = RespondDto {
+        reply_queued: false,
+    };
+    let status = match response {
         "accepted" => ParticipationStatus::Accepted,
         "tentative" => ParticipationStatus::Tentative,
+        "update" => {
+            if r.invitation.method != "REQUEST" {
+                return Err("Only an invitation can update your calendar.".into());
+            }
+            if !whole_series {
+                return Err(
+                    "This update is for one occurrence and cannot be applied on its own yet. Answer it instead."
+                        .into(),
+                );
+            }
+            let o = stored
+                .ok_or("This meeting is not in your calendar, so there is nothing to update.")?;
+            let body = o.effective();
+            if invite::compare(&body, &r.invitation).freshness == invite::Freshness::Newer {
+                let current =
+                    invite::status_of(&body, &r.me).unwrap_or(ParticipationStatus::NeedsAction);
+                apply_update(app, &r, &o, &current)?;
+            }
+            return Ok(nothing_sent);
+        }
         "remove" => {
             if r.invitation.method != "CANCEL" {
                 return Err("Only a cancelled meeting can be removed.".into());
             }
             if let Some(o) = stored {
-                done(&app, ops::delete_object(&app.store, &clock, o.id))?;
+                let body = o.effective();
+                let result = match invite::recurrence_id(&r.invitation) {
+                    Some(rid) if event::is_recurring(&body) => ops::edit_object(
+                        &app.store,
+                        &clock,
+                        o.id,
+                        edit::exclude_occurrence(&body, rid),
+                    ),
+                    _ => ops::delete_object(&app.store, &clock, o.id),
+                };
+                done(app, result)?;
             }
-            return Ok(RespondDto {
-                reply_queued: false,
-            });
+            return Ok(nothing_sent);
         }
         "declined" => {
             if r.invitation.method != "REQUEST" {
                 return Err("Only an invitation can be declined.".into());
             }
             if let Some(o) = stored {
-                done(&app, ops::delete_object(&app.store, &clock, o.id))?;
+                done(app, ops::delete_object(&app.store, &clock, o.id))?;
             }
-            let reply_queued = queue_reply(
-                &app,
-                &r,
-                &itip::Answer::Reply(ParticipationStatus::Declined),
-            )?;
+            let reply_queued =
+                queue_reply(app, &r, &itip::Answer::Reply(ParticipationStatus::Declined))?;
             return Ok(RespondDto { reply_queued });
         }
         _ => return Err("Unknown response.".into()),
@@ -1613,16 +1781,35 @@ pub fn respond_invitation(
     if r.invitation.method != "REQUEST" {
         return Err("Only an invitation can be accepted.".into());
     }
+    if let Some(o) = stored.as_ref().filter(|_| whole_series) {
+        let body = o.effective();
+        if invite::status_of(&body, &r.me).as_ref() == Some(&status) {
+            if invite::compare(&body, &r.invitation).freshness == invite::Freshness::Newer {
+                apply_update(app, &r, o, &status)?;
+            }
+            return Ok(nothing_sent);
+        }
+    }
     let key = edit::my_participant(&r.invitation.body, &r.me)
         .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
-    let body: Map<String, Value> = edit::with_participation(&r.invitation.body, &key, &status)
-        .ok_or("You are not on the list of people invited.")?;
     // The server sends the reply itself for a change to its copy; not for
     // a copy the app adds (unverified) or deletes (checked: nothing sent).
-    let by_server = stored.is_some() && crate::mail::replies_by_server(&app, r.calendar);
+    let by_server = stored.is_some() && crate::mail::replies_by_server(app, r.calendar);
     let result = match stored {
-        Some(o) => ops::edit_object(&app.store, &clock, o.id, body),
+        Some(o) if whole_series => {
+            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
+                .ok_or("You are not on the list of people invited.")?;
+            ops::edit_object(&app.store, &clock, o.id, body)
+        }
+        Some(o) => {
+            let body = edit::with_participation(&r.invitation.body, &key, &status)
+                .ok_or("You are not on the list of people invited.")?;
+            ops::edit_object(&app.store, &clock, o.id, body)
+        }
         None => {
+            let body: Map<String, Value> =
+                edit::with_participation(&r.invitation.body, &key, &status)
+                    .ok_or("You are not on the list of people invited.")?;
             let calendars = app
                 .store
                 .collections(r.calendar, PimKind::Calendar)
@@ -1643,11 +1830,11 @@ pub fn respond_invitation(
             .map(|_| ())
         }
     };
-    done(&app, result)?;
+    done(app, result)?;
     if by_server {
         return Ok(RespondDto { reply_queued: true });
     }
-    let reply_queued = queue_reply(&app, &r, &itip::Answer::Reply(status))?;
+    let reply_queued = queue_reply(app, &r, &itip::Answer::Reply(status))?;
     Ok(RespondDto { reply_queued })
 }
 
@@ -2265,5 +2452,558 @@ mod unpaired_sender_tests {
             assert!(me.iter().any(|m| m == "ann.alias@example.test"));
             assert!(!me.iter().any(|m| m == "bob@example.test"));
         });
+    }
+}
+
+#[cfg(test)]
+mod invitation_update_tests {
+    //! Updates and cancellations of a meeting already in the calendar
+    //! (card ux-84), through the shell's own functions with a temporary
+    //! database: what the card is told, what is written through the queue
+    //! and when a reply is queued. Synthetic messages on `example.test`.
+
+    use super::*;
+    use nomailer_core::backend::mail::{
+        EmailSummary, MailboxRole, RemoteEmailId, RemoteMailbox, RemoteMailboxId,
+    };
+    use nomailer_core::backend::pim::{RemoteCollection, RemoteCollectionId};
+    use nomailer_core::backend::submit::{RemoteIdentity, RemoteIdentityId};
+    use nomailer_core::model::{NewAccount, OperationKind};
+
+    const MAIL_URL: &str = "https://mail.example.test/jmap";
+    const DAV_URL: &str = "dav://dav.example.test/?cal=https%3A%2F%2Fdav.example.test%2Fu%2F&address=me%40example.test&via=manual&sched=none";
+    const ZONE: &str = "Europe/Paris";
+
+    /// The meeting as the organizer sends it; `extra` lines go into the
+    /// event, `method` names the message.
+    fn ics(
+        method: &str,
+        sequence: u32,
+        stamp: &str,
+        start: &str,
+        room: &str,
+        extra: &str,
+    ) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nMETHOD:{method}\r\n\
+             BEGIN:VEVENT\r\nUID:design-review@example.test\r\nDTSTAMP:{stamp}\r\nSEQUENCE:{sequence}\r\n\
+             DTSTART;TZID=Europe/Paris:{start}\r\nDURATION:PT1H\r\nSUMMARY:Design review\r\n\
+             LOCATION:{room}\r\n{extra}ORGANIZER;CN=Organizer:mailto:organizer@example.test\r\n\
+             ATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.test\r\n\
+             ATTENDEE;CN=Other;PARTSTAT=ACCEPTED:mailto:other@example.test\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    fn message(ics: &str, method: &str) -> Vec<u8> {
+        format!(
+            "From: organizer@example.test\r\nTo: me@example.test\r\nSubject: Design review\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nSynthetic.\r\n\
+             --b\r\nContent-Type: text/calendar; method={method}; charset=utf-8\r\n\r\n{ics}\r\n--b--\r\n"
+        )
+        .into_bytes()
+    }
+
+    struct Env {
+        app: App,
+        dir: std::path::PathBuf,
+        mail: AccountId,
+        /// The account that holds the calendar: the mail account itself,
+        /// or a paired or unpaired calendars and contacts account.
+        calendar: AccountId,
+        next: std::cell::Cell<u32>,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Kind {
+        /// The mail account has calendars (JMAP).
+        Own,
+        /// A CalDAV account paired with the mail account.
+        Paired,
+        /// A CalDAV account paired with nothing.
+        Unpaired,
+    }
+
+    impl Env {
+        fn new(name: &str, kind: Kind) -> Self {
+            let (app, dir) = crate::dev_server_account_settings_test::test_app(name);
+            let add = |name: &str, url: &str, user: &str| {
+                app.store
+                    .create_account(&NewAccount {
+                        name: name.into(),
+                        session_url: url.into(),
+                        username: user.into(),
+                    })
+                    .unwrap()
+            };
+            let mail = add("Mail", MAIL_URL, "me@example.test");
+            app.store
+                .replace_identities(
+                    mail,
+                    &[RemoteIdentity {
+                        id: RemoteIdentityId("i".into()),
+                        name: Some("Me".into()),
+                        email: "me@example.test".into(),
+                        text_signature: String::new(),
+                        html_signature: String::new(),
+                    }],
+                )
+                .unwrap();
+            let mailbox = |id: &str, role| RemoteMailbox {
+                id: RemoteMailboxId(id.into()),
+                name: id.into(),
+                parent: None,
+                role: Some(role),
+                can_hold_emails: true,
+                total_emails: None,
+                unread_emails: None,
+                access: None,
+            };
+            app.store
+                .replace_mailboxes(
+                    mail,
+                    &[
+                        mailbox("in", MailboxRole::Inbox),
+                        mailbox("drafts", MailboxRole::Drafts),
+                        mailbox("sent", MailboxRole::Sent),
+                    ],
+                )
+                .unwrap();
+            let calendar = match kind {
+                Kind::Own => mail,
+                Kind::Paired | Kind::Unpaired => {
+                    let dav = add("Calendar", DAV_URL, "me");
+                    if matches!(kind, Kind::Paired) {
+                        app.store
+                            .set_account_pairing(dav, Some(mail), true)
+                            .unwrap();
+                    }
+                    dav
+                }
+            };
+            app.store
+                .replace_collections(
+                    calendar,
+                    PimKind::Calendar,
+                    &[RemoteCollection {
+                        id: RemoteCollectionId("work".into()),
+                        name: "Work".into(),
+                        color: None,
+                        sort_order: 0,
+                        is_default: true,
+                        is_visible: true,
+                        may_write: true,
+                        may_delete: true,
+                        may_share: false,
+                        share_with: None,
+                    }],
+                )
+                .unwrap();
+            Self {
+                app,
+                dir,
+                mail,
+                calendar,
+                next: std::cell::Cell::new(0),
+            }
+        }
+
+        /// A received message in the Inbox, its body downloaded.
+        fn receive(&self, ics: &str, method: &str) -> i64 {
+            let n = self.next.get() + 1;
+            self.next.set(n);
+            let remote = RemoteEmailId(format!("m{n}"));
+            self.app
+                .store
+                .upsert_emails(
+                    self.mail,
+                    &[EmailSummary {
+                        importance: Default::default(),
+                        cc: Vec::new(),
+                        id: remote.clone(),
+                        mailboxes: vec![RemoteMailboxId("in".into())],
+                        message_id: None,
+                        thread_id: None,
+                        references: Vec::new(),
+                        subject: None,
+                        from: Vec::new(),
+                        to: Vec::new(),
+                        received_at: Some(i64::from(n)),
+                        keywords: Default::default(),
+                        size: 1,
+                        preview: None,
+                        has_attachment: false,
+                    }],
+                )
+                .unwrap();
+            let id = self
+                .app
+                .store
+                .email_by_remote(self.mail, &remote)
+                .unwrap()
+                .unwrap();
+            self.app
+                .store
+                .set_raw_body(id, &message(ics, method), 1)
+                .unwrap();
+            id.0
+        }
+
+        fn load(&self, email: i64) -> InvitationDto {
+            invitation_of(&self.app, email, ZONE).unwrap().unwrap()
+        }
+
+        /// Replies queued in the mail account.
+        fn replies(&self) -> usize {
+            self.app
+                .store
+                .operations(self.mail)
+                .unwrap()
+                .iter()
+                .filter(|o| matches!(o.kind, OperationKind::Send(_)))
+                .count()
+        }
+
+        /// Queued calendar writes, with whether each asks the server to
+        /// notify.
+        fn writes(&self) -> Vec<bool> {
+            self.app
+                .store
+                .operations(self.calendar)
+                .unwrap()
+                .iter()
+                .filter_map(|o| match &o.kind {
+                    OperationKind::SaveObject { notify, .. }
+                    | OperationKind::DestroyObject { notify, .. } => Some(*notify),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn stored(&self, uid: &str) -> Option<StoredObject> {
+            stored_by_uid(&self.app, self.calendar, uid)
+        }
+
+        fn meeting(&self) -> Map<String, Value> {
+            self.stored("design-review@example.test")
+                .unwrap()
+                .effective()
+        }
+    }
+
+    const ORIGINAL_STAMP: &str = "20271101T080000Z";
+    const UPDATE_STAMP: &str = "20271103T080000Z";
+
+    /// The user accepted the original invitation; the organizer then
+    /// moved the meeting by an hour into another room (sequence 2).
+    fn accepted_then_moved(env: &Env) -> (i64, i64) {
+        let original = env.receive(
+            &ics(
+                "REQUEST",
+                0,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                "",
+            ),
+            "REQUEST",
+        );
+        assert_eq!(
+            env.load(original).freshness,
+            None,
+            "not in the calendar yet"
+        );
+        let answered = respond(&env.app, original, "accepted").unwrap();
+        assert!(answered.reply_queued);
+        assert_eq!(env.replies(), 1);
+        assert_eq!(env.load(original).freshness, Some("same"));
+        let update = env.receive(
+            &ics(
+                "REQUEST",
+                2,
+                UPDATE_STAMP,
+                "20271126T150000",
+                "Meeting room 3",
+                "",
+            ),
+            "REQUEST",
+        );
+        (original, update)
+    }
+
+    fn room(body: &Map<String, Value>) -> Vec<String> {
+        event::view(body).locations
+    }
+
+    fn my_answer(env: &Env) -> Option<ParticipationStatus> {
+        invite::status_of(&env.meeting(), &["me@example.test".to_owned()])
+    }
+
+    fn update_calendar_applies_without_a_reply(kind: Kind, name: &str) {
+        let env = Env::new(name, kind);
+        let (original, update) = accepted_then_moved(&env);
+        let before = env.meeting();
+        let writes = env.writes().len();
+
+        // Shown, not applied (invariant 7).
+        let card = env.load(update);
+        assert_eq!(card.freshness, Some("newer"));
+        assert_eq!(card.changes, vec!["when", "where"]);
+        let previous = card.previous.as_ref().unwrap();
+        assert_eq!(previous.location.as_deref(), Some("Meeting room 2"));
+        assert_eq!(card.my_status.as_deref(), Some("accepted"));
+        assert_eq!(card.start.unwrap() - previous.start.unwrap(), 3_600_000);
+        assert_eq!(env.meeting(), before);
+        assert_eq!(env.writes().len(), writes);
+
+        let done = respond(&env.app, update, "update").unwrap();
+        assert!(!done.reply_queued);
+        assert_eq!(env.replies(), 1, "no reply for Update calendar");
+        assert!(
+            env.writes().iter().all(|n| !n),
+            "never asks the server to notify"
+        );
+        assert_eq!(room(&env.meeting()), vec!["Meeting room 3".to_owned()]);
+        assert_eq!(env.meeting()["sequence"], serde_json::json!(2));
+        assert_eq!(my_answer(&env), Some(ParticipationStatus::Accepted));
+        assert_eq!(env.load(update).freshness, Some("same"));
+
+        // The original message is now older and cannot be answered.
+        let old = env.load(original);
+        assert_eq!(old.freshness, Some("older"));
+        assert!(respond(&env.app, original, "accepted").is_err());
+        assert!(respond(&env.app, original, "declined").is_err());
+        assert_eq!(room(&env.meeting()), vec!["Meeting room 3".to_owned()]);
+        assert_eq!(env.replies(), 1);
+    }
+
+    #[test]
+    fn update_calendar_applies_without_a_reply_for_every_kind_of_calendar() {
+        update_calendar_applies_without_a_reply(Kind::Own, "ux84-own");
+        update_calendar_applies_without_a_reply(Kind::Paired, "ux84-paired");
+        update_calendar_applies_without_a_reply(Kind::Unpaired, "ux84-unpaired");
+    }
+
+    #[test]
+    fn the_same_answer_applies_and_another_one_replies() {
+        let env = Env::new("ux84-answers", Kind::Own);
+        let (_, update) = accepted_then_moved(&env);
+        let mut alerts = env.meeting();
+        alerts.insert(
+            "alerts".into(),
+            serde_json::json!({"a": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}}}),
+        );
+        let id = env.stored("design-review@example.test").unwrap().id;
+        ops::edit_object(&env.app.store, &SystemClock, id, alerts).unwrap();
+
+        // Accept again: applied, nothing sent, the reminder kept.
+        let same = respond(&env.app, update, "accepted").unwrap();
+        assert!(!same.reply_queued);
+        assert_eq!(env.replies(), 1);
+        assert_eq!(room(&env.meeting()), vec!["Meeting room 3".to_owned()]);
+        assert_eq!(event::view(&env.meeting()).alerts.len(), 1);
+        // Again on the applied version: nothing written, nothing sent.
+        let writes = env.writes().len();
+        assert!(!respond(&env.app, update, "accepted").unwrap().reply_queued);
+        assert_eq!(env.writes().len(), writes);
+        assert_eq!(env.replies(), 1);
+        // A different answer is told to the organizer.
+        assert!(respond(&env.app, update, "tentative").unwrap().reply_queued);
+        assert_eq!(env.replies(), 2);
+        assert_eq!(my_answer(&env), Some(ParticipationStatus::Tentative));
+        // Decline removes the meeting and replies.
+        assert!(respond(&env.app, update, "declined").unwrap().reply_queued);
+        assert_eq!(env.replies(), 3);
+        assert!(env.stored("design-review@example.test").is_none());
+    }
+
+    #[test]
+    fn an_update_without_a_visible_change_waits_for_the_user() {
+        let env = Env::new("ux84-invisible", Kind::Own);
+        let original = env.receive(
+            &ics(
+                "REQUEST",
+                0,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                "",
+            ),
+            "REQUEST",
+        );
+        respond(&env.app, original, "accepted").unwrap();
+        let bumped = env.receive(
+            &ics(
+                "REQUEST",
+                1,
+                UPDATE_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                "",
+            ),
+            "REQUEST",
+        );
+        let writes = env.writes().len();
+        let card = env.load(bumped);
+        assert_eq!(card.freshness, Some("newer"));
+        assert!(card.changes.is_empty());
+        assert_eq!(env.writes().len(), writes, "loading writes nothing");
+        assert_eq!(
+            env.meeting()
+                .get("sequence")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            0
+        );
+        assert!(!respond(&env.app, bumped, "update").unwrap().reply_queued);
+        assert_eq!(env.meeting()["sequence"], serde_json::json!(1));
+        assert_eq!(env.replies(), 1);
+    }
+
+    #[test]
+    fn a_cancellation_removes_only_its_meeting_and_sends_nothing() {
+        let env = Env::new("ux84-cancel", Kind::Paired);
+        let (_, update) = accepted_then_moved(&env);
+        respond(&env.app, update, "update").unwrap();
+        // Another meeting of the same organizer, another uid.
+        let other_ics = ics(
+            "REQUEST",
+            0,
+            ORIGINAL_STAMP,
+            "20271127T140000",
+            "Room 9",
+            "",
+        )
+        .replace("design-review@", "other-meeting@");
+        let other = env.receive(&other_ics, "REQUEST");
+        respond(&env.app, other, "accepted").unwrap();
+        let replies = env.replies();
+
+        // A cancellation older than the calendar's version is refused.
+        let stale = env.receive(
+            &ics(
+                "CANCEL",
+                1,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                "",
+            ),
+            "CANCEL",
+        );
+        assert_eq!(env.load(stale).freshness, Some("older"));
+        assert!(respond(&env.app, stale, "remove").is_err());
+        assert!(env.stored("design-review@example.test").is_some());
+
+        let cancel = env.receive(
+            &ics(
+                "CANCEL",
+                3,
+                "20271104T080000Z",
+                "20271126T150000",
+                "Meeting room 3",
+                "STATUS:CANCELLED\r\n",
+            ),
+            "CANCEL",
+        );
+        let card = env.load(cancel);
+        assert_eq!(card.method, "CANCEL");
+        assert_eq!(card.freshness, Some("newer"));
+        assert!(card.event_id.is_some());
+        // Not an answer: the invitation answers are refused for it.
+        assert!(respond(&env.app, cancel, "accepted").is_err());
+        assert!(respond(&env.app, cancel, "update").is_err());
+        assert!(env.stored("design-review@example.test").is_some());
+
+        assert!(!respond(&env.app, cancel, "remove").unwrap().reply_queued);
+        assert!(env.stored("design-review@example.test").is_none());
+        assert!(env.stored("other-meeting@example.test").is_some());
+        assert_eq!(env.replies(), replies, "removing sends nothing");
+        assert!(env.writes().iter().all(|n| !n));
+        assert!(env.load(cancel).event_id.is_none());
+        // Remove on a REQUEST is refused.
+        assert!(respond(&env.app, other, "remove").is_err());
+    }
+
+    #[test]
+    fn a_cancelled_occurrence_is_excluded_not_the_series() {
+        let env = Env::new("ux84-occurrence", Kind::Own);
+        let weekly = "RRULE:FREQ=WEEKLY;COUNT=5\r\n";
+        let original = env.receive(
+            &ics(
+                "REQUEST",
+                0,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                weekly,
+            ),
+            "REQUEST",
+        );
+        respond(&env.app, original, "accepted").unwrap();
+        let cancel = env.receive(
+            &ics(
+                "CANCEL",
+                1,
+                UPDATE_STAMP,
+                "20271203T140000",
+                "Meeting room 2",
+                "RECURRENCE-ID;TZID=Europe/Paris:20271203T140000\r\n",
+            ),
+            "CANCEL",
+        );
+        let card = env.load(cancel);
+        assert_eq!(card.recurrence_id.as_deref(), Some("2027-12-03T14:00:00"));
+        assert_eq!(card.freshness, Some("newer"));
+        respond(&env.app, cancel, "remove").unwrap();
+        let series = env.meeting();
+        assert_eq!(
+            series["recurrenceOverrides"]["2027-12-03T14:00:00"]["excluded"],
+            serde_json::json!(true)
+        );
+        assert_eq!(env.replies(), 1);
+    }
+
+    #[test]
+    fn an_invitation_to_one_occurrence_is_not_compared() {
+        let env = Env::new("ux84-one", Kind::Own);
+        let weekly = "RRULE:FREQ=WEEKLY;COUNT=5\r\n";
+        let original = env.receive(
+            &ics(
+                "REQUEST",
+                0,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                weekly,
+            ),
+            "REQUEST",
+        );
+        respond(&env.app, original, "accepted").unwrap();
+        let one = env.receive(
+            &ics(
+                "REQUEST",
+                1,
+                UPDATE_STAMP,
+                "20271203T150000",
+                "Meeting room 2",
+                "RECURRENCE-ID;TZID=Europe/Paris:20271203T140000\r\n",
+            ),
+            "REQUEST",
+        );
+        assert_eq!(env.load(one).freshness, None);
+        assert!(respond(&env.app, one, "update").is_err());
+        // Answering it would replace or delete the whole series: refused.
+        assert!(respond(&env.app, one, "accepted").is_err());
+        assert!(respond(&env.app, one, "declined").is_err());
+        assert!(event::is_recurring(&env.meeting()));
+        assert_eq!(env.replies(), 1);
     }
 }

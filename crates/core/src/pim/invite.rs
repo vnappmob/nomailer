@@ -87,18 +87,17 @@ pub fn find(raw: &[u8]) -> Option<Invitation> {
     calendar_parts(raw).iter().find_map(|p| parse(p))
 }
 
-/// Whether answering `invitation` may change or remove `stored`, the
-/// stored event with the same `uid` (its effective body); `me` are the
+/// Whether `invitation` may touch `stored`, the stored event with the same
+/// `uid` (its effective body), whatever their versions; `me` are the
 /// account's own addresses. The message is untrusted and a `uid` is no
 /// secret (it travels in every invitation and forward), so it may touch
-/// only a meeting someone else organizes, only when it names the same
-/// organizer, and only when it is not older (`sequence`) than the stored
-/// copy (RFC 5546 section 2.1.5). The error says why, for the user.
+/// only a meeting someone else organizes, and only when it names the same
+/// organizer. The error says why, for the user.
 ///
 /// # Errors
 ///
 /// The reason the stored event may not be changed.
-pub fn may_change(
+pub fn may_touch(
     stored: &Map<String, Value>,
     invitation: &Invitation,
     me: &[String],
@@ -122,11 +121,311 @@ pub fn may_change(
             "this message names another organizer than the meeting in your calendar, so it cannot change it",
         );
     }
-    let sequence = |b: &Map<String, Value>| b.get("sequence").and_then(Value::as_u64).unwrap_or(0);
-    if sequence(&invitation.body) < sequence(stored) {
+    Ok(())
+}
+
+/// Whether answering `invitation` may change or remove `stored`: as
+/// [`may_touch`], and only when the message is not older than the stored
+/// copy ([`compare`]; RFC 5546 section 2.1.5).
+///
+/// # Errors
+///
+/// The reason the stored event may not be changed.
+pub fn may_change(
+    stored: &Map<String, Value>,
+    invitation: &Invitation,
+    me: &[String],
+) -> Result<(), &'static str> {
+    may_touch(stored, invitation, me)?;
+    if compare(stored, invitation).freshness == Freshness::Older {
         return Err("this message is older than the meeting in your calendar");
     }
     Ok(())
+}
+
+/// How a received message stands against the stored copy of its meeting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// A later version than the calendar's: not applied yet.
+    Newer,
+    /// The version in the calendar.
+    Same,
+    /// An earlier version than the calendar's.
+    Older,
+}
+
+impl Freshness {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Newer => "newer",
+            Self::Same => "same",
+            Self::Older => "older",
+        }
+    }
+}
+
+/// A field of a meeting the user sees on the invitation card, in the order
+/// the card lists changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Field {
+    When,
+    Where,
+    Title,
+    Repeats,
+    Description,
+}
+
+impl Field {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::When => "when",
+            Self::Where => "where",
+            Self::Title => "title",
+            Self::Repeats => "repeats",
+            Self::Description => "description",
+        }
+    }
+}
+
+/// A message compared with the stored copy of its meeting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    pub freshness: Freshness,
+    /// The visible fields that differ, in [`Field`] order.
+    pub changes: Vec<Field>,
+    /// What the message was compared with: the stored body, or for a
+    /// message about one occurrence, that occurrence of the stored series.
+    pub previous: Map<String, Value>,
+}
+
+/// The `RECURRENCE-ID` of a message about one occurrence of a series.
+#[must_use]
+pub fn recurrence_id(invitation: &Invitation) -> Option<&str> {
+    text(&invitation.body, "recurrenceId").filter(|r| !r.is_empty())
+}
+
+fn sequence(body: &Map<String, Value>) -> u64 {
+    body.get("sequence").and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The `updated` stamp (`DTSTAMP` of a message), in seconds.
+fn stamp(body: &Map<String, Value>) -> Option<i64> {
+    let s = text(body, "updated")?;
+    let s = s.split('.').next().unwrap_or(s);
+    super::edit::civil_seconds(s)
+}
+
+/// The first occurrence's start and end as instants, and whether it is all
+/// day; `None` when the body cannot be expanded.
+fn first_span(body: &Map<String, Value>) -> Option<(i64, i64, bool)> {
+    // The first occurrence is at the start, or for a rule whose days miss
+    // it, within a year after; a day either side covers every zone.
+    let civil = super::edit::civil_seconds(text(body, "start")?)?;
+    let from = civil.saturating_sub(2 * 86_400);
+    let until = civil.saturating_add(370 * 86_400);
+    let series = event::Series::read(body, event::year_of(until).saturating_add(1)).ok()?;
+    series
+        .instances(from, until, &event::ViewerZone::utc())
+        .into_iter()
+        .next()
+        .map(|i| (i.start, i.end, i.all_day))
+}
+
+fn trimmed(s: Option<&str>) -> String {
+    s.unwrap_or_default()
+        .replace("\r\n", "\n")
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// A recurrence rule without the members that only repeat a default
+/// (RFC 8984 section 4.3.3), so that a server's rewrite compares equal.
+fn rule_key(rule: &Value) -> Value {
+    let Some(map) = rule.as_object() else {
+        return rule.clone();
+    };
+    let mut out = map.clone();
+    out.remove("@type");
+    let default = |k: &str, v: &Value| match k {
+        "interval" => v.as_u64() == Some(1),
+        "rscale" => v
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("gregorian")),
+        "skip" => v.as_str() == Some("omit"),
+        "firstDayOfWeek" => v.as_str() == Some("mo"),
+        _ => false,
+    };
+    out.retain(|k, v| !v.is_null() && !default(k, v));
+    for (_, v) in &mut out {
+        if let Some(items) = v.as_array_mut() {
+            for item in items.iter_mut() {
+                if let Some(m) = item.as_object_mut() {
+                    m.remove("@type");
+                }
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// What the user sees of a series' repetition: its rules, explicit dates,
+/// exclusions and overrides, without the attendees' answers and alerts
+/// an override may carry.
+fn repeat_key(body: &Map<String, Value>) -> Value {
+    let mut rules: Vec<Value> = body
+        .get("recurrenceRules")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(r) = body.get("recurrenceRule").filter(|r| !r.is_null()) {
+        rules.push(r.clone());
+    }
+    let rules: Vec<Value> = rules.iter().map(rule_key).collect();
+    let excluded: Vec<Value> = body
+        .get("excludedRecurrenceRules")
+        .and_then(Value::as_array)
+        .map(|r| r.iter().map(rule_key).collect())
+        .unwrap_or_default();
+    let overrides: Map<String, Value> = body
+        .get("recurrenceOverrides")
+        .and_then(Value::as_object)
+        .map(|o| {
+            o.iter()
+                .map(|(rid, patch)| {
+                    let mut p = patch.as_object().cloned().unwrap_or_default();
+                    p.retain(|k, _| {
+                        k != "@type" && !k.starts_with("participants") && !k.starts_with("alerts")
+                    });
+                    (rid.clone(), Value::Object(p))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "rules": rules,
+        "dates": body.get("recurrenceDates").cloned().unwrap_or(Value::Null),
+        "excluded": excluded,
+        "overrides": overrides,
+    })
+}
+
+/// The visible fields that differ between two event bodies, in [`Field`]
+/// order.
+#[must_use]
+pub fn changes(before: &Map<String, Value>, after: &Map<String, Value>) -> Vec<Field> {
+    let (a, b) = (event::view(before), event::view(after));
+    let mut out = Vec::new();
+    let when_differs = match (first_span(before), first_span(after)) {
+        (Some(x), Some(y)) => x != y,
+        // Unreadable: compare what the body says.
+        _ => {
+            (&a.start, &a.time_zone, &a.duration, a.all_day)
+                != (&b.start, &b.time_zone, &b.duration, b.all_day)
+        }
+    };
+    if when_differs {
+        out.push(Field::When);
+    }
+    let places = |v: &event::EventView| -> Vec<String> {
+        v.locations.iter().map(|l| l.trim().to_owned()).collect()
+    };
+    if places(&a) != places(&b) {
+        out.push(Field::Where);
+    }
+    if a.title.trim() != b.title.trim() {
+        out.push(Field::Title);
+    }
+    if repeat_key(before) != repeat_key(after) {
+        out.push(Field::Repeats);
+    }
+    if trimmed(a.description.as_deref()) != trimmed(b.description.as_deref()) {
+        out.push(Field::Description);
+    }
+    out
+}
+
+/// Compares a message with `stored`, the stored event with the same `uid`
+/// (its effective body): by `sequence`, then, when the sequences are equal
+/// and a visible field differs, by `DTSTAMP` against the stored copy's
+/// `updated` (a missing stamp reads as newer). A message about one
+/// occurrence is compared with that occurrence of the stored series. Says
+/// nothing about whether the message may touch the event ([`may_touch`]).
+#[must_use]
+pub fn compare(stored: &Map<String, Value>, invitation: &Invitation) -> Comparison {
+    let previous = match recurrence_id(invitation) {
+        Some(rid) if event::is_recurring(stored) => event::occurrence_body(stored, rid),
+        _ => stored.clone(),
+    };
+    let changes = changes(&previous, &invitation.body);
+    let freshness = match sequence(&invitation.body).cmp(&sequence(&previous)) {
+        std::cmp::Ordering::Greater => Freshness::Newer,
+        std::cmp::Ordering::Less => Freshness::Older,
+        std::cmp::Ordering::Equal if changes.is_empty() => Freshness::Same,
+        std::cmp::Ordering::Equal => match (stamp(&invitation.body), stamp(&previous)) {
+            (Some(message), Some(calendar)) if message < calendar => Freshness::Older,
+            _ => Freshness::Newer,
+        },
+    };
+    Comparison {
+        freshness,
+        changes,
+        previous,
+    }
+}
+
+/// The user's participation status in `body`, found by `me`, the
+/// account's own addresses.
+#[must_use]
+pub fn status_of(body: &Map<String, Value>, me: &[String]) -> Option<event::ParticipationStatus> {
+    let key = super::edit::my_participant(body, me)?;
+    event::view(body)
+        .participants
+        .into_iter()
+        .find(|p| p.key == key)
+        .map(|p| p.status)
+}
+
+/// Members of the stored copy that are the user's own and an organizer's
+/// update does not carry: reminders, colour and keywords.
+const PERSONAL: &[&str] = &["alerts", "useDefaultAlerts", "color", "keywords"];
+
+/// The body that applies `invitation` (a whole series) to the calendar:
+/// the message's event with the participation status the user has in
+/// `stored` under `key` (their participant in the message), and the user's
+/// own reminders, colour and keywords from `stored`. `None` when `key` is
+/// not a participant of the message.
+#[must_use]
+pub fn applied(
+    stored: &Map<String, Value>,
+    invitation: &Invitation,
+    key: &str,
+    status: &event::ParticipationStatus,
+) -> Option<Map<String, Value>> {
+    let participants = invitation.body.get("participants")?.as_object()?;
+    participants.get(key)?.as_object()?;
+    // An unanswered meeting stays unanswered, as the message says it.
+    let mut body = if *status == event::ParticipationStatus::NeedsAction {
+        invitation.body.clone()
+    } else {
+        super::edit::with_participation(&invitation.body, key, status)?
+    };
+    for k in PERSONAL {
+        match stored.get(*k) {
+            Some(v) => {
+                body.insert((*k).to_owned(), v.clone());
+            }
+            None => {
+                body.remove(*k);
+            }
+        }
+    }
+    Some(body)
 }
 
 #[cfg(test)]
@@ -213,6 +512,236 @@ mod tests {
         assert!(me.is_some(), "{}", json!(inv.body));
         // The body can be expanded like a stored event.
         assert!(event::Series::read(&inv.body, 2028).is_ok());
+    }
+
+    /// The invitation of [`ICS`] with some of its lines replaced.
+    fn variant(edits: &[(&str, &str)]) -> Invitation {
+        let mut ics = ICS.to_owned();
+        for (from, to) in edits {
+            assert!(ics.contains(from), "{from}");
+            ics = ics.replacen(from, to, 1);
+        }
+        parse(ics.as_bytes()).unwrap()
+    }
+
+    /// The stored copy of [`ICS`]: answered, with the server's own stamp
+    /// and the user's reminder and colour.
+    fn stored_copy() -> Map<String, Value> {
+        let inv = variant(&[]);
+        let key =
+            super::super::edit::my_participant(&inv.body, &["me@example.test".into()]).unwrap();
+        let mut b = super::super::edit::with_participation(
+            &inv.body,
+            &key,
+            &event::ParticipationStatus::Accepted,
+        )
+        .unwrap();
+        b.insert("updated".into(), json!("2027-11-02T09:00:00Z"));
+        b.insert(
+            "alerts".into(),
+            json!({"a1": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}}}),
+        );
+        b.insert("color".into(), json!("#3366cc"));
+        b
+    }
+
+    #[test]
+    fn a_higher_sequence_is_newer_and_a_lower_one_older() {
+        let stored = stored_copy();
+        let update = variant(&[
+            (
+                "DTSTAMP:20271101T000000Z",
+                "DTSTAMP:20271103T000000Z\r\nSEQUENCE:2",
+            ),
+            (
+                "T140000\r\nDTEND;TZID=Europe/Paris:20271126T150000",
+                "T150000\r\nDTEND;TZID=Europe/Paris:20271126T160000",
+            ),
+            ("LOCATION:Meeting room 2", "LOCATION:Meeting room 3"),
+        ]);
+        let c = compare(&stored, &update);
+        assert_eq!(c.freshness, Freshness::Newer);
+        assert_eq!(c.changes, vec![Field::When, Field::Where]);
+        assert_eq!(
+            event::view(&c.previous).locations,
+            vec!["Meeting room 2".to_owned()]
+        );
+
+        // The calendar holds sequence 2; the original (0) is older, even
+        // with nothing visible changed.
+        let mut later = stored.clone();
+        later.insert("sequence".into(), json!(2));
+        assert_eq!(compare(&later, &variant(&[])).freshness, Freshness::Older);
+        assert!(may_change(&later, &variant(&[]), &["me@example.test".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn an_equal_sequence_is_compared_by_fields_then_stamp() {
+        let stored = stored_copy();
+        // The message the user answered: the same version.
+        let same = compare(&stored, &variant(&[]));
+        assert_eq!(same.freshness, Freshness::Same);
+        assert!(same.changes.is_empty());
+        // A change without a new sequence, stamped after the calendar's.
+        let later = variant(&[
+            ("DTSTAMP:20271101T000000Z", "DTSTAMP:20271105T000000Z"),
+            ("SUMMARY:Design review", "SUMMARY:Design review (moved)"),
+        ]);
+        let c = compare(&stored, &later);
+        assert_eq!(
+            (c.freshness, c.changes),
+            (Freshness::Newer, vec![Field::Title])
+        );
+        // The same change stamped before the calendar's copy was written.
+        let earlier = variant(&[("SUMMARY:Design review", "SUMMARY:Design review (moved)")]);
+        assert_eq!(compare(&stored, &earlier).freshness, Freshness::Older);
+        assert!(may_change(&stored, &earlier, &["me@example.test".to_owned()]).is_err());
+        // No stamp on the stored copy: newer.
+        let mut unstamped = stored.clone();
+        unstamped.remove("updated");
+        assert_eq!(compare(&unstamped, &earlier).freshness, Freshness::Newer);
+    }
+
+    #[test]
+    fn an_update_without_a_visible_change_lists_none() {
+        let stored = stored_copy();
+        let bumped = variant(&[(
+            "DTSTAMP:20271101T000000Z",
+            "DTSTAMP:20271103T000000Z\r\nSEQUENCE:1",
+        )]);
+        let c = compare(&stored, &bumped);
+        assert_eq!(c.freshness, Freshness::Newer);
+        assert!(c.changes.is_empty());
+    }
+
+    #[test]
+    fn changes_are_listed_in_card_order_and_ignore_rewrites() {
+        let base = variant(&[(
+            "LOCATION:Meeting room 2\r\n",
+            "LOCATION:Meeting room 2\r\nDESCRIPTION:Agenda\\nSlides\r\nRRULE:FREQ=WEEKLY;BYDAY=FR\r\n",
+        )])
+        .body;
+        let all = variant(&[
+            ("T140000\r\nDTEND", "T143000\r\nDTEND"),
+            (
+                "LOCATION:Meeting room 2\r\n",
+                "LOCATION:Room 5\r\nDESCRIPTION:Agenda only\r\nRRULE:FREQ=WEEKLY;BYDAY=TH\r\n",
+            ),
+            ("SUMMARY:Design review", "SUMMARY:Review"),
+        ])
+        .body;
+        assert_eq!(
+            changes(&base, &all),
+            vec![
+                Field::When,
+                Field::Where,
+                Field::Title,
+                Field::Repeats,
+                Field::Description
+            ]
+        );
+        // A server's rewrite: default rule members, `@type`, line ends and
+        // trailing spaces, an attendee's answer in an override.
+        let mut rewritten = base.clone();
+        let mut rule = rewritten["recurrenceRule"].as_object().cloned().unwrap();
+        rule.insert("interval".into(), json!(1));
+        rule.insert("rscale".into(), json!("gregorian"));
+        rewritten.insert("recurrenceRules".into(), json!([rule]));
+        rewritten.remove("recurrenceRule");
+        rewritten.insert("description".into(), json!("Agenda  \r\nSlides\n"));
+        rewritten.insert(
+            "recurrenceOverrides".into(),
+            json!({"2027-12-03T14:00:00": {"participants/2/participationStatus": "declined"}}),
+        );
+        let mut base_with = base.clone();
+        base_with.insert(
+            "recurrenceOverrides".into(),
+            json!({"2027-12-03T14:00:00": {}}),
+        );
+        assert_eq!(changes(&base_with, &rewritten), Vec::<Field>::new());
+        // An occurrence excluded by the organizer is a change of Repeats.
+        let mut excluded = base.clone();
+        excluded.insert(
+            "recurrenceOverrides".into(),
+            json!({"2027-12-03T14:00:00": {"excluded": true}}),
+        );
+        assert_eq!(changes(&base, &excluded), vec![Field::Repeats]);
+    }
+
+    #[test]
+    fn a_message_about_one_occurrence_is_compared_with_it() {
+        let mut series = stored_copy();
+        series.insert(
+            "recurrenceRule".into(),
+            json!({"@type": "RecurrenceRule", "frequency": "weekly"}),
+        );
+        let cancel = variant(&[
+            ("METHOD:REQUEST", "METHOD:CANCEL"),
+            (
+                "DTSTAMP:20271101T000000Z",
+                "DTSTAMP:20271104T000000Z\r\nSEQUENCE:1\r\nRECURRENCE-ID;TZID=Europe/Paris:20271203T140000",
+            ),
+            (
+                "DTSTART;TZID=Europe/Paris:20271126T140000",
+                "DTSTART;TZID=Europe/Paris:20271203T140000",
+            ),
+            (
+                "DTEND;TZID=Europe/Paris:20271126T150000",
+                "DTEND;TZID=Europe/Paris:20271203T150000",
+            ),
+        ]);
+        assert_eq!(recurrence_id(&cancel), Some("2027-12-03T14:00:00"));
+        let c = compare(&series, &cancel);
+        assert_eq!(c.freshness, Freshness::Newer);
+        assert!(c.changes.is_empty(), "{:?}", c.changes);
+        assert_eq!(recurrence_id(&variant(&[])), None);
+    }
+
+    #[test]
+    fn applying_keeps_the_answer_and_the_users_own_settings() {
+        let stored = stored_copy();
+        let update = variant(&[
+            (
+                "DTSTAMP:20271101T000000Z",
+                "DTSTAMP:20271103T000000Z\r\nSEQUENCE:2",
+            ),
+            ("LOCATION:Meeting room 2", "LOCATION:Meeting room 3"),
+        ]);
+        let me = ["me@example.test".to_owned()];
+        let key = super::super::edit::my_participant(&update.body, &me).unwrap();
+        let status = event::view(&stored)
+            .participants
+            .into_iter()
+            .find(|p| p.key == key)
+            .unwrap()
+            .status;
+        let body = applied(&stored, &update, &key, &status).unwrap();
+        let view = event::view(&body);
+        assert_eq!(view.locations, vec!["Meeting room 3".to_owned()]);
+        assert_eq!(body["sequence"], json!(2));
+        assert_eq!(
+            view.participants
+                .iter()
+                .find(|p| p.key == key)
+                .unwrap()
+                .status,
+            event::ParticipationStatus::Accepted
+        );
+        assert_eq!(body["alerts"], stored["alerts"]);
+        assert_eq!(body["color"], json!("#3366cc"));
+        // Unanswered stays unanswered, with the message's RSVP request.
+        let open = applied(
+            &stored,
+            &update,
+            &key,
+            &event::ParticipationStatus::NeedsAction,
+        )
+        .unwrap();
+        let mine = &open["participants"][key.as_str()];
+        assert_eq!(mine["participationStatus"], json!("needs-action"));
+        assert_eq!(mine["expectReply"], json!(true));
+        // Not a participant of the message.
+        assert!(applied(&stored, &update, "nobody", &status).is_none());
     }
 
     #[test]
