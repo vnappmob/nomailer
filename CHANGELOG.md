@@ -14,6 +14,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Invitations from a calendar account added by server address are sent through the mail account with the same address.** Such an account is not paired with a mail account; sending, updating and cancelling meetings and answering invitations now use one of your own mail accounts that has an identity for the right address, as the paired mail account does.
 
+- **Invitations sent as mail wait until the calendar server has the event.** For a calendar whose server sends no invitations (such as Radicale), invitations, updates and cancellations are now sent only after the change is saved on the calendar server. If the server refuses the change, nothing is sent, instead of attendees being invited to an event that is then gone.
+
 ### Changed
 
 - A calendars and contacts account that is not paired with a mail account is named after its login address.

@@ -1015,32 +1015,20 @@ impl Notify {
         Ok(())
     }
 
-    /// Queues the messages of a change the store accepted.
+    /// Holds the messages of a change to `object` the store accepted until
+    /// the calendar server has it (card ux-83): a refused change sends
+    /// nothing. Call before the queue is woken.
     fn send(
         &self,
         app: &App,
+        object: ObjectId,
         before: Option<&Map<String, Value>>,
         after: Option<&Map<String, Value>>,
     ) -> Result<(), String> {
         let Self::Mail(sender) = self else {
             return Ok(());
         };
-        itip::queue_organizer(
-            &app.store,
-            &OsRandom,
-            &SystemClock,
-            sender.mail,
-            before,
-            after,
-        )
-        .map_err(|e| {
-            format!(
-                "The event was saved, but the invitations were not sent: {}.",
-                e
-            )
-        })?;
-        app.wake_queue();
-        Ok(())
+        crate::held_invitations::hold(app, sender.mail, object, before, after)
     }
 }
 
@@ -1118,7 +1106,6 @@ pub fn create_event(
             return Err(pim_error(&e));
         }
     };
-    app.wake_queue();
     // The stored body: the store gave it its `uid`.
     let sent = app
         .store
@@ -1126,7 +1113,9 @@ pub fn create_event(
         .ok()
         .flatten()
         .map_or(body, |o| o.effective());
-    notify.send(&app, None, Some(&sent))?;
+    let held = notify.send(&app, id, None, Some(&sent));
+    app.wake_queue();
+    held?;
     Ok(id.0)
 }
 
@@ -1173,7 +1162,7 @@ pub fn update_event(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_inner(
+pub(crate) fn update_inner(
     app: &App,
     object: &StoredObject,
     recurrence_id: Option<String>,
@@ -1219,8 +1208,9 @@ fn update_inner(
                 ops::set_collections(&app.store, &clock, object.id, &[c])
                     .map_err(|e| pim_error(&e))?;
             }
+            let held = notify.send(app, object.id, Some(&series), Some(&body));
             app.wake_queue();
-            notify.send(app, Some(&series), Some(&body))?;
+            held?;
         }
         Scope::Following => {
             let id = needs_occurrence(recurrence_id.as_ref())?;
@@ -1258,19 +1248,21 @@ fn update_inner(
                 }
             }
             .map_err(|e| pim_error(&e))?;
-            app.wake_queue();
             let second = app
                 .store
                 .object(new)
                 .ok()
                 .flatten()
                 .map_or(second, |o| o.effective());
-            notify_second.send(app, None, Some(&second))?;
             let before = match &first {
                 Some(_) => series.clone(),
                 None => notify_first.prepared(Some(&series), series.clone()),
             };
-            notify_first.send(app, Some(&before), first.as_ref())?;
+            let held = notify_second
+                .send(app, new, None, Some(&second))
+                .and(notify_first.send(app, object.id, Some(&before), first.as_ref()));
+            app.wake_queue();
+            held?;
         }
     }
     Ok(())
@@ -1300,17 +1292,17 @@ pub fn move_event(
     let notify = check_notify(&app, object.account, &series, notify)?;
     let body = notify.prepared(Some(&series), body);
     notify.check(Some(&series), Some(&body))?;
-    done(
-        &app,
-        ops::edit_object_notify(
-            &app.store,
-            &SystemClock,
-            object.id,
-            body.clone(),
-            notify.server(),
-        ),
-    )?;
-    notify.send(&app, Some(&series), Some(&body))
+    ops::edit_object_notify(
+        &app.store,
+        &SystemClock,
+        object.id,
+        body.clone(),
+        notify.server(),
+    )
+    .map_err(|e| pim_error(&e))?;
+    let held = notify.send(&app, object.id, Some(&series), Some(&body));
+    app.wake_queue();
+    held
 }
 
 /// Deletes the series, one occurrence, or the occurrence and the later
@@ -1356,8 +1348,10 @@ pub fn delete_event(
         }
         None => ops::delete_object_notify(&app.store, &clock, object.id, notify.server()),
     };
-    done(&app, result)?;
-    notify.send(&app, Some(&before), after.as_ref())
+    result.map_err(|e| pim_error(&e))?;
+    let held = notify.send(&app, object.id, Some(&before), after.as_ref());
+    app.wake_queue();
+    held
 }
 
 // ---- invitations --------------------------------------------------------------
@@ -2155,6 +2149,78 @@ mod unpaired_sender_tests {
                 Some(first),
                 "the default"
             );
+        });
+    }
+
+    /// Card ux-83: the invitation of a new meeting waits for the calendar
+    /// server, so one the server refuses is never announced.
+    #[test]
+    fn mail_invitations_wait_for_the_calendar_write() {
+        with_app("ux83-notify", |app, dav| {
+            let mail = add(app, "Mail", MAIL_URL, "ann@example.test");
+            identify(app, mail, "ann@example.test");
+            app.store
+                .replace_collections(
+                    dav,
+                    PimKind::Calendar,
+                    &[nomailer_core::backend::pim::RemoteCollection {
+                        id: nomailer_core::backend::pim::RemoteCollectionId("/u/work/".into()),
+                        name: "Work".into(),
+                        color: None,
+                        sort_order: 0,
+                        is_default: true,
+                        is_visible: true,
+                        may_write: true,
+                        may_delete: true,
+                        may_share: false,
+                        share_with: None,
+                    }],
+                )
+                .unwrap();
+            let work = app.store.collections(dav, PimKind::Calendar).unwrap()[0].id;
+            let body = schedule::with_attendees(
+                &serde_json::json!({
+                    "@type": "Event",
+                    "title": "Synthetic meeting",
+                    "start": "2027-03-01T09:00:00",
+                    "timeZone": "Europe/Berlin",
+                    "duration": "PT1H",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                &[AttendeeInput {
+                    email: "bob@example.test".into(),
+                    name: None,
+                    kind: None,
+                }],
+                &organizer_me(app, dav).unwrap(),
+            );
+            let notify = check_notify(app, dav, &body, Some(true)).unwrap();
+            assert!(matches!(&notify, Notify::Mail(s) if s.mail == mail));
+            let id = ops::create_object_notify(
+                &app.store,
+                &OsRandom,
+                &SystemClock,
+                dav,
+                PimKind::Calendar,
+                &[work],
+                body,
+                notify.server(),
+            )
+            .unwrap();
+            let sent = app.store.object(id).unwrap().unwrap().effective();
+            notify.send(app, id, None, Some(&sent)).unwrap();
+            let sends = app
+                .store
+                .operations(mail)
+                .unwrap()
+                .iter()
+                .filter(|o| matches!(o.kind, nomailer_core::model::OperationKind::Send(_)))
+                .count();
+            assert_eq!(sends, 0, "nothing is sent before the calendar write");
+            assert_eq!(crate::held_invitations::count(app), 1, "held");
+            crate::held_invitations::forget(app);
         });
     }
 

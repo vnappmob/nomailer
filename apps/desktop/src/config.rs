@@ -314,6 +314,11 @@ impl Settings {
         }
     }
 
+    /// The directory that holds `settings.json`: the app's data directory.
+    pub fn dir(&self) -> &Path {
+        self.path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
     pub fn get(&self) -> Stored {
         self.current.lock().map(|s| s.clone()).unwrap_or_default()
     }

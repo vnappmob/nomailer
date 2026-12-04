@@ -134,6 +134,7 @@ mod eml;
 mod exports;
 mod files;
 mod freshness;
+mod held_invitations;
 mod http;
 mod imap_pool;
 mod import;
