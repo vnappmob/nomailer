@@ -140,6 +140,7 @@ export const nativeBridge: CoreBridge = {
   discoverDav: (address, url) => invokeChecked<DavDiscovery>("discover_dav", { address, url }),
   addDavAccount: (request) => invokeChecked<Account>("add_dav_account", { request }),
   setDavSamePassword: (accountId, same) => invoke<void>("set_dav_same_password", { accountId, same }),
+  setDavPairing: (accountId, mailId, samePassword) => invokeChecked<void>("set_dav_pairing", { accountId, mailId, samePassword }),
   changeDavServers: (accountId, calendars, contacts, save) =>
     invokeChecked<DavServerCheck>("change_dav_servers", { accountId, calendars, contacts, save }),
   repairDav: (accountId) => invokeChecked<DavServerCheck>("repair_dav", { accountId }),

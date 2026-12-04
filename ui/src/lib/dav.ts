@@ -167,3 +167,75 @@ export function serversEdited(stored: { calendars: string | null; contacts: stri
   const same = (a: string | null, b: string) => (a ?? "").trim() === b.trim();
   return !same(stored.calendars, typed.calendars) || !same(stored.contacts, typed.contacts);
 }
+
+/** The fields the pairing choices of card ux-82 read. */
+interface PairChoice extends OfferAccount {
+  name: string;
+  pairedWith?: number | null;
+  pairedSecret?: boolean;
+  dav?: { address?: string | null } | null;
+}
+
+/** Two addresses are the same, ignoring case and surrounding spaces. */
+export function sameAddress(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = (a ?? "").trim().toLowerCase();
+  return x !== "" && x === (b ?? "").trim().toLowerCase();
+}
+
+/** The address a CalDAV and CardDAV account is for: the one it was added with, else its user name. */
+export function davAddressOf(a: { username: string; dav?: { address?: string | null } | null }): string {
+  return a.dav?.address?.trim() || a.username;
+}
+
+/** One of the user's own mail accounts (not linked, not without mail). */
+function ownMail(a: OfferAccount): boolean {
+  return a.mail !== false && a.parentId == null && !a.dav;
+}
+
+/**
+ * The mail accounts a CalDAV and CardDAV account can be paired with (card
+ * ux-82, `settings-acct-sheet-dav-pair`, `settings-add-account-dav-manual-pair`):
+ * the user's own mail accounts, those with `address` first, each marked.
+ */
+export function mailChoices<T extends PairChoice>(address: string, all: readonly T[]): { account: T; same: boolean }[] {
+  const mails = all.filter(ownMail).map((account) => ({ account, same: sameAddress(account.username, address) }));
+  return [...mails.filter((m) => m.same), ...mails.filter((m) => !m.same)];
+}
+
+/**
+ * The "Show under" choice of Add account by server URL, as the user name is
+ * typed: the mail account with that address, else none
+ * (`settings-add-account-dav-manual-pair`). A comparison on this computer.
+ */
+export function showUnderFor<T extends PairChoice>(username: string, all: readonly T[]): T | null {
+  return mailChoices(username, all).find((m) => m.same)?.account ?? null;
+}
+
+/** The hint under "Show under" for the mail account chosen. */
+export function showUnderHint(mail: { name: string; username: string }, username: string): string {
+  return sameAddress(mail.username, username)
+    ? `Same address as ${mail.name}. Its calendars and contacts appear under ${mail.name}, and invitations are sent through it.`
+    : `Its calendars and contacts appear under ${mail.name}. Invitations will be sent from ${mail.username}.`;
+}
+
+/**
+ * The unpaired CalDAV and CardDAV accounts a mail account's General tab
+ * offers to pair (`settings-acct-sheet-general-dav-offer`): those with its
+ * address, while it has no paired account.
+ */
+export function pairOffers<T extends PairChoice>(mail: T, all: readonly T[]): T[] {
+  if (!ownMail(mail) || all.some((a) => a.pairedWith === mail.id)) return [];
+  return all.filter((a) => !!a.dav && a.pairedWith == null && sameAddress(davAddressOf(a), mail.username));
+}
+
+/**
+ * What unpairing changes that the user would not see (`settings-acct-sheet-dav-unpair`):
+ * whether it used the mail account's password, and the mail account that
+ * still sends its invitations (one with its address), if any. The
+ * confirmation opens only when `asks`.
+ */
+export function unpairNotes<T extends PairChoice>(a: T, all: readonly T[]): { password: boolean; sender: T | null; asks: boolean } {
+  const password = a.pairedWith != null && !!a.pairedSecret;
+  const sender = all.find((m) => ownMail(m) && sameAddress(m.username, davAddressOf(a))) ?? null;
+  return { password, sender, asks: password || sender === null };
+}

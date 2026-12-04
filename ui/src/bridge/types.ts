@@ -75,6 +75,14 @@ export interface CoreBridge {
   /** A paired CalDAV and CardDAV account uses, or stops using, its mail account's password (card p5-15). */
   setDavSamePassword(accountId: number, same: boolean): Promise<void>;
   /**
+   * Pairs a CalDAV and CardDAV account with one of the user's mail accounts,
+   * or ends its pairing with `mailId` null (card ux-82). With
+   * `samePassword`, the mail account's password is tried on the account's
+   * servers first and copied into its own keychain item only when accepted.
+   * Rejects with a `BridgeError`; nothing is stored then.
+   */
+  setDavPairing(accountId: number, mailId: number | null, samePassword: boolean): Promise<void>;
+  /**
    * Tests a CalDAV and CardDAV account's servers as edited, with its stored
    * password, and with `save` stores them once they answer. Rejects with a
    * `BridgeError`; nothing is stored then.
