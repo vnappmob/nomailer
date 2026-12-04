@@ -949,7 +949,7 @@
   function setQuotaLine(id: number, on: boolean) {
     quotaLine[id] = on;
     saveQuotaLine(() => localStorage, id, on);
-    // The main window reads the value from localStorage (a storage event) for the line under the account name.
+    // The main window reads the value from localStorage (a storage event) for the ring in the folder pane header.
     void notifyChanged("mail");
   }
 
@@ -1865,11 +1865,11 @@
                             <div class="af-c">
                               <span class="af-choice">
                                 <Switch
-                                  label="Show mailbox space under the account name"
+                                  label="Show mailbox space in the folder pane"
                                   checked={q !== undefined && quotaLine[a.id] !== false}
                                   disabled={q === undefined}
                                   onchange={(on) => setQuotaLine(a.id, on)}
-                                />Show mailbox space under the account name
+                                />Show mailbox space in the folder pane
                               </span>
                               {#if quotaLineHelp(qs)}
                                 <span class="af-help" data-quota-line-help={a.id}>{quotaLineHelp(qs)}</span>

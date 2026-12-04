@@ -37,6 +37,7 @@
   import { indexLetter, loadContactSort, sortContacts, sortKey } from "./contactPrefs";
 
   import { exportedText } from "./filesInOut";
+  import AccountTitle from "./AccountTitle.svelte";
   import { IS_MAC, shortcutLabel } from "./shortcuts";
   let {
     bridge,
@@ -705,8 +706,8 @@
           style={accountColourStyle(accounts, head.id)}
           data-account={t.account.id}
         >
-          <span class="account-name">{head.name}</span>
-          {#if isLinked(t.account)}<span class="shared-pill">Shared</span>{:else}<span class="address">{head.username}</span>{/if}
+          <AccountTitle name={head.name} address={head.username} />
+          {#if isLinked(t.account)}<span class="shared-pill">Shared</span>{/if}
         </div>
         {#if line}<p class="dav-st" class:err={line.error} data-dav-sync={t.account.id}>{line.text}</p>{/if}
         {#each t.books as b (b.id)}
@@ -1079,7 +1080,7 @@
     min-height: var(--nav-row-h);
     align-items: center;
   }
-  .account-name {
+  .account :global([data-account-title]) {
     font-weight: var(--weight-strong);
   }
   /* The account colour as a 3 px bar at the header's edge, with two or more accounts (D50). */
@@ -1101,14 +1102,6 @@
   }
   .without {
     margin-top: var(--space-3);
-  }
-  .address {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-tertiary);
-    font-size: var(--text-xs);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .note {
     margin: 0;

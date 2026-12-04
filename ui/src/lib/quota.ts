@@ -13,8 +13,9 @@ export function quotaAdvice(quota: Pick<Quota, "level">): string | null {
 }
 
 /**
- * How the folder pane's mailbox space line looks (card ux-71, mockup
- * `mail-quota`): normal, orange above 80 percent used, red above 99. The
+ * How an account header's mailbox space ring looks (cards ux-71 and ux-79,
+ * mockup `mail-acct-quota`): normal, orange with a "!" above 80 percent used,
+ * a solid red disc with a "!" above 99. The
  * ratio is read from the bytes, since `Quota.percent` is rounded down.
  */
 export type QuotaTone = "ok" | "warn" | "over";
@@ -28,11 +29,6 @@ export function quotaTone(quota: Pick<Quota, "used" | "limit">): QuotaTone {
   if (ratio > QUOTA_OVER_ABOVE) return "over";
   if (ratio > QUOTA_WARN_ABOVE) return "warn";
   return "ok";
-}
-
-/** The line stays visible when its account section is collapsed once it is orange or red. */
-export function quotaStaysVisible(quota: Pick<Quota, "used" | "limit">): boolean {
-  return quotaTone(quota) !== "ok";
 }
 
 /** The tooltip, also shown on keyboard focus: "74% used · 6.9 GB of 9.3 GB". */
