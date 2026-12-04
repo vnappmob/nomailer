@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-04
+
 ### Added
 
 - **Create a calendar or an address book on an empty CalDAV and CardDAV server.** When the server of a calendars and contacts account has none yet, Calendar and Contacts say so under the account and offer Create a calendar… or Create an address book…, where the server allows it. The new calendar or address book shows at once and is created on the server when you are online; if the server refuses, the reason shows with Try again. Add account offers to create a "Calendar" and a "Contacts" when the server has none, ticked by default.
@@ -242,7 +244,10 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.17...HEAD
+[0.1.17]: https://github.com/vnappmob/nomailer/compare/v0.1.16...v0.1.17
+[0.1.16]: https://github.com/vnappmob/nomailer/compare/v0.1.15...v0.1.16
+[0.1.15]: https://github.com/vnappmob/nomailer/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/vnappmob/nomailer/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/vnappmob/nomailer/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/vnappmob/nomailer/compare/v0.1.11...v0.1.12
