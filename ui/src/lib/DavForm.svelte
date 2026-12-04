@@ -6,10 +6,14 @@
   // asks for the password, which goes only to those hosts after Add. When the
   // address is one of the user's mail accounts, the new account is paired
   // with it (slice 3) and uses its password unless the user clears the box.
+  // With a server URL, "Show under" picks the mail account to pair with
+  // (card ux-82, `settings-add-account-dav-manual-pair`): the one whose
+  // address is the user name, as it is typed, until the user chooses; the
+  // password box then starts cleared.
   import type { Snippet } from "svelte";
   import type { Account, CoreBridge, DavDiscovery } from "../bridge";
   import { BridgeError } from "../bridge";
-  import { domainOf, foundHosts, hostList, lookedLines, pairingFor, urlProblem, viaText } from "./dav";
+  import { domainOf, foundHosts, hostList, lookedLines, mailChoices, pairingFor, showUnderFor, showUnderHint, urlProblem, viaText } from "./dav";
   import Icon from "./Icon.svelte";
   import Sheet from "./Sheet.svelte";
 
@@ -46,12 +50,21 @@
   let search = 0;
 
   const urlError = $derived(manual ? urlProblem(url) : null);
-  /** The mail account of the address typed, which the new account is paired with (`settings-add-account-dav`). */
-  const pair = $derived(manual ? null : pairingFor(address, accounts));
+  /** The user's own choice under "Show under" (an account id, or `null` for None); `undefined` until they make one. */
+  let underChosen = $state<number | null | undefined>(undefined);
+  const underChoices = $derived(mailChoices(username, accounts));
+  /** "Show under" on the server URL path: the user's choice, else the mail account whose address is the user name. */
+  const under = $derived(
+    underChosen === undefined ? (showUnderFor(username, accounts)?.id ?? null) : underChosen,
+  );
+  /** The mail account the new account is paired with: of the address typed (`settings-add-account-dav`), or chosen under "Show under". */
+  const pair = $derived(manual ? (underChoices.find((c) => c.account.id === under)?.account ?? null) : pairingFor(address, accounts));
+  /** The mail account's password can be shared: it has one (not a browser sign-in). */
+  const sharable = $derived(pair !== null && pair.signIn !== "oauth");
   let same = $state(true);
   /** Create "Calendar" and "Contacts" where the server has none (`settings-add-account-dav-empty`, card ux-80). */
   let createMissing = $state(true);
-  const asksPassword = $derived(pair === null || !same);
+  const asksPassword = $derived(!sharable || !same);
   const hosts = $derived(found ? foundHosts(found) : []);
   /** The address the account is for: the user name when a URL was entered. */
   const who = $derived(manual ? username.trim() : address.trim());
@@ -86,7 +99,8 @@
   function change() {
     found = null;
     password = "";
-    same = true;
+    // Ticked on the address path; a server entered by hand often has a password of its own.
+    same = !manual;
     error = null;
     passwordRefused = false;
     phase = "form";
@@ -117,7 +131,7 @@
         username: manual ? username.trim() : null,
         password: asksPassword ? password : "",
         pairedWith: pair?.id ?? null,
-        samePassword: pair !== null && same,
+        samePassword: sharable && same,
         createMissing,
       });
       onadded(account);
@@ -182,6 +196,8 @@
       <p class="paired" data-dav-paired={pair.id}>
         <Icon name="link" size={14} /><span>Paired with <b>{pair.name}</b> ({pair.username}): shown under it in Calendar and Contacts.</span>
       </p>
+    {/if}
+    {#if pair && sharable}
       <label class="opt">
         <input
           type="checkbox"
@@ -298,6 +314,22 @@
         User name
         <input type="text" autocomplete="username" spellcheck="false" bind:value={username} data-dav-username />
       </label>
+      {#if underChoices.length > 0}
+        <label class="fld">
+          Show under
+          <select
+            value={under === null ? "" : String(under)}
+            onchange={(e) => (underChosen = e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}
+            data-dav-show-under
+          >
+            {#each underChoices as c (c.account.id)}
+              <option value={String(c.account.id)}>{c.account.name} · {c.account.username}</option>
+            {/each}
+            <option value="">None (separate account)</option>
+          </select>
+          {#if pair}<span class="hint" data-dav-show-under-hint>{showUnderHint(pair, username)}</span>{/if}
+        </label>
+      {/if}
     {:else}
       <label class="fld">
         Email address

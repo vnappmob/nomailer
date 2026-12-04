@@ -42,6 +42,7 @@ fn main() {
             "dav_sync_states",
             "sync_pim_on_open",
             "set_dav_same_password",
+            "set_dav_pairing",
             "change_dav_servers",
             "repair_dav",
             "remove_account",

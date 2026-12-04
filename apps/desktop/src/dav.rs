@@ -578,13 +578,16 @@ fn pairable(app: &App, id: AccountId) -> Result<Account, Failure> {
 
 /// The password of the mail account a new DAV account is paired with,
 /// read once to copy it into the new account's own item (D83, "Secret").
-async fn mail_password(app: &App, mail: &Account) -> Result<String, Failure> {
+async fn mail_password(
+    secrets: &impl nomailer_core::shell::SecretStore,
+    mail: &Account,
+) -> Result<String, Failure> {
     if nomailer_backend_imap::AccountAddress::signs_in_with_oauth(&mail.session_url) {
         return Err(Failure::other(
             "This mail account signs in through the browser. Type the password for the calendars.",
         ));
     }
-    match app.secrets.get(&secret_key(mail.id)).await {
+    match secrets.get(&secret_key(mail.id)).await {
         Ok(Some(p)) if !p.is_empty() => Ok(p),
         _ => Err(Failure::other(
             "The password of the mail account could not be read. Type it here.",
@@ -651,7 +654,7 @@ pub async fn add_request(app: &App, request: NewDavAccount) -> Result<Account, F
         .map(|id| pairable(app, AccountId(id)))
         .transpose()?;
     let password = match (&mail, same_password) {
-        (Some(m), true) => mail_password(app, m).await?,
+        (Some(m), true) => mail_password(&app.secrets, m).await?,
         _ => password,
     };
     let mut account = add(
@@ -765,6 +768,130 @@ pub fn set_dav_same_password(
         .set_account_pairing(id, account.paired_with, same)
         .map_err(|e| store_error(&e))?;
     crate::windows::notify(&handle, "accounts");
+    Ok(())
+}
+
+/// Pairs a stored DAV account with one of the user's own mail accounts, or
+/// ends its pairing with `mail` set to `None` (card ux-82, "Pairing after
+/// adding" in the architecture document).
+///
+/// Pairing takes the mail account's colour when the pairing changes. With
+/// `same_password`, the mail account's password is read, `sign_in` must
+/// accept it for the DAV servers, and only then is it written into the DAV
+/// account's own secret item; without it nothing is copied. Unpairing an
+/// account that used the mail account's password makes sure its own item
+/// holds a password (copying the mail account's when the item is empty) and
+/// keeps the colour. Nothing is synced and nothing changes on the server.
+///
+/// # Errors
+///
+/// The account is not a DAV account, the mail account is not one of the
+/// user's own mail accounts, its password cannot be read, `sign_in`
+/// refused it, or the store or the secret store failed. Nothing is stored
+/// when the sign-in fails.
+pub(crate) async fn set_pairing<F, Fut>(
+    store: &impl Store,
+    secrets: &impl nomailer_core::shell::SecretStore,
+    id: AccountId,
+    mail: Option<AccountId>,
+    same_password: bool,
+    sign_in: F,
+) -> Result<(), Failure>
+where
+    F: FnOnce(Account, String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), Failure>>,
+{
+    let account = store
+        .account(id)
+        .map_err(|e| Failure::other(store_error(&e)))?
+        .ok_or_else(|| Failure::other("The account is gone."))?;
+    if DavAddress::parse(&account.session_url).is_none() {
+        return Err(Failure::other(
+            "This is not a calendars and contacts account.",
+        ));
+    }
+    let Some(mail_id) = mail else {
+        if account.paired_secret
+            && let Some(previous) = account.paired_with
+        {
+            let own = secrets.get(&secret_key(id)).await.ok().flatten();
+            if own.is_none_or(|p| p.is_empty())
+                && let Ok(Some(p)) = secrets.get(&secret_key(previous)).await
+                && !p.is_empty()
+            {
+                secrets.set(&secret_key(id), &p).await.map_err(|e| {
+                    Failure::other(format!(
+                        "Could not save the password in the Keychain ({e:?})."
+                    ))
+                })?;
+            }
+        }
+        store
+            .set_account_pairing(id, None, false)
+            .map_err(|e| Failure::other(store_error(&e)))?;
+        crate::logging::info("account", &format!("account {}: unpaired", id.0));
+        return Ok(());
+    };
+    let mail = store
+        .account(mail_id)
+        .map_err(|e| Failure::other(store_error(&e)))?
+        .filter(|a| {
+            a.id != id && a.parent.is_none() && crate::subscription::provides_mail(&a.session_url)
+        })
+        .ok_or_else(|| Failure::other("That mail account is gone."))?;
+    if same_password {
+        let password = mail_password(secrets, &mail).await?;
+        sign_in(account.clone(), password.clone()).await?;
+        secrets.set(&secret_key(id), &password).await.map_err(|e| {
+            Failure::other(format!(
+                "Could not save the password in the Keychain ({e:?})."
+            ))
+        })?;
+    }
+    store
+        .set_account_pairing(id, Some(mail.id), same_password)
+        .map_err(|e| Failure::other(store_error(&e)))?;
+    if account.paired_with != Some(mail.id)
+        && let Some(colour) = mail.colour
+    {
+        // Best effort, as when it is added paired: the pairing stands.
+        let _ = store.set_account_colour(id, Some(colour));
+    }
+    crate::logging::info(
+        "account",
+        &format!("account {}: paired with account {}", id.0, mail.id.0),
+    );
+    Ok(())
+}
+
+/// The user paired a DAV account with a mail account, changed the pairing
+/// or ended it in the account's General tab or with Pair on the mail
+/// account (card ux-82); see [`set_pairing`]. With `same_password`, the
+/// mail account's password is sent only to the DAV account's own servers.
+#[tauri::command]
+pub async fn set_dav_pairing(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    account_id: i64,
+    mail_id: Option<i64>,
+    same_password: bool,
+) -> Result<(), crate::commands::FailureDto> {
+    let app = std::sync::Arc::clone(&app);
+    let id = AccountId(account_id);
+    crate::commands::blocking_checked(move || {
+        let app = &app;
+        crate::commands::block_on(set_pairing(
+            &app.store,
+            &app.secrets,
+            id,
+            mail_id.map(AccountId),
+            same_password,
+            |account, password| async move { check(app, &account, &password).await },
+        ))
+    })
+    .await?;
+    crate::windows::notify(&handle, "accounts");
+    announce(&handle, id);
     Ok(())
 }
 
@@ -975,4 +1102,256 @@ pub async fn repair_dav(
     let app = std::sync::Arc::clone(&app);
     let id = AccountId(account_id);
     crate::commands::blocking_checked(move || crate::commands::block_on(repair(&app, id))).await
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    //! Card ux-82: pairing a stored DAV account, and ending its pairing,
+    //! with an in-memory store and secret store; the sign-in is replaced.
+    use super::*;
+    use nomailer_core::shell::secrets::SecretError;
+    use nomailer_store_sqlite::SqliteStore;
+    use std::cell::{Cell, RefCell};
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    const MAIL_URL: &str = "imaps://imap.example.test:993?smtp=smtp.example.test:465";
+    const DAV_URL: &str = "dav://cal.example.test/?cal=https%3A%2F%2Fcal.example.test%2Fu%2F&address=minh%40example.test&via=manual";
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("the fakes never wait"),
+        }
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        items: RefCell<HashMap<String, String>>,
+    }
+
+    impl nomailer_core::shell::SecretStore for Fake {
+        async fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            Ok(self.items.borrow().get(key).cloned())
+        }
+        async fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
+            self.items.borrow_mut().insert(key.into(), secret.into());
+            Ok(())
+        }
+        async fn delete(&self, key: &str) -> Result<(), SecretError> {
+            self.items.borrow_mut().remove(key);
+            Ok(())
+        }
+    }
+
+    impl Fake {
+        fn item(&self, id: AccountId) -> Option<String> {
+            self.items.borrow().get(&secret_key(id)).cloned()
+        }
+        fn put(&self, id: AccountId, secret: &str) {
+            self.items
+                .borrow_mut()
+                .insert(secret_key(id), secret.into());
+        }
+    }
+
+    struct Setup {
+        store: SqliteStore,
+        secrets: Fake,
+        mail: AccountId,
+        dav: AccountId,
+    }
+
+    /// A mail account in colour 2 with "mail-secret", and a standalone DAV
+    /// account in colour 5 with "own-secret".
+    fn setup() -> Setup {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let new = |name: &str, url: &str| {
+            store
+                .create_account(&NewAccount {
+                    name: name.into(),
+                    session_url: url.into(),
+                    username: "minh@example.test".into(),
+                })
+                .unwrap()
+        };
+        let mail = new("Personal", MAIL_URL);
+        let dav = new("minh@example.test", DAV_URL);
+        store.set_account_colour(mail, Some(2)).unwrap();
+        store.set_account_colour(dav, Some(5)).unwrap();
+        let secrets = Fake::default();
+        secrets.put(mail, "mail-secret");
+        secrets.put(dav, "own-secret");
+        Setup {
+            store,
+            secrets,
+            mail,
+            dav,
+        }
+    }
+
+    fn pair(
+        s: &Setup,
+        mail: Option<AccountId>,
+        same: bool,
+        accept: bool,
+    ) -> (Result<(), Failure>, Vec<String>) {
+        let tried = RefCell::new(Vec::new());
+        let result = run(set_pairing(
+            &s.store,
+            &s.secrets,
+            s.dav,
+            mail,
+            same,
+            |_, password| {
+                tried.borrow_mut().push(password);
+                async move {
+                    if accept {
+                        Ok(())
+                    } else {
+                        Err(Failure::new(
+                            nomailer_core::backend::mail::ErrorKind::Auth,
+                            "refused".to_owned(),
+                        ))
+                    }
+                }
+            },
+        ));
+        (result, tried.into_inner())
+    }
+
+    fn stored(s: &Setup) -> Account {
+        s.store.account(s.dav).unwrap().unwrap()
+    }
+
+    #[test]
+    fn pairing_without_the_password_copies_nothing_and_takes_the_colour() {
+        let s = setup();
+        let (result, tried) = pair(&s, Some(s.mail), false, true);
+        result.unwrap();
+        assert!(tried.is_empty(), "no sign-in without the shared password");
+        let a = stored(&s);
+        assert_eq!(a.paired_with, Some(s.mail));
+        assert!(!a.paired_secret);
+        assert_eq!(a.colour, Some(2));
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("own-secret"));
+    }
+
+    #[test]
+    fn the_shared_password_is_tried_before_it_is_stored() {
+        let s = setup();
+        let (result, tried) = pair(&s, Some(s.mail), true, true);
+        result.unwrap();
+        assert_eq!(tried, ["mail-secret"]);
+        let a = stored(&s);
+        assert_eq!((a.paired_with, a.paired_secret), (Some(s.mail), true));
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("mail-secret"));
+        assert_eq!(s.secrets.item(s.mail).as_deref(), Some("mail-secret"));
+    }
+
+    #[test]
+    fn a_refused_shared_password_stores_nothing() {
+        let s = setup();
+        let (result, tried) = pair(&s, Some(s.mail), true, false);
+        assert_eq!(
+            result.unwrap_err().kind,
+            nomailer_core::backend::mail::ErrorKind::Auth
+        );
+        assert_eq!(tried, ["mail-secret"]);
+        let a = stored(&s);
+        assert_eq!(
+            (a.paired_with, a.paired_secret, a.colour),
+            (None, false, Some(5))
+        );
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("own-secret"));
+    }
+
+    #[test]
+    fn a_mail_password_that_cannot_be_read_stores_nothing() {
+        let s = setup();
+        s.secrets.items.borrow_mut().remove(&secret_key(s.mail));
+        let (result, tried) = pair(&s, Some(s.mail), true, true);
+        assert!(result.is_err());
+        assert!(tried.is_empty());
+        assert_eq!(stored(&s).paired_with, None);
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("own-secret"));
+    }
+
+    #[test]
+    fn unpairing_keeps_the_colour_and_the_password_in_use() {
+        let s = setup();
+        pair(&s, Some(s.mail), true, true).0.unwrap();
+        let (result, tried) = pair(&s, None, false, true);
+        result.unwrap();
+        assert!(tried.is_empty());
+        let a = stored(&s);
+        assert_eq!(
+            (a.paired_with, a.paired_secret, a.colour),
+            (None, false, Some(2))
+        );
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("mail-secret"));
+        // A later change of the mail account's password does not reach it.
+        s.secrets.put(s.mail, "changed");
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("mail-secret"));
+    }
+
+    #[test]
+    fn unpairing_a_shared_password_without_an_own_item_copies_it() {
+        let s = setup();
+        pair(&s, Some(s.mail), true, true).0.unwrap();
+        s.secrets.items.borrow_mut().remove(&secret_key(s.dav));
+        pair(&s, None, false, true).0.unwrap();
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("mail-secret"));
+    }
+
+    #[test]
+    fn unpairing_an_own_password_copies_nothing() {
+        let s = setup();
+        pair(&s, Some(s.mail), false, true).0.unwrap();
+        s.secrets.items.borrow_mut().remove(&secret_key(s.dav));
+        pair(&s, None, false, true).0.unwrap();
+        assert_eq!(s.secrets.item(s.dav), None);
+        assert_eq!(stored(&s).paired_with, None);
+    }
+
+    #[test]
+    fn keeping_the_pairing_keeps_a_colour_chosen_since() {
+        let s = setup();
+        pair(&s, Some(s.mail), false, true).0.unwrap();
+        s.store.set_account_colour(s.dav, Some(7)).unwrap();
+        pair(&s, Some(s.mail), true, true).0.unwrap();
+        assert_eq!(stored(&s).colour, Some(7));
+        assert!(stored(&s).paired_secret);
+    }
+
+    #[test]
+    fn only_a_mail_account_of_the_user_can_be_paired() {
+        let s = setup();
+        let other = s
+            .store
+            .create_account(&NewAccount {
+                name: "Other calendars".into(),
+                session_url: DAV_URL.into(),
+                username: "x@example.test".into(),
+            })
+            .unwrap();
+        assert!(pair(&s, Some(other), false, true).0.is_err());
+        assert!(pair(&s, Some(s.dav), false, true).0.is_err());
+        assert_eq!(stored(&s).paired_with, None);
+        let calls = Cell::new(0);
+        let not_dav = run(set_pairing(
+            &s.store,
+            &s.secrets,
+            s.mail,
+            None,
+            false,
+            |_, _| {
+                calls.set(calls.get() + 1);
+                async { Ok(()) }
+            },
+        ));
+        assert!(not_dav.is_err());
+        assert_eq!(calls.get(), 0);
+    }
 }

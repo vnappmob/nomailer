@@ -357,6 +357,7 @@ fn main() {
             dav::add_dav_account,
             dav::dav_sync_states,
             dav::set_dav_same_password,
+            dav::set_dav_pairing,
             dav::change_dav_servers,
             dav::repair_dav,
             dav::sync_pim_on_open,

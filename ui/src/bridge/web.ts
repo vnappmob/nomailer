@@ -187,6 +187,7 @@ export const bridge: CoreBridge = {
   discoverDav: notYet("CalDAV and CardDAV accounts"),
   addDavAccount: notYet("CalDAV and CardDAV accounts"),
   setDavSamePassword: notYet("CalDAV and CardDAV accounts"),
+  setDavPairing: notYet("CalDAV and CardDAV accounts"),
   changeDavServers: notYet("CalDAV and CardDAV accounts"),
   repairDav: notYet("CalDAV and CardDAV accounts"),
   davSyncStates: () => Promise.resolve([]),

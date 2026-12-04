@@ -25,6 +25,7 @@
     "allow-discover-dav",
     "allow-add-dav-account",
     "allow-set-dav-same-password",
+    "allow-set-dav-pairing",
     "allow-change-dav-servers",
     "allow-repair-dav",
     "allow-remove-account",

@@ -7,8 +7,10 @@
   import DavForm from "../lib/DavForm.svelte";
   import AddKind, { type AddKindValue } from "../lib/AddKind.svelte";
   import { calendarOnly, hasMail, mailAccounts as withMail } from "../lib/subscriptions";
-  import { domainOf, offersPairing, pairedMail, pairedOf, serverSummary, serversEdited, withPairs } from "../lib/dav";
+  import { davAddressOf, domainOf, mailChoices, offersPairing, pairOffers, pairedMail, pairedOf, serverSummary, serversEdited, withPairs, unpairNotes } from "../lib/dav";
+  import UnpairDialog from "../lib/UnpairDialog.svelte";
   import {
+    BridgeError,
     getBridge,
     type Account,
     type AutoReplies as AutoRepliesState,
@@ -690,6 +692,9 @@
     changingAddress = null;
     serverDirty = false;
     serverLocked = false;
+    pairDraft = null;
+    unpairAsk = null;
+    pairingOffer = null;
     if (id !== null) void focusAfter(`[data-open-details="${id}"]`);
   }
 
@@ -1193,6 +1198,78 @@
   /** Open… on the paired account: its own sheet, on Server when it cannot sign in. */
   function openPaired(p: Account) {
     openDetails(p.id, attention(p).level === "err" ? "dav" : "general");
+  }
+
+  /**
+   * The pairing chosen in a calendars and contacts account's General tab
+   * before Save (card ux-82, `settings-acct-sheet-dav-pair`), and what a
+   * save said.
+   */
+  let pairDraft = $state<{ id: number; mail: number | null; same: boolean; busy: boolean; error: string | null } | null>(null);
+  /** The confirmation of `settings-acct-sheet-dav-unpair`, while it is open. */
+  let unpairAsk = $state<{ id: number } | null>(null);
+
+  function pairOf(a: Account) {
+    return pairDraft?.id === a.id ? pairDraft : { id: a.id, mail: a.pairedWith ?? null, same: !!a.pairedSecret, busy: false, error: null };
+  }
+
+  function pairEdited(a: Account): boolean {
+    const d = pairOf(a);
+    return d.mail !== (a.pairedWith ?? null) || (d.mail !== null && d.same !== !!a.pairedSecret);
+  }
+
+  function choosePairing(a: Account, mail: number | null) {
+    // Another mail account starts with its own password kept; the current one with what is in use.
+    const same = mail !== null && mail === (a.pairedWith ?? null) && !!a.pairedSecret;
+    pairDraft = { id: a.id, mail, same, busy: false, error: null };
+  }
+
+  async function savePairing(a: Account, confirmed = false) {
+    const d = pairOf(a);
+    if (!bridge || d.busy || !pairEdited(a)) return;
+    if (d.mail === null && !confirmed && pairedMail(a, accounts) && unpairNotes(a, accounts).asks) {
+      unpairAsk = { id: a.id };
+      return;
+    }
+    const mail = d.mail === null ? null : (accounts.find((m) => m.id === d.mail) ?? null);
+    const same = mail !== null && d.same && mail.signIn !== "oauth";
+    pairDraft = { ...d, busy: true, error: null };
+    try {
+      await bridge.setDavPairing(a.id, d.mail, same);
+      pairDraft = null;
+      unpairAsk = null;
+      await loadAccounts();
+      if (embedded) onchanged?.("accounts");
+    } catch (e) {
+      const refused = e instanceof BridgeError && e.kind === "auth";
+      const text = refused && mail
+        ? `${a.host ?? "The server"} didn't accept the password of ${mail.name}. Clear the box to keep this account's own password.`
+        : e instanceof Error ? e.message : String(e);
+      pairDraft = { ...d, busy: false, error: text };
+    }
+  }
+
+  /** Pair on a mail account's General tab (`settings-acct-sheet-general-dav-offer`): at once, keeping the account's own password. */
+  let pairingOffer = $state<{ id: number; error: string | null } | null>(null);
+  async function pairOffered(mail: Account, dav: Account) {
+    if (!bridge || pairingOffer?.id === dav.id) return;
+    pairingOffer = { id: dav.id, error: null };
+    try {
+      await bridge.setDavPairing(dav.id, mail.id, false);
+      pairingOffer = null;
+      await loadAccounts();
+      if (embedded) onchanged?.("accounts");
+      // The offer is gone: the focus goes to the paired account that took its place.
+      void focusAfter(`[data-open-paired="${dav.id}"]`);
+    } catch (e) {
+      pairingOffer = { id: dav.id, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Change… beside "Paired with" in the Server tab: the General tab, at the choice. */
+  function changePairing() {
+    selectTab("general");
+    void focusAfter("#ad-dav-paired");
   }
 
   function pairAccRemove(a: Account): Account | null {
@@ -1772,7 +1849,63 @@
                             </div>
                           {/if}
                         </div>
-                        {#if mail && bridge?.offersDav && (pairAcc || offersPairing(a))}
+                        {#if a.dav && bridge}
+                          <!-- Card ux-82: settings-acct-sheet-dav-pair. -->
+                          {@const pd = pairOf(a)}
+                          {@const choices = mailChoices(davAddressOf(a), accounts)}
+                          {@const chosen = pd.mail === null ? null : (accounts.find((m) => m.id === pd.mail) ?? null)}
+                          {@const changed = pd.mail !== null && pd.mail !== (a.pairedWith ?? null)}
+                          <div class="af-g" role="group" aria-label="Mail account, {a.name}" data-dav-pairing={a.id}>
+                            <div class="af-h">Mail account</div>
+                            <label class="af-l" for="ad-dav-paired">Paired with</label>
+                            <div class="af-c">
+                              <select
+                                id="ad-dav-paired"
+                                class="pe-sel"
+                                value={pd.mail === null ? "" : String(pd.mail)}
+                                disabled={pd.busy}
+                                onchange={(e) => choosePairing(a, e.currentTarget.value === "" ? null : Number(e.currentTarget.value))}
+                                data-dav-paired-select
+                              >
+                                <option value="">None (separate account)</option>
+                                {#each choices as c (c.account.id)}
+                                  <option value={String(c.account.id)}>{c.account.name} · {c.account.username}{c.same ? " (same address)" : ""}</option>
+                                {/each}
+                              </select>
+                              {#if chosen && changed}
+                                <div class="pe-box" data-dav-pair-effects>
+                                  <b>When you save</b>
+                                  <ul>
+                                    <li>It moves under {chosen.name} in Accounts, Calendar and Contacts.</li>
+                                    <li>It takes the colour of {chosen.name}. Each calendar keeps its own colour.</li>
+                                    <li>Meeting invitations from its calendars are sent from {chosen.username} through {chosen.name}.</li>
+                                  </ul>
+                                </div>
+                              {/if}
+                              {#if chosen && chosen.signIn !== "oauth"}
+                                <label class="af-v opt pe-chk"
+                                  ><input
+                                    type="checkbox"
+                                    checked={pd.same}
+                                    disabled={pd.busy}
+                                    onchange={(e) => (pairDraft = { ...pd, same: e.currentTarget.checked, error: null })}
+                                    data-dav-pair-same
+                                  /><span
+                                    >Use the same password as {chosen.name}<small
+                                      >{pd.same
+                                        ? `NoMailer tries it on ${a.host ?? "the server"} before saving.`
+                                        : "Off: this account keeps its own saved password."}</small
+                                    ></span
+                                  ></label
+                                >
+                              {/if}
+                              {#if pd.error}
+                                <span class="af-help error" role="alert" data-dav-pair-error>{pd.error}</span>
+                              {/if}
+                            </div>
+                          </div>
+                        {/if}
+                        {#if mail && bridge?.offersDav && (pairAcc || offersPairing(a) || pairOffers(a, accounts).length > 0)}
                           <!-- Card p5-15, slice 3: settings-acct-sheet-general-dav and settings-acct-sheet-general-dav-find. -->
                           {@const f = davFind?.id === a.id ? davFind : null}
                           <div class="af-g" role="group" aria-label="Calendars and contacts, {a.name}" data-dav-pair-group={a.id}>
@@ -1792,6 +1925,23 @@
                                 <span class="af-help"
                                   >{pairAcc.pairedSecret ? "Uses the same password as this account. " : ""}Calendars and address books appear under {a.name} in Calendar and Contacts.</span
                                 >
+                              {:else if pairOffers(a, accounts).length > 0}
+                                <!-- Card ux-82: settings-acct-sheet-general-dav-offer. -->
+                                {#each pairOffers(a, accounts) as o (o.id)}
+                                  {@const po = pairingOffer?.id === o.id ? pairingOffer : null}
+                                  <div class="pe-off" data-dav-pair-offer={o.id}>
+                                    <Icon name="link" />
+                                    <div>
+                                      <b>{o.host ?? o.name} has the same address</b>
+                                      <small
+                                        >Added separately as {o.name}. Pair it to show its calendars and contacts under {a.name} and send invitations through {a.name}.</small
+                                      >
+                                    </div>
+                                    <button type="button" class="sm" disabled={po !== null && po.error === null} onclick={() => void pairOffered(a, o)}>Pair</button>
+                                  </div>
+                                  {#if po?.error}<span class="af-help error" role="alert">{po.error}</span>{/if}
+                                {/each}
+                                <span class="af-help">Its password stays as it is. You can unpair it later in its own details.</span>
                               {:else if f?.phase === "found" && f.found && bridge}
                                 <DavOffer
                                   {bridge}
@@ -2022,12 +2172,19 @@
                         >
                       </div>
                       <div class="af" data-dav-server={a.id}>
-                        {#if pm}
-                          <div class="af-g">
-                            <div class="af-l">Paired with</div>
-                            <div class="af-c"><span class="af-v" data-dav-paired-with={pm.id}>{pm.name} · {pm.username}</span></div>
+                        <div class="af-g">
+                          <div class="af-l">Paired with</div>
+                          <div class="af-c">
+                            <span class="af-v" data-dav-paired-with={pm?.id ?? ""}
+                              ><span>{pm ? `${pm.name} · ${pm.username}` : "None (separate account)"}</span><button
+                                type="button"
+                                data-dav-change-pairing
+                                disabled={d.busy}
+                                onclick={changePairing}>Change…</button
+                              ></span
+                            >
                           </div>
-                        {/if}
+                        </div>
                         <div class="af-g">
                           <div class="af-h">Servers</div>
                           <div class="af-l"><label for="ad-dav-cal">Calendars</label></div>
@@ -2239,6 +2396,14 @@
                     <button type="button" data-details-done onclick={requestClose}>Done</button>
                     <button type="button" class="primary danger" data-remove-account={a.id} onclick={() => void remove(a)}
                       ><Icon name="trash" size={14} />Remove {a.name}</button
+                    >
+                  {:else if tab === "general" && a.dav && pairEdited(a)}
+                    {@const pd = pairOf(a)}
+                    {@const now = pairedMail(a, accounts)}
+                    <span class="as-hint">{now ? `Paired with ${now.name} until you save.` : "Not paired yet. Save applies it."}</span>
+                    <button type="button" class="quiet" data-dav-pair-discard onclick={() => (pairDraft = null)} disabled={pd.busy}>Discard changes</button>
+                    <button type="button" class="primary" data-dav-pair-save onclick={() => void savePairing(a)} disabled={pd.busy}
+                      >{pd.busy ? (pd.mail !== null && pd.same ? "Checking…" : "Saving…") : "Save"}</button
                     >
                   {:else if tab === "dav" && davEdited(a)}
                     {@const d = davDraft(a)}
@@ -3030,6 +3195,26 @@
     ondone={() => { runningRules = false; void loadMail(); }}
     oncancel={() => (runningRules = false)}
   />
+{/if}
+{#if unpairAsk}
+  {@const ua = accounts.find((x) => x.id === unpairAsk?.id) ?? null}
+  {@const from = ua ? pairedMail(ua, accounts) : null}
+  {#if ua && from}
+    {@const notes = unpairNotes(ua, accounts)}
+    <UnpairDialog
+      host={ua.host ?? ua.name}
+      from={from.name}
+      password={notes.password}
+      sender={notes.sender?.name ?? null}
+      busy={pairOf(ua).busy}
+      error={pairOf(ua).error}
+      onconfirm={() => void savePairing(ua, true)}
+      oncancel={() => {
+        unpairAsk = null;
+        pairDraft = null;
+      }}
+    />
+  {/if}
 {/if}
 {#if deletingKept && rulesState?.kept}
   <AskDialog
@@ -3830,6 +4015,80 @@
     gap: var(--space-2);
   }
   /* Card p5-15: a CalDAV and CardDAV account (settings-acct-sheet-dav, settings-acct-sheet-list-dav). */
+  .pe-sel {
+    width: auto;
+    min-width: 300px;
+    max-width: 460px;
+  }
+  .pe-box {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    line-height: 1.45;
+    max-width: 460px;
+    box-sizing: border-box;
+  }
+  .pe-box b {
+    color: var(--text);
+    font-weight: 650;
+  }
+  .pe-box ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    display: grid;
+    gap: 3px;
+  }
+  .pe-chk {
+    margin-top: 10px;
+    align-items: flex-start;
+  }
+  .pe-chk span {
+    display: grid;
+    gap: 1px;
+  }
+  .pe-chk small {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+  .pe-off {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    width: 100%;
+    max-width: 460px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--accent-soft) 40%, var(--surface));
+    box-sizing: border-box;
+  }
+  .pe-off + .pe-off {
+    margin-top: 8px;
+  }
+  .pe-off > :global(svg) {
+    color: var(--accent-soft-text);
+    flex: none;
+  }
+  .pe-off > div {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  .pe-off b {
+    font-weight: 650;
+    color: var(--text);
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+  .pe-off small {
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
   .dv-pair {
     display: flex;
     gap: 10px;
