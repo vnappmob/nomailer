@@ -84,6 +84,8 @@ mod dev_server_import_test;
 #[cfg(test)]
 mod dev_server_invitations_test;
 #[cfg(test)]
+mod dev_server_invite_update_test;
+#[cfg(test)]
 mod dev_server_password_test;
 #[cfg(test)]
 mod dev_server_pim_blobs_test;

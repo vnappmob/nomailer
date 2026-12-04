@@ -395,11 +395,53 @@ pub fn status_of(body: &Map<String, Value>, me: &[String]) -> Option<event::Part
 /// update does not carry: reminders, colour and keywords.
 const PERSONAL: &[&str] = &["alerts", "useDefaultAlerts", "color", "keywords"];
 
-/// The body that applies `invitation` (a whole series) to the calendar:
+/// Members that describe the meeting (RFC 8984, sections 4 and 5.1): an
+/// organizer's message that leaves one out has removed it. Every other
+/// member of the stored copy the message does not carry, such as the
+/// `version`, `isDraft`, `isOrigin`, `mayInviteSelf`, `mayInviteOthers` and
+/// `hideAttendees` a JMAP server keeps, stays as it is (card ux-85): a
+/// patch that removed `version` was refused by a test server.
+const MEETING: &[&str] = &[
+    "title",
+    "description",
+    "descriptionContentType",
+    "start",
+    "duration",
+    "timeZone",
+    "timeZones",
+    "showWithoutTime",
+    "locations",
+    "virtualLocations",
+    "links",
+    "locale",
+    "localizations",
+    "categories",
+    "priority",
+    "freeBusyStatus",
+    "privacy",
+    "status",
+    "participants",
+    "replyTo",
+    "sentBy",
+    "relatedTo",
+    "recurrenceId",
+    "recurrenceIdTimeZone",
+    "recurrenceRule",
+    "recurrenceRules",
+    "excludedRecurrenceRules",
+    "recurrenceDates",
+    "recurrenceOverrides",
+    "excluded",
+    "sequence",
+];
+
+/// The body that applies `invitation` (a whole series, or one occurrence
+/// stored as a single event) to `stored`, the copy in the calendar:
 /// the message's event with the participation status the user has in
-/// `stored` under `key` (their participant in the message), and the user's
-/// own reminders, colour and keywords from `stored`. `None` when `key` is
-/// not a participant of the message.
+/// `stored` under `key` (their participant in the message), the user's
+/// own reminders, colour and keywords from `stored`, and the members of
+/// `stored` that do not describe the meeting ([`MEETING`]) and the message
+/// does not carry. `None` when `key` is not a participant of the message.
 #[must_use]
 pub fn applied(
     stored: &Map<String, Value>,
@@ -423,6 +465,11 @@ pub fn applied(
             None => {
                 body.remove(*k);
             }
+        }
+    }
+    for (k, v) in stored {
+        if !MEETING.contains(&k.as_str()) && !body.contains_key(k) {
+            body.insert(k.clone(), v.clone());
         }
     }
     Some(body)
@@ -742,6 +789,52 @@ mod tests {
         assert_eq!(mine["expectReply"], json!(true));
         // Not a participant of the message.
         assert!(applied(&stored, &update, "nobody", &status).is_none());
+    }
+
+    #[test]
+    fn applying_keeps_what_the_server_adds_and_drops_what_the_organizer_removed() {
+        // A JMAP server's copy carries members no message does (seen on a
+        // test server, card ux-85); a patch that removed `version` was
+        // refused, and the update was rolled back.
+        let mut stored = stored_copy();
+        for (k, v) in [
+            ("version", json!("2.0")),
+            ("isDraft", json!(false)),
+            ("isOrigin", json!(false)),
+            ("mayInviteSelf", json!(false)),
+            ("mayInviteOthers", json!(false)),
+            ("hideAttendees", json!(false)),
+            ("description", json!("Agenda to follow.")),
+        ] {
+            stored.insert(k.into(), v);
+        }
+        let update = variant(&[(
+            "DTSTAMP:20271101T000000Z",
+            "DTSTAMP:20271103T000000Z\r\nSEQUENCE:2",
+        )]);
+        assert!(!update.body.contains_key("version"));
+        let me = ["me@example.test".to_owned()];
+        let key = super::super::edit::my_participant(&update.body, &me).unwrap();
+        let body = applied(
+            &stored,
+            &update,
+            &key,
+            &event::ParticipationStatus::Accepted,
+        )
+        .unwrap();
+        for k in [
+            "version",
+            "isDraft",
+            "isOrigin",
+            "mayInviteSelf",
+            "mayInviteOthers",
+            "hideAttendees",
+        ] {
+            assert_eq!(body.get(k), stored.get(k), "{k} kept");
+        }
+        // The organizer took the description out: it goes.
+        assert!(!body.contains_key("description"));
+        assert_eq!(body["sequence"], json!(2));
     }
 
     #[test]

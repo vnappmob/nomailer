@@ -1318,13 +1318,11 @@ pub fn respond_invitation(
     let key = edit::my_participant(&r.invitation.body, &r.me)
         .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
     let result = match stored {
-        Some(o) if whole_series => {
-            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
-                .ok_or("You are not on the list of people invited.")?;
-            ops::edit_object(&app.store, &clock, o.id, body)
-        }
+        // The whole series, or the one occurrence the calendar holds as a
+        // single event: either way the stored copy keeps what the server
+        // added (card ux-85).
         Some(o) => {
-            let body = edit::with_participation(&r.invitation.body, &key, &status)
+            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
                 .ok_or("You are not on the list of people invited.")?;
             ops::edit_object(&app.store, &clock, o.id, body)
         }
