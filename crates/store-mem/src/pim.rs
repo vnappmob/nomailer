@@ -11,8 +11,8 @@ use nomailer_core::model::{AccountId, OperationKind, OperationState};
 use nomailer_core::pim::reminders::{ReminderKey, ReminderState};
 use nomailer_core::pim::store::{BlobPurpose, NewObject, PimBlob, ServerWrite};
 use nomailer_core::pim::{
-    Collection, CollectionId, LocalPatch, ObjectId, ObjectIndex, PimStore, StoredObject,
-    apply_patch, diff,
+    Collection, CollectionId, LocalPatch, NEW_COLLECTION, ObjectId, ObjectIndex, PimStore,
+    StoredObject, apply_patch, diff,
 };
 use nomailer_core::share::Rights;
 use nomailer_core::shell::persistence::StoreError;
@@ -346,7 +346,12 @@ impl PimStore for MemStore {
                 .pim
                 .collections
                 .values()
-                .filter(|c| c.account == account && c.kind == kind && !keep.contains(&c.remote_id))
+                .filter(|c| {
+                    c.account == account
+                        && c.kind == kind
+                        && !c.is_new()
+                        && !keep.contains(&c.remote_id)
+                })
                 .map(|c| c.id)
                 .collect();
             for id in gone {
@@ -401,6 +406,104 @@ impl PimStore for MemStore {
             }
             Ok(())
         })?
+    }
+
+    fn add_new_collection(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        name: &str,
+        color: Option<&str>,
+        key: &str,
+        now: i64,
+    ) -> Result<CollectionId, StoreError> {
+        self.with(|s| {
+            let sort_order = s
+                .pim
+                .collections
+                .values()
+                .filter(|c| c.account == account && c.kind == kind)
+                .map(|c| c.sort_order)
+                .max()
+                .map_or(0, |m| m.saturating_add(1));
+            let id = CollectionId(s.next_id());
+            s.pim.collections.insert(
+                id,
+                Collection {
+                    id,
+                    account,
+                    kind,
+                    remote_id: RemoteCollectionId(format!("{NEW_COLLECTION}{key}")),
+                    name: name.to_owned(),
+                    color: None,
+                    pending_color: color.map(str::to_owned),
+                    sort_order,
+                    is_default: false,
+                    is_visible: true,
+                    may_write: true,
+                    may_delete: false,
+                    may_share: false,
+                    share_with: None,
+                    pending_shares: BTreeMap::new(),
+                },
+            );
+            s.push_operation(
+                account,
+                OperationKind::CreateCollection {
+                    collection: id,
+                    kind,
+                    name: name.to_owned(),
+                    color: color.map(str::to_owned),
+                    key: key.to_owned(),
+                },
+                now,
+            );
+            id
+        })
+    }
+
+    fn confirm_new_collection(
+        &self,
+        id: CollectionId,
+        remote: &RemoteCollectionId,
+    ) -> Result<CollectionId, StoreError> {
+        self.with(|s| {
+            let Some(row) = s.pim.collections.get(&id).cloned() else {
+                return Err(StoreError("the collection no longer exists".into()));
+            };
+            if !row.is_new() {
+                return Ok(id);
+            }
+            if let Some(synced) = s.pim.local_collection(row.account, row.kind, remote) {
+                s.pim.collections.remove(&id);
+                for o in s.pim.objects.values_mut() {
+                    if o.members.remove(&id) {
+                        o.members.insert(synced);
+                    }
+                }
+                if let (Some(c), Some(color)) =
+                    (s.pim.collections.get_mut(&synced), row.pending_color)
+                {
+                    c.pending_color = Some(color);
+                }
+                return Ok(synced);
+            }
+            if let Some(c) = s.pim.collections.get_mut(&id) {
+                c.remote_id = remote.clone();
+            }
+            Ok(id)
+        })?
+    }
+
+    fn remove_new_collection(&self, id: CollectionId) -> Result<(), StoreError> {
+        self.with(|s| {
+            if s.pim.collections.get(&id).is_some_and(Collection::is_new) {
+                s.pim.collections.remove(&id);
+                for o in s.pim.objects.values_mut() {
+                    o.members.remove(&id);
+                }
+            }
+        })
     }
 
     fn reminder_states(

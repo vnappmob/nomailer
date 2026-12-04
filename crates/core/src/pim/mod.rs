@@ -41,6 +41,11 @@ pub struct CollectionId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(pub i64);
 
+/// The start of the server id a calendar or address book the user created
+/// carries until the server confirms it (card ux-80); the rest is the
+/// queued create's key. A sync keeps such rows.
+pub const NEW_COLLECTION: &str = "nomailer-new:";
+
 /// A stored calendar or address book.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
@@ -83,6 +88,13 @@ impl Collection {
             }
         }
         shares
+    }
+
+    /// The user created it and the server has not confirmed it yet
+    /// (card ux-80).
+    #[must_use]
+    pub fn is_new(&self) -> bool {
+        self.remote_id.0.starts_with(NEW_COLLECTION)
     }
 
     /// The colour to show: the user's unconfirmed choice, else the server's.

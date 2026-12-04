@@ -257,15 +257,42 @@ pub async fn sign_in<H: HttpClient>(
     if cal.is_none() && card.is_none() {
         return Err(MailError::Rejected(code::NOTHING.into()));
     }
-    let scheduling = match &cal {
+    // One `OPTIONS` on the calendar home tells both whether the server
+    // schedules and whether it creates calendars; the address-book home is
+    // asked only when it is another resource (card ux-80).
+    let (scheduling, create_cal, cal_options) = match &cal {
         Some(home) => {
             let auth = Auth::basic(username, password, home.clone());
+            let opts = options(http, &auth, home).await;
             // Checked again by the first sync when it cannot be told now.
-            scheduling(http, &auth, home)
-                .await
-                .unwrap_or(Scheduling::Unknown)
+            let scheduling = match &opts {
+                Ok(o) => match scheduling_with(http, &auth, home, o.as_ref()).await {
+                    Ok(s) => s,
+                    Err(MailError::Rejected(_)) => Scheduling::None,
+                    Err(_) => Scheduling::Unknown,
+                },
+                Err(_) => Scheduling::Unknown,
+            };
+            let opts = opts.ok();
+            let create = opts
+                .as_ref()
+                .map(|o| o.as_ref().is_some_and(Options::makes_calendars));
+            (scheduling, create, opts)
         }
-        None => Scheduling::None,
+        None => (Scheduling::None, None, None),
+    };
+    let create_card = match &card {
+        Some(home) if cal.as_ref() == Some(home) => cal_options
+            .as_ref()
+            .map(|o| o.as_ref().is_some_and(Options::makes_address_books)),
+        Some(home) => {
+            let auth = Auth::basic(username, password, home.clone());
+            options(http, &auth, home)
+                .await
+                .ok()
+                .map(|o| o.as_ref().is_some_and(Options::makes_address_books))
+        }
+        None => None,
     };
     Ok(DavAddress {
         cal,
@@ -273,7 +300,91 @@ pub async fn sign_in<H: HttpClient>(
         address: address.trim().to_owned(),
         via,
         scheduling,
+        create_cal,
+        create_card,
     })
+}
+
+/// What a resource's `OPTIONS` answer says (RFC 4918 section 10.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The compliance classes of the `DAV` header, in lower case.
+    pub dav: Vec<String>,
+    /// The methods of the `Allow` header, in upper case, when it has one.
+    pub allow: Option<Vec<String>>,
+}
+
+impl Options {
+    fn has_class(&self, class: &str) -> bool {
+        self.dav.iter().any(|c| c == class)
+    }
+
+    fn allows(&self, method: &str) -> Option<bool> {
+        self.allow.as_ref().map(|a| a.iter().any(|m| m == method))
+    }
+
+    /// The user may create calendars here: `Allow` names `MKCALENDAR`, or,
+    /// without an `Allow` header, the server offers `calendar-access`
+    /// (card ux-80).
+    #[must_use]
+    pub fn makes_calendars(&self) -> bool {
+        self.allows("MKCALENDAR")
+            .unwrap_or_else(|| self.has_class("calendar-access"))
+    }
+
+    /// The user may create address books here: the server offers
+    /// `extended-mkcol` (RFC 5689 section 3), and `Allow`, when given,
+    /// names `MKCOL` (card ux-80).
+    #[must_use]
+    pub fn makes_address_books(&self) -> bool {
+        self.has_class("extended-mkcol") && self.allows("MKCOL").unwrap_or(true)
+    }
+}
+
+/// A resource's `OPTIONS` answer; `None` when the server answered with
+/// anything but a success.
+///
+/// # Errors
+///
+/// Network errors (also `5xx`) and a refused password.
+pub async fn options<H: HttpClient>(
+    http: &H,
+    auth: &Auth,
+    url: &Url,
+) -> Result<Option<Options>, MailError> {
+    let got = request::send(
+        http,
+        Req {
+            method: "OPTIONS",
+            url: url.clone(),
+            depth: None,
+            body: String::new(),
+            auth: Some(auth),
+            max_body: MAX_SMALL,
+            content_type: None,
+            headers: Vec::new(),
+        },
+    )
+    .await?;
+    if !(200..300).contains(&got.response.status) {
+        return Ok(None);
+    }
+    let list = |name: &str| {
+        request::header(&got.response, name).map(|v| {
+            v.split(',')
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+    Ok(Some(Options {
+        dav: list("DAV")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect(),
+        allow: list("Allow").map(|a| a.into_iter().map(|m| m.to_ascii_uppercase()).collect()),
+    }))
 }
 
 /// Whether the server of the calendar home `home` sends scheduling
@@ -303,24 +414,18 @@ async fn check_scheduling<H: HttpClient>(
     auth: &Auth,
     home: &Url,
 ) -> Result<Scheduling, MailError> {
-    let got = request::send(
-        http,
-        Req {
-            method: "OPTIONS",
-            url: home.clone(),
-            depth: None,
-            body: String::new(),
-            auth: Some(auth),
-            max_body: MAX_SMALL,
-            content_type: None,
-            headers: Vec::new(),
-        },
-    )
-    .await?;
-    let auto = request::header(&got.response, "DAV").is_some_and(|v| {
-        v.split(',')
-            .any(|c| c.trim().eq_ignore_ascii_case("calendar-auto-schedule"))
-    });
+    let opts = options(http, auth, home).await?;
+    scheduling_with(http, auth, home, opts.as_ref()).await
+}
+
+/// [`scheduling`] from an `OPTIONS` answer already read.
+async fn scheduling_with<H: HttpClient>(
+    http: &H,
+    auth: &Auth,
+    home: &Url,
+    opts: Option<&Options>,
+) -> Result<Scheduling, MailError> {
+    let auto = opts.is_some_and(|o| o.has_class("calendar-auto-schedule"));
     if !auto {
         return Ok(Scheduling::None);
     }

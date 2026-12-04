@@ -87,6 +87,8 @@ async fn run_account(app: &App, account: AccountId) {
                 ),
             );
             let _ = postpone_due(&app.store, &SystemClock, account, &message, transient);
+            let creating = creating_kinds(&app.store.operations(account).unwrap_or_default());
+            announce_creates(app, account, creating);
             return;
         }
     };
@@ -114,6 +116,9 @@ async fn run_account(app: &App, account: AccountId) {
     } else {
         0
     };
+    // Calendars and address books being created (card ux-80): the UI reads
+    // their state again after the run, also when it only waited.
+    let creating = creating_kinds(&app.store.operations(account).unwrap_or_default());
     // Mail operations first, then calendar and contact ones (P3), which
     // share the operations table but run in their own loop.
     let report = match run_due(&mut backend, &app.store, &SystemClock, account).await {
@@ -129,6 +134,7 @@ async fn run_account(app: &App, account: AccountId) {
     };
     // The sync below takes the sync lock; never both at once.
     drop(held);
+    announce_creates(app, account, creating);
     if sends_before > 0 && sends(&app.store.operations(account).unwrap_or_default()) < sends_before
     {
         let _ = app
@@ -167,5 +173,28 @@ async fn run_account(app: &App, account: AccountId) {
             logging::error("queue", &format!("account {}: {e:?}", account.0));
             std::thread::sleep(Duration::from_secs(5));
         }
+    }
+}
+
+/// The kinds of the calendars and address books waiting to be created.
+fn creating_kinds(ops: &[nomailer_core::model::Operation]) -> nomailer_core::push::SyncKinds {
+    let mut kinds = nomailer_core::push::SyncKinds::default();
+    for op in ops {
+        if let nomailer_core::model::OperationKind::CreateCollection { kind, .. } = op.kind {
+            match kind {
+                nomailer_core::backend::pim::PimKind::Calendar => kinds.calendar = true,
+                nomailer_core::backend::pim::PimKind::Contacts => kinds.contacts = true,
+            }
+        }
+    }
+    kinds
+}
+
+/// Tells the windows to read the creates again (card ux-80).
+fn announce_creates(app: &App, account: AccountId, kinds: nomailer_core::push::SyncKinds) {
+    use tauri::Emitter;
+    if let (Some(handle), Some(event)) = (app.handle.get(), crate::push::pim_event(account, kinds))
+    {
+        let _ = handle.emit(crate::push::PIM_CHANGED, event);
     }
 }

@@ -81,6 +81,14 @@ pub struct AccountDto {
     /// it was added; cleared once a message is sent.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sending_off: bool,
+    /// The user can create calendars on the account's server (card ux-80):
+    /// a CalDAV account whose server takes `MKCALENDAR`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    can_create_calendars: bool,
+    /// The user can create address books on the account's server (card
+    /// ux-80): a CardDAV account whose server takes extended `MKCOL`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    can_create_address_books: bool,
     /// For a CalDAV and CardDAV account (card p5-15): its servers, for the
     /// account's Server tab.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,6 +169,17 @@ pub(crate) fn downloads_mail(session_url: &str) -> bool {
     nomailer_backend_pop3::Pop3Address::is_pop3(session_url)
 }
 
+/// Whether the user can create calendars and address books on the account's
+/// server (card ux-80): known for a DAV account once its server was asked.
+fn creates(session_url: &str) -> (bool, bool) {
+    nomailer_backend_dav::DavAddress::parse(session_url).map_or((false, false), |d| {
+        (
+            d.cal.is_some() && d.create_cal == Some(true),
+            d.card.is_some() && d.create_card == Some(true),
+        )
+    })
+}
+
 fn leaves_on_server(session_url: &str) -> bool {
     nomailer_backend_pop3::Pop3Address::parse(session_url)
         .is_ok_and(|a| a.leave != nomailer_backend_pop3::Leave::No)
@@ -197,6 +216,8 @@ impl From<Account> for AccountDto {
                         .to_owned(),
                 }
             }),
+            can_create_calendars: creates(&a.session_url).0,
+            can_create_address_books: creates(&a.session_url).1,
             dav: DavDto::of(&a.session_url),
             paired_with: a.paired_with.map(|p| p.0),
             paired_secret: a.paired_secret,
@@ -3893,6 +3914,35 @@ mod sign_in_profile_tests {
         assert_eq!(
             mail::password_for("https://mail.example.test/jmap", " a b "),
             " a b "
+        );
+    }
+}
+
+#[cfg(test)]
+mod creates_tests {
+    use super::creates;
+
+    #[test]
+    fn creating_collections_is_a_dav_accounts_capability_once_known() {
+        let home = "https%3A%2F%2Fdav.example.test%2Fu%2F";
+        let url = |q: &str| {
+            format!(
+                "dav://dav.example.test/?cal={home}&card={home}&address=u%40example.test&via=manual{q}"
+            )
+        };
+        assert_eq!(creates(&url("&mkcal=1&mkcard=1")), (true, true));
+        assert_eq!(creates(&url("&mkcal=1&mkcard=0")), (true, false));
+        assert_eq!(creates(&url("")), (false, false), "not checked yet");
+        assert_eq!(
+            creates(&format!(
+                "dav://dav.example.test/?cal={home}&address=u&via=manual&mkcard=1"
+            )),
+            (false, false),
+            "no address-book home"
+        );
+        assert_eq!(
+            creates("https://jmap.example.test/.well-known/jmap"),
+            (false, false)
         );
     }
 }

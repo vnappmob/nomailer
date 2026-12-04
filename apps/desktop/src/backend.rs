@@ -601,6 +601,15 @@ impl PimBackend for AccountBackend {
         forward!(self, b => b.create_collection(kind, name).await)
     }
 
+    async fn create_collection_keyed(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+        key: &str,
+    ) -> Result<RemoteCollectionId, MailError> {
+        forward!(self, b => b.create_collection_keyed(kind, name, key).await)
+    }
+
     async fn destroy_object(
         &mut self,
         kind: PimKind,

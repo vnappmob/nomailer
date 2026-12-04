@@ -811,7 +811,13 @@ fn operation_row(r: &Row<'_>) -> rusqlite::Result<Operation> {
             .and_then(|a| serde_json::from_str::<Value>(a).ok())
             .and_then(|a| crate::rules::parse_operation(&a))
             .ok_or_else(invalid)?,
-        (crate::pim::SAVE | crate::pim::SAVE_COLLECTION | crate::pim::DESTROY, _) => args
+        (
+            crate::pim::SAVE
+            | crate::pim::SAVE_COLLECTION
+            | crate::pim::CREATE_COLLECTION
+            | crate::pim::DESTROY,
+            _,
+        ) => args
             .as_deref()
             .and_then(|a| serde_json::from_str::<Value>(a).ok())
             .and_then(|a| crate::pim::parse_operation(&kind, &a))

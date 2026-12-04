@@ -268,6 +268,94 @@ impl<H: HttpClient> DavAccount<H> {
     }
 
     /// Credentials for the kind's home: they were confirmed for it.
+    /// Whether the server lets the user create collections of `kind`, when
+    /// not known yet: asked with `OPTIONS` on the home when a listing finds
+    /// none, the one time the answer matters (card ux-80). A failure leaves
+    /// it unknown, for the next empty listing to ask again.
+    async fn learn_creating(&mut self, kind: PimKind, home: &Url) {
+        let known = match kind {
+            PimKind::Calendar => self.address.create_cal,
+            PimKind::Contacts => self.address.create_card,
+        };
+        if known.is_some() {
+            return;
+        }
+        let Ok(auth) = self.auth_for(kind) else {
+            return;
+        };
+        let Ok(opts) = crate::discover::options(&self.http, &auth, home).await else {
+            return;
+        };
+        match kind {
+            PimKind::Calendar => {
+                self.address.create_cal = Some(
+                    opts.as_ref()
+                        .is_some_and(crate::discover::Options::makes_calendars),
+                );
+            }
+            PimKind::Contacts => {
+                self.address.create_card = Some(
+                    opts.as_ref()
+                        .is_some_and(crate::discover::Options::makes_address_books),
+                );
+            }
+        }
+    }
+
+    /// Sends `MKCALENDAR` or extended `MKCOL` for a collection named `name`
+    /// at `segment` under the kind's home; returns the answer's status.
+    async fn make_at(
+        &self,
+        kind: PimKind,
+        home: &Url,
+        segment: &str,
+        name: &str,
+    ) -> Result<(Url, u16), MailError> {
+        let calendar = kind == PimKind::Calendar;
+        let url = home.join(segment)?;
+        let (status, _, _) = self
+            .send_raw(
+                kind,
+                if calendar { "MKCALENDAR" } else { "MKCOL" },
+                url.clone(),
+                xml::make_collection(calendar, name),
+                None,
+                Vec::new(),
+            )
+            .await?;
+        Ok((url, status))
+    }
+
+    /// Whether a collection of `kind` exists at `url`.
+    async fn collection_at(&self, kind: PimKind, url: &Url) -> Result<bool, MailError> {
+        let auth = self.auth_for(kind)?;
+        let got = request::send(
+            &self.http,
+            Req {
+                method: "PROPFIND",
+                url: url.clone(),
+                depth: Some("0"),
+                body: xml::propfind(&["d:resourcetype"]),
+                auth: Some(&auth),
+                max_body: MAX_LISTING,
+                content_type: None,
+                headers: Vec::new(),
+            },
+        )
+        .await?;
+        if got.response.status != 207 {
+            return Ok(false);
+        }
+        let m = xml::multistatus(&got.response.body).map_err(protocol)?;
+        Ok(m.responses.iter().any(|r| {
+            r.status.is_none_or(|s| s == 200)
+                && r.prop(DAV, "resourcetype").is_some_and(|t| match kind {
+                    PimKind::Calendar => t.has(CALDAV, "calendar"),
+                    PimKind::Contacts => t.has(CARDDAV, "addressbook"),
+                })
+        }))
+    }
+
     fn auth_for(&self, kind: PimKind) -> Result<Auth, MailError> {
         let home = kind_home(&self.address, kind)
             .ok_or(MailError::Unsupported("this kind on this account"))?;
@@ -846,6 +934,41 @@ fn holds_events(r: &xml::Response) -> bool {
     }
 }
 
+/// The resource name of a new collection from its display name: letters
+/// and digits in lower case, spaces as `-`, at most 40 characters.
+fn slug_of(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .filter_map(|c| {
+            if c.is_ascii_alphanumeric() {
+                Some(c.to_ascii_lowercase())
+            } else if c == ' ' || c == '-' {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .take(40)
+        .collect();
+    if slug.trim_matches('-').is_empty() {
+        "collection".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// The error of a refused `MKCALENDAR` or `MKCOL`.
+fn refused_make(status: u16) -> MailError {
+    match status {
+        401 => MailError::Authentication,
+        403 => MailError::Rejected("forbidden".into()),
+        507 => MailError::Rejected("overQuota".into()),
+        405 | 409 | 415 | 501 => MailError::Unsupported("creating a calendar or address book"),
+        s if s >= 500 => MailError::Network(format!("the server answered {s}")),
+        other => MailError::Protocol(format!("the server answered {other}")),
+    }
+}
+
 impl<H: HttpClient> PimBackend for DavAccount<H> {
     fn pim_capabilities(&self, kind: PimKind) -> Option<PimCapabilities> {
         kind_home(&self.address, kind)?;
@@ -954,6 +1077,9 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
             });
         }
         self.listed.insert(kind, listed);
+        if out.is_empty() {
+            self.learn_creating(kind, &home).await;
+        }
         Ok(out)
     }
 
@@ -1356,57 +1482,52 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         let home = kind_home(&self.address, kind)
             .ok_or(MailError::Unsupported("this kind on this account"))?
             .clone();
-        let slug: String = name
-            .chars()
-            .filter_map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    Some(c.to_ascii_lowercase())
-                } else if c == ' ' || c == '-' {
-                    Some('-')
-                } else {
-                    None
-                }
-            })
-            .take(40)
-            .collect();
-        let slug = if slug.trim_matches('-').is_empty() {
-            "imported".to_owned()
-        } else {
-            slug
-        };
-        let calendar = kind == PimKind::Calendar;
+        let slug = slug_of(name);
         for n in 0..5 {
             let segment = if n == 0 {
                 format!("{slug}-{}/", self.now_ms)
             } else {
                 format!("{slug}-{}-{n}/", self.now_ms)
             };
-            let url = home.join(&segment)?;
-            let (status, _, _) = self
-                .send_raw(
-                    kind,
-                    if calendar { "MKCALENDAR" } else { "MKCOL" },
-                    url.clone(),
-                    xml::make_collection(calendar, name),
-                    None,
-                    Vec::new(),
-                )
-                .await?;
+            let (url, status) = self.make_at(kind, &home, &segment, name).await?;
             match status {
                 200..=299 => return Ok(RemoteCollectionId(Self::id_of(&home, &url))),
                 // The name is taken (or an earlier attempt made it).
                 405 if n < 4 => {}
-                403 | 405 | 409 | 415 | 501 | 507 => {
-                    return Err(MailError::Unsupported(
-                        "creating a calendar or address book",
-                    ));
-                }
-                other => return Err(MailError::Protocol(format!("the server answered {other}"))),
+                other => return Err(refused_make(other)),
             }
         }
         Err(MailError::Unsupported(
             "creating a calendar or address book",
         ))
+    }
+
+    async fn create_collection_keyed(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+        key: &str,
+    ) -> Result<RemoteCollectionId, MailError> {
+        let home = kind_home(&self.address, kind)
+            .ok_or(MailError::Unsupported("this kind on this account"))?
+            .clone();
+        let key: String = key
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(32)
+            .collect();
+        let segment = format!("{}-{key}/", slug_of(name));
+        let (url, status) = self.make_at(kind, &home, &segment, name).await?;
+        match status {
+            200..=299 => Ok(RemoteCollectionId(Self::id_of(&home, &url))),
+            // Something is there already: the collection an earlier attempt
+            // made (its answer was lost), as the key is this create's own;
+            // otherwise the server refuses to create one there.
+            405 | 409 if self.collection_at(kind, &url).await? => {
+                Ok(RemoteCollectionId(Self::id_of(&home, &url)))
+            }
+            other => Err(refused_make(other)),
+        }
     }
 
     async fn destroy_object(

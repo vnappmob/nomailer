@@ -73,11 +73,19 @@ pub struct CalendarDto {
     no_mail_for: Option<String>,
     /// The user may share the calendar (cards p4-16, p4-17).
     can_share: bool,
+    /// The user created it and the server has not confirmed it yet
+    /// (card ux-80): "Creating…".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    creating: bool,
+    /// Its create waits for the server (offline): "Waiting to create …".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting: bool,
 }
 
 impl From<Collection> for CalendarDto {
     fn from(c: Collection) -> Self {
         Self {
+            creating: c.is_new(),
             color: c.effective_color().map(str::to_owned),
             color_pending: c.pending_color.is_some(),
             id: c.id.0,
@@ -90,6 +98,7 @@ impl From<Collection> for CalendarDto {
             sends_from: None,
             no_mail_for: None,
             can_share: c.may_share,
+            waiting: false,
         }
     }
 }
@@ -107,9 +116,11 @@ pub fn list_calendars(app: AppState<'_>, account_id: i64) -> Result<Vec<Calendar
         .unwrap_or_default();
     let (sends_from, no_mail_for) = invitation_route(&app, account, &organizer);
     let can_schedule = crate::mail::can_schedule(&app, account) || sends_from.is_some();
+    let waiting = crate::collections::waiting(&app, account);
     Ok(list
         .into_iter()
         .map(|c| CalendarDto {
+            waiting: waiting.contains(&c.id),
             can_schedule,
             sends_from: sends_from.clone(),
             no_mail_for: no_mail_for.clone(),

@@ -184,6 +184,8 @@ fn address() -> DavAddress {
         address: USER.into(),
         via: Via::WellKnown,
         scheduling: Scheduling::None,
+        create_cal: None,
+        create_card: None,
     }
 }
 
@@ -414,6 +416,16 @@ fn sign_in_finds_the_homes_through_the_principal() {
         )],
         None,
     ));
+    // Creating address books (card ux-80): the address-book home is
+    // another resource, so it is asked too; its `Allow` has no `MKCOL`.
+    http.reply(
+        200,
+        &[
+            ("DAV", "1, 2, 3, addressbook, extended-mkcol"),
+            ("Allow", "OPTIONS, GET, PROPFIND, REPORT"),
+        ],
+        "",
+    );
     let a = now(sign_in(&http, &f, USER, USER, PASSWORD)).unwrap();
     assert_eq!(
         a,
@@ -423,11 +435,15 @@ fn sign_in_finds_the_homes_through_the_principal() {
                 Url::parse("https://dav.example.test/dav/itip/user%40example.test/outbox/")
                     .unwrap()
             ),
+            create_cal: Some(true),
+            create_card: Some(false),
             ..address()
         }
     );
     assert_eq!(http.sent()[4].method, "OPTIONS");
-    for i in 0..7 {
+    assert_eq!(http.sent()[7].method, "OPTIONS");
+    assert_eq!(http.left(), 0);
+    for i in 0..8 {
         assert!(
             http.header(i, "Authorization")
                 .unwrap()
@@ -875,6 +891,7 @@ fn radicale_shapes_sign_in_and_sync() {
     assert_eq!(a.cal.as_ref(), Some(&home));
     assert_eq!(a.card.as_ref(), Some(&home));
     assert_eq!(a.scheduling, Scheduling::None);
+    assert_eq!((a.create_cal, a.create_card), (Some(true), Some(true)));
     assert_eq!(DavAddress::parse(&a.session_url()), Some(a.clone()));
     assert_eq!(http.left(), 0);
 

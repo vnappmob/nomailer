@@ -3,7 +3,10 @@
 //! calendar home and the address-book home found (either may be missing),
 //! the user's address, how the server was found, and whether the server
 //! sends scheduling messages (`sched`, slice 4: the schedule outbox when
-//! it does, `none` when it does not, absent when not checked yet). The
+//! it does, `none` when it does not, absent when not checked yet), and
+//! whether the server lets the user create calendars and address books
+//! (`mkcal`, `mkcard`: `1` or `0`, absent when not checked yet; card
+//! ux-80). The
 //! scheme marks the kind for the shell alone, as `ics` does for
 //! subscriptions.
 
@@ -73,6 +76,12 @@ pub struct DavAddress {
     pub address: String,
     pub via: Via,
     pub scheduling: Scheduling,
+    /// The server lets the user create calendars (`MKCALENDAR`, RFC 4791
+    /// section 5.3.1); `None` when not checked yet (card ux-80).
+    pub create_cal: Option<bool>,
+    /// The server lets the user create address books (extended `MKCOL`,
+    /// RFC 5689); `None` when not checked yet (card ux-80).
+    pub create_card: Option<bool>,
 }
 
 /// Whether a stored server address is a DAV account's.
@@ -113,6 +122,11 @@ impl DavAddress {
                 query.push(format!("sched={}", encode_component(&u.as_string())));
             }
         }
+        for (key, value) in [("mkcal", self.create_cal), ("mkcard", self.create_card)] {
+            if let Some(v) = value {
+                query.push(format!("{key}={}", u8::from(v)));
+            }
+        }
         format!("dav://{}/?{}", self.host(), query.join("&"))
     }
 
@@ -126,6 +140,7 @@ impl DavAddress {
         let (_, query) = session_url.split_once('?')?;
         let (mut cal, mut card, mut address, mut via) = (None, None, String::new(), Via::Manual);
         let mut scheduling = Scheduling::Unknown;
+        let (mut create_cal, mut create_card) = (None, None);
         for pair in query.split('&') {
             let (k, v) = pair.split_once('=')?;
             let v = decoded(v);
@@ -139,6 +154,8 @@ impl DavAddress {
                 "sched" => {
                     scheduling = Url::parse(&v).map_or(Scheduling::Unknown, Scheduling::Server);
                 }
+                "mkcal" => create_cal = Some(v == "1"),
+                "mkcard" => create_card = Some(v == "1"),
                 _ => {}
             }
         }
@@ -148,6 +165,8 @@ impl DavAddress {
             address,
             via,
             scheduling,
+            create_cal,
+            create_card,
         })
     }
 }
@@ -166,6 +185,8 @@ mod tests {
             address: "user@example.test".into(),
             via: Via::Srv,
             scheduling: Scheduling::Unknown,
+            create_cal: None,
+            create_card: None,
         };
         let s = a.session_url();
         assert!(
@@ -188,5 +209,13 @@ mod tests {
             };
             assert_eq!(DavAddress::parse(&b.session_url()), Some(b));
         }
+        let c = DavAddress {
+            create_cal: Some(true),
+            create_card: Some(false),
+            ..a.clone()
+        };
+        let s = c.session_url();
+        assert!(s.ends_with("&mkcal=1&mkcard=0"), "{s}");
+        assert_eq!(DavAddress::parse(&s), Some(c));
     }
 }

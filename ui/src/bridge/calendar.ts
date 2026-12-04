@@ -28,6 +28,10 @@ export interface CalendarInfo {
   noMailFor?: string | null;
   /** The user may share the calendar (cards p4-16, p4-17). */
   canShare?: boolean;
+  /** The user created it and the server has not confirmed it yet (card ux-80): "Creating…". */
+  creating?: boolean;
+  /** Its create waits for the network (card ux-80): "Waiting to create … on <host>". */
+  waiting?: boolean;
 }
 
 /** The mail account that sends a calendar's invitations (card p5-15). */

@@ -2240,6 +2240,7 @@ async fn execute<
         // Filtered out by `run_due`; run by `pim::ops::run_due`.
         OperationKind::SaveObject { .. }
         | OperationKind::SaveCollection(_)
+        | OperationKind::CreateCollection { .. }
         | OperationKind::DestroyObject { .. } => {
             Err(OpError::NotReady("Waiting for calendar and contacts sync."))
         }

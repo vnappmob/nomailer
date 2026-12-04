@@ -78,6 +78,7 @@ import type {
   DavDiscovery,
   DavServerCheck,
   DavSyncState,
+  RefusedCreate,
 } from "./types";
 
 /** Calls a command that rejects with `{kind, message}` and turns that into a `BridgeError`. */
@@ -143,6 +144,9 @@ export const nativeBridge: CoreBridge = {
     invokeChecked<DavServerCheck>("change_dav_servers", { accountId, calendars, contacts, save }),
   repairDav: (accountId) => invokeChecked<DavServerCheck>("repair_dav", { accountId }),
   davSyncStates: () => invoke<DavSyncState[]>("dav_sync_states"),
+  createCollection: (accountId, kind, name, color) => invoke<number>("create_collection", { accountId, kind, name, color }),
+  listRefusedCreates: (accountId) => invoke<RefusedCreate[]>("refused_creates", { accountId }),
+  retryCreateCollection: (accountId, operationId) => invoke<number>("retry_create_collection", { accountId, operationId }),
   syncPimOnOpen: (kind) => invokeChecked<number[]>("sync_pim_on_open", { kind }),
   onDavSync: (handler) => listen<DavSyncState>("dav-sync", (event) => handler(event.payload)),
   removeAccount: (accountId) => invoke<void>("remove_account", { accountId }),

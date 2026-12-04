@@ -419,6 +419,8 @@ mod tests {
             address: "alice@example.test".into(),
             via: nomailer_backend_dav::Via::Srv,
             scheduling: nomailer_backend_dav::Scheduling::Unknown,
+            create_cal: None,
+            create_card: None,
         };
         log.learn_account(&Account {
             id: nomailer_core::model::AccountId(1),

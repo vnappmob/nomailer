@@ -49,6 +49,8 @@
   /** The mail account of the address typed, which the new account is paired with (`settings-add-account-dav`). */
   const pair = $derived(manual ? null : pairingFor(address, accounts));
   let same = $state(true);
+  /** Create "Calendar" and "Contacts" where the server has none (`settings-add-account-dav-empty`, card ux-80). */
+  let createMissing = $state(true);
   const asksPassword = $derived(pair === null || !same);
   const hosts = $derived(found ? foundHosts(found) : []);
   /** The address the account is for: the user name when a URL was entered. */
@@ -116,6 +118,7 @@
         password: asksPassword ? password : "",
         pairedWith: pair?.id ?? null,
         samePassword: pair !== null && same,
+        createMissing,
       });
       onadded(account);
     } catch (e) {
@@ -169,6 +172,12 @@
         <dt>Connection</dt><dd>Encrypted (HTTPS)</dd>
       </dl>
     </section>
+    <label class="opt create" data-dav-create-missing>
+      <input type="checkbox" bind:checked={createMissing} disabled={busy} />
+      <span
+        >Create a calendar and an address book if the server has none<small>Named "Calendar" and "Contacts". You can rename them later.</small></span
+      >
+    </label>
     {#if pair}
       <p class="paired" data-dav-paired={pair.id}>
         <Icon name="link" size={14} /><span>Paired with <b>{pair.name}</b> ({pair.username}): shown under it in Calendar and Contacts.</span>
@@ -507,5 +516,17 @@
     gap: var(--space-2);
     align-items: center;
     font-size: var(--text-md);
+  }
+  .opt.create {
+    align-items: flex-start;
+  }
+  .opt.create input {
+    margin-top: 3px;
+  }
+  .opt.create small {
+    display: block;
+    margin-top: 2px;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
   }
 </style>

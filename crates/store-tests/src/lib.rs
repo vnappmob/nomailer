@@ -150,6 +150,7 @@ macro_rules! conformance {
             directory_listing_marks_principals,
             folder_access_is_stored_and_shares_are_queued,
             collection_shares_wait_until_the_server_confirms_them,
+            new_collections_are_placeholders_until_the_server_confirms_them,
             a_draft_keeps_the_address_it_is_sent_on_behalf_of,
             a_linked_account_sends_through_its_parent,
             without_submission_rights_a_linked_account_sends_as_the_user,
@@ -6800,6 +6801,120 @@ pub fn folder_access_is_stored_and_shares_are_queued<S: Store>(store: &S) {
         .replace_mailboxes(account, &[mailbox("a", "Inbox", None), team])
         .unwrap();
     assert!(shares(store).is_empty());
+}
+
+/// A calendar the user creates (card ux-80): a placeholder row and its
+/// queued create in one step, kept by a sync, then given its server id or
+/// removed when the server refuses it.
+pub fn new_collections_are_placeholders_until_the_server_confirms_them<S: Store + PimStore>(
+    store: &S,
+) {
+    use nomailer_core::backend::pim::{PimKind, RemoteCollection, RemoteCollectionId};
+    let account = account(store);
+    let remote = |id: &str, name: &str| RemoteCollection {
+        id: RemoteCollectionId(id.into()),
+        name: name.into(),
+        color: None,
+        sort_order: 0,
+        is_default: true,
+        is_visible: true,
+        may_write: true,
+        may_delete: true,
+        may_share: false,
+        share_with: None,
+    };
+    store
+        .replace_collections(account, PimKind::Calendar, &[remote("work", "Work")])
+        .unwrap();
+    let id = store
+        .add_new_collection(
+            account,
+            PimKind::Calendar,
+            "Calendar",
+            Some("#7c3aed"),
+            "k1",
+            5,
+        )
+        .unwrap();
+    let c = store.collection(id).unwrap().unwrap();
+    assert!(c.is_new());
+    assert_eq!(c.remote_id.0, "nomailer-new:k1");
+    assert_eq!(
+        (c.name.as_str(), c.effective_color()),
+        ("Calendar", Some("#7c3aed"))
+    );
+    assert!(c.may_write && !c.is_default);
+    let names: Vec<String> = store
+        .collections(account, PimKind::Calendar)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(names, ["Work", "Calendar"]);
+    let ops = store.operations(account).unwrap();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(
+        ops[0].kind,
+        OperationKind::CreateCollection {
+            collection: id,
+            kind: PimKind::Calendar,
+            name: "Calendar".into(),
+            color: Some("#7c3aed".into()),
+            key: "k1".into(),
+        }
+    );
+    // A sync keeps the placeholder, also when the server has no calendar.
+    store
+        .replace_collections(account, PimKind::Calendar, &[])
+        .unwrap();
+    assert!(store.collection(id).unwrap().is_some());
+    // Confirmed: the row takes the server id and is no longer new.
+    let held = store
+        .confirm_new_collection(id, &RemoteCollectionId("cal-k1".into()))
+        .unwrap();
+    assert_eq!(held, id);
+    assert!(!store.collection(id).unwrap().unwrap().is_new());
+    store.remove_new_collection(id).unwrap();
+    assert!(
+        store.collection(id).unwrap().is_some(),
+        "a confirmed row stays"
+    );
+    store
+        .replace_collections(account, PimKind::Calendar, &[remote("cal-k1", "Calendar")])
+        .unwrap();
+    assert_eq!(
+        store.collections(account, PimKind::Calendar).unwrap().len(),
+        1
+    );
+
+    // A sync stored the created collection before the create's answer came
+    // back: the placeholder gives way to the synced row.
+    let id2 = store
+        .add_new_collection(account, PimKind::Contacts, "Contacts", None, "k2", 6)
+        .unwrap();
+    store
+        .replace_collections(account, PimKind::Contacts, &[remote("book-k2", "Contacts")])
+        .unwrap();
+    assert_eq!(
+        store.collections(account, PimKind::Contacts).unwrap().len(),
+        2
+    );
+    let held = store
+        .confirm_new_collection(id2, &RemoteCollectionId("book-k2".into()))
+        .unwrap();
+    assert_ne!(held, id2);
+    assert!(store.collection(id2).unwrap().is_none());
+    assert_eq!(
+        store.collections(account, PimKind::Contacts).unwrap().len(),
+        1
+    );
+
+    // Refused: the placeholder goes.
+    let id3 = store
+        .add_new_collection(account, PimKind::Calendar, "Other", None, "k3", 7)
+        .unwrap();
+    store.remove_new_collection(id3).unwrap();
+    assert!(store.collection(id3).unwrap().is_none());
 }
 
 pub fn collection_shares_wait_until_the_server_confirms_them<S: Store + PimStore>(store: &S) {

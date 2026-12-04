@@ -353,6 +353,15 @@ impl PimBackend for NoMailBackend {
         inner!(self, b => b.create_collection(kind, name).await)
     }
 
+    async fn create_collection_keyed(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+        key: &str,
+    ) -> Result<RemoteCollectionId, MailError> {
+        inner!(self, b => b.create_collection_keyed(kind, name, key).await)
+    }
+
     async fn destroy_object(
         &mut self,
         kind: PimKind,

@@ -11,8 +11,8 @@ use nomailer_core::model::{AccountId, OperationKind};
 use nomailer_core::pim::reminders::{ReminderKey, ReminderState};
 use nomailer_core::pim::store::{BlobPurpose, NewObject, PimBlob, ServerWrite};
 use nomailer_core::pim::{
-    Collection, CollectionId, LocalPatch, ObjectId, ObjectIndex, PimStore, StoredObject,
-    apply_patch, diff,
+    Collection, CollectionId, LocalPatch, NEW_COLLECTION, ObjectId, ObjectIndex, PimStore,
+    StoredObject, apply_patch, diff,
 };
 use nomailer_core::share::{self, Rights};
 use nomailer_core::shell::persistence::StoreError;
@@ -124,6 +124,8 @@ pub fn backfill_participants(conn: &Connection) -> Result<(), StoreError> {
 pub const SAVE_COLLECTION: &str = "save_collection";
 pub const SAVE: &str = "save_object";
 pub const DESTROY: &str = "destroy_object";
+/// A calendar or address book the user created (card ux-80).
+pub const CREATE_COLLECTION: &str = "create_collection";
 
 const PENDING: &str = "pending";
 const IN_FLIGHT: &str = "in_flight";
@@ -389,6 +391,15 @@ fn enqueue_save(
 
 /// Reads the arguments of a queued calendar or contacts operation.
 pub fn parse_operation(kind: &str, args: &Value) -> Option<OperationKind> {
+    if kind == CREATE_COLLECTION {
+        return Some(OperationKind::CreateCollection {
+            collection: CollectionId(args.get("collection")?.as_i64()?),
+            kind: PimKind::parse(args.get("kind")?.as_str()?)?,
+            name: args.get("name")?.as_str()?.to_owned(),
+            color: args.get("color").and_then(Value::as_str).map(str::to_owned),
+            key: args.get("key")?.as_str()?.to_owned(),
+        });
+    }
     if kind == SAVE_COLLECTION {
         return Some(OperationKind::SaveCollection(CollectionId(
             args.get("collection")?.as_i64()?,
@@ -642,8 +653,13 @@ impl PimStore for SqliteStore {
         } else {
             format!(" AND remote_id NOT IN ({})", placeholders(keep.len()))
         };
+        // Placeholders of collections being created stay (card ux-80).
         tx.execute(
-            &format!("DELETE FROM pim_collections WHERE account_id = ? AND kind = ?{filter}"),
+            &format!(
+                "DELETE FROM pim_collections WHERE account_id = ? AND kind = ?
+                 AND substr(remote_id, 1, {}) != '{NEW_COLLECTION}'{filter}",
+                NEW_COLLECTION.len()
+            ),
             params_from_iter(values),
         )
         .map_err(err)?;
@@ -679,6 +695,127 @@ impl PimStore for SqliteStore {
             )
             .optional()
             .map_err(err)
+    }
+
+    fn add_new_collection(
+        &self,
+        account: AccountId,
+        kind: PimKind,
+        name: &str,
+        color: Option<&str>,
+        key: &str,
+        now: i64,
+    ) -> Result<CollectionId, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute(
+            "INSERT INTO pim_collections (account_id, kind, remote_id, name, pending_color,
+                 sort_order, is_default, is_visible, may_write, may_delete, may_share)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                 (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM pim_collections
+                  WHERE account_id = ?1 AND kind = ?2),
+                 0, 1, 1, 0, 0)",
+            params![
+                account.0,
+                kind.as_str(),
+                format!("{NEW_COLLECTION}{key}"),
+                name,
+                color
+            ],
+        )
+        .map_err(err)?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO operations (account_id, kind, args_json, state, next_attempt_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                account.0,
+                CREATE_COLLECTION,
+                json!({
+                    "collection": id,
+                    "kind": kind.as_str(),
+                    "name": name,
+                    "color": color,
+                    "key": key,
+                })
+                .to_string(),
+                PENDING,
+                now
+            ],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(CollectionId(id))
+    }
+
+    fn confirm_new_collection(
+        &self,
+        id: CollectionId,
+        remote: &RemoteCollectionId,
+    ) -> Result<CollectionId, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        let (account, kind, remote_id, pending): (i64, String, String, Option<String>) = tx
+            .query_row(
+                "SELECT account_id, kind, remote_id, pending_color FROM pim_collections
+                 WHERE id = ?1",
+                params![id.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(err)?;
+        if !remote_id.starts_with(NEW_COLLECTION) {
+            return Ok(id);
+        }
+        let synced: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM pim_collections
+                 WHERE account_id = ?1 AND kind = ?2 AND remote_id = ?3",
+                params![account, kind, remote.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let holder = if let Some(synced) = synced {
+            tx.execute(
+                "INSERT OR IGNORE INTO pim_memberships (object_id, collection_id)
+                 SELECT object_id, ?2 FROM pim_memberships WHERE collection_id = ?1",
+                params![id.0, synced],
+            )
+            .map_err(err)?;
+            tx.execute("DELETE FROM pim_collections WHERE id = ?1", params![id.0])
+                .map_err(err)?;
+            if pending.is_some() {
+                tx.execute(
+                    "UPDATE pim_collections SET pending_color = ?2 WHERE id = ?1",
+                    params![synced, pending],
+                )
+                .map_err(err)?;
+            }
+            synced
+        } else {
+            tx.execute(
+                "UPDATE pim_collections SET remote_id = ?2 WHERE id = ?1",
+                params![id.0, remote.0],
+            )
+            .map_err(err)?;
+            id.0
+        };
+        tx.commit().map_err(err)?;
+        Ok(CollectionId(holder))
+    }
+
+    fn remove_new_collection(&self, id: CollectionId) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            &format!(
+                "DELETE FROM pim_collections WHERE id = ?1
+                 AND substr(remote_id, 1, {}) = '{NEW_COLLECTION}'",
+                NEW_COLLECTION.len()
+            ),
+            params![id.0],
+        )
+        .map_err(err)?;
+        Ok(())
     }
 
     fn set_collection_color(

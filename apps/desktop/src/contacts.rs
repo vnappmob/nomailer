@@ -46,6 +46,13 @@ pub struct AddressBookDto {
     /// Cards that are not groups.
     contacts: u32,
     groups: Vec<GroupRowDto>,
+    /// The user created it and the server has not confirmed it yet
+    /// (card ux-80): "Creating…".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    creating: bool,
+    /// Its create waits for the server (offline).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    waiting: bool,
 }
 
 #[derive(Serialize)]
@@ -312,6 +319,7 @@ pub fn list_address_books(
         .store
         .collections(account, PimKind::Contacts)
         .map_err(|e| store_error(&e))?;
+    let waiting = crate::collections::waiting(&app, account);
     let mut out = Vec::new();
     for b in books {
         let objects = app
@@ -333,6 +341,8 @@ pub fn list_address_books(
             }
         }
         out.push(AddressBookDto {
+            creating: b.is_new(),
+            waiting: waiting.contains(&b.id),
             id: b.id.0,
             name: b.name,
             is_default: b.is_default,

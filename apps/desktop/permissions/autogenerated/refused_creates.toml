@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refused-creates"
+description = "Enables the refused_creates command without any pre-configured scope."
+commands.allow = ["refused_creates"]
+
+[[permission]]
+identifier = "deny-refused-creates"
+description = "Denies the refused_creates command without any pre-configured scope."
+commands.deny = ["refused_creates"]

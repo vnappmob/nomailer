@@ -191,6 +191,13 @@ impl Steps {
                 sharing: true,
                 ..Self::NONE
             },
+            // A new calendar or address book (card ux-80): the next sync
+            // lists it as the server has it.
+            OperationKind::CreateCollection { kind, .. } => Self {
+                calendars: *kind == nomailer_core::backend::pim::PimKind::Calendar,
+                contacts: *kind == nomailer_core::backend::pim::PimKind::Contacts,
+                ..Self::NONE
+            },
             OperationKind::ChangeMailbox {
                 change: nomailer_core::backend::mail::MailboxChange::Share { .. },
             } => Self {

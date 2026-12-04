@@ -15,6 +15,7 @@ mod backfill;
 mod calendar;
 mod categories;
 mod chrome;
+mod collections;
 mod commands;
 mod conditions;
 mod config;
@@ -549,6 +550,9 @@ fn main() {
             reminders::open_reminder_item,
             reminders::show_reminders,
             calendar::set_calendar_color,
+            collections::create_collection,
+            collections::refused_creates,
+            collections::retry_create_collection,
             calendar::list_calendars,
             calendar::list_occurrences,
             calendar::load_event,

@@ -74,6 +74,7 @@ fn request(user: &str, hosts: &[String], mail: AccountId, password: Option<&str>
         password: password.unwrap_or_default().to_owned(),
         paired_with: Some(mail.0),
         same_password: password.is_none(),
+        create_missing: false,
     }
 }
 

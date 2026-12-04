@@ -39,6 +39,10 @@
   import { exportedText } from "./filesInOut";
   import AccountTitle from "./AccountTitle.svelte";
   import { IS_MAC, shortcutLabel } from "./shortcuts";
+  import DavEmptyBlock from "./DavEmptyBlock.svelte";
+  import CreateCollectionDialog from "./CreateCollectionDialog.svelte";
+  import { blockLabel, creatingText, emptyBlock, type EmptyAction } from "./davEmpty";
+  import type { RefusedCreate } from "../bridge";
   let {
     bridge,
     accounts,
@@ -53,6 +57,9 @@
     onnotice,
     onsync,
     syncing = false,
+    onaccountserver,
+    onaccountpassword,
+    onreportproblem,
   }: {
     bridge: CoreBridge;
     accounts: Account[];
@@ -76,6 +83,12 @@
     onsync?: () => Promise<void>;
     /** A sync is running. */
     syncing?: boolean;
+    /** Opens an account's Server tab in Settings (card ux-80). */
+    onaccountserver?: (accountId: number) => void;
+    /** Opens the password field of an account's settings (card ux-80). */
+    onaccountpassword?: (accountId: number) => void;
+    /** Opens Report a problem (card ux-80). */
+    onreportproblem?: () => void;
   } = $props();
 
   interface Tree {
@@ -83,13 +96,54 @@
     books: AddressBook[];
     /** The account's directory offers a Directory row (card p4-21). */
     directory: boolean;
+    /** Creates of address books the server refused (card ux-80). */
+    refused: RefusedCreate[];
+  }
+  /** The block of an account without address books in the app (card ux-80), or null. */
+  function blockOf(t: Tree) {
+    if (t.books.length > 0) return null;
+    return emptyBlock({
+      kind: "contacts",
+      host: t.account.host,
+      state: davSync[t.account.id],
+      canCreate: t.account.canCreateAddressBooks === true,
+      refused: t.refused,
+    });
+  }
+  /** The account whose Create an address book dialog is open. */
+  let creatingFor = $state<Tree | null>(null);
+  function emptyAction(t: Tree, action: EmptyAction) {
+    const id = t.account.id;
+    if (action === "create") creatingFor = t;
+    else if (action === "password") onaccountpassword?.(id);
+    else if (action === "server") onaccountserver?.(id);
+    else if (action === "report") onreportproblem?.();
+    else if (action === "retry") void bridge.refreshSubscription(id).catch(() => {}).then(reload);
+  }
+  async function createBook(t: Tree, name: string) {
+    const id = await bridge.createCollection(t.account.id, "contacts", name, null);
+    creatingFor = null;
+    await reload();
+    // The new address book is selected, to add contacts to it at once.
+    if (tree.some((x) => x.books.some((b) => b.id === id))) {
+      sel = { accountId: t.account.id, bookId: id, groupId: null };
+      await loadRows();
+    }
+  }
+  async function retryCreate(t: Tree, r: RefusedCreate) {
+    try {
+      await bridge.retryCreateCollection(t.account.id, r.operationId);
+    } catch (e) {
+      error = fail(e);
+    }
+    await reload();
   }
   /** The account whose directory is shown instead of an address book (card p4-21). */
   let dirAccount = $state<number | null>(null);
   let tree = $state<Tree[]>([]);
   /** Accounts with address books or a directory, each own account followed by its linked ones (D50); the others are named in one line. */
   const grouped = $derived.by(() => {
-    const g = groupByOffer(tree.map((t) => ({ ...t, id: t.account.id, parentId: t.account.parentId })), (t) => t.books.length > 0 || t.directory);
+    const g = groupByOffer(tree.map((t) => ({ ...t, id: t.account.id, parentId: t.account.parentId })), (t) => t.books.length > 0 || t.directory || blockOf(t) !== null);
     // A paired CalDAV and CardDAV account follows its mail account (card p5-15).
     const order = withPairs(g.shown.map((t) => t.account));
     return { shown: order.map((a) => g.shown.find((t) => t.account === a)!), without: g.without };
@@ -202,7 +256,8 @@
         const books = await bridge.listAddressBooks(account.id);
         // A linked account uses its parent's directory, which is listed there.
         const dir = isLinked(account) ? null : await bridge.directoryList(account.id).catch(() => null);
-        next.push({ account, books, directory: dir?.state === "listed" || dir?.state === "refused" });
+        const refused = account.canCreateAddressBooks ? await bridge.listRefusedCreates(account.id).catch(() => []) : [];
+        next.push({ account, books, directory: dir?.state === "listed" || dir?.state === "refused", refused });
       }
       tree = next;
       error = null;
@@ -681,7 +736,7 @@
   const subtitleOf = (c: Contact) => [c.title, c.organization].filter((s) => s !== "").join(" · ");
 </script>
 
-{#if loaded && !tree.some((t) => t.books.length > 0 || t.directory)}
+{#if loaded && !tree.some((t) => t.books.length > 0 || t.directory || blockOf(t) !== null)}
   <div class="all-empty">
     <EmptyState
       icon="contacts"
@@ -698,7 +753,8 @@
     <nav class="books" aria-label="Address books" bind:this={booksNav}>
       {#each grouped.shown as t (t.account.id)}
         {@const head = groupHead(t.account, accounts)}
-        {@const line = syncLine(davSync[t.account.id], t.account.dav ? t.account.host : null, "contacts")}
+        {@const block = blockOf(t)}
+        {@const line = block ? null : syncLine(davSync[t.account.id], t.account.dav ? t.account.host : null, "contacts")}
         <div
           class="account"
           class:linked={isLinked(t.account)}
@@ -710,6 +766,15 @@
           {#if isLinked(t.account)}<span class="shared-pill">Shared</span>{/if}
         </div>
         {#if line}<p class="dav-st" class:err={line.error} data-dav-sync={t.account.id}>{line.text}</p>{/if}
+        {#if block && t.account.host}
+          <DavEmptyBlock
+            {block}
+            accountId={t.account.id}
+            label={blockLabel(head.name, "contacts", t.account.host)}
+            onaction={(a) => emptyAction(t, a)}
+            onretry={(r) => void retryCreate(t, r)}
+          />
+        {/if}
         {#each t.books as b (b.id)}
           <button
             class="nav"
@@ -726,8 +791,12 @@
             }}
           >
             <Icon name="contacts" /><span class="nav-name">{b.name}</span
-            >{#if !b.mayWrite}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}<span class="count">{b.contacts}</span>
+            >{#if !b.mayWrite}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}{#if b.creating && !b.waiting}<span
+                class="creating"
+                data-creating={b.id}>{creatingText(b, t.account.host)}</span
+              >{/if}<span class="count">{b.contacts}</span>
           </button>
+          {#if b.waiting}<p class="waiting" data-waiting={b.id}>{creatingText(b, t.account.host)}</p>{/if}
           {#if sel?.bookId === b.id}
             <div class="section-label">Contact groups</div>
             {#each b.groups as g (g.id)}
@@ -1030,6 +1099,19 @@
     accountId={shareBook.accountId}
     name={shareBook.name}
     onclose={() => (shareBook = null)}
+  />
+{/if}
+
+{#if creatingFor && creatingFor.account.host}
+  {@const t = creatingFor}
+  {@const head = groupHead(t.account, accounts)}
+  <CreateCollectionDialog
+    kind="contacts"
+    accountName={head.name}
+    host={t.account.host ?? ""}
+    accountColour={accountColour(accounts, head.id) !== null ? `var(--cal-${accountColour(accounts, head.id)})` : null}
+    oncreate={(name) => createBook(t, name)}
+    oncancel={() => (creatingFor = null)}
   />
 {/if}
 
@@ -1570,5 +1652,15 @@
   }
   .dav-st.err {
     color: var(--danger);
+  }
+  .creating {
+    font-size: var(--text-xs);
+    color: var(--text-tertiary);
+  }
+  .waiting {
+    margin: 0;
+    padding: 0 8px 4px 30px;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
   }
 </style>

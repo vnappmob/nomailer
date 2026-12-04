@@ -313,6 +313,21 @@ pub trait PimBackend {
         }
     }
 
+    /// Creates a calendar or address book the user asked for (card ux-80)
+    /// and returns its server id. `key` is the queued create's own: a create
+    /// repeated with the same key after a lost answer returns the
+    /// collection the first attempt made instead of making a second, when
+    /// the backend can tell. The default is [`Self::create_collection`].
+    fn create_collection_keyed(
+        &mut self,
+        kind: PimKind,
+        name: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<RemoteCollectionId, MailError>> {
+        let _ = key;
+        self.create_collection(kind, name)
+    }
+
     /// Destroys an object. Fails with [`MailError::NotFound`] when it is
     /// already gone.
     fn destroy_object(

@@ -355,6 +355,7 @@ pub fn sort_queue<S: Store + PimStore>(
                 | OperationKind::CancelScheduled(_)
                 | OperationKind::SaveObject { .. }
                 | OperationKind::SaveCollection(_)
+                | OperationKind::CreateCollection { .. }
                 | OperationKind::DestroyObject { .. } => plan.dropped.push(op.id),
                 _ => {}
             }
@@ -513,6 +514,16 @@ pub fn sort_queue<S: Store + PimStore>(
             OperationKind::SaveCollection(_) => {
                 plan.dropped.push(op.id);
                 lines.not_made.push("Calendar colour".into());
+            }
+            OperationKind::CreateCollection { kind, name, .. } => {
+                plan.dropped.push(op.id);
+                let noun = match kind {
+                    PimKind::Calendar => "New calendar",
+                    PimKind::Contacts => "New address book",
+                };
+                lines
+                    .not_made
+                    .push(format!("{noun}{}", quoted(Some(name.as_str()))));
             }
             OperationKind::DestroyObject { kind, .. } => {
                 plan.dropped.push(op.id);
