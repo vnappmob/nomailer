@@ -85,6 +85,16 @@ export interface CoreBridge {
   /** The refresh state of the CalDAV and CardDAV accounts that have one in this app run (card p5-15). */
   davSyncStates(): Promise<DavSyncState[]>;
   /**
+   * Creates a calendar (with a colour) or an address book on the account's
+   * server through the operation queue (card ux-80). Listed at once with
+   * `creating`; resolves with its id. Rejects for a name that cannot be used.
+   */
+  createCollection(accountId: number, kind: "calendar" | "contacts", name: string, color: string | null): Promise<number>;
+  /** The account's creates of calendars and address books the server refused (card ux-80). */
+  listRefusedCreates(accountId: number): Promise<RefusedCreate[]>;
+  /** Try again for a refused create: queues the same calendar or address book again. */
+  retryCreateCollection(accountId: number, operationId: number): Promise<number>;
+  /**
    * The Calendar or Contacts module opened: refreshes the CalDAV and CardDAV
    * accounts of that kind last refreshed more than five minutes ago (D83).
    * Resolves with their ids once they are done; `onDavSync` and
@@ -1566,6 +1576,13 @@ export interface Account {
    * mail; see `canCreateFolders` in `lib/folderCreate.ts`.
    */
   canCreateFolders?: boolean;
+  /**
+   * The user can create calendars on the account's server (card ux-80): the
+   * empty state offers Create a calendar. Missing means no.
+   */
+  canCreateCalendars?: boolean;
+  /** The user can create address books on the account's server (card ux-80). Missing means no. */
+  canCreateAddressBooks?: boolean;
   /** For such an account: copies may be left on the mail server ("Leave messages on the server"). */
   leavesOnServer?: boolean;
   /** How the provider of the account's servers expects the user to sign in (card p5-12); missing for most servers. */
@@ -1672,6 +1689,20 @@ export interface NewDavAccount {
   pairedWith?: number | null;
   /** Use that mail account's password: the shell copies it into the new account's own item. */
   samePassword?: boolean;
+  /**
+   * "Create a calendar and an address book on the server" (card ux-80): after
+   * the first refresh, each kind the server has none of and can create gets one.
+   */
+  createMissing?: boolean;
+}
+
+/** A create of a calendar or address book the server refused (card ux-80). */
+export interface RefusedCreate {
+  operationId: number;
+  kind: "calendar" | "contacts";
+  name: string;
+  /** In a few words, for "Couldn't create <name>: <reason>." */
+  reason: string;
 }
 
 /** The servers of a CalDAV and CardDAV account after a test, a save or Repair (card p5-15). */
@@ -1691,6 +1722,8 @@ export interface DavSyncState {
   first: boolean;
   /** The kind of the last refresh's failure (`auth`, `network`, `other`), or null. */
   error: string | null;
+  /** When the last refresh started (milliseconds since the epoch): "Checked 10:38" (card ux-80). */
+  checkedAt?: number | null;
 }
 
 /** A CalDAV and CardDAV account's servers (card p5-15). */
@@ -2373,6 +2406,10 @@ export interface AddressBook {
   /** Cards that are not groups. */
   contacts: number;
   groups: GroupRow[];
+  /** The user created it and the server has not confirmed it yet (card ux-80). */
+  creating?: boolean;
+  /** Its create waits for the network (card ux-80). */
+  waiting?: boolean;
 }
 
 export interface ContactRow {

@@ -36,6 +36,11 @@
   import SubscribeForm from "../lib/SubscribeForm.svelte";
   import { calendarOnly } from "../lib/subscriptions";
   import { groupHead, syncLine, withPairs } from "../lib/dav";
+  import DavEmptyBlock from "../lib/DavEmptyBlock.svelte";
+  import CreateCollectionDialog from "../lib/CreateCollectionDialog.svelte";
+  import { blockLabel, creatingText, emptyBlock, nextColour, type EmptyAction } from "../lib/davEmpty";
+  import { SWATCHES } from "./colours";
+  import type { RefusedCreate } from "../bridge";
   import { printDocument } from "../lib/print";
   import { calendarPrintDocument } from "../lib/printDoc";
   import { exportedText } from "../lib/filesInOut";
@@ -62,6 +67,8 @@
     onnotice,
     onaddaccount,
     onaccountserver,
+    onaccountpassword,
+    onreportproblem,
     onsync,
     syncing = false,
   }: {
@@ -86,6 +93,10 @@
     onaddaccount?: () => void;
     /** Opens an account's Server tab in Settings (a CalDAV account that cannot sign in). */
     onaccountserver?: (accountId: number) => void;
+    /** Opens the password field of an account's settings (a refresh refused the password, card ux-80). */
+    onaccountpassword?: (accountId: number) => void;
+    /** Opens Report a problem (a server answered a refresh with an error, card ux-80). */
+    onreportproblem?: () => void;
     /** Syncs every account now (the Sync command, F9); resolves when it is done. */
     onsync?: () => Promise<void>;
     /** A sync is running. */
@@ -215,6 +226,41 @@
     return items;
   }
 
+  // ---- accounts without calendars (card ux-80) -------------------------------
+
+  /** The account whose Create a calendar dialog is open. */
+  let creatingFor = $state<Group | null>(null);
+
+  function emptyAction(g: Group, action: EmptyAction) {
+    const id = g.account.id;
+    if (action === "create") creatingFor = g;
+    else if (action === "password") onaccountpassword?.(id);
+    else if (action === "server") onaccountserver?.(id);
+    else if (action === "report") onreportproblem?.();
+    else if (action === "retry") void bridge.refreshSubscription(id).catch(() => {}).then(refresh);
+  }
+
+  /** The colour of the bar before the account's name in the dialog. */
+  function headColour(a: Account): string | null {
+    const token = accountColour(accounts, groupHead(a, accounts).id);
+    return token === null ? null : `var(--cal-${token})`;
+  }
+
+  async function createCalendar(g: Group, name: string, colour: string | null) {
+    await bridge.createCollection(g.account.id, "calendar", name, colour);
+    creatingFor = null;
+    await refresh();
+  }
+
+  async function retryCreate(g: Group, r: RefusedCreate) {
+    try {
+      await bridge.retryCreateCollection(g.account.id, r.operationId);
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+    await refresh();
+  }
+
   /** Account groups collapsed in this installation. */
   let collapsed = $state<number[]>(JSON.parse(read("calendarCollapsed") ?? "[]") as number[]);
   function toggleCollapsed(id: number) {
@@ -284,6 +330,8 @@
     calendars: CalendarInfo[];
     /** An event takes the colour of its first category in this list (card p4-23). */
     categories: CategoryDef[];
+    /** Creates of calendars the server refused (card ux-80). */
+    refused: RefusedCreate[];
   }
   /** Every account that offers calendars, each own account followed by its linked ones (D50). */
   let groups = $state<Group[]>([]);
@@ -294,7 +342,18 @@
   /** The accounts that may have calendars: those whose server offers them, or not known yet. */
   const offering = $derived(withPairs(paneOrder(accounts.filter((a) => a.calendar !== false))));
   const calendars = $derived(groups.flatMap((g) => g.calendars));
-  const shownGroups = $derived(groups.filter((g) => g.calendars.length > 0));
+  /** The block of an account without calendars in the app (card ux-80), or null. */
+  function blockOf(g: Group) {
+    if (g.calendars.length > 0) return null;
+    return emptyBlock({
+      kind: "calendar",
+      host: g.account.host,
+      state: davSync[g.account.id],
+      canCreate: g.account.canCreateCalendars === true,
+      refused: g.refused,
+    });
+  }
+  const shownGroups = $derived(groups.filter((g) => g.calendars.length > 0 || blockOf(g) !== null));
   /** Accounts' own calendars, by account (D50). */
   const accountGroups = $derived(shownGroups.filter((g) => !calendarOnly(g.account)));
   /** Calendar subscriptions (card l-01, D59): one group of their own after the accounts' calendars. */
@@ -370,12 +429,13 @@
       // Each account's calendars and occurrences from the store, merged on one grid (D50).
       const read = await Promise.all(
         offering.map(async (account) => {
-          const [cals, list, cats] = await Promise.all([
+          const [cals, list, cats, refused] = await Promise.all([
             calendar.listCalendars(account.id),
             calendar.listOccurrences(account.id, Math.floor(from.getTime() / 1000), Math.floor(until.getTime() / 1000), ZONE),
             bridge.getCategoryList(account.id).catch(() => []),
+            account.canCreateCalendars ? bridge.listRefusedCreates(account.id).catch(() => []) : Promise.resolve([]),
           ]);
-          return { group: { account, calendars: cals, categories: cats }, list };
+          return { group: { account, calendars: cals, categories: cats, refused }, list };
         }),
       );
       if (mine !== generation) return;
@@ -769,7 +829,8 @@
         {@const account = g.account}
         {@const head = groupHead(account, accounts)}
         {@const open = !collapsed.includes(account.id)}
-        {@const line = syncLine(davSync[account.id], account.dav ? account.host : null, "calendars")}
+        {@const block = blockOf(g)}
+        {@const line = block ? null : syncLine(davSync[account.id], account.dav ? account.host : null, "calendars")}
         <button
           class="group"
           class:linked={isLinked(account)}
@@ -788,6 +849,15 @@
         {:else if line}
           <button class="dav-st err" data-dav-sync={account.id} onclick={() => onaccountserver?.(account.id)}>{line.text}</button>
         {/if}
+        {#if block && account.host}
+          <DavEmptyBlock
+            {block}
+            accountId={account.id}
+            label={blockLabel(head.name, "calendar", account.host)}
+            onaction={(a) => emptyAction(g, a)}
+            onretry={(r) => void retryCreate(g, r)}
+          />
+        {/if}
         {#if open}
       {#each g.calendars as c (c.id)}
         <div class="cal" class:linked={isLinked(account)} style={calendarStyle(c)}>
@@ -795,6 +865,7 @@
             <input type="checkbox" checked={isShown(c)} onchange={() => toggle(c)} />
             <span class="name">{c.name}</span>
             {#if !c.mayWrite}<span class="ro" title="Read-only">read-only</span>{/if}
+            {#if c.creating && !c.waiting}<span class="ro" data-creating={c.id}>{creatingText(c, account.host)}</span>{/if}
           </label>
           {#if c.canShare}
             <button
@@ -815,6 +886,7 @@
             >
           {/if}
         </div>
+        {#if c.waiting}<p class="waiting" data-waiting={c.id}>{creatingText(c, account.host)}</p>{/if}
       {/each}
         {/if}
       {/each}
@@ -993,6 +1065,21 @@
       void refresh();
     }}
     oncancel={() => (subscribing = false)}
+  />
+{/if}
+{#if creatingFor && creatingFor.account.host}
+  {@const g = creatingFor}
+  <CreateCollectionDialog
+    kind="calendar"
+    accountName={groupHead(g.account, accounts).name}
+    host={g.account.host ?? ""}
+    accountColour={headColour(g.account)}
+    colour={nextColour(
+      SWATCHES.map((s) => s.hex),
+      calendars.map((c) => c.color),
+    )}
+    oncreate={(name, colour) => createCalendar(g, name, colour)}
+    oncancel={() => (creatingFor = null)}
   />
 {/if}
 {#if colourMenu}
@@ -1262,5 +1349,11 @@
     color: var(--danger);
     cursor: pointer;
     text-decoration: underline;
+  }
+  .waiting {
+    margin: 0;
+    padding: 0 8px 4px 30px;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
   }
 </style>

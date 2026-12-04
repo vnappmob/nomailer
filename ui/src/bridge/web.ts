@@ -190,6 +190,9 @@ export const bridge: CoreBridge = {
   changeDavServers: notYet("CalDAV and CardDAV accounts"),
   repairDav: notYet("CalDAV and CardDAV accounts"),
   davSyncStates: () => Promise.resolve([]),
+  createCollection: notYet("Creating calendars and address books"),
+  listRefusedCreates: () => Promise.resolve([]),
+  retryCreateCollection: notYet("Creating calendars and address books"),
   syncPimOnOpen: () => Promise.resolve([]),
   onDavSync: () => Promise.resolve(() => {}),
   addImapAccount: () =>
