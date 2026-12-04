@@ -4,10 +4,22 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-04
+
 ### Added
 
 - **Calendars and contacts from a CalDAV and CardDAV server.** For mail accounts whose server brings no calendars or contacts, Settings, Add account, Calendars and contacts finds the calendar and contacts server from your email address, or takes its address and your user name, and adds an account that shows its calendars in Calendar and its address books in Contacts. You can create, edit, move and delete events and contacts, change a calendar's colour and import into new calendars; changes are sent when you are online, and a change made elsewhere to another detail of the same event or contact is kept. Changes made elsewhere arrive within 15 minutes, when you open Calendar or Contacts, or at once with Sync (F9). The password is kept in the system keychain and can be changed in the account's Server tab.
 - **Calendars and contacts found for your mail account.** After you add a mail account whose server has no calendars or contacts, NoMailer looks for them on your provider's servers without sending your password, and offers to add them with the same password. They are shown under the mail account in Calendar, Contacts and Settings, Accounts. Account details of the mail account has Find calendars and contacts; changing the mail account's password offers to change theirs too, and removing the mail account offers to remove them. Their Server tab lets you change the server addresses (tested before they are saved) and check them against what your address publishes.
+- **Meeting invitations from CalDAV calendars.** A meeting you organize in a calendar of a CalDAV account sends its invitation, updates and cancellation to the attendees: through the calendar server where it handles invitations, and otherwise as email from the mail account the calendars belong to. Meeting invitations in such a calendar can be accepted, tentatively accepted or declined from the event. When neither way is available, the event says that the attendees will not be told.
+
+### Changed
+
+- **Account headings in the folder pane are simpler.** Each account shows its name, or its address when the name is the address; pointing at a name shows the address. The mailbox space is a small ring at the end of the heading instead of a bar under it: pointing at it, or reaching it with Tab, shows the space used, and clicking it opens the account's details. The ring turns amber with "!" when the mailbox is almost full and red when it is full. Calendar and Contacts show account headings the same way, without the ring. The account setting is now called "Show mailbox space in the folder pane".
+- **Dialogs have consistent sizes.** Every dialog uses one of four widths with the same margins and button row, so related dialogs such as Create rule and Edit rule look the same.
+
+### Fixed
+
+- **A long folder name no longer runs under Filter.** The heading of the message list cuts a folder name that does not fit with "…", and shows it in full when you point at it.
 
 ## [0.1.14] - 2026-12-03
 

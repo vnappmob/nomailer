@@ -1,7 +1,7 @@
 {
   "name": "nomailer",
   "private": true,
-  "version": "0.1.14",
+  "version": "0.1.15",
   "license": "Apache-2.0",
   "description": "Root package: the Tauri CLI, so that `npm run tauri dev` works from the repository root. The UI is in ui/.",
   "scripts": {
