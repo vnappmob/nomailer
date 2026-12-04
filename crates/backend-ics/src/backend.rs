@@ -294,6 +294,8 @@ impl<H: HttpClient> PimBackend for Subscription<H> {
             object_in_several_collections: false,
             find_by_uid: false,
             server_scheduling: false,
+            imip_scheduling: false,
+            server_replies: false,
             blobs: false,
         })
     }

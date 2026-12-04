@@ -355,27 +355,125 @@ fn rough_seconds(local: &str) -> i64 {
     (era * 146_097 + doe - 719_468) * 86_400
 }
 
-/// Adds `SCHEDULE-AGENT=CLIENT` (RFC 6638 section 7.1) to an `ATTENDEE` or
-/// `ORGANIZER` line that has none, so a server that schedules does not
-/// send messages for a write the user did not ask to send.
-fn client_scheduled(line: &Line) -> Line {
-    if !matches!(line.name.as_str(), "ATTENDEE" | "ORGANIZER") {
+/// Who sends the scheduling messages of a written event (RFC 6638 section
+/// 7.1; card p5-15, D83, "Scheduling").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    /// Nobody: every `ATTENDEE` and `ORGANIZER` carries
+    /// `SCHEDULE-AGENT=CLIENT`, so a server that schedules sends nothing
+    /// for a write the user did not ask to send.
+    Client,
+    /// The server: no `SCHEDULE-AGENT` on any `ATTENDEE` or the
+    /// `ORGANIZER`, so a server that schedules sends invitations, updates
+    /// and cancellations. The reference server sends nothing at all while
+    /// the `ORGANIZER` carries `SCHEDULE-AGENT=CLIENT` (checked
+    /// 2026-12-04).
+    Server,
+    /// The text of an iMIP message: no `SCHEDULE-AGENT`,
+    /// `SCHEDULE-STATUS` or `SCHEDULE-FORCE-SEND` parameter, which belong
+    /// to a calendar server's copy, not to a message (RFC 6638 section 7).
+    Message,
+    /// As the server wrote them: an attendee's copy of someone else's
+    /// meeting. The reference server refuses an attendee's change to any
+    /// `SCHEDULE-AGENT` (`412` with `allowed-attendee-scheduling-object-change`)
+    /// and sends the attendee's reply itself when their participation
+    /// changes (checked 2026-12-04).
+    Keep,
+}
+
+/// The head (name and parameters) and the value of a content line: split
+/// at the first `:` outside a quoted parameter value (RFC 5545 section
+/// 3.1).
+fn head_and_value(text: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    for (i, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ':' if !quoted => return Some((&text[..i], &text[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The parameters of a head, split at `;` outside quotes; the first part
+/// is the name.
+fn head_parts(head: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut quoted, mut from) = (false, 0usize);
+    for (i, c) in head.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                out.push(&head[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&head[from..]);
+    out
+}
+
+/// An `ATTENDEE` or `ORGANIZER` line with the scheduling parameters `agent`
+/// asks for; other lines are returned as they are.
+fn scheduled(line: &Line, agent: Agent) -> Line {
+    if agent == Agent::Keep || !matches!(line.name.as_str(), "ATTENDEE" | "ORGANIZER") {
         return line.clone();
     }
-    let Some((head, value)) = line.text.split_once(':') else {
+    let Some((head, value)) = head_and_value(&line.text) else {
         return line.clone();
     };
-    if head
-        .split(';')
-        .skip(1)
-        .any(|p| p.to_ascii_uppercase().starts_with("SCHEDULE-AGENT="))
-    {
-        return line.clone();
+    let dropped: &[&str] = match agent {
+        Agent::Client | Agent::Server | Agent::Keep => &["SCHEDULE-AGENT"],
+        Agent::Message => &["SCHEDULE-AGENT", "SCHEDULE-STATUS", "SCHEDULE-FORCE-SEND"],
+    };
+    let parts = head_parts(head);
+    let had_client = parts.iter().skip(1).any(|p| {
+        p.split_once('=').is_some_and(|(k, v)| {
+            k.eq_ignore_ascii_case("SCHEDULE-AGENT") && v.eq_ignore_ascii_case("CLIENT")
+        })
+    });
+    let mut kept: Vec<&str> = parts
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            *i == 0
+                || !p
+                    .split_once('=')
+                    .is_some_and(|(k, _)| dropped.iter().any(|d| k.eq_ignore_ascii_case(d)))
+        })
+        .map(|(_, p)| *p)
+        .collect();
+    if agent == Agent::Client {
+        if had_client {
+            // Kept where it was, so the line reads as the server wrote it.
+            return line.clone();
+        }
+        kept.push("SCHEDULE-AGENT=CLIENT");
     }
     Line {
         name: line.name.clone(),
-        text: format!("{head};SCHEDULE-AGENT=CLIENT:{value}"),
+        text: format!("{}:{value}", kept.join(";")),
     }
+}
+
+/// The text of a stored CalDAV resource with every `SCHEDULE-AGENT=CLIENT`
+/// of its `ATTENDEE` and `ORGANIZER` lines removed, so that a server that
+/// schedules sends the cancellations when it is deleted (RFC 6638 section
+/// 3.2.1.4). `None` when no line carries it: the resource can be deleted
+/// as it is. Every other line is kept as it was.
+#[must_use]
+pub fn server_scheduled(text: &str) -> Option<String> {
+    let lines = unfold(text);
+    let mut changed = false;
+    let mut out = String::new();
+    for line in &lines {
+        let new = scheduled(line, Agent::Server);
+        changed |= new.text != line.text;
+        fold(&new.text, &mut out);
+    }
+    changed.then_some(out)
 }
 
 /// Whether an `RRULE` line has an `UNTIL` in UTC.
@@ -411,6 +509,21 @@ pub fn write_event(
     old: Option<&str>,
     patched: &[String],
     stamp: &str,
+) -> Result<String, ObjectError> {
+    write_event_as(body, old, patched, stamp, Agent::Client)
+}
+
+/// As [`write_event`], with the scheduling parameters `agent` asks for.
+///
+/// # Errors
+///
+/// As [`write_event`].
+pub fn write_event_as(
+    body: &Map<String, Value>,
+    old: Option<&str>,
+    patched: &[String],
+    stamp: &str,
+    agent: Agent,
 ) -> Result<String, ObjectError> {
     use ical::ical::Ical;
     let mut entry = body.clone();
@@ -473,7 +586,7 @@ pub fn write_event(
     }
     for event in &events {
         let master = event.value("RECURRENCE-ID").is_none();
-        let mut lines: Vec<Line> = event.lines.iter().map(client_scheduled).collect();
+        let mut lines: Vec<Line> = event.lines.iter().map(|l| scheduled(l, agent)).collect();
         let end = lines.pop();
         if master {
             let has = |n: &str| !event.own(n).is_empty();
@@ -626,5 +739,70 @@ mod tests {
             1,
             "the writer's own line only"
         );
+    }
+
+    fn people(text: &str) -> Vec<String> {
+        unfold(text)
+            .into_iter()
+            .filter(|l| matches!(l.name.as_str(), "ATTENDEE" | "ORGANIZER"))
+            .map(|l| l.text)
+            .collect()
+    }
+
+    #[test]
+    fn a_write_the_server_schedules_has_no_agent() {
+        let body = read_event(SERVER.as_bytes()).unwrap();
+        let client = write_event(&body, Some(SERVER), &["title".into()], STAMP).unwrap();
+        let server = write_event_as(
+            &body,
+            Some(&client),
+            &["title".into()],
+            STAMP,
+            Agent::Server,
+        )
+        .unwrap();
+        let lines = people(&server);
+        assert!(!lines.is_empty());
+        assert!(
+            lines.iter().all(|l| !l.contains("SCHEDULE-AGENT")),
+            "{lines:?}"
+        );
+        // Back to the client: every line gets it once.
+        let again = write_event(&body, Some(&server), &["title".into()], STAMP).unwrap();
+        assert!(
+            people(&again)
+                .iter()
+                .all(|l| l.matches("SCHEDULE-AGENT=CLIENT").count() == 1)
+        );
+    }
+
+    #[test]
+    fn a_message_drops_every_scheduling_parameter_and_keeps_quoted_colons() {
+        let line = Line {
+            name: "ATTENDEE".into(),
+            text: "ATTENDEE;CN=\"Lee: Ops; B\";SCHEDULE-STATUS=2.0;SCHEDULE-AGENT=SERVER;SCHEDULE-FORCE-SEND=REQUEST;PARTSTAT=ACCEPTED:mailto:lee@example.test".into(),
+        };
+        assert_eq!(
+            scheduled(&line, Agent::Message).text,
+            "ATTENDEE;CN=\"Lee: Ops; B\";PARTSTAT=ACCEPTED:mailto:lee@example.test"
+        );
+        assert_eq!(
+            scheduled(&line, Agent::Client).text,
+            "ATTENDEE;CN=\"Lee: Ops; B\";SCHEDULE-STATUS=2.0;SCHEDULE-FORCE-SEND=REQUEST;PARTSTAT=ACCEPTED;SCHEDULE-AGENT=CLIENT:mailto:lee@example.test"
+        );
+        let other = Line {
+            name: "SUMMARY".into(),
+            text: "SUMMARY;X=1:SCHEDULE-AGENT=CLIENT".into(),
+        };
+        assert_eq!(scheduled(&other, Agent::Message).text, other.text);
+    }
+
+    #[test]
+    fn a_stored_resource_is_opened_to_server_scheduling_only_when_needed() {
+        let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u@example.test\r\nORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:o@example.test\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=CLIENT:mailto:a@example.test\r\nSUMMARY:SCHEDULE-AGENT=CLIENT stays\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let open = server_scheduled(text).unwrap();
+        assert!(people(&open).iter().all(|l| !l.contains("SCHEDULE-AGENT")));
+        assert!(open.contains("SUMMARY:SCHEDULE-AGENT=CLIENT stays"));
+        assert_eq!(server_scheduled(&open), None);
     }
 }
