@@ -445,8 +445,12 @@ pub fn edit_object_notify<S: PimStore, C: Clock>(
     // The uid identifies the object; it never changes.
     edited.insert("uid".into(), Value::String(object.uid.clone()));
     let base = object.server.clone().unwrap_or_default();
+    let mut properties = diff(&base, &edited);
+    // What the server owns is left as the server holds it: `clean` took it
+    // out of the edit, which must not read as removing it (card ux-85).
+    properties.retain(|k, v| !(v.is_null() && SERVER_OWNED.contains(&k.as_str())));
     let patch = LocalPatch {
-        properties: diff(&base, &edited),
+        properties,
         collections: object.patch.collections,
     };
     let idx = index(object.kind, &edited);

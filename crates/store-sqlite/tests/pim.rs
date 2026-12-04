@@ -560,6 +560,39 @@ fn create_edit_and_delete_through_the_queue() {
 }
 
 #[test]
+fn an_edit_never_removes_what_the_server_owns() {
+    // A JMAP server's copy carries members an edit does not set; removing
+    // `version` was refused by a test server (card ux-85).
+    let e = env();
+    let mut body = event("Board", "2027-03-01T09:00:00");
+    for (k, v) in [
+        ("version", json!("2.0")),
+        ("created", json!("2027-01-01T00:00:00Z")),
+        ("updated", json!("2027-01-02T00:00:00Z")),
+        ("isOrigin", json!(false)),
+        ("isDraft", json!(false)),
+    ] {
+        body[k] = v;
+    }
+    e.server.put(PimKind::Calendar, "s1", body);
+    e.sync(PimKind::Calendar);
+    let o = e.objects(PimKind::Calendar).remove(0);
+    let mut edited = o.effective();
+    for k in ["created", "updated", "isOrigin"] {
+        edited.remove(k);
+    }
+    edited.insert("title".into(), json!("Board meeting"));
+    pim::ops::edit_object(&e.store, &e.clock, o.id, edited).unwrap();
+    let patch = e.store.object(o.id).unwrap().unwrap().patch.properties;
+    assert_eq!(patch.keys().collect::<Vec<_>>(), ["title"]);
+    e.run();
+    assert_eq!(
+        e.server.calls.borrow().last().unwrap(),
+        r#"update ["title"]"#
+    );
+}
+
+#[test]
 fn a_lost_create_answer_does_not_duplicate() {
     let e = env();
     e.sync(PimKind::Contacts);

@@ -1380,11 +1380,11 @@ pub struct InvitationDto {
     /// `newer`, `same` or `older`. `None` when nothing is stored, the
     /// message may not touch the stored event, or it is an invitation to
     /// one occurrence (not applied separately).
-    freshness: Option<&'static str>,
+    pub(crate) freshness: Option<&'static str>,
     /// The visible fields that differ from the stored event, in the card's
     /// order: `when`, `where`, `title`, `repeats`, `description`. Their old
     /// values are in `previous`, the new ones in this message.
-    changes: Vec<&'static str>,
+    pub(crate) changes: Vec<&'static str>,
     /// The stored version the message was compared with.
     previous: Option<VersionDto>,
     /// The occurrence a message about one occurrence of a series names.
@@ -1530,7 +1530,11 @@ pub fn load_invitation(
     invitation_of(&app, email_id, &zone)
 }
 
-fn invitation_of(app: &App, email_id: i64, zone: &str) -> Result<Option<InvitationDto>, String> {
+pub(crate) fn invitation_of(
+    app: &App,
+    email_id: i64,
+    zone: &str,
+) -> Result<Option<InvitationDto>, String> {
     let Some(r) = received(app, email_id)? else {
         return Ok(None);
     };
@@ -1591,7 +1595,7 @@ fn invitation_of(app: &App, email_id: i64, zone: &str) -> Result<Option<Invitati
 #[serde(rename_all = "camelCase")]
 pub struct RespondDto {
     /// A reply to the organizer was queued (sent at once when online).
-    reply_queued: bool,
+    pub(crate) reply_queued: bool,
 }
 
 /// `body` with a `uid`, as the store gives a new event one only when it
@@ -1693,7 +1697,7 @@ pub fn respond_invitation(
     respond(&app, email_id, &response)
 }
 
-fn respond(app: &App, email_id: i64, response: &str) -> Result<RespondDto, String> {
+pub(crate) fn respond(app: &App, email_id: i64, response: &str) -> Result<RespondDto, String> {
     let r = received(app, email_id)?
         .ok_or("This message has no invitation, or it is not downloaded yet.")?;
     let uid = r
@@ -1796,13 +1800,11 @@ fn respond(app: &App, email_id: i64, response: &str) -> Result<RespondDto, Strin
     // a copy the app adds (unverified) or deletes (checked: nothing sent).
     let by_server = stored.is_some() && crate::mail::replies_by_server(app, r.calendar);
     let result = match stored {
-        Some(o) if whole_series => {
-            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
-                .ok_or("You are not on the list of people invited.")?;
-            ops::edit_object(&app.store, &clock, o.id, body)
-        }
+        // The whole series, or the one occurrence the calendar holds as a
+        // single event: either way the stored copy keeps what the server
+        // added (card ux-85).
         Some(o) => {
-            let body = edit::with_participation(&r.invitation.body, &key, &status)
+            let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
                 .ok_or("You are not on the list of people invited.")?;
             ops::edit_object(&app.store, &clock, o.id, body)
         }
