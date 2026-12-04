@@ -814,7 +814,13 @@ where
         if account.paired_secret
             && let Some(previous) = account.paired_with
         {
-            let own = secrets.get(&secret_key(id)).await.ok().flatten();
+            // A Keychain that cannot be read is not an empty item: the
+            // account's own password may differ from the mail account's.
+            let own = secrets.get(&secret_key(id)).await.map_err(|e| {
+                Failure::other(format!(
+                    "Could not read the password from the Keychain ({e:?})."
+                ))
+            })?;
             if own.is_none_or(|p| p.is_empty())
                 && let Ok(Some(p)) = secrets.get(&secret_key(previous)).await
                 && !p.is_empty()
@@ -839,18 +845,24 @@ where
             a.id != id && a.parent.is_none() && crate::subscription::provides_mail(&a.session_url)
         })
         .ok_or_else(|| Failure::other("That mail account is gone."))?;
+    // The account's own password, put back if the store refuses the pairing.
+    let mut previous = None;
     if same_password {
         let password = mail_password(secrets, &mail).await?;
         sign_in(account.clone(), password.clone()).await?;
+        previous = secrets.get(&secret_key(id)).await.ok().flatten();
         secrets.set(&secret_key(id), &password).await.map_err(|e| {
             Failure::other(format!(
                 "Could not save the password in the Keychain ({e:?})."
             ))
         })?;
     }
-    store
-        .set_account_pairing(id, Some(mail.id), same_password)
-        .map_err(|e| Failure::other(store_error(&e)))?;
+    if let Err(e) = store.set_account_pairing(id, Some(mail.id), same_password) {
+        if let Some(p) = previous {
+            let _ = secrets.set(&secret_key(id), &p).await;
+        }
+        return Err(Failure::other(store_error(&e)));
+    }
     if account.paired_with != Some(mail.id)
         && let Some(colour) = mail.colour
     {
@@ -1129,10 +1141,15 @@ mod pairing_tests {
     #[derive(Default)]
     struct Fake {
         items: RefCell<HashMap<String, String>>,
+        /// Reads fail, as a locked or denied Keychain does.
+        broken: Cell<bool>,
     }
 
     impl nomailer_core::shell::SecretStore for Fake {
         async fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            if self.broken.get() {
+                return Err(SecretError::Unavailable("locked".into()));
+            }
             Ok(self.items.borrow().get(key).cloned())
         }
         async fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
@@ -1303,6 +1320,18 @@ mod pairing_tests {
         s.secrets.items.borrow_mut().remove(&secret_key(s.dav));
         pair(&s, None, false, true).0.unwrap();
         assert_eq!(s.secrets.item(s.dav).as_deref(), Some("mail-secret"));
+    }
+
+    #[test]
+    fn unpairing_with_an_unreadable_keychain_changes_nothing() {
+        let s = setup();
+        pair(&s, Some(s.mail), true, true).0.unwrap();
+        s.secrets.put(s.dav, "own-again");
+        s.secrets.broken.set(true);
+        assert!(pair(&s, None, false, true).0.is_err());
+        s.secrets.broken.set(false);
+        assert_eq!(stored(&s).paired_with, Some(s.mail));
+        assert_eq!(s.secrets.item(s.dav).as_deref(), Some("own-again"));
     }
 
     #[test]
