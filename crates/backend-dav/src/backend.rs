@@ -27,11 +27,12 @@ use nomailer_core::backend::pim::{
     ObjectChanges, ObjectChangesOutcome, ObjectPage, PimBackend, PimCapabilities, PimKind,
     RemoteCollection, RemoteCollectionId, RemoteObject, RemoteObjectId,
 };
-use nomailer_core::pim::{icalendar, vcard};
+use nomailer_core::pim::icalendar::{self, Agent};
+use nomailer_core::pim::{event, vcard};
 use nomailer_core::shell::HttpClient;
 use serde_json::{Map, Value};
 
-use crate::address::DavAddress;
+use crate::address::{DavAddress, Scheduling};
 use crate::request::{self, Auth, Req};
 use crate::state::{Collection, State};
 use crate::url::{Url, host_allowed, same_path};
@@ -217,6 +218,38 @@ impl<H: HttpClient> DavAccount<H> {
         }
     }
 
+    /// The account's address, with what the last calendar listing learned
+    /// about scheduling: the shell stores it when it differs from the
+    /// stored one (an account added before slice 4).
+    #[must_use]
+    pub fn address(&self) -> &DavAddress {
+        &self.address
+    }
+
+    /// Whether the server sends the scheduling messages of the user's
+    /// writes (D83, "Scheduling").
+    fn server_schedules(&self) -> bool {
+        matches!(self.address.scheduling, Scheduling::Server(_))
+    }
+
+    /// Who sends the messages of a calendar write: the server when the user
+    /// asked to send and it can, else nobody.
+    fn agent(&self, notify: bool) -> Agent {
+        if notify && self.server_schedules() {
+            Agent::Server
+        } else {
+            Agent::Client
+        }
+    }
+
+    /// Whether `body` is the user's copy of a meeting someone else
+    /// organizes, whose scheduling parameters are the server's to keep.
+    fn someone_elses(&self, body: &Map<String, Value>) -> bool {
+        event::view(body)
+            .organizer
+            .is_some_and(|o| !o.eq_ignore_ascii_case(&self.address.address))
+    }
+
     /// What this backend left out since it was made.
     #[must_use]
     pub fn skipped(&self) -> Skipped {
@@ -357,10 +390,18 @@ impl<H: HttpClient> DavAccount<H> {
         body: &Map<String, Value>,
         old: Option<&str>,
         patched: &[String],
+        agent: Agent,
     ) -> Result<String, MailError> {
         match kind {
-            PimKind::Calendar => icalendar::write_event(body, old, patched, &stamp(self.now_ms))
-                .map_err(|_| MailError::Rejected("invalidProperties".into())),
+            PimKind::Calendar => {
+                let agent = if self.someone_elses(body) {
+                    Agent::Keep
+                } else {
+                    agent
+                };
+                icalendar::write_event_as(body, old, patched, &stamp(self.now_ms), agent)
+                    .map_err(|_| MailError::Rejected("invalidProperties".into()))
+            }
             PimKind::Contacts => {
                 let mut card = body.clone();
                 card.remove("id");
@@ -377,6 +418,7 @@ impl<H: HttpClient> DavAccount<H> {
         kind: PimKind,
         url: &Url,
         patch: &Map<String, Value>,
+        agent: Agent,
     ) -> Result<Updated, MailError> {
         let patched: Vec<String> = patch.keys().cloned().collect();
         for _ in 0..WRITE_TRIES {
@@ -389,7 +431,7 @@ impl<H: HttpClient> DavAccount<H> {
             }
             .ok_or_else(|| MailError::Protocol("the server's copy cannot be read".into()))?;
             let merged = nomailer_core::pim::apply_patch(Some(&old), patch);
-            let out = self.encode(kind, &merged, Some(&text), &patched)?;
+            let out = self.encode(kind, &merged, Some(&text), &patched, agent)?;
             match self.put(kind, url, out, etag.as_deref(), false).await? {
                 Put::Done { .. } => return Ok(Updated::Done),
                 Put::Gone => return Ok(Updated::Gone),
@@ -463,6 +505,36 @@ impl<H: HttpClient> DavAccount<H> {
             e => Err(e),
         })?;
         Ok(dest)
+    }
+
+    /// Before a deletion that cancels the meeting: a server that schedules
+    /// sends cancellations only to attendees its copy does not mark
+    /// `SCHEDULE-AGENT=CLIENT` (RFC 6638 section 3.2.1.4), so a copy that
+    /// marks them is written once more without it, unchanged otherwise. The
+    /// reference server sends nothing for that write and the cancellation
+    /// for the deletion (checked 2026-12-04). A copy that changed
+    /// meanwhile is read again, as for an update.
+    async fn open_to_scheduling(&mut self, url: &Url) -> Result<(), MailError> {
+        let kind = PimKind::Calendar;
+        for _ in 0..WRITE_TRIES {
+            let Some((text, etag)) = self.fetch(kind, url).await? else {
+                return Ok(());
+            };
+            let Some(open) = icalendar::server_scheduled(&text) else {
+                return Ok(());
+            };
+            if icalendar::read_event(text.as_bytes()).is_ok_and(|b| self.someone_elses(&b)) {
+                // An attendee may not change these (`412`).
+                return Ok(());
+            }
+            match self.put(kind, url, open, etag.as_deref(), false).await? {
+                Put::Done { .. } | Put::Gone => return Ok(()),
+                Put::Precondition => {}
+            }
+        }
+        Err(MailError::Network(
+            "the item kept changing on the server".into(),
+        ))
     }
 
     async fn delete(&self, kind: PimKind, url: &Url) -> Result<(), MailError> {
@@ -766,10 +838,13 @@ fn holds_events(r: &xml::Response) -> bool {
 impl<H: HttpClient> PimBackend for DavAccount<H> {
     fn pim_capabilities(&self, kind: PimKind) -> Option<PimCapabilities> {
         kind_home(&self.address, kind)?;
+        let calendar = kind == PimKind::Calendar;
         Some(PimCapabilities {
             object_in_several_collections: false,
             find_by_uid: true,
-            server_scheduling: false,
+            server_scheduling: calendar && self.server_schedules(),
+            imip_scheduling: calendar && !self.server_schedules(),
+            server_replies: calendar && self.server_schedules(),
             blobs: false,
         })
     }
@@ -781,6 +856,14 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         let Some(home) = kind_home(&self.address, kind).cloned() else {
             return Ok(Vec::new());
         };
+        if kind == PimKind::Calendar && self.address.scheduling == Scheduling::Unknown {
+            // An account added before slice 4; unknown again after a
+            // network failure, so the next sync asks again.
+            let auth = self.auth_for(kind)?;
+            if let Ok(s) = crate::discover::scheduling(&self.http, &auth, &home).await {
+                self.address.scheduling = s;
+            }
+        }
         let props = [
             "d:resourcetype",
             "d:displayname",
@@ -1104,15 +1187,16 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         kind: PimKind,
         collections: &[RemoteCollectionId],
         body: &Map<String, Value>,
-        _notify: bool,
+        notify: bool,
     ) -> Result<RemoteObjectId, MailError> {
+        let agent = self.agent(notify);
         let col = collections
             .first()
             .ok_or_else(|| MailError::InvalidReference("no calendar or address book".into()))?;
         let col_url = self.collection_url(kind, &col.0)?;
         let uid = body.get("uid").and_then(Value::as_str).unwrap_or_default();
         let url = col_url.join(&object_name(kind, uid))?;
-        let text = self.encode(kind, body, None, &[])?;
+        let text = self.encode(kind, body, None, &[], agent)?;
         let home = kind_home(&self.address, kind)
             .ok_or(MailError::Unsupported("this kind on this account"))?
             .clone();
@@ -1127,7 +1211,7 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
             Put::Precondition => {
                 // It exists: an earlier attempt reached the server (its
                 // answer was lost). Write the whole body over it.
-                match self.write_update(kind, &url, body).await? {
+                match self.write_update(kind, &url, body, agent).await? {
                     Updated::Done => Ok(RemoteObjectId(Self::id_of(&home, &url))),
                     Updated::Gone => Err(MailError::Network(
                         "the item vanished while it was saved".into(),
@@ -1146,8 +1230,9 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         id: &RemoteObjectId,
         collections: Option<&[RemoteCollectionId]>,
         patch: &Map<String, Value>,
-        _notify: bool,
+        notify: bool,
     ) -> Result<(), MailError> {
+        let agent = self.agent(notify);
         let home = kind_home(&self.address, kind)
             .ok_or(MailError::Unsupported("this kind on this account"))?
             .clone();
@@ -1159,7 +1244,14 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         let updated = if patch.is_empty() {
             Updated::Done
         } else {
-            self.write_update(kind, &url, patch).await?
+            if kind == PimKind::Calendar && agent == Agent::Server {
+                // The reference server sends no update for a change whose
+                // copy marked the attendees `SCHEDULE-AGENT=CLIENT` (an
+                // earlier save without sending), so they are unmarked
+                // first (checked 2026-12-04).
+                self.open_to_scheduling(&url).await?;
+            }
+            self.write_update(kind, &url, patch, agent).await?
         };
         if matches!(updated, Updated::Gone) {
             // A move whose answer was lost leaves the object in the target.
@@ -1173,7 +1265,10 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
             let found = if patch.is_empty() {
                 self.fetch(kind, &there).await?.is_some()
             } else {
-                matches!(self.write_update(kind, &there, patch).await?, Updated::Done)
+                matches!(
+                    self.write_update(kind, &there, patch, agent).await?,
+                    Updated::Done
+                )
             };
             if !found {
                 return Err(MailError::NotFound);
@@ -1307,9 +1402,12 @@ impl<H: HttpClient> PimBackend for DavAccount<H> {
         &mut self,
         kind: PimKind,
         id: &RemoteObjectId,
-        _notify: bool,
+        notify: bool,
     ) -> Result<(), MailError> {
         let url = self.resolve(kind, &id.0)?;
+        if kind == PimKind::Calendar && self.agent(notify) == Agent::Server {
+            self.open_to_scheduling(&url).await?;
+        }
         // Unconditional, as JMAP's destroy is.
         self.delete(kind, &url).await
     }

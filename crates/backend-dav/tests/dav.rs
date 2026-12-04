@@ -16,7 +16,7 @@ use nomailer_backend_dav::request::code;
 use nomailer_backend_dav::state::{RESET_AFTER_MS, State};
 use nomailer_backend_dav::url::Url;
 use nomailer_backend_dav::{
-    DavAccount, DavAddress, Found, Looked, Via, describe, find, manual, sign_in,
+    DavAccount, DavAddress, Found, Looked, Scheduling, Via, describe, find, manual, sign_in,
 };
 use nomailer_core::backend::mail::MailError;
 use nomailer_core::backend::pim::{PimBackend, PimKind};
@@ -183,6 +183,7 @@ fn address() -> DavAddress {
         card: Some(Url::parse(CARD_HOME).unwrap()),
         address: USER.into(),
         via: Via::WellKnown,
+        scheduling: Scheduling::None,
     }
 }
 
@@ -389,15 +390,44 @@ fn sign_in_finds_the_homes_through_the_principal() {
         "A:addressbook-home-set",
         "/dav/card/user%40example.test/",
     );
+    // Scheduling (slice 4): the calendar home's DAV header, the principal,
+    // its schedule outbox.
+    http.reply(
+        200,
+        &[(
+            "DAV",
+            "1, 2, 3, access-control, calendar-access, calendar-auto-schedule",
+        )],
+        "",
+    );
+    http.ms(&multistatus(
+        &[found(
+            "/dav/cal/user%40example.test/",
+            "<D:current-user-principal><D:href>/dav/pal/user%40example.test/</D:href></D:current-user-principal>",
+        )],
+        None,
+    ));
+    http.ms(&multistatus(
+        &[found(
+            "/dav/pal/user%40example.test/",
+            "<C:schedule-outbox-URL><D:href>/dav/itip/user%40example.test/outbox/</D:href></C:schedule-outbox-URL>",
+        )],
+        None,
+    ));
     let a = now(sign_in(&http, &f, USER, USER, PASSWORD)).unwrap();
     assert_eq!(
         a,
         DavAddress {
             via: Via::Manual,
+            scheduling: Scheduling::Server(
+                Url::parse("https://dav.example.test/dav/itip/user%40example.test/outbox/")
+                    .unwrap()
+            ),
             ..address()
         }
     );
-    for i in 0..4 {
+    assert_eq!(http.sent()[4].method, "OPTIONS");
+    for i in 0..7 {
         assert!(
             http.header(i, "Authorization")
                 .unwrap()
@@ -405,6 +435,99 @@ fn sign_in_finds_the_homes_through_the_principal() {
         );
     }
     assert_eq!(DavAddress::parse(&a.session_url()), Some(a));
+}
+
+#[test]
+fn scheduling_is_none_without_auto_schedule_and_unknown_after_a_failure() {
+    let auth =
+        nomailer_backend_dav::request::Auth::basic(USER, PASSWORD, Url::parse(CAL_HOME).unwrap());
+    let home = Url::parse(CAL_HOME).unwrap();
+    // No `calendar-auto-schedule`: nothing more is asked.
+    let http = Scripted::default();
+    http.reply(200, &[("DAV", "1, 2, 3, calendar-access")], "");
+    assert_eq!(
+        now(nomailer_backend_dav::discover::scheduling(
+            &http, &auth, &home
+        )),
+        Ok(Scheduling::None)
+    );
+    assert_eq!(http.sent().len(), 1);
+    // Auto-schedule but a principal without an outbox.
+    let http = Scripted::default();
+    http.reply(200, &[("DAV", "1, calendar-auto-schedule")], "");
+    http.ms(&multistatus(
+        &[found(
+            "/dav/cal/user%40example.test/",
+            "<D:current-user-principal><D:href>/dav/pal/user%40example.test/</D:href></D:current-user-principal>",
+        )],
+        None,
+    ));
+    http.ms(&multistatus(
+        &[found("/dav/pal/user%40example.test/", "")],
+        None,
+    ));
+    assert_eq!(
+        now(nomailer_backend_dav::discover::scheduling(
+            &http, &auth, &home
+        )),
+        Ok(Scheduling::None)
+    );
+    // An outbox on another site counts as none.
+    let http = Scripted::default();
+    http.reply(200, &[("DAV", "1, calendar-auto-schedule")], "");
+    http.ms(&multistatus(
+        &[found(
+            "/dav/cal/user%40example.test/",
+            "<D:current-user-principal><D:href>/dav/pal/user%40example.test/</D:href></D:current-user-principal>",
+        )],
+        None,
+    ));
+    http.ms(&multistatus(
+        &[found(
+            "/dav/pal/user%40example.test/",
+            "<C:schedule-outbox-URL><D:href>https://elsewhere.test/outbox/</D:href></C:schedule-outbox-URL>",
+        )],
+        None,
+    ));
+    assert_eq!(
+        now(nomailer_backend_dav::discover::scheduling(
+            &http, &auth, &home
+        )),
+        Ok(Scheduling::None)
+    );
+    // A server that cannot answer: the sign-in still succeeds, and the
+    // first calendar sync asks again and keeps the answer.
+    let http = Scripted::default();
+    principal_answers(
+        &http,
+        "C:calendar-home-set",
+        "/dav/cal/user%40example.test/",
+    );
+    principal_answers(
+        &http,
+        "A:addressbook-home-set",
+        "/dav/card/user%40example.test/",
+    );
+    http.reply(503, &[], "");
+    let f = manual("https://dav.example.test/dav/").unwrap();
+    let a = now(sign_in(&http, &f, USER, USER, PASSWORD)).unwrap();
+    assert_eq!(a.scheduling, Scheduling::Unknown);
+    assert!(!a.session_url().contains("sched="));
+    let http = Scripted::default();
+    let mut b = DavAccount::new(&http, a, USER, PASSWORD, NOW);
+    let caps = b.pim_capabilities(PimKind::Calendar).unwrap();
+    assert!(!caps.server_scheduling && caps.imip_scheduling);
+    http.reply(200, &[("DAV", "1, 2, calendar-access")], "");
+    http.ms(&multistatus(&[], None));
+    now(b.list_collections(PimKind::Calendar)).unwrap();
+    assert_eq!(b.address().scheduling, Scheduling::None);
+    assert!(b.address().session_url().ends_with("&sched=none"));
+    assert!(
+        !b.pim_capabilities(PimKind::Contacts)
+            .unwrap()
+            .imip_scheduling,
+        "contacts schedule nothing"
+    );
 }
 
 #[test]
