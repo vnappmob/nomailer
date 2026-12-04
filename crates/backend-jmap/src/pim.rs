@@ -212,6 +212,8 @@ impl<H: HttpClient> PimBackend for JmapMailBackend<H> {
             // The server sends iTIP for calendar writes that ask for it
             // (checked on the reference server, 2026-11-21).
             server_scheduling: kind == PimKind::Calendar,
+            imip_scheduling: false,
+            server_replies: false,
             // Upload and download of blobs, checked on the reference
             // server for event links and card media (2026-11-23).
             blobs: true,

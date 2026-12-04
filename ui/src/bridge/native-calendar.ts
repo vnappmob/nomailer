@@ -5,6 +5,7 @@ import type {
   CalendarBridge,
   CalendarEvent,
   CalendarInfo,
+  EventRespondResult,
   Invitation,
   Occurrence,
   Reminder,
@@ -41,6 +42,7 @@ export const nativeCalendar: CalendarBridge = {
     invoke<void>("delete_event", { eventId, recurrenceId, scope, notify: notify ?? false }),
   loadInvitation: (emailId, zone) => invoke<Invitation | null>("load_invitation", { emailId, zone }),
   respondInvitation: (emailId, response) => invoke<RespondResult>("respond_invitation", { emailId, response }),
+  respondEvent: (eventId, response) => invoke<EventRespondResult>("respond_event", { eventId, response }),
   scheduling: true,
   proposeTime: (emailId, start, end) => invoke<void>("propose_time", { emailId, start, end }),
   lookupAvailability: (accountId, addresses, from, until, zone, excludeEventId) =>

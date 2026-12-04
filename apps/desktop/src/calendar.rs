@@ -62,8 +62,15 @@ pub struct CalendarDto {
     color: Option<String>,
     /// The colour is waiting to be sent to the server.
     color_pending: bool,
-    /// The account's server sends meeting invitations for calendar writes.
+    /// The account's server sends meeting invitations for calendar writes,
+    /// or its paired mail account sends them as mail (card p5-15).
     can_schedule: bool,
+    /// Invitations from this calendar are sent as mail from this address
+    /// (card p5-15, `cal-event-edit-dav`).
+    sends_from: Option<SendsFromDto>,
+    /// Invitations from this calendar can't be sent: no mail account has
+    /// this organizer address (card p5-15).
+    no_mail_for: Option<String>,
     /// The user may share the calendar (cards p4-16, p4-17).
     can_share: bool,
 }
@@ -80,6 +87,8 @@ impl From<Collection> for CalendarDto {
             may_write: c.may_write,
             may_delete: c.may_delete,
             can_schedule: false,
+            sends_from: None,
+            no_mail_for: None,
             can_share: c.may_share,
         }
     }
@@ -93,11 +102,17 @@ pub fn list_calendars(app: AppState<'_>, account_id: i64) -> Result<Vec<Calendar
         .store
         .collections(account, PimKind::Calendar)
         .map_err(|e| store_error(&e))?;
-    let can_schedule = crate::mail::can_schedule(&app, account);
+    let organizer = organizer_me(&app, account)
+        .map(|o| o.email)
+        .unwrap_or_default();
+    let (sends_from, no_mail_for) = invitation_route(&app, account, &organizer);
+    let can_schedule = crate::mail::can_schedule(&app, account) || sends_from.is_some();
     Ok(list
         .into_iter()
         .map(|c| CalendarDto {
             can_schedule,
+            sends_from: sends_from.clone(),
+            no_mail_for: no_mail_for.clone(),
             ..c.into()
         })
         .collect())
@@ -158,6 +173,10 @@ pub(crate) fn masks_private(app: &App, account: AccountId) -> bool {
     matches!(app.store.account(account), Ok(Some(a)) if a.parent.is_some())
 }
 
+/// The user's addresses in an account's events: its sending identities and
+/// its user name; for an account without mail paired with a mail account
+/// (card p5-15), also the address it was found from and the mail account's
+/// identities, which send its invitations.
 fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
     let mut list: Vec<String> = app
         .store
@@ -167,9 +186,86 @@ fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
         .map(|i| i.email)
         .collect();
     if let Ok(Some(a)) = app.store.account(account) {
+        if let Some(d) = nomailer_backend_dav::DavAddress::parse(&a.session_url) {
+            list.push(d.address);
+        }
+        if let Some(mail) = a.paired_with {
+            list.extend(
+                app.store
+                    .identities(mail)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| i.email),
+            );
+        }
         list.push(a.username);
     }
     list
+}
+
+/// The mail account that sends a calendar account's invitations as iMIP
+/// (card p5-15, D83, "Scheduling").
+#[derive(Debug, Clone)]
+struct MailSender {
+    mail: AccountId,
+    /// The sending address: the organizer's.
+    email: String,
+    /// The mail account's name.
+    account_name: String,
+}
+
+/// The paired mail account of an account whose invitations go out as mail,
+/// when it has an identity for `organizer`.
+fn mail_sender(app: &App, account: AccountId, organizer: &str) -> Option<MailSender> {
+    if !crate::mail::schedules_by_mail(app, account) {
+        return None;
+    }
+    let mail = app.store.account(account).ok()??.paired_with?;
+    let name = app.store.account(mail).ok()??.name;
+    let identity = app
+        .store
+        .identities(mail)
+        .ok()?
+        .into_iter()
+        .find(|i| i.email.eq_ignore_ascii_case(organizer))?;
+    Some(MailSender {
+        mail,
+        email: identity.email,
+        account_name: name,
+    })
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendsFromDto {
+    /// The address invitations are sent from.
+    email: String,
+    /// The mail account that sends them.
+    account: String,
+}
+
+/// How an organizer's invitations would be sent from `account`, for the
+/// editor's note (`cal-event-edit-dav`): from a paired mail account, or not
+/// at all because none has the organizer's address (`no_mail_for`). Both
+/// `None` when the server sends them or the account sends none.
+fn invitation_route(
+    app: &App,
+    account: AccountId,
+    organizer: &str,
+) -> (Option<SendsFromDto>, Option<String>) {
+    if !crate::mail::schedules_by_mail(app, account) {
+        return (None, None);
+    }
+    match mail_sender(app, account, organizer) {
+        Some(s) => (
+            Some(SendsFromDto {
+                email: s.email,
+                account: s.account_name,
+            }),
+            None,
+        ),
+        None => (None, Some(organizer.to_owned())),
+    }
 }
 
 fn my_status(view: &event::EventView, me: &[String]) -> Option<String> {
@@ -325,8 +421,20 @@ pub struct EventDto {
     /// The user organizes the event (or it has no other participant).
     is_organizer: bool,
     /// Saving may send invitations, updates and cancellations: the user
-    /// organizes it and the server sends scheduling messages.
+    /// organizes it and the server, or the paired mail account, sends
+    /// them.
     can_notify: bool,
+    /// Invitations are sent as mail from this address (card p5-15).
+    sends_from: Option<SendsFromDto>,
+    /// Invitations can't be sent: no mail account has this organizer
+    /// address (card p5-15).
+    no_mail_for: Option<String>,
+    /// The user is invited by someone else and may answer from the
+    /// calendar (`cal-invite-dav-noreply`).
+    can_respond: bool,
+    /// An answer can't be sent: no mail account for this address of the
+    /// user's; it is saved in the calendar only.
+    no_reply_for: Option<String>,
     /// `free`, `tentative` or `busy` (card p4-21).
     show_as: &'static str,
     /// `privacy` is private or secret (card p4-21).
@@ -435,6 +543,21 @@ pub fn load_event(
     let me = my_addresses(&app, object.account);
     let (may_write, may_delete) = permissions(&app, &object);
     let is_organizer = schedule::is_organizer(&series, &me);
+    let (sends_from, no_mail_for) = if is_organizer {
+        let organizer = match &view.organizer {
+            Some(o) => o.clone(),
+            None => organizer_me(&app, object.account)
+                .map(|o| o.email)
+                .unwrap_or_default(),
+        };
+        invitation_route(&app, object.account, &organizer)
+    } else {
+        (None, None)
+    };
+    let (can_respond, no_reply_for) = match answering(&app, &object, &series, &me) {
+        Some((_, from)) if may_write => (true, from.err()),
+        _ => (false, None),
+    };
     let attendees = schedule::attendees(&series)
         .into_iter()
         .filter_map(|p| {
@@ -461,7 +584,13 @@ pub fn load_event(
         masked,
         attendees,
         is_organizer,
-        can_notify: is_organizer && may_write && crate::mail::can_schedule(&app, object.account),
+        can_notify: is_organizer
+            && may_write
+            && (crate::mail::can_schedule(&app, object.account) || sends_from.is_some()),
+        sends_from,
+        no_mail_for,
+        can_respond,
+        no_reply_for,
         event_id,
         recurrence_id: recurrence_id.filter(|_| recurring),
         calendar_ids: object.collections.iter().map(|c| c.0).collect(),
@@ -510,6 +639,7 @@ fn masked_event(dto: EventDto) -> EventDto {
         may_write: false,
         may_delete: false,
         can_notify: false,
+        can_respond: false,
         is_organizer: false,
         attachments: Vec::new(),
         can_attach: false,
@@ -703,7 +833,9 @@ fn done(app: &App, result: Result<(), PimError>) -> Result<(), String> {
 }
 
 /// The user as the organizer of a new meeting: the default sending
-/// identity, else the account name.
+/// identity, else, for an account without mail (card p5-15), the address it
+/// was found from with the name of the paired mail account's identity for
+/// it, else the account name.
 fn organizer_me(app: &App, account: AccountId) -> Result<AttendeeInput, String> {
     if let Some(i) = app
         .store
@@ -723,9 +855,21 @@ fn organizer_me(app: &App, account: AccountId) -> Result<AttendeeInput, String> 
         .account(account)
         .map_err(|e| store_error(&e))?
         .ok_or("The account no longer exists.")?;
+    let email = nomailer_backend_dav::DavAddress::parse(&a.session_url)
+        .map(|d| d.address)
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or(a.username);
+    let name = a.paired_with.and_then(|mail| {
+        app.store
+            .identities(mail)
+            .ok()?
+            .into_iter()
+            .find(|i| i.email.eq_ignore_ascii_case(&email))?
+            .name
+    });
     Ok(AttendeeInput {
-        email: a.username,
-        name: None,
+        email,
+        name,
         kind: None,
     })
 }
@@ -751,31 +895,119 @@ fn with_attendees(
     ))
 }
 
-/// Whether a write to `body` should notify its attendees: the user asked
-/// to, organizes the meeting, and the server sends scheduling messages.
+/// How a write tells the attendees.
+#[derive(Debug, Clone)]
+enum Notify {
+    /// It does not.
+    No,
+    /// The server sends the scheduling messages.
+    Server,
+    /// The core sends them as iMIP through the paired mail account's queue
+    /// (card p5-15, D83, "Scheduling").
+    Mail(MailSender),
+}
+
+impl Notify {
+    /// The `notify` of the queued write: only the server is asked.
+    fn server(&self) -> bool {
+        matches!(self, Self::Server)
+    }
+
+    /// The body to write: an update sent as mail carries the next
+    /// sequence (RFC 5546), which the copy on the server keeps too.
+    fn prepared(
+        &self,
+        before: Option<&Map<String, Value>>,
+        body: Map<String, Value>,
+    ) -> Map<String, Value> {
+        match self {
+            Self::Mail(_) => itip::next_sequence(before, &body),
+            _ => body,
+        }
+    }
+
+    /// Refuses before anything is written when the messages cannot be
+    /// built.
+    fn check(
+        &self,
+        before: Option<&Map<String, Value>>,
+        after: Option<&Map<String, Value>>,
+    ) -> Result<(), String> {
+        if matches!(self, Self::Mail(_)) {
+            let (before, after) = (before.map(with_uid), after.map(with_uid));
+            itip::organizer_messages(before.as_ref(), after.as_ref(), 0)
+                .map_err(|e| invitation_error(&e))?;
+        }
+        Ok(())
+    }
+
+    /// Queues the messages of a change the store accepted.
+    fn send(
+        &self,
+        app: &App,
+        before: Option<&Map<String, Value>>,
+        after: Option<&Map<String, Value>>,
+    ) -> Result<(), String> {
+        let Self::Mail(sender) = self else {
+            return Ok(());
+        };
+        itip::queue_organizer(
+            &app.store,
+            &OsRandom,
+            &SystemClock,
+            sender.mail,
+            before,
+            after,
+        )
+        .map_err(|e| {
+            format!(
+                "The event was saved, but the invitations were not sent: {}.",
+                e
+            )
+        })?;
+        app.wake_queue();
+        Ok(())
+    }
+}
+
+/// How a write to `body` should notify its attendees: not unless the user
+/// asked to and organizes the meeting; then by the server when it sends
+/// scheduling messages, else as mail from the paired mail account when it
+/// has the organizer's address.
 fn check_notify(
     app: &App,
     account: AccountId,
     body: &Map<String, Value>,
     asked: Option<bool>,
-) -> Result<bool, String> {
+) -> Result<Notify, String> {
     if asked != Some(true) {
-        return Ok(false);
+        return Ok(Notify::No);
     }
     if !schedule::is_organizer(body, &my_addresses(app, account)) {
         return Err(
             "Only the organizer can send updates for this meeting. Save it without sending.".into(),
         );
     }
-    if !crate::mail::can_schedule(app, account) {
-        return Err(
-            "This server does not send meeting invitations. Save the event without sending.".into(),
-        );
-    }
     // The server sends nothing to an event without attendees; one whose
     // last attendee was just removed still sends that attendee a
     // cancellation.
-    Ok(true)
+    if crate::mail::can_schedule(app, account) {
+        return Ok(Notify::Server);
+    }
+    if crate::mail::schedules_by_mail(app, account) {
+        let organizer = match event::view(body).organizer {
+            Some(o) => o,
+            None => organizer_me(app, account)?.email,
+        };
+        return mail_sender(app, account, &organizer)
+            .map(Notify::Mail)
+            .ok_or_else(|| {
+                format!(
+                    "Invitations can't be sent from this calendar: no mail account for {organizer}. Save the event without sending."
+                )
+            });
+    }
+    Err("This server does not send meeting invitations. Save the event without sending.".into())
 }
 
 /// Creates an event in a calendar and queues it. With `notify`, the server
@@ -793,6 +1025,7 @@ pub fn create_event(
     let body = edit::new_event(&changes).map_err(|e| edit_error(&e))?;
     let body = with_attendees(&app, account, body, attendees.as_deref())?;
     let notify = check_notify(&app, account, &body, notify)?;
+    notify.check(None, Some(&body))?;
     let files = store_files(&app, account, files)?;
     let body = with_files(body, files.as_ref());
     let id = match ops::create_object_notify(
@@ -802,8 +1035,8 @@ pub fn create_event(
         account,
         PimKind::Calendar,
         &[CollectionId(calendar_id)],
-        body,
-        notify,
+        body.clone(),
+        notify.server(),
     ) {
         Ok(id) => id,
         Err(e) => {
@@ -812,6 +1045,14 @@ pub fn create_event(
         }
     };
     app.wake_queue();
+    // The stored body: the store gave it its `uid`.
+    let sent = app
+        .store
+        .object(id)
+        .ok()
+        .flatten()
+        .map_or(body, |o| o.effective());
+    notify.send(&app, None, Some(&sent))?;
     Ok(id.0)
 }
 
@@ -880,28 +1121,32 @@ fn update_inner(
     let clock = SystemClock;
     let target = calendar_id.map(CollectionId);
     match scope {
-        Scope::Series => {
-            let body = edit::apply_to_series(&series, &changes).map_err(|e| edit_error(&e))?;
-            let body = with_files(body, files);
-            let body = with_attendees(app, account, body, attendees)?;
-            let notify = check_notify(app, account, &body, notify)?;
-            ops::edit_object_notify(&app.store, &clock, object.id, body, notify)
-                .map_err(|e| pim_error(&e))?;
-            if let Some(c) = target.filter(|c| object.collections != [*c]) {
-                ops::set_collections(&app.store, &clock, object.id, &[c])
-                    .map_err(|e| pim_error(&e))?;
+        Scope::Series | Scope::Occurrence => {
+            let body = match scope {
+                Scope::Series => edit::apply_to_series(&series, &changes),
+                _ => edit::apply_to_occurrence(
+                    &series,
+                    needs_occurrence(recurrence_id.as_ref())?,
+                    &changes,
+                ),
             }
-        }
-        Scope::Occurrence => {
-            let id = needs_occurrence(recurrence_id.as_ref())?;
-            let body =
-                edit::apply_to_occurrence(&series, id, &changes).map_err(|e| edit_error(&e))?;
+            .map_err(|e| edit_error(&e))?;
             // Attachments belong to the series (card p4-22).
             let body = with_files(body, files);
             let body = with_attendees(app, account, body, attendees)?;
             let notify = check_notify(app, account, &body, notify)?;
-            ops::edit_object_notify(&app.store, &clock, object.id, body, notify)
+            let body = notify.prepared(Some(&series), body);
+            notify.check(Some(&series), Some(&body))?;
+            ops::edit_object_notify(&app.store, &clock, object.id, body.clone(), notify.server())
                 .map_err(|e| pim_error(&e))?;
+            if scope == Scope::Series
+                && let Some(c) = target.filter(|c| object.collections != [*c])
+            {
+                ops::set_collections(&app.store, &clock, object.id, &[c])
+                    .map_err(|e| pim_error(&e))?;
+            }
+            app.wake_queue();
+            notify.send(app, Some(&series), Some(&body))?;
         }
         Scope::Following => {
             let id = needs_occurrence(recurrence_id.as_ref())?;
@@ -910,29 +1155,51 @@ fn update_inner(
             let second = with_attendees(app, account, second, attendees)?;
             let notify_second = check_notify(app, account, &second, notify)?;
             let notify_first = check_notify(app, account, &series, notify)?;
+            let first = first.map(|b| notify_first.prepared(Some(&series), b));
+            notify_second.check(None, Some(&second))?;
+            notify_first.check(Some(&series), first.as_ref())?;
             let collections = target.map_or_else(|| object.collections.clone(), |c| vec![c]);
             // The new series first: if it is refused, the old one is untouched.
-            ops::create_object_notify(
+            let new = ops::create_object_notify(
                 &app.store,
                 &OsRandom,
                 &clock,
                 object.account,
                 PimKind::Calendar,
                 &collections,
-                second,
-                notify_second,
+                second.clone(),
+                notify_second.server(),
             )
             .map_err(|e| pim_error(&e))?;
-            match first {
-                Some(body) => {
-                    ops::edit_object_notify(&app.store, &clock, object.id, body, notify_first)
+            match &first {
+                Some(body) => ops::edit_object_notify(
+                    &app.store,
+                    &clock,
+                    object.id,
+                    body.clone(),
+                    notify_first.server(),
+                ),
+                None => {
+                    ops::delete_object_notify(&app.store, &clock, object.id, notify_first.server())
                 }
-                None => ops::delete_object_notify(&app.store, &clock, object.id, notify_first),
             }
             .map_err(|e| pim_error(&e))?;
+            app.wake_queue();
+            let second = app
+                .store
+                .object(new)
+                .ok()
+                .flatten()
+                .map_or(second, |o| o.effective());
+            notify_second.send(app, None, Some(&second))?;
+            let before = match &first {
+                Some(_) => series.clone(),
+                None => notify_first.prepared(Some(&series), series.clone()),
+            };
+            notify_first.send(app, Some(&before), first.as_ref())?;
         }
     }
-    done(app, Ok(()))
+    Ok(())
 }
 
 /// Moves an event by `delta_seconds` (dragged in a view). An occurrence of
@@ -957,10 +1224,19 @@ pub fn move_event(
         None => edit::shift(&series, delta_seconds),
     };
     let notify = check_notify(&app, object.account, &series, notify)?;
+    let body = notify.prepared(Some(&series), body);
+    notify.check(Some(&series), Some(&body))?;
     done(
         &app,
-        ops::edit_object_notify(&app.store, &SystemClock, object.id, body, notify),
-    )
+        ops::edit_object_notify(
+            &app.store,
+            &SystemClock,
+            object.id,
+            body.clone(),
+            notify.server(),
+        ),
+    )?;
+    notify.send(&app, Some(&series), Some(&body))
 }
 
 /// Deletes the series, one occurrence, or the occurrence and the later
@@ -983,27 +1259,31 @@ pub fn delete_event(
     } else {
         Scope::Series
     };
-    let result = match scope {
-        Scope::Series => ops::delete_object_notify(&app.store, &clock, object.id, notify),
-        Scope::Occurrence => {
-            let id = needs_occurrence(recurrence_id.as_ref())?;
-            ops::edit_object_notify(
-                &app.store,
-                &clock,
-                object.id,
-                edit::exclude_occurrence(&series, id),
-                notify,
-            )
-        }
-        Scope::Following => {
-            let id = needs_occurrence(recurrence_id.as_ref())?;
-            match edit::end_before(&series, id).map_err(|e| edit_error(&e))? {
-                Some(body) => ops::edit_object_notify(&app.store, &clock, object.id, body, notify),
-                None => ops::delete_object_notify(&app.store, &clock, object.id, notify),
-            }
-        }
+    // What remains of the event: `None` when it is deleted.
+    let after = match scope {
+        Scope::Series => None,
+        Scope::Occurrence => Some(edit::exclude_occurrence(
+            &series,
+            needs_occurrence(recurrence_id.as_ref())?,
+        )),
+        Scope::Following => edit::end_before(&series, needs_occurrence(recurrence_id.as_ref())?)
+            .map_err(|e| edit_error(&e))?,
     };
-    done(&app, result)
+    let after = after.map(|b| notify.prepared(Some(&series), b));
+    // A cancellation sent as mail carries the next sequence too.
+    let before = match &after {
+        Some(_) => series.clone(),
+        None => notify.prepared(Some(&series), series.clone()),
+    };
+    notify.check(Some(&before), after.as_ref())?;
+    let result = match &after {
+        Some(body) => {
+            ops::edit_object_notify(&app.store, &clock, object.id, body.clone(), notify.server())
+        }
+        None => ops::delete_object_notify(&app.store, &clock, object.id, notify.server()),
+    };
+    done(&app, result)?;
+    notify.send(&app, Some(&before), after.as_ref())
 }
 
 // ---- invitations --------------------------------------------------------------
@@ -1039,9 +1319,37 @@ fn stored_by_uid(app: &App, account: AccountId, uid: &str) -> Option<StoredObjec
 }
 
 struct Received {
+    /// The mail account that received it, which sends the reply.
     account: AccountId,
+    /// The account whose calendar holds the meeting
+    /// ([`calendar_account_for`]).
+    calendar: AccountId,
     invitation: invite::Invitation,
     me: Vec<String>,
+}
+
+fn has_writable_calendar(app: &App, account: AccountId) -> bool {
+    app.store
+        .collections(account, PimKind::Calendar)
+        .unwrap_or_default()
+        .iter()
+        .any(|c| c.may_write)
+}
+
+/// The account whose calendar holds the meetings a mail account receives:
+/// the account itself when it has a calendar to write to, else the
+/// calendars and contacts account paired with it (card p5-15), else the
+/// account itself.
+fn calendar_account_for(app: &App, mail: AccountId) -> AccountId {
+    if has_writable_calendar(app, mail) {
+        return mail;
+    }
+    app.store
+        .accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|a| a.paired_with == Some(mail) && has_writable_calendar(app, a.id))
+        .map_or(mail, |a| a.id)
 }
 
 /// The invitation in a stored message. Reads only the store: the body is
@@ -1060,6 +1368,7 @@ fn received(app: &App, email_id: i64) -> Result<Option<Received>, String> {
     };
     Ok(invite::find(&raw).map(|invitation| Received {
         account: locator.account,
+        calendar: calendar_account_for(app, locator.account),
         me: my_addresses(app, locator.account),
         invitation,
     }))
@@ -1084,14 +1393,9 @@ pub fn load_invitation(
     let stored = view
         .uid
         .as_deref()
-        .and_then(|uid| stored_by_uid(&app, r.account, uid));
+        .and_then(|uid| stored_by_uid(&app, r.calendar, uid));
     let mine = edit::my_participant(&r.invitation.body, &r.me);
-    let writable = app
-        .store
-        .collections(r.account, PimKind::Calendar)
-        .unwrap_or_default()
-        .iter()
-        .any(|c| c.may_write);
+    let writable = has_writable_calendar(&app, r.calendar);
     let my_status = stored
         .as_ref()
         .and_then(|o| my_status(&event::view(&o.effective()), &r.me))
@@ -1117,6 +1421,23 @@ pub fn load_invitation(
 pub struct RespondDto {
     /// A reply to the organizer was queued (sent at once when online).
     reply_queued: bool,
+}
+
+/// `body` with a `uid`, as the store gives a new event one only when it
+/// is written: a check before the write must not fail for its lack.
+fn with_uid(body: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = body.clone();
+    out.entry("uid")
+        .or_insert_with(|| Value::String("unsaved@nomailer.invalid".into()));
+    out
+}
+
+/// An organizer's message that cannot be built or queued.
+fn invitation_error(e: &itip::ItipError) -> String {
+    match e {
+        itip::ItipError::Invalid(why) => format!("The invitations cannot be sent: {why}."),
+        itip::ItipError::Queue(e) => crate::mail::queue_error(e),
+    }
 }
 
 fn itip_error(e: &itip::ItipError) -> String {
@@ -1185,7 +1506,7 @@ pub fn respond_invitation(
         .uid
         .clone()
         .ok_or("The invitation has no identifier and cannot be added.")?;
-    let stored = stored_by_uid(&app, r.account, &uid);
+    let stored = stored_by_uid(&app, r.calendar, &uid);
     if let Some(o) = &stored {
         invite::may_change(&o.effective(), &r.invitation, &r.me)
             .map_err(|why| format!("The meeting in your calendar was not changed: {why}."))?;
@@ -1228,12 +1549,15 @@ pub fn respond_invitation(
         .ok_or("You are not on the list of people invited, so NoMailer cannot answer for you.")?;
     let body: Map<String, Value> = edit::with_participation(&r.invitation.body, &key, &status)
         .ok_or("You are not on the list of people invited.")?;
+    // The server sends the reply itself for a change to its copy; not for
+    // a copy the app adds (unverified) or deletes (checked: nothing sent).
+    let by_server = stored.is_some() && crate::mail::replies_by_server(&app, r.calendar);
     let result = match stored {
         Some(o) => ops::edit_object(&app.store, &clock, o.id, body),
         None => {
             let calendars = app
                 .store
-                .collections(r.account, PimKind::Calendar)
+                .collections(r.calendar, PimKind::Calendar)
                 .map_err(|e| store_error(&e))?;
             let target = calendars
                 .iter()
@@ -1243,7 +1567,7 @@ pub fn respond_invitation(
             ops::add_received_object(
                 &app.store,
                 &clock,
-                r.account,
+                r.calendar,
                 PimKind::Calendar,
                 &[target.id],
                 body,
@@ -1252,6 +1576,9 @@ pub fn respond_invitation(
         }
     };
     done(&app, result)?;
+    if by_server {
+        return Ok(RespondDto { reply_queued: true });
+    }
     let reply_queued = queue_reply(&app, &r, &itip::Answer::Reply(status))?;
     Ok(RespondDto { reply_queued })
 }
@@ -1278,6 +1605,152 @@ pub fn propose_time(app: AppState<'_>, email_id: i64, start: i64, end: i64) -> R
     } else {
         Err("This invitation has no organizer to send a proposal to.".into())
     }
+}
+
+/// The account that sends the user's answer to a meeting in `account`'s
+/// calendar: the account itself when it sends mail, else its paired mail
+/// account (card p5-15), else any of the user's accounts with an identity
+/// for `email`.
+fn reply_account(app: &App, account: AccountId, email: &str) -> Option<AccountId> {
+    let sends = |id: AccountId| has_identity(&app.store.identities(id).unwrap_or_default(), email);
+    if sends(account) {
+        return Some(account);
+    }
+    if let Some(mail) = app
+        .store
+        .account(account)
+        .ok()
+        .flatten()
+        .and_then(|a| a.paired_with)
+        .filter(|m| sends(*m))
+    {
+        return Some(mail);
+    }
+    app.store
+        .accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|a| has_identity(&app.store.identities(a.id).unwrap_or_default(), email))
+        .map(|a| a.id)
+}
+
+/// Whether one of `identities` sends from `email`: a reply must come
+/// from the address that was invited, or the organizer cannot match it.
+fn has_identity(identities: &[nomailer_core::model::Identity], email: &str) -> bool {
+    sends_from(identities.iter().map(|i| i.email.as_str()), email)
+}
+
+fn sends_from<'a>(mut emails: impl Iterator<Item = &'a str>, email: &str) -> bool {
+    emails.any(|e| e.eq_ignore_ascii_case(email))
+}
+
+/// The user's participant in a meeting someone else organizes, and the
+/// account that would send the answer (`Ok(None)` when the event's server
+/// sends it itself, `Err` with the user's address when
+/// none can). `None` when the user is not invited, organizes it, or it
+/// names no organizer.
+fn answering(
+    app: &App,
+    object: &StoredObject,
+    series: &Map<String, Value>,
+    me: &[String],
+) -> Option<(itip::Attendee, Result<Option<AccountId>, String>)> {
+    let view = event::view(series);
+    let organizer = view.organizer.as_deref()?;
+    if me.iter().any(|m| m.eq_ignore_ascii_case(organizer)) {
+        return None;
+    }
+    let key = edit::my_participant(series, me)?;
+    let p = view.participants.iter().find(|p| p.key == key)?;
+    let attendee = itip::Attendee {
+        email: p.email.clone()?,
+        name: p.name.clone(),
+    };
+    let from = if crate::mail::replies_by_server(app, object.account) {
+        Ok(None)
+    } else {
+        reply_account(app, object.account, &attendee.email)
+            .map(Some)
+            .ok_or(attendee.email.clone())
+    };
+    Some((attendee, from))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRespondDto {
+    /// A reply to the organizer was queued (sent at once when online).
+    reply_queued: bool,
+    /// No reply was sent: no mail account for this address. The answer is
+    /// saved in the calendar only.
+    no_reply_for: Option<String>,
+}
+
+/// Answers a meeting in the calendar that someone else organizes
+/// (`cal-invite-dav-noreply`): `accepted`, `tentative` or `declined` is
+/// stored as the user's status through the queue, and a reply goes to the
+/// organizer through the mail queue of [`reply_account`]; when no account
+/// can send it, the answer stays in the calendar only.
+#[tauri::command]
+pub fn respond_event(
+    app: AppState<'_>,
+    event_id: i64,
+    response: String,
+) -> Result<EventRespondDto, String> {
+    let object = live(&app, event_id)?;
+    let series = object.effective();
+    let status = match response.as_str() {
+        "accepted" => ParticipationStatus::Accepted,
+        "tentative" => ParticipationStatus::Tentative,
+        "declined" => ParticipationStatus::Declined,
+        _ => return Err("Unknown response.".into()),
+    };
+    let me = my_addresses(&app, object.account);
+    let (attendee, from) = answering(&app, &object, &series, &me).ok_or(
+        "You are not invited to this meeting by someone else, so there is nothing to answer.",
+    )?;
+    if !permissions(&app, &object).0 {
+        return Err(pim_error(&PimError::ReadOnly));
+    }
+    let key =
+        edit::my_participant(&series, &me).ok_or("You are not on the list of people invited.")?;
+    let body = edit::with_participation(&series, &key, &status)
+        .ok_or("You are not on the list of people invited.")?;
+    done(
+        &app,
+        ops::edit_object(&app.store, &SystemClock, object.id, body),
+    )?;
+    let account = match from {
+        Ok(Some(a)) => a,
+        // The server sends the reply for the stored change.
+        Ok(None) => {
+            return Ok(EventRespondDto {
+                reply_queued: true,
+                no_reply_for: None,
+            });
+        }
+        Err(email) => {
+            return Ok(EventRespondDto {
+                reply_queued: false,
+                no_reply_for: Some(email),
+            });
+        }
+    };
+    itip::queue(
+        &app.store,
+        &OsRandom,
+        &SystemClock,
+        account,
+        &series,
+        &attendee,
+        &itip::Answer::Reply(status),
+    )
+    .map_err(|e| itip_error(&e))?;
+    app.wake_queue();
+    Ok(EventRespondDto {
+        reply_queued: true,
+        no_reply_for: None,
+    })
 }
 
 // ---- free/busy ------------------------------------------------------------------
@@ -1424,4 +1897,52 @@ pub async fn save_event_attachment(
         crate::files::save_or_open_bytes(&found.name, &data, open, &format!("e{event_id}"))
     })
     .await
+}
+
+#[cfg(test)]
+mod invitation_check_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_meeting_sent_as_mail_passes_the_check_before_it_has_a_uid() {
+        let changes = edit::EventChanges {
+            title: "Synthetic meeting".into(),
+            description: None,
+            location: None,
+            start: "2027-03-15T10:00:00".into(),
+            end: "2027-03-15T11:00:00".into(),
+            time_zone: Some("Europe/Berlin".into()),
+            all_day: false,
+            repeat: edit::Choice::Keep,
+            reminder_minutes: edit::Choice::Keep,
+            categories: None,
+            show_as: None,
+            private: None,
+        };
+        let input = |email: &str| schedule::AttendeeInput {
+            email: email.into(),
+            name: None,
+            kind: None,
+        };
+        let body = schedule::with_attendees(
+            &edit::new_event(&changes).unwrap(),
+            &[input("ann@example.test")],
+            &input("me@example.test"),
+        );
+        assert!(!body.contains_key("uid"));
+        let notify = Notify::Mail(MailSender {
+            mail: AccountId(1),
+            email: "me@example.test".into(),
+            account_name: "Mail".into(),
+        });
+        assert_eq!(notify.check(None, Some(&body)), Ok(()));
+        assert_eq!(notify.check(Some(&body), None), Ok(()));
+    }
+
+    #[test]
+    fn a_reply_needs_an_identity_for_the_invited_address() {
+        let list = ["a@example.test"];
+        assert!(!sends_from(list.into_iter(), "b@example.test"));
+        assert!(sends_from(list.into_iter(), "A@example.test"));
+    }
 }

@@ -151,6 +151,8 @@ impl PimBackend for &Server {
             object_in_several_collections: true,
             find_by_uid: true,
             server_scheduling: true,
+            imip_scheduling: false,
+            server_replies: false,
             blobs: true,
         })
     }

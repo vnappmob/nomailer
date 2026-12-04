@@ -94,7 +94,7 @@ async fn arrived(env: &mut Env, prefix: &str) -> Vec<u8> {
 
 /// The `METHOD` of the first calendar part (a REPLY has no start, so it is
 /// not read as an invitation).
-fn method(raw: &[u8]) -> String {
+pub(crate) fn method(raw: &[u8]) -> String {
     invite::calendar_parts(raw)
         .iter()
         .find_map(|p| {
@@ -303,7 +303,7 @@ fn dev_server_invitations() {
 }
 
 /// Runs a future and catches a panic in it, so the clean-up still runs.
-async fn catching<F: std::future::Future<Output = ()>>(
+pub(crate) async fn catching<F: std::future::Future<Output = ()>>(
     f: F,
 ) -> Result<(), Box<dyn std::any::Any + Send>> {
     let mut f = std::pin::pin!(f);

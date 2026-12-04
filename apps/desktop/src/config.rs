@@ -190,6 +190,15 @@ pub struct Stored {
     /// calendar writes, as the last sync found; kept so that the editor
     /// offers Send while offline.
     pub scheduling_accounts: Vec<i64>,
+    /// Accounts whose server sends no meeting invitations, so the editor
+    /// sends them as mail through the paired mail account (card p5-15,
+    /// D83), as the last sync found.
+    #[serde(default)]
+    pub imip_accounts: Vec<i64>,
+    /// Accounts whose server sends the user's replies to invitations
+    /// itself when the stored participation changes (card p5-15, D83).
+    #[serde(default)]
+    pub server_reply_accounts: Vec<i64>,
     /// Accounts whose server lists every message id, so the app fills each
     /// folder in the background instead of offering Load older (D49).
     pub backfill_accounts: Vec<i64>,
@@ -253,6 +262,8 @@ impl Default for Stored {
             notify_mailboxes: BTreeMap::new(),
             update_channel: crate::updates::Channel::Stable,
             scheduling_accounts: Vec::new(),
+            imip_accounts: Vec::new(),
+            server_reply_accounts: Vec::new(),
             backfill_accounts: Vec::new(),
             server_search_accounts: Vec::new(),
             no_calendar_accounts: Vec::new(),

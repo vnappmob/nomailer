@@ -11,7 +11,7 @@ use nomailer_core::backend::mail::MailError;
 use nomailer_core::shell::HttpClient;
 use nomailer_core::shell::dns::{Dns, DnsError};
 
-use crate::address::{DavAddress, Via};
+use crate::address::{DavAddress, Scheduling, Via};
 use crate::request::{self, Auth, Req, code};
 use crate::url::{Url, host_allowed};
 use crate::xml::{self, CALDAV, CARDDAV, DAV};
@@ -257,12 +257,96 @@ pub async fn sign_in<H: HttpClient>(
     if cal.is_none() && card.is_none() {
         return Err(MailError::Rejected(code::NOTHING.into()));
     }
+    let scheduling = match &cal {
+        Some(home) => {
+            let auth = Auth::basic(username, password, home.clone());
+            // Checked again by the first sync when it cannot be told now.
+            scheduling(http, &auth, home)
+                .await
+                .unwrap_or(Scheduling::Unknown)
+        }
+        None => Scheduling::None,
+    };
     Ok(DavAddress {
         cal,
         card,
         address: address.trim().to_owned(),
         via,
+        scheduling,
     })
+}
+
+/// Whether the server of the calendar home `home` sends scheduling
+/// messages (RFC 6638): the home's `DAV` header names
+/// `calendar-auto-schedule` and the principal has a `schedule-outbox-URL`
+/// on a host the credentials may go to. A server that answers neither is
+/// taken as not scheduling.
+///
+/// # Errors
+///
+/// Network errors (also `5xx`, so a server that does not answer `OPTIONS`
+/// is asked again later) and a refused password; a refusal or another
+/// answer gives [`Scheduling::None`].
+pub async fn scheduling<H: HttpClient>(
+    http: &H,
+    auth: &Auth,
+    home: &Url,
+) -> Result<Scheduling, MailError> {
+    match check_scheduling(http, auth, home).await {
+        Err(MailError::Rejected(_)) => Ok(Scheduling::None),
+        other => other,
+    }
+}
+
+async fn check_scheduling<H: HttpClient>(
+    http: &H,
+    auth: &Auth,
+    home: &Url,
+) -> Result<Scheduling, MailError> {
+    let got = request::send(
+        http,
+        Req {
+            method: "OPTIONS",
+            url: home.clone(),
+            depth: None,
+            body: String::new(),
+            auth: Some(auth),
+            max_body: MAX_SMALL,
+            content_type: None,
+            headers: Vec::new(),
+        },
+    )
+    .await?;
+    let auto = request::header(&got.response, "DAV").is_some_and(|v| {
+        v.split(',')
+            .any(|c| c.trim().eq_ignore_ascii_case("calendar-auto-schedule"))
+    });
+    if !auto {
+        return Ok(Scheduling::None);
+    }
+    let Some((at, r)) = propfind0(http, auth, home.clone(), &["d:current-user-principal"]).await?
+    else {
+        return Ok(Scheduling::None);
+    };
+    let Some(principal) = r
+        .prop(DAV, "current-user-principal")
+        .and_then(|p| p.hrefs().into_iter().next())
+        .map(|h| at.join(&h))
+        .transpose()?
+        .filter(|p| host_allowed(&auth.context, p))
+    else {
+        return Ok(Scheduling::None);
+    };
+    let Some((at, r)) = propfind0(http, auth, principal, &["c:schedule-outbox-URL"]).await? else {
+        return Ok(Scheduling::None);
+    };
+    let outbox = r
+        .prop(CALDAV, "schedule-outbox-URL")
+        .and_then(|p| p.hrefs().into_iter().next())
+        .map(|h| at.join(&h))
+        .transpose()?
+        .filter(|o| host_allowed(&auth.context, o));
+    Ok(outbox.map_or(Scheduling::None, Scheduling::Server))
 }
 
 async fn propfind0<H: HttpClient>(

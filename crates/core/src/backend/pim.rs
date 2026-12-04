@@ -97,6 +97,17 @@ pub struct PimCapabilities {
     /// The server sends scheduling messages (iTIP invitations, updates and
     /// cancellations) for a write that asks for them with `notify`.
     pub server_scheduling: bool,
+    /// The account's server sends no scheduling messages, so invitations,
+    /// updates and cancellations of its events go out as iMIP mail through
+    /// another account's queue (card p5-15, D83, "Scheduling"). Never true
+    /// together with `server_scheduling`.
+    pub imip_scheduling: bool,
+    /// The server sends the user's reply (iTIP `REPLY`) to the organizer
+    /// itself whenever the user's participation in someone else's meeting
+    /// changes, whatever `notify` says, so the app sends no iMIP reply for
+    /// an event stored in this account (card p5-15, D83; RFC 6638 attendee
+    /// scheduling).
+    pub server_replies: bool,
     /// [`PimBackend::upload_blob`] and [`PimBackend::download_blob`] work:
     /// event attachments and contact photos held as blobs (card p4-22).
     pub blobs: bool,

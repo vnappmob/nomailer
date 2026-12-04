@@ -986,6 +986,8 @@ impl PimBackend for PimServer {
             object_in_several_collections: true,
             find_by_uid: true,
             server_scheduling: false,
+            imip_scheduling: false,
+            server_replies: false,
             blobs: false,
         })
     }

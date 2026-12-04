@@ -47,6 +47,8 @@ mod dev_server_copy_folder_test;
 #[cfg(test)]
 mod dev_server_dav_pairing_test;
 #[cfg(test)]
+mod dev_server_dav_scheduling_test;
+#[cfg(test)]
 mod dev_server_dav_test;
 #[cfg(test)]
 mod dev_server_dav_write_test;
@@ -558,6 +560,7 @@ fn main() {
             calendar::delete_event,
             calendar::load_invitation,
             calendar::respond_invitation,
+            calendar::respond_event,
             calendar::propose_time,
             calendar::lookup_availability,
             updates::get_update_state,

@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use nomailer_backend_dav::url::Url;
-use nomailer_backend_dav::{DavAccount, DavAddress, Via, object_name};
+use nomailer_backend_dav::{DavAccount, DavAddress, Scheduling, Via, object_name};
 use nomailer_core::backend::mail::MailError;
 use nomailer_core::backend::pim::{PimBackend, PimKind, RemoteCollectionId};
 use nomailer_core::model::{AccountId, NewAccount};
@@ -138,6 +138,7 @@ fn address() -> DavAddress {
         card: Some(Url::parse(CARD_HOME).unwrap()),
         address: USER.into(),
         via: Via::WellKnown,
+        scheduling: Scheduling::None,
     }
 }
 
@@ -682,4 +683,368 @@ fn colours_and_new_collections() {
         now(b.create_collection(PimKind::Contacts, "No")),
         Err(MailError::Unsupported(_))
     ));
+}
+
+fn scheduling_address() -> DavAddress {
+    DavAddress {
+        scheduling: Scheduling::Server(
+            Url::parse("https://dav.example.test/dav/itip/user%40example.test/outbox/").unwrap(),
+        ),
+        ..address()
+    }
+}
+
+fn meeting() -> Map<String, Value> {
+    body_of(json!({
+        "title": "Synthetic meeting",
+        "start": "2026-12-12T09:00:00",
+        "timeZone": "Europe/Berlin",
+        "duration": "PT1H",
+        "organizerCalendarAddress": "mailto:user@example.test",
+        "participants": {
+            "o": {"@type": "Participant", "sendTo": {"imip": "mailto:user@example.test"}, "roles": {"owner": true, "attendee": true}, "participationStatus": "accepted"},
+            "a": {"@type": "Participant", "sendTo": {"imip": "mailto:ann@example.test"}, "roles": {"attendee": true}, "participationStatus": "needs-action"}
+        }
+    }))
+}
+
+fn people(text: &str) -> Vec<String> {
+    text.replace("\r\n ", "")
+        .split("\r\n")
+        .filter(|l| l.starts_with("ATTENDEE") || l.starts_with("ORGANIZER"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_server_that_schedules_sends_only_what_the_user_sends() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    let run = |http: &Scripted| {
+        let mut b = DavAccount::new(http, scheduling_address(), USER, PASSWORD, NOW);
+        let caps = b.pim_capabilities(PimKind::Calendar).unwrap();
+        assert!(caps.server_scheduling && !caps.imip_scheduling);
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account)).unwrap()
+    };
+    // Send: no SCHEDULE-AGENT anywhere, so the server invites.
+    let id = ops::create_object_notify(
+        &env.store,
+        &Counter(Cell::new(3)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        meeting(),
+        true,
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let sent = http.take();
+    let lines = people(&body(&sent[0]));
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.contains("SCHEDULE-AGENT")),
+        "{lines:?}"
+    );
+    let stored = body(&sent[0]);
+
+    // Save without sending: every line is the client's.
+    let mut edited = env.object(id).unwrap().effective();
+    edited.insert("title".into(), json!("Synthetic meeting moved"));
+    ops::edit_object(&env.store, &env.clock, id, edited).unwrap();
+    http.reply(200, &[("ETag", "\"1\"")], &stored);
+    http.reply(204, &[("ETag", "\"2\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let sent = http.take();
+    let client = body(&sent[1]);
+    assert!(
+        people(&client)
+            .iter()
+            .all(|l| l.matches("SCHEDULE-AGENT=CLIENT").count() == 1)
+    );
+
+    // Cancel the meeting: the copy that marks the attendees as the
+    // client's is opened to the server first, then deleted.
+    ops::delete_object_notify(&env.store, &env.clock, id, true).unwrap();
+    http.reply(200, &[("ETag", "\"2\"")], &client);
+    http.reply(204, &[("ETag", "\"3\"")], "");
+    http.reply(204, &[], "");
+    assert_eq!(run(&http).done, 1);
+    let sent = http.take();
+    let methods: Vec<&str> = sent.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(methods, ["GET", "PUT", "DELETE"]);
+    assert_eq!(header(&sent[1], "If-Match").as_deref(), Some("\"2\""));
+    assert!(
+        people(&body(&sent[1]))
+            .iter()
+            .all(|l| !l.contains("SCHEDULE-AGENT"))
+    );
+    assert!(body(&sent[1]).contains("SUMMARY:Synthetic meeting moved"));
+    assert!(env.object(id).is_none());
+}
+
+#[test]
+fn a_deletion_without_sending_or_without_server_scheduling_is_a_plain_delete() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    for (address, notify) in [(scheduling_address(), false), (address(), true)] {
+        let id = ops::create_object(
+            &env.store,
+            &Counter(Cell::new(5)),
+            &env.clock,
+            env.account,
+            PimKind::Calendar,
+            &[work],
+            meeting(),
+        )
+        .unwrap();
+        let http = Scripted::default();
+        http.reply(201, &[("ETag", "\"1\"")], "");
+        let mut b = DavAccount::new(&http, address.clone(), USER, PASSWORD, NOW);
+        assert_eq!(
+            now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+                .unwrap()
+                .done,
+            1
+        );
+        http.take();
+        ops::delete_object_notify(&env.store, &env.clock, id, notify).unwrap();
+        http.reply(204, &[], "");
+        let mut b = DavAccount::new(&http, address, USER, PASSWORD, NOW);
+        assert_eq!(
+            now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+                .unwrap()
+                .done,
+            1
+        );
+        let methods: Vec<String> = http.take().into_iter().map(|r| r.method).collect();
+        assert_eq!(methods, ["DELETE"]);
+    }
+}
+
+#[test]
+fn an_update_sent_after_a_quiet_save_unmarks_the_attendees_first() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    let run = |http: &Scripted| {
+        let mut b = DavAccount::new(http, scheduling_address(), USER, PASSWORD, NOW);
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account)).unwrap()
+    };
+    let id = ops::create_object(
+        &env.store,
+        &Counter(Cell::new(7)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        meeting(),
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let quiet = body(&http.take()[0]);
+    assert!(
+        people(&quiet)
+            .iter()
+            .all(|l| l.contains("SCHEDULE-AGENT=CLIENT"))
+    );
+
+    // Send: the copy is written once without the marks, then changed.
+    let mut edited = env.object(id).unwrap().effective();
+    edited.insert("title".into(), json!("Synthetic meeting moved"));
+    ops::edit_object_notify(&env.store, &env.clock, id, edited, true).unwrap();
+    let open = quiet.replace(";SCHEDULE-AGENT=CLIENT", "");
+    http.reply(200, &[("ETag", "\"1\"")], &quiet);
+    http.reply(204, &[("ETag", "\"2\"")], "");
+    http.reply(200, &[("ETag", "\"2\"")], &open);
+    http.reply(204, &[("ETag", "\"3\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let sent = http.take();
+    let methods: Vec<&str> = sent.iter().map(|r| r.method.as_str()).collect();
+    assert_eq!(methods, ["GET", "PUT", "GET", "PUT"]);
+    assert_eq!(header(&sent[1], "If-Match").as_deref(), Some("\"1\""));
+    assert!(body(&sent[1]).contains("SUMMARY:Synthetic meeting\r\n"));
+    assert!(
+        people(&body(&sent[1]))
+            .iter()
+            .all(|l| !l.contains("SCHEDULE-AGENT"))
+    );
+    assert_eq!(header(&sent[3], "If-Match").as_deref(), Some("\"2\""));
+    assert!(body(&sent[3]).contains("SUMMARY:Synthetic meeting moved"));
+    assert!(
+        people(&body(&sent[3]))
+            .iter()
+            .all(|l| !l.contains("SCHEDULE-AGENT"))
+    );
+}
+
+#[test]
+fn an_attendees_copy_keeps_the_servers_scheduling_parameters() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    // Someone else's meeting, as the server placed it in the user's
+    // calendar.
+    let mut theirs = meeting();
+    theirs.insert(
+        "organizerCalendarAddress".into(),
+        json!("mailto:ann@example.test"),
+    );
+    theirs.insert(
+        "participants".into(),
+        json!({
+            "o": {"@type": "Participant", "sendTo": {"imip": "mailto:ann@example.test"}, "roles": {"owner": true, "attendee": true}, "participationStatus": "accepted"},
+            "u": {"@type": "Participant", "sendTo": {"imip": "mailto:user@example.test"}, "roles": {"attendee": true}, "participationStatus": "needs-action"}
+        }),
+    );
+    let id = ops::create_object(
+        &env.store,
+        &Counter(Cell::new(9)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        theirs,
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    let mut b = DavAccount::new(&http, scheduling_address(), USER, PASSWORD, NOW);
+    let caps = b.pim_capabilities(PimKind::Calendar).unwrap();
+    assert!(caps.server_replies);
+    assert_eq!(
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+            .unwrap()
+            .done,
+        1
+    );
+    let copy = body(&http.take()[0]);
+    assert!(
+        people(&copy).iter().all(|l| !l.contains("SCHEDULE-AGENT")),
+        "{copy}"
+    );
+
+    // The user accepts without sending: no SCHEDULE-AGENT is added, which
+    // the server would refuse; the server sends the reply.
+    let series = env.object(id).unwrap().effective();
+    let key = nomailer_core::pim::edit::my_participant(&series, &[USER.to_owned()]).unwrap();
+    let accepted = nomailer_core::pim::edit::with_participation(
+        &series,
+        &key,
+        &nomailer_core::pim::event::ParticipationStatus::Accepted,
+    )
+    .unwrap();
+    ops::edit_object(&env.store, &env.clock, id, accepted).unwrap();
+    let held = copy.replace("ORGANIZER", "ORGANIZER;SCHEDULE-STATUS=1.2");
+    http.reply(200, &[("ETag", "\"1\"")], &held);
+    http.reply(204, &[("ETag", "\"2\"")], "");
+    let mut b = DavAccount::new(&http, scheduling_address(), USER, PASSWORD, NOW);
+    assert_eq!(
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+            .unwrap()
+            .done,
+        1
+    );
+    let sent = http.take();
+    let lines = people(&body(&sent[1]));
+    assert!(
+        lines.iter().all(|l| !l.contains("SCHEDULE-AGENT")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("PARTSTAT=ACCEPTED") && l.contains("user@example.test")),
+        "{lines:?}"
+    );
+
+    // Without server scheduling the copy is the same: never marked.
+    let caps = DavAccount::new(&http, address(), USER, PASSWORD, NOW)
+        .pim_capabilities(PimKind::Calendar)
+        .unwrap();
+    assert!(!caps.server_replies);
+}
+
+#[test]
+fn a_meeting_organized_from_another_of_the_users_addresses_is_still_marked() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    // Organized from an alias of the paired mail account: the account's own
+    // address is not among the people, so a save without sending marks it.
+    let mut alias = meeting();
+    alias.insert(
+        "organizerCalendarAddress".into(),
+        json!("mailto:alias@example.test"),
+    );
+    alias.insert(
+        "participants".into(),
+        json!({
+            "o": {"@type": "Participant", "sendTo": {"imip": "mailto:alias@example.test"}, "roles": {"owner": true, "attendee": true}, "participationStatus": "accepted"},
+            "a": {"@type": "Participant", "sendTo": {"imip": "mailto:ann@example.test"}, "roles": {"attendee": true}, "participationStatus": "needs-action"}
+        }),
+    );
+    ops::create_object(
+        &env.store,
+        &Counter(Cell::new(11)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        alias,
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    let mut b = DavAccount::new(&http, scheduling_address(), USER, PASSWORD, NOW);
+    assert_eq!(
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+            .unwrap()
+            .done,
+        1
+    );
+    let lines = people(&body(&http.take()[0]));
+    assert!(!lines.is_empty());
+    assert!(
+        lines.iter().all(|l| l.contains("SCHEDULE-AGENT=CLIENT")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_update_sent_as_mail_keeps_its_raised_sequence() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    let run = |http: &Scripted| {
+        let mut b = DavAccount::new(http, address(), USER, PASSWORD, NOW);
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account)).unwrap()
+    };
+    let id = ops::create_object(
+        &env.store,
+        &Counter(Cell::new(13)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        meeting(),
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let mut copy = body(&http.take()[0]);
+    for (n, etag) in [(1, "\"2\""), (2, "\"3\"")] {
+        let before = env.object(id).unwrap().effective();
+        let mut edited = before.clone();
+        edited.insert("title".into(), json!(format!("Synthetic meeting {n}")));
+        let edited = nomailer_core::pim::itip::next_sequence(Some(&before), &edited);
+        ops::edit_object(&env.store, &env.clock, id, edited).unwrap();
+        assert_eq!(env.object(id).unwrap().effective()["sequence"], json!(n));
+        http.reply(200, &[("ETag", "\"1\"")], &copy);
+        http.reply(204, &[("ETag", etag)], "");
+        assert_eq!(run(&http).done, 1);
+        copy = body(&http.take()[1]);
+        assert!(copy.contains(&format!("SEQUENCE:{n}\r\n")), "{copy}");
+    }
 }

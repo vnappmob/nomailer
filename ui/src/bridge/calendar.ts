@@ -17,10 +17,25 @@ export interface CalendarInfo {
   color: string | null;
   /** The chosen colour is not on the server yet. */
   colorPending: boolean;
-  /** The account's server sends meeting invitations for calendar writes. */
+  /**
+   * The account's server sends meeting invitations for calendar writes, or
+   * its paired mail account sends them as mail (card p5-15).
+   */
   canSchedule?: boolean;
+  /** Invitations from this calendar are sent as mail from this address (card p5-15). */
+  sendsFrom?: SendsFrom | null;
+  /** Invitations can't be sent from this calendar: no mail account for this address. */
+  noMailFor?: string | null;
   /** The user may share the calendar (cards p4-16, p4-17). */
   canShare?: boolean;
+}
+
+/** The mail account that sends a calendar's invitations (card p5-15). */
+export interface SendsFrom {
+  /** The sending address: the organizer's. */
+  email: string;
+  /** The mail account's name. */
+  account: string;
 }
 
 export interface Occurrence {
@@ -118,6 +133,14 @@ export interface CalendarEvent {
   isOrganizer?: boolean;
   /** Saving may send invitations, updates and cancellations. */
   canNotify?: boolean;
+  /** Invitations are sent as mail from this address (card p5-15). */
+  sendsFrom?: SendsFrom | null;
+  /** Invitations can't be sent: no mail account for this organizer address. */
+  noMailFor?: string | null;
+  /** Someone else invited the user, who may answer from the calendar. */
+  canRespond?: boolean;
+  /** An answer can't be sent: no mail account for this address; it is saved in the calendar only. */
+  noReplyFor?: string | null;
   /** Card p4-21; absent reads as busy and not private. */
   showAs?: ShowAs;
   private?: boolean;
@@ -197,6 +220,16 @@ export type InvitationResponse = "accepted" | "tentative" | "declined" | "remove
 export interface RespondResult {
   /** A reply to the organizer was queued; it is sent at once when online. */
   replyQueued: boolean;
+}
+
+/** An answer to a meeting from the calendar. */
+export type EventResponse = "accepted" | "tentative" | "declined";
+
+export interface EventRespondResult {
+  /** A reply to the organizer was queued; it is sent at once when online. */
+  replyQueued: boolean;
+  /** No reply was sent: no mail account for this address. */
+  noReplyFor: string | null;
 }
 
 /** One busy period; instants in milliseconds since the Unix epoch. */
@@ -300,6 +333,12 @@ export interface CalendarBridge {
   loadInvitation(emailId: number, zone: string): Promise<Invitation | null>;
   /** Saves the answer in the calendar and, where there is an organizer, queues the reply. */
   respondInvitation(emailId: number, response: InvitationResponse): Promise<RespondResult>;
+  /**
+   * Answers a meeting in the calendar that someone else organizes: saves
+   * the user's status and, where a mail account can, queues the reply.
+   * Absent where the shell does not offer it (the web client).
+   */
+  respondEvent?(eventId: number, response: EventResponse): Promise<EventRespondResult>;
   /** False where the shell cannot send replies, proposals or look up free/busy. */
   scheduling: boolean;
   /** Proposes a new time for the invitation in a message (milliseconds since the Unix epoch). */

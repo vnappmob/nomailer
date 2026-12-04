@@ -17,7 +17,7 @@ pub mod state;
 pub mod url;
 pub mod xml;
 
-pub use address::{DavAddress, Via, is_dav};
+pub use address::{DavAddress, Scheduling, Via, is_dav};
 pub use backend::{DavAccount, Skipped, object_name};
 pub use discover::{Found, Looked, find, manual, sign_in};
 pub use request::describe;
