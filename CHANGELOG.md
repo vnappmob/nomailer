@@ -20,6 +20,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Invitations sent as mail wait until the calendar server has the event.** For a calendar whose server sends no invitations (such as Radicale), invitations, updates and cancellations are now sent only after the change is saved on the calendar server. If the server refuses the change, nothing is sent, instead of attendees being invited to an event that is then gone.
 
+- **Your answer to an invitation is sent only after your calendar has it.** Accept, Tentative and Decline, from the invitation or from the meeting in Calendar, now reach the organizer only once the calendar server has saved the answer. If the server refuses it, your calendar goes back to the earlier answer and nothing is sent, instead of the organizer being told an answer your calendar does not hold. Declining an invitation that is not in your calendar and proposing a new time are sent at once, as before.
+
 ### Changed
 
 - A calendars and contacts account that is not paired with a mail account is named after its login address.

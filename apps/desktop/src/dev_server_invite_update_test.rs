@@ -129,11 +129,40 @@ async fn run_queue(app: &App, id: AccountId) -> (usize, usize, usize) {
     let p = pim_ops::run_due(&mut backend, &app.store, &SystemClock, id)
         .await
         .unwrap();
+    // A reply held for the calendar write (card ux-86) is queued now, as
+    // the runner does after a run, and sent by the next mail run.
+    crate::held_invitations::release(app);
+    let r = queue::run_due(&mut backend, &app.store, &SystemClock, id)
+        .await
+        .unwrap();
     (
-        m.done + p.done,
-        m.failed + p.failed,
-        m.rolled_back + p.rolled_back,
+        m.done + p.done + r.done,
+        m.failed + p.failed + r.failed,
+        m.rolled_back + p.rolled_back + r.rolled_back,
     )
+}
+
+/// The organizer's copies of the guest's iMIP reply in its Inbox, after
+/// waiting up to `seconds` for at least `want` of them.
+async fn replies_received(org: &Env, title: &str, want: usize, seconds: u64) -> usize {
+    let subject = itip::subject(
+        &itip::Answer::Reply(nomailer_core::pim::event::ParticipationStatus::Accepted),
+        title,
+    );
+    let mut found = 0;
+    for _ in 0..seconds {
+        found = org
+            .copies_matching(&subject)
+            .await
+            .iter()
+            .filter(|c| c.3.contains(&MailboxRole::Inbox))
+            .count();
+        if found >= want {
+            break;
+        }
+        SystemClock.sleep(Duration::from_secs(1)).await;
+    }
+    found
 }
 
 fn inbox_message(app: &App, id: AccountId, needle: &str, prefix: &str) -> Option<EmailId> {
@@ -318,6 +347,8 @@ async fn steps(
         card(app, invitation).freshness,
         server_copies(inspect, uid).await.len()
     );
+    // Placed in the calendar on delivery: the server may send the reply.
+    let stored_before = card(app, invitation).freshness.is_some();
     let answered = crate::calendar::respond(app, invitation.0, "accepted").unwrap();
     let (done, failed, rolled_back) = run_queue(app, id).await;
     mail::sync(app, id).await.unwrap();
@@ -332,6 +363,19 @@ async fn steps(
     assert_eq!((failed, rolled_back), (0, 0), "the answer was refused");
     assert_eq!(copies.len(), 1, "one copy on the server");
     assert_eq!(copies[0].2, "accepted", "the server holds the answer");
+    // Card ux-86: a reply the app sends goes out after the write, once.
+    let held = crate::held_invitations::count(app);
+    let mailed =
+        answered.reply_queued && !(stored_before && crate::mail::replies_by_server(app, id));
+    let received = replies_received(org, &title, usize::from(mailed), 30).await;
+    println!(
+        "reply: mailed={mailed} held after the run={held} received by the organizer={received}"
+    );
+    assert_eq!(held, 0, "the reply is released after the write");
+    assert!(received <= 1, "the reply is sent once");
+    if mailed {
+        assert_eq!(received, 1, "the reply reaches the organizer");
+    }
 
     // The update: an hour later, with a new title and the next sequence,
     // in the Inbox without the server's processing.

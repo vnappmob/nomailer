@@ -1637,16 +1637,84 @@ fn me_in(r: &Received) -> Option<itip::Attendee> {
     })
 }
 
-/// Queues the iMIP reply to the organizer when the invitation has one who
-/// is not the user. Returns whether one was queued.
-fn queue_reply(app: &App, r: &Received, answer: &itip::Answer) -> Result<bool, String> {
+/// The user as the attendee who answers `r`'s organizer; `None` when the
+/// invitation names no organizer or the user organizes it, so no reply is
+/// sent.
+fn replier(r: &Received) -> Result<Option<itip::Attendee>, String> {
     let Some(organizer) = r.invitation.view.organizer.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
     if r.me.iter().any(|m| m.eq_ignore_ascii_case(organizer)) {
-        return Ok(false);
+        return Ok(None);
     }
-    let me = me_in(r).ok_or("You are not on the list of people invited.")?;
+    me_in(r)
+        .map(Some)
+        .ok_or_else(|| "You are not on the list of people invited.".into())
+}
+
+/// Refuses an answer before the calendar is written when its reply could
+/// not be built or sent from `mail` (card ux-86: the reply is queued only
+/// after the write).
+fn check_reply(
+    app: &App,
+    mail: AccountId,
+    invitation: &Map<String, Value>,
+    me: &itip::Attendee,
+    status: &ParticipationStatus,
+) -> Result<(), String> {
+    itip::build(invitation, me, &itip::Answer::Reply(status.clone()), 0)
+        .map_err(|e| itip_error(&e))?;
+    if app
+        .store
+        .identities(mail)
+        .map_err(|e| store_error(&e))?
+        .is_empty()
+    {
+        return Err(itip_error(&itip::ItipError::Invalid(
+            "the account has no sending address; sync the account first",
+        )));
+    }
+    Ok(())
+}
+
+/// Sends the reply for an answer written to `object` once the calendar
+/// server has it (card ux-86), or at once when the meeting is already gone
+/// from the store (it never reached the server). Call after the answer is
+/// queued and before the queue is woken.
+fn reply_after_write(
+    app: &App,
+    mail: AccountId,
+    object: ObjectId,
+    invitation: &Map<String, Value>,
+    me: &itip::Attendee,
+    status: &ParticipationStatus,
+    removes: bool,
+) -> Result<(), String> {
+    use crate::held_invitations::ReplyHold;
+    match crate::held_invitations::hold_reply(app, mail, object, invitation, me, status, removes)? {
+        ReplyHold::Held | ReplyHold::Dropped => return Ok(()),
+        ReplyHold::SendNow => {}
+    }
+    itip::queue(
+        &app.store,
+        &OsRandom,
+        &SystemClock,
+        mail,
+        invitation,
+        me,
+        &itip::Answer::Reply(status.clone()),
+    )
+    .map(|_| ())
+    .map_err(|e| itip_error(&e))
+}
+
+/// Queues the iMIP reply to the organizer at once, for an answer that
+/// writes nothing to the calendar, when the invitation has an organizer who
+/// is not the user. Returns whether one was queued.
+fn queue_reply(app: &App, r: &Received, answer: &itip::Answer) -> Result<bool, String> {
+    let Some(me) = replier(r)? else {
+        return Ok(false);
+    };
     itip::queue(
         &app.store,
         &OsRandom,
@@ -1773,12 +1841,37 @@ pub(crate) fn respond(app: &App, email_id: i64, response: &str) -> Result<Respon
             if r.invitation.method != "REQUEST" {
                 return Err("Only an invitation can be declined.".into());
             }
-            if let Some(o) = stored {
-                done(app, ops::delete_object(&app.store, &clock, o.id))?;
+            let declined = ParticipationStatus::Declined;
+            let Some(o) = stored else {
+                // Nothing to write: the reply goes at once.
+                let reply_queued = queue_reply(app, &r, &itip::Answer::Reply(declined))?;
+                return Ok(RespondDto { reply_queued });
+            };
+            // Removing the stored copy: the reply waits for the server to
+            // remove it (card ux-86), whoever sends the account's replies
+            // (the server sends none for a deletion).
+            let me = replier(&r)?;
+            if let Some(me) = &me {
+                check_reply(app, r.account, &r.invitation.body, me, &declined)?;
             }
-            let reply_queued =
-                queue_reply(app, &r, &itip::Answer::Reply(ParticipationStatus::Declined))?;
-            return Ok(RespondDto { reply_queued });
+            ops::delete_object(&app.store, &clock, o.id).map_err(|e| pim_error(&e))?;
+            let sent = me.as_ref().map_or(Ok(()), |me| {
+                reply_after_write(
+                    app,
+                    r.account,
+                    o.id,
+                    &r.invitation.body,
+                    me,
+                    &declined,
+                    true,
+                )
+            });
+            // Woken also when the reply failed: the deletion is queued.
+            app.wake_queue();
+            sent?;
+            return Ok(RespondDto {
+                reply_queued: me.is_some(),
+            });
         }
         _ => return Err("Unknown response.".into()),
     };
@@ -1799,14 +1892,18 @@ pub(crate) fn respond(app: &App, email_id: i64, response: &str) -> Result<Respon
     // The server sends the reply itself for a change to its copy; not for
     // a copy the app adds (unverified) or deletes (checked: nothing sent).
     let by_server = stored.is_some() && crate::mail::replies_by_server(app, r.calendar);
-    let result = match stored {
+    let me = if by_server { None } else { replier(&r)? };
+    if let Some(me) = &me {
+        check_reply(app, r.account, &r.invitation.body, me, &status)?;
+    }
+    let written = match stored {
         // The whole series, or the one occurrence the calendar holds as a
         // single event: either way the stored copy keeps what the server
         // added (card ux-85).
         Some(o) => {
             let body = invite::applied(&o.effective(), &r.invitation, &key, &status)
                 .ok_or("You are not on the list of people invited.")?;
-            ops::edit_object(&app.store, &clock, o.id, body)
+            ops::edit_object(&app.store, &clock, o.id, body).map(|()| o.id)
         }
         None => {
             let body: Map<String, Value> =
@@ -1829,15 +1926,24 @@ pub(crate) fn respond(app: &App, email_id: i64, response: &str) -> Result<Respon
                 &[target.id],
                 body,
             )
-            .map(|_| ())
         }
     };
-    done(app, result)?;
+    let id = written.map_err(|e| pim_error(&e))?;
     if by_server {
+        app.wake_queue();
         return Ok(RespondDto { reply_queued: true });
     }
-    let reply_queued = queue_reply(app, &r, &itip::Answer::Reply(status))?;
-    Ok(RespondDto { reply_queued })
+    // Sent once the calendar server has the answer; a refused write sends
+    // nothing (card ux-86).
+    let sent = me.as_ref().map_or(Ok(()), |me| {
+        reply_after_write(app, r.account, id, &r.invitation.body, me, &status, false)
+    });
+    // Woken also when the reply failed: the answer is queued.
+    app.wake_queue();
+    sent?;
+    Ok(RespondDto {
+        reply_queued: me.is_some(),
+    })
 }
 
 /// Proposes a new time for the meeting in a message (`COUNTER`), as
@@ -1938,60 +2044,64 @@ pub fn respond_event(
     event_id: i64,
     response: String,
 ) -> Result<EventRespondDto, String> {
-    let object = live(&app, event_id)?;
+    answer_event(&app, event_id, &response)
+}
+
+pub(crate) fn answer_event(
+    app: &App,
+    event_id: i64,
+    response: &str,
+) -> Result<EventRespondDto, String> {
+    let object = live(app, event_id)?;
     let series = object.effective();
-    let status = match response.as_str() {
+    let status = match response {
         "accepted" => ParticipationStatus::Accepted,
         "tentative" => ParticipationStatus::Tentative,
         "declined" => ParticipationStatus::Declined,
         _ => return Err("Unknown response.".into()),
     };
-    let me = my_addresses(&app, object.account);
-    let (attendee, from) = answering(&app, &object, &series, &me).ok_or(
+    let me = my_addresses(app, object.account);
+    let (attendee, from) = answering(app, &object, &series, &me).ok_or(
         "You are not invited to this meeting by someone else, so there is nothing to answer.",
     )?;
-    if !permissions(&app, &object).0 {
+    if !permissions(app, &object).0 {
         return Err(pim_error(&PimError::ReadOnly));
     }
     let key =
         edit::my_participant(&series, &me).ok_or("You are not on the list of people invited.")?;
     let body = edit::with_participation(&series, &key, &status)
         .ok_or("You are not on the list of people invited.")?;
-    done(
-        &app,
-        ops::edit_object(&app.store, &SystemClock, object.id, body),
-    )?;
-    let account = match from {
-        Ok(Some(a)) => a,
-        // The server sends the reply for the stored change.
-        Ok(None) => {
-            return Ok(EventRespondDto {
+    if let Ok(Some(account)) = &from {
+        check_reply(app, *account, &series, &attendee, &status)?;
+    }
+    ops::edit_object(&app.store, &SystemClock, object.id, body).map_err(|e| pim_error(&e))?;
+    let out = match from {
+        Ok(Some(account)) => {
+            // Sent once the calendar server has the answer (card ux-86).
+            let sent =
+                reply_after_write(app, account, object.id, &series, &attendee, &status, false);
+            if let Err(e) = sent {
+                // The answer is queued all the same.
+                app.wake_queue();
+                return Err(e);
+            }
+            EventRespondDto {
                 reply_queued: true,
                 no_reply_for: None,
-            });
+            }
         }
-        Err(email) => {
-            return Ok(EventRespondDto {
-                reply_queued: false,
-                no_reply_for: Some(email),
-            });
-        }
+        // The server sends the reply for the stored change.
+        Ok(None) => EventRespondDto {
+            reply_queued: true,
+            no_reply_for: None,
+        },
+        Err(email) => EventRespondDto {
+            reply_queued: false,
+            no_reply_for: Some(email),
+        },
     };
-    itip::queue(
-        &app.store,
-        &OsRandom,
-        &SystemClock,
-        account,
-        &series,
-        &attendee,
-        &itip::Answer::Reply(status),
-    )
-    .map_err(|e| itip_error(&e))?;
     app.wake_queue();
-    Ok(EventRespondDto {
-        reply_queued: true,
-        no_reply_for: None,
-    })
+    Ok(out)
 }
 
 // ---- free/busy ------------------------------------------------------------------
@@ -2468,7 +2578,11 @@ mod invitation_update_tests {
     use nomailer_core::backend::mail::{
         EmailSummary, MailboxRole, RemoteEmailId, RemoteMailbox, RemoteMailboxId,
     };
-    use nomailer_core::backend::pim::{RemoteCollection, RemoteCollectionId};
+    use nomailer_core::backend::mail::{MailError, PageCursor, SyncToken};
+    use nomailer_core::backend::pim::{
+        ObjectChangesOutcome, ObjectPage, PimBackend, PimCapabilities, RemoteCollection,
+        RemoteCollectionId, RemoteObject, RemoteObjectId,
+    };
     use nomailer_core::backend::submit::{RemoteIdentity, RemoteIdentityId};
     use nomailer_core::model::{NewAccount, OperationKind};
 
@@ -2519,7 +2633,132 @@ mod invitation_update_tests {
 
     impl Drop for Env {
         fn drop(&mut self) {
+            crate::held_invitations::forget(&self.app);
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// How the fake calendar server answers a write.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        Take,
+        /// Refused, as a `403` or JMAP `invalidProperties`: not transient,
+        /// so the queue fails the write and rolls it back.
+        Refuse,
+    }
+
+    /// A calendar server that only takes or refuses writes.
+    struct FakeServer {
+        answer: Answer,
+    }
+
+    /// Server ids, unique across runs.
+    static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    impl FakeServer {
+        fn write(&self) -> Result<(), MailError> {
+            match self.answer {
+                Answer::Take => Ok(()),
+                Answer::Refuse => Err(MailError::Rejected("invalidProperties".into())),
+            }
+        }
+    }
+
+    impl PimBackend for FakeServer {
+        fn pim_capabilities(&self, _kind: PimKind) -> Option<PimCapabilities> {
+            Some(PimCapabilities {
+                object_in_several_collections: false,
+                find_by_uid: false,
+                server_scheduling: false,
+                imip_scheduling: false,
+                server_replies: false,
+                blobs: false,
+            })
+        }
+
+        async fn list_collections(
+            &mut self,
+            _kind: PimKind,
+        ) -> Result<Vec<RemoteCollection>, MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn object_state(&mut self, _kind: PimKind) -> Result<SyncToken, MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn list_objects(
+            &mut self,
+            _kind: PimKind,
+            _after: Option<&PageCursor>,
+            _limit: u32,
+        ) -> Result<ObjectPage, MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn get_objects(
+            &mut self,
+            _kind: PimKind,
+            _ids: &[RemoteObjectId],
+        ) -> Result<Vec<RemoteObject>, MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn object_changes(
+            &mut self,
+            _kind: PimKind,
+            _since: &SyncToken,
+        ) -> Result<ObjectChangesOutcome, MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn find_object(
+            &mut self,
+            _kind: PimKind,
+            _uid: &str,
+        ) -> Result<Option<RemoteObjectId>, MailError> {
+            Ok(None)
+        }
+
+        async fn create_object(
+            &mut self,
+            _kind: PimKind,
+            _collections: &[RemoteCollectionId],
+            _body: &Map<String, Value>,
+            _notify: bool,
+        ) -> Result<RemoteObjectId, MailError> {
+            self.write()?;
+            let n = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(RemoteObjectId(format!("event-{n}")))
+        }
+
+        async fn update_object(
+            &mut self,
+            _kind: PimKind,
+            _id: &RemoteObjectId,
+            _collections: Option<&[RemoteCollectionId]>,
+            _patch: &Map<String, Value>,
+            _notify: bool,
+        ) -> Result<(), MailError> {
+            self.write()
+        }
+
+        async fn set_collection_color(
+            &mut self,
+            _kind: PimKind,
+            _id: &RemoteCollectionId,
+            _color: &str,
+        ) -> Result<(), MailError> {
+            unreachable!("writes only")
+        }
+
+        async fn destroy_object(
+            &mut self,
+            _kind: PimKind,
+            _id: &RemoteObjectId,
+            _notify: bool,
+        ) -> Result<(), MailError> {
+            self.write()
         }
     }
 
@@ -2662,8 +2901,15 @@ mod invitation_update_tests {
             invitation_of(&self.app, email, ZONE).unwrap().unwrap()
         }
 
-        /// Replies queued in the mail account.
+        /// Replies queued in the mail account once the calendar server has
+        /// taken every write (card ux-86: a reply waits for its write).
         fn replies(&self) -> usize {
+            self.run(Answer::Take);
+            self.sends()
+        }
+
+        /// Replies queued in the mail account now.
+        fn sends(&self) -> usize {
             self.app
                 .store
                 .operations(self.mail)
@@ -2671,6 +2917,21 @@ mod invitation_update_tests {
                 .iter()
                 .filter(|o| matches!(o.kind, OperationKind::Send(_)))
                 .count()
+        }
+
+        /// Runs the calendar account's queue once against a server that
+        /// takes or refuses every write, then releases the held replies, as
+        /// the runner does.
+        fn run(&self, answer: Answer) {
+            let mut server = FakeServer { answer };
+            block_on(ops::run_due(
+                &mut server,
+                &self.app.store,
+                &SystemClock,
+                self.calendar,
+            ))
+            .unwrap();
+            crate::held_invitations::release(&self.app);
         }
 
         /// Queued calendar writes, with whether each asks the server to
@@ -2767,11 +3028,13 @@ mod invitation_update_tests {
 
         let done = respond(&env.app, update, "update").unwrap();
         assert!(!done.reply_queued);
-        assert_eq!(env.replies(), 1, "no reply for Update calendar");
+        // Checked before `replies`, which runs the queue.
+        assert!(!env.writes().is_empty());
         assert!(
             env.writes().iter().all(|n| !n),
             "never asks the server to notify"
         );
+        assert_eq!(env.replies(), 1, "no reply for Update calendar");
         assert_eq!(room(&env.meeting()), vec!["Meeting room 3".to_owned()]);
         assert_eq!(env.meeting()["sequence"], serde_json::json!(2));
         assert_eq!(my_answer(&env), Some(ParticipationStatus::Accepted));
@@ -2927,8 +3190,9 @@ mod invitation_update_tests {
         assert!(!respond(&env.app, cancel, "remove").unwrap().reply_queued);
         assert!(env.stored("design-review@example.test").is_none());
         assert!(env.stored("other-meeting@example.test").is_some());
-        assert_eq!(env.replies(), replies, "removing sends nothing");
+        assert!(!env.writes().is_empty());
         assert!(env.writes().iter().all(|n| !n));
+        assert_eq!(env.replies(), replies, "removing sends nothing");
         assert!(env.load(cancel).event_id.is_none());
         // Remove on a REQUEST is refused.
         assert!(respond(&env.app, other, "remove").is_err());
@@ -3007,5 +3271,199 @@ mod invitation_update_tests {
         assert!(respond(&env.app, one, "declined").is_err());
         assert!(event::is_recurring(&env.meeting()));
         assert_eq!(env.replies(), 1);
+    }
+
+    const UID: &str = "design-review@example.test";
+
+    fn invitation(env: &Env) -> i64 {
+        env.receive(
+            &ics(
+                "REQUEST",
+                0,
+                ORIGINAL_STAMP,
+                "20271126T140000",
+                "Meeting room 2",
+                "",
+            ),
+            "REQUEST",
+        )
+    }
+
+    const KINDS: [(Kind, &str); 3] = [
+        (Kind::Own, "own"),
+        (Kind::Paired, "paired"),
+        (Kind::Unpaired, "unpaired"),
+    ];
+
+    /// Card ux-86: a reply waits for the calendar write, and a write the
+    /// server refuses (rolled back) sends no reply at all.
+    #[test]
+    fn a_refused_answer_sends_no_reply() {
+        for (kind, name) in KINDS {
+            let env = Env::new(&format!("ux86-refused-{name}"), kind);
+            let email = invitation(&env);
+            assert!(respond(&env.app, email, "accepted").unwrap().reply_queued);
+            assert_eq!(env.sends(), 0, "{name}: waits for the write");
+            env.run(Answer::Refuse);
+            assert_eq!(env.sends(), 0, "{name}: the refused answer is not sent");
+            assert_eq!(crate::held_invitations::count(&env.app), 0, "{name}");
+            // Accepted again, and the server takes it: one reply.
+            respond(&env.app, email, "accepted").unwrap();
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 1, "{name}");
+            // Tentative and Decline of the stored meeting, refused: the
+            // meeting stays accepted and nothing more is sent.
+            for answer in ["tentative", "declined"] {
+                assert!(respond(&env.app, email, answer).unwrap().reply_queued);
+                assert_eq!(env.sends(), 1, "{name} {answer}: waits");
+                env.run(Answer::Refuse);
+                assert_eq!(env.sends(), 1, "{name} {answer}: not sent");
+                assert_eq!(
+                    my_answer(&env),
+                    Some(ParticipationStatus::Accepted),
+                    "{name} {answer}: rolled back"
+                );
+            }
+            assert_eq!(crate::held_invitations::count(&env.app), 0, "{name}");
+        }
+    }
+
+    /// The reply goes out once when the write is taken, also when the app
+    /// restarts between the answer and the write.
+    #[test]
+    fn a_written_answer_sends_one_reply_across_a_restart() {
+        for (kind, name) in KINDS {
+            let env = Env::new(&format!("ux86-restart-{name}"), kind);
+            let email = invitation(&env);
+            respond(&env.app, email, "tentative").unwrap();
+            crate::held_invitations::release(&env.app);
+            assert_eq!(env.sends(), 0, "{name}");
+            // A restart: the held reply is read back from the file.
+            crate::held_invitations::forget(&env.app);
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 1, "{name}: one reply");
+            crate::held_invitations::release(&env.app);
+            assert_eq!(env.sends(), 1, "{name}: sent once");
+            // Decline, taken: the meeting is gone and one more reply.
+            respond(&env.app, email, "declined").unwrap();
+            crate::held_invitations::forget(&env.app);
+            assert_eq!(env.sends(), 1, "{name}");
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 2, "{name}");
+            assert!(env.stored(UID).is_none(), "{name}");
+        }
+    }
+
+    /// Answers that write nothing to the calendar are sent at once, as
+    /// before: declining a meeting that is not in the calendar, and a
+    /// proposed new time.
+    #[test]
+    fn answers_without_a_calendar_write_are_sent_at_once() {
+        let env = Env::new("ux86-no-write", Kind::Paired);
+        let email = invitation(&env);
+        assert!(respond(&env.app, email, "declined").unwrap().reply_queued);
+        assert_eq!(env.sends(), 1);
+        assert!(env.writes().is_empty());
+        let (start, end) = (1_811_768_400_000, 1_811_772_000_000);
+        let answer = itip::Answer::Counter {
+            start: start / 1000,
+            end: end / 1000,
+        };
+        let r = received(&env.app, email).unwrap().unwrap();
+        assert!(queue_reply(&env.app, &r, &answer).unwrap());
+        assert_eq!(env.sends(), 2);
+        assert_eq!(crate::held_invitations::count(&env.app), 0);
+    }
+
+    /// A server that sends the user's reply itself gets no iMIP reply for
+    /// a change to its stored copy, written or refused.
+    #[test]
+    fn a_server_that_replies_gets_no_mail_reply() {
+        let env = Env::new("ux86-server-replies", Kind::Own);
+        let email = invitation(&env);
+        respond(&env.app, email, "accepted").unwrap();
+        env.run(Answer::Take);
+        assert_eq!(env.sends(), 1, "a copy the app adds is answered by mail");
+        env.app
+            .settings
+            .update(|s| s.server_reply_accounts.push(env.calendar.0))
+            .unwrap();
+        for answer in [Answer::Refuse, Answer::Take] {
+            assert!(respond(&env.app, email, "tentative").unwrap().reply_queued);
+            env.run(answer);
+            assert_eq!(env.sends(), 1);
+            assert_eq!(crate::held_invitations::count(&env.app), 0);
+        }
+        assert_eq!(my_answer(&env), Some(ParticipationStatus::Tentative));
+    }
+
+    /// The answer given from the event in the calendar waits the same way.
+    #[test]
+    fn an_answer_from_the_calendar_waits_for_its_write() {
+        for (kind, name) in KINDS {
+            let env = Env::new(&format!("ux86-event-{name}"), kind);
+            let email = invitation(&env);
+            respond(&env.app, email, "accepted").unwrap();
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 1, "{name}");
+            let id = env.stored(UID).unwrap().id.0;
+            let answered = answer_event(&env.app, id, "tentative").unwrap();
+            assert!(answered.reply_queued, "{name}");
+            assert_eq!(env.sends(), 1, "{name}: waits");
+            env.run(Answer::Refuse);
+            assert_eq!(env.sends(), 1, "{name}: refused, not sent");
+            assert_eq!(my_answer(&env), Some(ParticipationStatus::Accepted));
+            answer_event(&env.app, id, "tentative").unwrap();
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 2, "{name}: taken, sent");
+            assert_eq!(my_answer(&env), Some(ParticipationStatus::Tentative));
+        }
+    }
+
+    /// Answers changed before the write is made share that write, which
+    /// carries only the last one: one reply, not one per answer.
+    #[test]
+    fn answers_changed_before_the_write_send_one_reply() {
+        for (kind, name) in KINDS {
+            let env = Env::new(&format!("ux86-changed-{name}"), kind);
+            let email = invitation(&env);
+            for answer in ["accepted", "tentative", "accepted"] {
+                respond(&env.app, email, answer).unwrap();
+            }
+            assert_eq!(env.writes().len(), 1, "{name}: one write");
+            assert_eq!(crate::held_invitations::count(&env.app), 1, "{name}");
+            env.run(Answer::Take);
+            assert_eq!(env.sends(), 1, "{name}: one reply");
+            assert_eq!(my_answer(&env), Some(ParticipationStatus::Accepted));
+        }
+    }
+
+    /// A copy the queue refused and removed before its reply was held
+    /// sends nothing; only a Decline of a meeting the server never had is
+    /// sent at once.
+    #[test]
+    fn a_copy_already_gone_sends_no_acceptance() {
+        use crate::held_invitations::{ReplyHold, hold_reply};
+        let env = Env::new("ux86-gone", Kind::Own);
+        let email = invitation(&env);
+        let r = received(&env.app, email).unwrap().unwrap();
+        let me = replier(&r).unwrap().unwrap();
+        let gone = ObjectId(i64::MAX);
+        let body = &r.invitation.body;
+        let accepted = ParticipationStatus::Accepted;
+        let declined = ParticipationStatus::Declined;
+        assert_eq!(
+            hold_reply(&env.app, env.mail, gone, body, &me, &accepted, false),
+            Ok(ReplyHold::Dropped)
+        );
+        assert_eq!(
+            hold_reply(&env.app, env.mail, gone, body, &me, &declined, true),
+            Ok(ReplyHold::SendNow)
+        );
+        reply_after_write(&env.app, env.mail, gone, body, &me, &accepted, false).unwrap();
+        assert_eq!(env.sends(), 0);
+        reply_after_write(&env.app, env.mail, gone, body, &me, &declined, true).unwrap();
+        assert_eq!(env.sends(), 1);
+        assert_eq!(crate::held_invitations::count(&env.app), 0);
     }
 }
