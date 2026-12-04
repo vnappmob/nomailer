@@ -1011,3 +1011,40 @@ fn a_meeting_organized_from_another_of_the_users_addresses_is_still_marked() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn an_update_sent_as_mail_keeps_its_raised_sequence() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    let run = |http: &Scripted| {
+        let mut b = DavAccount::new(http, address(), USER, PASSWORD, NOW);
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account)).unwrap()
+    };
+    let id = ops::create_object(
+        &env.store,
+        &Counter(Cell::new(13)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        meeting(),
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    assert_eq!(run(&http).done, 1);
+    let mut copy = body(&http.take()[0]);
+    for (n, etag) in [(1, "\"2\""), (2, "\"3\"")] {
+        let before = env.object(id).unwrap().effective();
+        let mut edited = before.clone();
+        edited.insert("title".into(), json!(format!("Synthetic meeting {n}")));
+        let edited = nomailer_core::pim::itip::next_sequence(Some(&before), &edited);
+        ops::edit_object(&env.store, &env.clock, id, edited).unwrap();
+        assert_eq!(env.object(id).unwrap().effective()["sequence"], json!(n));
+        http.reply(200, &[("ETag", "\"1\"")], &copy);
+        http.reply(204, &[("ETag", etag)], "");
+        assert_eq!(run(&http).done, 1);
+        copy = body(&http.take()[1]);
+        assert!(copy.contains(&format!("SEQUENCE:{n}\r\n")), "{copy}");
+    }
+}

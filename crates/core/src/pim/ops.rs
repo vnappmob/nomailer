@@ -307,7 +307,20 @@ pub fn edit_object_notify<S: PimStore, C: Clock>(
     let object = live(store, id)?;
     check_notify(object.kind, notify)?;
     writable(store, object.account, object.kind, &object.collections)?;
+    // An organizer's update sent as mail raises the sequence itself
+    // (`itip::next_sequence`); the server's copy must keep it, or the next
+    // update would be sent with the same one.
+    let raised = edited.get("sequence").and_then(Value::as_u64).filter(|n| {
+        *n > object
+            .effective()
+            .get("sequence")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    });
     let mut edited = clean(edited);
+    if let Some(n) = raised {
+        edited.insert("sequence".into(), Value::from(n));
+    }
     check_body(object.kind, &edited)?;
     // The uid identifies the object; it never changes.
     edited.insert("uid".into(), Value::String(object.uid.clone()));
