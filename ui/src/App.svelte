@@ -1770,6 +1770,9 @@
   /** Scheduled sends being taken back to edit: opened when the server has confirmed. */
   const editWhenBack = new Set<number>();
   /** The mailbox quota of each account the server reports one for (cards p4-15 and ux-71). */
+  /** The folder or view the message list shows, as its heading says it. */
+  const listTitle = $derived(searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? ""));
+
   let quotas = $state<Record<number, Quota>>({});
   /** Whether each account's folder pane section shows its mailbox space line (card ux-71); on unless turned off. */
   let quotaLineOn = $state<Record<number, boolean>>({});
@@ -4605,7 +4608,7 @@
                   <button class="quiet icon-only" title="Folders" aria-label="Show folders" aria-expanded={foldersOpen} aria-controls="pane-folders" onclick={() => (foldersOpen = !foldersOpen)}><Icon name="sidebar" /></button>
                 {/if}
                 <div class="lt">
-                  <h1>{searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "")}</h1>
+                  <h1 title={listTitle}>{listTitle}</h1>
                   {#if searched !== null}
                     <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}{#if listAcross}
                         · <span data-search-accounts>{new Set(searchTargets.map((t) => t.accountId)).size} accounts</span>{/if}</span>
@@ -5805,7 +5808,8 @@
     padding: var(--space-4) var(--space-5) var(--space-3);
     border-bottom: 1px solid var(--line);
   }
-  /* Line 1 is the folder, always in full; line 2 is the account or mailbox, small and muted, cut with an ellipsis (card ux-66). */
+  /* Line 1 is the folder, line 2 the account or mailbox, small and muted (card ux-66). Both are cut with an ellipsis
+     where the pane is too narrow, so neither runs under Filter and Sort; the folder shows in full on hover. */
   .lt {
     flex: 1 1 auto;
     display: grid;
@@ -5813,8 +5817,9 @@
     min-width: 0;
   }
   .lt h1 {
-    overflow: visible;
-    text-overflow: clip;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     line-height: 1.25;
   }
   .list-account {

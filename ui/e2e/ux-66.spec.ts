@@ -205,6 +205,7 @@ for (const density of ["compact", "comfortable"] as const) {
       return { titleCut: h.scrollWidth > h.clientWidth, subCut: a.scrollWidth > a.clientWidth, subSmaller: parseFloat(getComputedStyle(a).fontSize) < parseFloat(getComputedStyle(h).fontSize) };
     });
     expect(fit.titleCut).toBe(false);
+    expect(fit.subCut).toBe(true);
     expect(fit.subSmaller).toBe(true);
     // Line 2 is below line 1.
     const t = await title.boundingBox();
@@ -212,6 +213,8 @@ for (const density of ["compact", "comfortable"] as const) {
     expect(s!.y).toBeGreaterThanOrEqual(t!.y + t!.height - 2);
     const filter = await head.getByRole("button", { name: /Filter|Unread|Flagged|All/ }).first().boundingBox();
     const sort = await head.getByRole("button", { name: /^By / }).boundingBox();
+    // The cut account line ends before Filter instead of running under it.
+    expect(s!.x + s!.width).toBeLessThanOrEqual(filter!.x);
     expect(filter!.height).toBe(sort!.height);
     expect(filter!.height).toBe(density === "compact" ? 28 : 30);
     // Both are centred on the two-line group.
@@ -221,6 +224,26 @@ for (const density of ["compact", "comfortable"] as const) {
     expect(Math.abs(sort!.y + sort!.height / 2 - mid)).toBeLessThanOrEqual(1);
   });
 }
+
+test("a long folder name is cut before Filter and shown in full on hover", async ({ page }) => {
+  const FOLDER = "Procurement and Logistics Archive 2026";
+  await page.addInitScript((name) => {
+    window.__nomailerStubOverrides = {
+      ...window.__nomailerStubOverrides,
+      listMailboxes: [{ id: 1, name, role: "inbox", parentId: null, total: 3, unread: 0, listComplete: true }],
+    };
+  }, FOLDER);
+  await page.goto("/");
+  await expect(page.locator("button.row").first()).toBeVisible();
+  const head = page.locator(".list-head");
+  const title = head.locator("h1");
+  await expect(title).toHaveText(FOLDER);
+  await expect(title).toHaveAttribute("title", FOLDER);
+  expect(await title.evaluate((h) => h.scrollWidth > h.clientWidth)).toBe(true);
+  const t = await title.boundingBox();
+  const filter = await head.getByRole("button", { name: /Filter|Unread|Flagged|All/ }).first().boundingBox();
+  expect(t!.x + t!.width).toBeLessThanOrEqual(filter!.x);
+});
 
 for (const layout of ["ribbon", "simplified"] as const) {
   test(`Sync has no background while syncing and on hover (${layout})`, async ({ page }) => {
