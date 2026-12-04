@@ -1612,7 +1612,7 @@ pub fn propose_time(app: AppState<'_>, email_id: i64, start: i64, end: i64) -> R
 /// account (card p5-15), else any of the user's accounts with an identity
 /// for `email`.
 fn reply_account(app: &App, account: AccountId, email: &str) -> Option<AccountId> {
-    let sends = |id: AccountId| !app.store.identities(id).unwrap_or_default().is_empty();
+    let sends = |id: AccountId| has_identity(&app.store.identities(id).unwrap_or_default(), email);
     if sends(account) {
         return Some(account);
     }
@@ -1630,14 +1630,18 @@ fn reply_account(app: &App, account: AccountId, email: &str) -> Option<AccountId
         .accounts()
         .unwrap_or_default()
         .into_iter()
-        .find(|a| {
-            app.store
-                .identities(a.id)
-                .unwrap_or_default()
-                .iter()
-                .any(|i| i.email.eq_ignore_ascii_case(email))
-        })
+        .find(|a| has_identity(&app.store.identities(a.id).unwrap_or_default(), email))
         .map(|a| a.id)
+}
+
+/// Whether one of `identities` sends from `email`: a reply must come
+/// from the address that was invited, or the organizer cannot match it.
+fn has_identity(identities: &[nomailer_core::model::Identity], email: &str) -> bool {
+    sends_from(identities.iter().map(|i| i.email.as_str()), email)
+}
+
+fn sends_from<'a>(mut emails: impl Iterator<Item = &'a str>, email: &str) -> bool {
+    emails.any(|e| e.eq_ignore_ascii_case(email))
 }
 
 /// The user's participant in a meeting someone else organizes, and the
@@ -1933,5 +1937,12 @@ mod invitation_check_tests {
         });
         assert_eq!(notify.check(None, Some(&body)), Ok(()));
         assert_eq!(notify.check(Some(&body), None), Ok(()));
+    }
+
+    #[test]
+    fn a_reply_needs_an_identity_for_the_invited_address() {
+        let list = ["a@example.test"];
+        assert!(!sends_from(list.into_iter(), "b@example.test"));
+        assert!(sends_from(list.into_iter(), "A@example.test"));
     }
 }
