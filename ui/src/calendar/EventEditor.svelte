@@ -305,6 +305,11 @@
     calendar.scheduling && !readOnly && seriesScope && (event === null || event.isOrganizer === true),
   );
   const mayNotify = $derived(editsAttendees && (event === null ? canSchedule : event.canNotify === true));
+  // Card p5-15 (`cal-event-edit-dav`): invitations sent as mail from the
+  // paired mail account, or not at all for want of one.
+  const route = $derived(event === null ? calendars.find((c) => c.id === calendarId) : event);
+  const sendsFrom = $derived(route?.sendsFrom ?? null);
+  const noMailFor = $derived(route?.noMailFor ?? null);
   const peopleList = $derived(parseRecipients(attendeesText));
   /** People and rooms: rooms are participants too, told by Send like attendees. */
   const attendeeList = $derived([
@@ -725,8 +730,12 @@
       <span class="note">
         {#if readOnly}
           This calendar is read-only.
+        {:else if sends && sendsFrom}
+          Invitations are sent from {sendsFrom.email} ({sendsFrom.account}). {sendNote.replace(/\.$/, "")}; sent when you're online.
         {:else if sends}
           {sendNote} Works offline: sent when you reconnect.
+        {:else if editsAttendees && attendeeList.length > 0 && noMailFor}
+          Invitations can't be sent from this calendar: no mail account for {noMailFor}.
         {:else if editsAttendees && attendeeList.length > 0}
           This server does not send invitations; attendees are not notified.
         {:else if attendees.length > 0 && event?.isOrganizer === false}

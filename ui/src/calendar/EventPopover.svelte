@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { CalendarBridge, CalendarEvent, Occurrence } from "../bridge";
+  import type { CalendarBridge, CalendarEvent, EventResponse, Occurrence } from "../bridge";
   import Icon from "../lib/Icon.svelte";
 
   /**
@@ -68,6 +68,24 @@
     "needs-action": "No reply",
     delegated: "Delegated",
   };
+  // Card p5-15 (`cal-invite-dav-noreply`): a meeting someone else
+  // organizes is answered from here; the answer is saved in the calendar
+  // and, where a mail account can, sent to the organizer.
+  const canRespond = $derived(event?.canRespond === true && calendar.respondEvent !== undefined);
+  let answering = $state(false);
+  async function respond(response: EventResponse) {
+    if (!event || !calendar.respondEvent || answering) return;
+    answering = true;
+    error = null;
+    try {
+      await calendar.respondEvent(event.eventId, response);
+      event = await calendar.loadEvent(occurrence.eventId, occurrence.recurrenceId);
+    } catch (e) {
+      error = String(e);
+    } finally {
+      answering = false;
+    }
+  }
   const attendees = $derived(
     (event?.participants ?? []).filter((p) => p.roles.some((r) => ["attendee", "required", "optional"].includes(r))),
   );
@@ -110,6 +128,26 @@
   {/if}
   {#if event?.myStatus}
     <p class="mine">Your answer: {STATUS[event.myStatus] ?? event.myStatus}</p>
+  {/if}
+  {#if canRespond}
+    <div class="rsvp" role="group" aria-label="Answer">
+      <button class="small" disabled={answering} aria-pressed={event?.myStatus === "accepted"} onclick={() => respond("accepted")}
+        ><Icon name="check" size={12} />Accept</button
+      >
+      <button class="small" disabled={answering} aria-pressed={event?.myStatus === "tentative"} onclick={() => respond("tentative")}
+        >Tentative</button
+      >
+      <button class="small" disabled={answering} aria-pressed={event?.myStatus === "declined"} onclick={() => respond("declined")}
+        ><Icon name="close" size={12} />Decline</button
+      >
+    </div>
+    {#if event?.noReplyFor}
+      <p class="noreply" role="note">
+        <Icon name="info" size={13} /><span
+          >Your answer can't be sent: no mail account for {event.noReplyFor}. It is saved in your calendar only.</span
+        >
+      </p>
+    {/if}
   {/if}
   {#if occurrence.pending}
     <p class="muted small">Waiting to be sent to the server.</p>
@@ -210,9 +248,41 @@
     font-size: var(--text-sm);
     font-weight: var(--weight-medium);
   }
-  .small {
+  p.small {
     margin: 0;
     font-size: var(--text-sm);
+  }
+  .rsvp {
+    display: flex;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .rsvp button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+  }
+  .rsvp button[aria-pressed="true"] {
+    border-color: var(--accent);
+  }
+  .noreply {
+    display: flex;
+    gap: var(--space-2);
+    align-items: flex-start;
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--sun-soft);
+    border: 1px solid var(--sun-line);
+    color: var(--text);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .noreply :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--sun-text);
   }
   .actions {
     display: flex;
