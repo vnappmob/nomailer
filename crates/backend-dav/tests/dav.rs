@@ -805,3 +805,156 @@ fn failures_surface() {
         Err(SyncError::Backend(MailError::Network(_)))
     ));
 }
+
+/// Radicale's listing of a principal, which is also both homes: the
+/// principal collection itself, then `collections`.
+fn radicale_home(collections: &[String]) -> String {
+    let mut all = vec![found(
+        "/user%40example.test/",
+        "<D:resourcetype><D:principal/><D:collection/></D:resourcetype>",
+    )];
+    all.extend_from_slice(collections);
+    multistatus(&all, None)
+}
+
+/// The shapes Radicale 3 gives (checked with 3.9.2): `.well-known` is a
+/// 301 to `/`, the root names the principal `/user%40example.test/` and has
+/// no homes, the principal is both the calendar and the address-book home,
+/// and the server does not schedule. Sign-in, discovery and syncs of an
+/// account without collections (Radicale creates none for a new user) and
+/// with one calendar and one address book.
+#[test]
+fn radicale_shapes_sign_in_and_sync() {
+    let principal = "/user%40example.test/";
+    let root_answer = multistatus(
+        &[format!(
+            "<D:response><D:href>/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>{principal}</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat><D:propstat><D:prop><C:calendar-home-set/><A:addressbook-home-set/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat></D:response>"
+        )],
+        None,
+    );
+    let principal_answer = multistatus(
+        &[found(
+            principal,
+            &format!(
+                "<D:current-user-principal><D:href>{principal}</D:href></D:current-user-principal><C:calendar-home-set><D:href>{principal}</D:href></C:calendar-home-set><A:addressbook-home-set><D:href>{principal}</D:href></A:addressbook-home-set>"
+            ),
+        )],
+        None,
+    );
+
+    let http = Scripted::default();
+    let dns = FakeDns::default();
+    for _ in 0..2 {
+        http.reply(301, &[("Location", "/")], "");
+        http.reply(401, &[("WWW-Authenticate", "Basic realm=\"Radicale\"")], "");
+    }
+    let f = now(find(&http, &dns, USER, None)).unwrap();
+    assert_eq!(
+        f.cal.clone().unwrap().url.as_string(),
+        "https://example.test/"
+    );
+    assert_eq!(
+        f.card.clone().unwrap().url.as_string(),
+        "https://example.test/"
+    );
+    for _ in 0..2 {
+        http.reply(301, &[("Location", "/")], "");
+        http.ms(&root_answer);
+        http.ms(&principal_answer);
+    }
+    http.reply(
+        200,
+        &[(
+            "DAV",
+            "1, 2, 3, calendar-access, addressbook, extended-mkcol",
+        )],
+        "",
+    );
+    let a = now(sign_in(&http, &f, USER, USER, PASSWORD)).unwrap();
+    let home = Url::parse("https://example.test/user%40example.test/").unwrap();
+    assert_eq!(a.cal.as_ref(), Some(&home));
+    assert_eq!(a.card.as_ref(), Some(&home));
+    assert_eq!(a.scheduling, Scheduling::None);
+    assert_eq!(DavAddress::parse(&a.session_url()), Some(a.clone()));
+    assert_eq!(http.left(), 0);
+
+    let store = MemStore::new();
+    let id = store
+        .create_account(&NewAccount {
+            name: "Calendars and contacts".into(),
+            session_url: a.session_url(),
+            username: USER.into(),
+        })
+        .unwrap();
+    let run = |http: &Scripted, kind| {
+        let mut backend = DavAccount::new(http, a.clone(), USER, PASSWORD, NOW);
+        now(sync_kind(&mut backend, &store, id, kind)).unwrap()
+    };
+
+    // A new user: the principal alone, which is not a collection to show.
+    for kind in [PimKind::Calendar, PimKind::Contacts] {
+        let http = Scripted::default();
+        http.ms(&radicale_home(&[]));
+        let r = run(&http, kind);
+        assert_eq!((r.stored, r.removed), (0, 0));
+        assert!(store.collections(id, kind).unwrap().is_empty());
+        assert_eq!(http.left(), 0);
+    }
+
+    // One calendar and one address book under the same principal.
+    let cal = "/user%40example.test/work/";
+    let book = "/user%40example.test/people/";
+    let privileges = "<D:current-user-privilege-set><D:privilege><D:read/></D:privilege><D:privilege><D:all/></D:privilege></D:current-user-privilege-set>";
+    let both = [
+        found(
+            cal,
+            &format!(
+                "<D:resourcetype><C:calendar/><D:collection/></D:resourcetype><D:displayname>Work</D:displayname><D:sync-token>http://radicale.org/ns/sync/c1</D:sync-token><CS:getctag>http://radicale.org/ns/sync/c1</CS:getctag>{privileges}"
+            ),
+        ),
+        found(
+            book,
+            &format!(
+                "<D:resourcetype><A:addressbook/><D:collection/></D:resourcetype><D:displayname>People</D:displayname><D:sync-token>http://radicale.org/ns/sync/b1</D:sync-token><CS:getctag>http://radicale.org/ns/sync/b1</CS:getctag>{privileges}"
+            ),
+        ),
+    ];
+    let http = Scripted::default();
+    http.ms(&radicale_home(&both));
+    let ev = format!("{cal}ev1.ics");
+    http.ms(&multistatus(
+        &[etag(&ev, "e1")],
+        Some("http://radicale.org/ns/sync/c1"),
+    ));
+    http.ms(&multistatus(
+        &[data(&ev, true, &event("ev1", "Synthetic"))],
+        None,
+    ));
+    let r = run(&http, PimKind::Calendar);
+    assert_eq!(r.stored, 1);
+    assert_eq!(http.left(), 0);
+    let cols = store.collections(id, PimKind::Calendar).unwrap();
+    assert_eq!(cols.len(), 1);
+    assert_eq!(cols[0].name, "Work");
+    assert!(cols[0].may_write && cols[0].is_default);
+    assert_eq!(names(&store, id, PimKind::Calendar), ["Synthetic"]);
+
+    let http = Scripted::default();
+    http.ms(&radicale_home(&both));
+    let c1 = format!("{book}c1.vcf");
+    http.ms(&multistatus(
+        &[etag(&c1, "k1")],
+        Some("http://radicale.org/ns/sync/b1"),
+    ));
+    http.ms(&multistatus(
+        &[data(&c1, false, &card("c1", "Ann Example"))],
+        None,
+    ));
+    let r = run(&http, PimKind::Contacts);
+    assert_eq!(r.stored, 1);
+    assert_eq!(http.left(), 0);
+    let books = store.collections(id, PimKind::Contacts).unwrap();
+    assert_eq!(books.len(), 1);
+    assert_eq!(books[0].name, "People");
+    assert_eq!(names(&store, id, PimKind::Contacts), ["Ann Example"]);
+}
