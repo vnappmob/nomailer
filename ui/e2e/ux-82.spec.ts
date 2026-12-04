@@ -105,7 +105,7 @@ test("a standalone account pairs from its General tab, keeping its own password"
   // The mail account with the same address comes first, marked.
   await expect(select.locator("option")).toHaveText([
     "None (separate account)",
-    "Personal · minh@home.example.test (same address)",
+    "Personal · minh@home.example.test",
     "Work · minh.tran@example.test",
   ]);
   await expect(page.locator("[data-dav-pair-save]")).toHaveCount(0);

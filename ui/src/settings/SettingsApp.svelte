@@ -1869,7 +1869,7 @@
                               >
                                 <option value="">None (separate account)</option>
                                 {#each choices as c (c.account.id)}
-                                  <option value={String(c.account.id)}>{c.account.name} · {c.account.username}{c.same ? " (same address)" : ""}</option>
+                                  <option value={String(c.account.id)}>{c.account.name} · {c.account.username}</option>
                                 {/each}
                               </select>
                               {#if chosen && changed}
