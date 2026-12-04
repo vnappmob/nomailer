@@ -966,3 +966,48 @@ fn an_attendees_copy_keeps_the_servers_scheduling_parameters() {
         .unwrap();
     assert!(!caps.server_replies);
 }
+
+#[test]
+fn a_meeting_organized_from_another_of_the_users_addresses_is_still_marked() {
+    let env = Env::new();
+    let work = env.collection(PimKind::Calendar, WORK);
+    let http = Scripted::default();
+    // Organized from an alias of the paired mail account: the account's own
+    // address is not among the people, so a save without sending marks it.
+    let mut alias = meeting();
+    alias.insert(
+        "organizerCalendarAddress".into(),
+        json!("mailto:alias@example.test"),
+    );
+    alias.insert(
+        "participants".into(),
+        json!({
+            "o": {"@type": "Participant", "sendTo": {"imip": "mailto:alias@example.test"}, "roles": {"owner": true, "attendee": true}, "participationStatus": "accepted"},
+            "a": {"@type": "Participant", "sendTo": {"imip": "mailto:ann@example.test"}, "roles": {"attendee": true}, "participationStatus": "needs-action"}
+        }),
+    );
+    ops::create_object(
+        &env.store,
+        &Counter(Cell::new(11)),
+        &env.clock,
+        env.account,
+        PimKind::Calendar,
+        &[work],
+        alias,
+    )
+    .unwrap();
+    http.reply(201, &[("ETag", "\"1\"")], "");
+    let mut b = DavAccount::new(&http, scheduling_address(), USER, PASSWORD, NOW);
+    assert_eq!(
+        now(ops::run_due(&mut b, &env.store, &env.clock, env.account))
+            .unwrap()
+            .done,
+        1
+    );
+    let lines = people(&body(&http.take()[0]));
+    assert!(!lines.is_empty());
+    assert!(
+        lines.iter().all(|l| l.contains("SCHEDULE-AGENT=CLIENT")),
+        "{lines:?}"
+    );
+}

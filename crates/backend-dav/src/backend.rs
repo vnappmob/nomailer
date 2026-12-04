@@ -243,11 +243,22 @@ impl<H: HttpClient> DavAccount<H> {
     }
 
     /// Whether `body` is the user's copy of a meeting someone else
-    /// organizes, whose scheduling parameters are the server's to keep.
+    /// organizes, whose scheduling parameters are the server's to keep:
+    /// the organizer is another address and the account's own address is
+    /// among the people invited. A meeting the user organizes from another
+    /// of their addresses (an alias of the paired mail account) does not
+    /// list the account's address, so it stays the user's to mark.
     fn someone_elses(&self, body: &Map<String, Value>) -> bool {
-        event::view(body)
-            .organizer
-            .is_some_and(|o| !o.eq_ignore_ascii_case(&self.address.address))
+        let me = &self.address.address;
+        let view = event::view(body);
+        view.organizer
+            .as_deref()
+            .is_some_and(|o| !o.eq_ignore_ascii_case(me))
+            && view.participants.iter().any(|p| {
+                p.email
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(me))
+            })
     }
 
     /// What this backend left out since it was made.
