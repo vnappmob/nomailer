@@ -50,7 +50,7 @@ interface Folder {
 }
 
 /** Roles whose mail Unread leaves out. */
-const NOT_UNREAD = new Set(["junk", "trash", "sent", "drafts"]);
+export const NOT_UNREAD_ROLES = new Set(["junk", "trash", "sent", "drafts"]);
 
 /**
  * The counts the section shows, from the stored per-folder counts of the
@@ -68,7 +68,7 @@ export function unifiedCounts(
     for (const f of folders[id] ?? []) {
       const n = f.unread ?? 0;
       if (f.role === "inbox") inboxes += n;
-      if (!NOT_UNREAD.has(f.role ?? "")) unread += n;
+      if (!NOT_UNREAD_ROLES.has(f.role ?? "")) unread += n;
     }
   }
   return { inboxes, unread };

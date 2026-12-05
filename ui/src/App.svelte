@@ -104,6 +104,7 @@
     showsUnified,
     unifiedAccounts,
     unifiedCounts,
+    NOT_UNREAD_ROLES,
     viewLabel,
     type UnifiedName,
   } from "./lib/unified";
@@ -1128,6 +1129,26 @@
     });
   }
 
+  /**
+   * Marks everything Unread Mail of the account lists as read, after asking (card ux-28, D87): every
+   * folder outside Junk Email, Deleted Items, Sent Items and Drafts with unread mail, each through the queue.
+   */
+  function askMarkUnreadMailRead(a: Account) {
+    const n = unifiedCounts(unreadFolders, [a.id]).unread;
+    ask = {
+      title: "Mark all as read",
+      text: n === 0 ? `There is no unread mail in ${a.name}.` : `Mark ${n === 1 ? "the unread message" : `all ${n} unread messages`} in Unread Mail of ${a.name} as read?`,
+      action: "Mark as read",
+      run: async () => {
+        for (const m of foldersOf(a.id)) {
+          if ((m.unread ?? 0) > 0 && !NOT_UNREAD_ROLES.has(m.role ?? "")) await bridge!.markMailboxRead(m.id);
+        }
+        if (view === "unread" && viewOnly === a.id) await refresh();
+        await loadFolderSets(a.id);
+      },
+    };
+  }
+
   /** Marks the account's Inbox read after asking; the change goes through the queue. */
   function askMarkAccountRead(a: Account) {
     const n = unreadByAccount[a.id] ?? 0;
@@ -1241,7 +1262,7 @@
       const before = prefs.conversations;
       prefs = refreshAppearance();
       if (prefs.conversations !== before && searched === null) {
-        if (view !== null) void selectView(view);
+        if (view !== null) void selectView(view, false, viewOnly);
         else if (mailboxId !== null) void selectMailbox(mailboxId);
       }
     } else if (topic === "mail") {
@@ -1333,8 +1354,9 @@
 
   /** A page of a unified view over the included accounts (D50). */
   function viewPage(b: CoreBridge, name: UnifiedName, offset: number, limit: number) {
-    // The Unread view is the filter's own, so it is never filtered further.
-    const read = name === "unread" ? "all" : readFilter;
+    // The Unread view of every account is the filter's own, so it is never filtered further;
+    // Unread Mail of one account takes the other choices (Flagged, To me, Has attachments).
+    const read = name === "unread" && viewOnly === null ? "all" : readFilter;
     return name === "inboxes" && grouped
       ? b.listViewConversations(viewAccounts, offset, limit, read, listSort)
       : b.listViewEmails(name, viewAccounts, offset, limit, { ...listSort, read });
@@ -2800,7 +2822,7 @@
   function backFromSearch() {
     const home = searchHome;
     clearSearch();
-    if (view !== null) void selectView(view);
+    if (view !== null) void selectView(view, false, viewOnly);
     else {
       if (home !== null && account?.id !== home) actOnAccount(home);
       if (mailboxId !== null) void selectMailbox(mailboxId);
@@ -4010,7 +4032,7 @@
   function setSort(next: ListSort) {
     listSort = next;
     saveListSort(() => localStorage, next);
-    if (view !== null) void selectView(view, true);
+    if (view !== null) void selectView(view, true, viewOnly);
     else if (mailboxId !== null) void selectMailbox(mailboxId, true);
   }
 
@@ -4019,16 +4041,16 @@
     filterMenu = null;
     if (next === readFilter) return;
     readFilter = next;
-    if (view !== null) void selectView(view, true);
+    if (view !== null) void selectView(view, true, viewOnly);
     else if (mailboxId !== null) void selectMailbox(mailboxId, true);
   }
 
   const filterItems = $derived.by((): MenuItem[] =>
-    READ_FILTERS.map((f) => ({ label: f.label, checked: f.value === readFilter, radio: true, onselect: () => setReadFilter(f.value) })),
+    READ_FILTERS.filter((f) => view !== "unread" || (f.value !== "unread" && f.value !== "read")).map((f) => ({ label: f.label, checked: f.value === readFilter, radio: true, onselect: () => setReadFilter(f.value) })),
   );
 
   /** The filter shows for lists of a folder or view, not in the Unread view (it is moot there) or for search results (which have their own Unread toggle). */
-  const canFilter = $derived(searched === null && view !== "unread" && (view !== null || mailboxId !== null));
+  const canFilter = $derived(searched === null && (view !== "unread" || viewOnly !== null) && (view !== null || mailboxId !== null));
 
   /** A row held in place leaves when the selection moves to another message or is cleared. */
   $effect(() => {
@@ -4137,7 +4159,13 @@
       savedMenu = null;
       work();
     };
-    if (s.id === UNREAD_MAIL.id) return [{ label: "Open", onselect: choose(() => void openSaved(savedMenu!.of, s)) }];
+    if (s.id === UNREAD_MAIL.id) {
+      const of = savedMenu.of;
+      return [
+        { label: "Open", onselect: choose(() => void openSaved(of, s)) },
+        { label: "Mark all as read", onselect: choose(() => askMarkUnreadMailRead(of)) },
+      ];
+    }
     if (s.id === "flagged") return [{ label: "Open", onselect: choose(() => runSaved(s)) }];
     return [
       { label: "Open", onselect: choose(() => runSaved(s)) },

@@ -79,3 +79,13 @@ test("archive moves each row to its own account's Archive and reports the rest",
   assert.equal(archivePlan([{ id: 1, accountId: 1 }], () => 7, () => "").note, null);
   assert.equal(listNames(["A", "B", "C"]), "A, B and C");
 });
+
+test("Unread Mail of one account counts every folder outside Junk, Deleted Items, Sent and Drafts (card ux-28)", () => {
+  const f = (id, role, unread) => ({ id, role, unread });
+  const folders = {
+    1: [f(1, "inbox", 4), f(2, "drafts", 1), f(3, "sent", 2), f(4, "junk", 9), f(5, "trash", 3), f(6, null, 2), f(7, "archive", 1)],
+    2: [f(11, "inbox", 50)],
+  };
+  assert.deepEqual(unifiedCounts(folders, [1]), { inboxes: 4, unread: 7 });
+  assert.deepEqual(unifiedCounts(folders, [2]), { inboxes: 50, unread: 50 });
+});
