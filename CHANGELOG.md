@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-05
+
 ### Fixed
 
 - **Much less CPU while messages are downloaded in the background.** With a large mailbox, NoMailer used about 10 % of a CPU core while it downloaded the contents of recent messages for offline reading, and the cost grew as more messages were downloaded. Each step of that download no longer reads every stored message to find the next ones and to check the storage limit. What is downloaded, in which order, and the storage limit are unchanged.
@@ -261,7 +263,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/vnappmob/nomailer/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/vnappmob/nomailer/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/vnappmob/nomailer/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/vnappmob/nomailer/compare/v0.1.16...v0.1.17
