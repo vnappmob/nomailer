@@ -4,6 +4,12 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-05
+
+### Fixed
+
+- **Much less CPU and battery use while the app is idle.** With a large mailbox, NoMailer used about 3 to 4 % of a CPU core while doing nothing, and woke the computer about a dozen times a second. Snoozed mail and event and follow-up reminders no longer check the whole mailbox every few seconds: the app works out when the next one is due and waits until then, and checks again at once when something changes. The window no longer re-reads the outbox and other lists every 3 seconds; it reads them when something changed. Idle use is now under 0.1 % of a core, and close to no wake-ups while the window is hidden.
+
 ## [0.1.18] - 2026-12-05
 
 ### Added
@@ -251,7 +257,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/vnappmob/nomailer/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/vnappmob/nomailer/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/vnappmob/nomailer/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/vnappmob/nomailer/compare/v0.1.15...v0.1.16
