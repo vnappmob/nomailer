@@ -285,6 +285,7 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Star
 
 fn main() {
     let result = tauri::Builder::default()
+        .on_window_event(drop_in::note)
         .plugin(tauri_plugin_notification::init())
         .plugin(updates::plugin())
         .plugin(native::plugin())
@@ -343,6 +344,7 @@ fn main() {
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));
+            app.manage(drop_in::Dropped::default());
             app.manage(Arc::new(exports::Exports::default()));
             app.manage(updates::Pending::default());
             Ok(())
