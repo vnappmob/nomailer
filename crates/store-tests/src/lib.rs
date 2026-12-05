@@ -55,6 +55,7 @@ macro_rules! conformance {
             accounts_are_created_listed_and_deleted,
             accounts_keep_the_order_the_user_chose,
             accounts_keep_the_colour_the_user_chose,
+            accounts_can_be_hidden_from_the_folder_pane,
             a_paired_account_outlives_its_mail_account,
             connection_settings_change_in_place,
             email_samples_are_the_newest_of_a_mailbox,
@@ -402,6 +403,25 @@ fn colour_of<S: Store>(store: &S, id: AccountId) -> Option<u8> {
         .into_iter()
         .find(|a| a.id == id)
         .and_then(|a| a.colour)
+}
+
+pub fn accounts_can_be_hidden_from_the_folder_pane<S: Store>(store: &S) {
+    let first = account(store);
+    let second = account(store);
+    let pane = |store: &S, id| store.account(id).unwrap().unwrap().in_pane;
+    // A new account has a section.
+    assert!(pane(store, first) && pane(store, second));
+    // Hiding one leaves the other, and the order and colour alone.
+    store.set_account_order(&[second, first]).unwrap();
+    store.set_account_colour(first, Some(6)).unwrap();
+    store.set_account_in_pane(first, false).unwrap();
+    assert!(!pane(store, first) && pane(store, second));
+    assert_eq!(store.account_order().unwrap(), vec![second, first]);
+    assert_eq!(colour_of(store, first), Some(6));
+    // Showing it again; unknown accounts are ignored.
+    store.set_account_in_pane(first, true).unwrap();
+    assert!(pane(store, first));
+    store.set_account_in_pane(AccountId(9999), false).unwrap();
 }
 
 pub fn accounts_keep_the_colour_the_user_chose<S: Store>(store: &S) {

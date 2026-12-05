@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { isLinked, paneOrder, presetLabel, summaryText } from "../lib/sharing";
   import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "../lib/rowDrag";
-  import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
+  import { COLOUR_NAMES, accountColour, canHideAccount, ownAccounts, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
   import SubscribeForm from "../lib/SubscribeForm.svelte";
   import DavForm from "../lib/DavForm.svelte";
   import AddKind, { type AddKindValue } from "../lib/AddKind.svelte";
@@ -931,6 +931,13 @@
   async function orderAccounts(ids: number[]) {
     await act(async () => {
       await bridge!.setAccountOrder(ids);
+      await loadAccounts();
+    });
+  }
+  /** Shows or hides an account in the folder pane (card ux-42, D88): a local preference, stored at once and read back. */
+  async function setInPane(id: number, inPane: boolean) {
+    await act(async () => {
+      await bridge!.setAccountInPane(id, inPane);
       await loadAccounts();
     });
   }
@@ -2118,6 +2125,17 @@
                             </div>
                             <div class="af-l">Folder pane</div>
                             <div class="af-c">
+                              {#if a.parentId == null && ownAccounts(accounts).length >= 2}
+                                <span class="af-choice" data-show-in-pane={a.id}>
+                                  <Switch
+                                    label="Show in folder pane"
+                                    checked={a.inPane !== false}
+                                    disabled={a.inPane !== false && !canHideAccount(accounts, a.id)}
+                                    onchange={(on) => void setInPane(a.id, on)}
+                                  />Show in folder pane
+                                </span>
+                                <span class="af-help">Off hides it from the folder pane only. It still syncs, counts in All Inboxes and keeps its icon on the rail.</span>
+                              {/if}
                               <span class="af-choice">
                                 <Switch
                                   label="Show mailbox space in the folder pane"

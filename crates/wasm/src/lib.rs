@@ -125,6 +125,17 @@ pub fn set_account_colour(account_id: f64, colour: u8) -> Answer {
     json(&())
 }
 
+/// Shows or hides an account in the folder pane (card ux-42, slice 7, D88);
+/// a local preference, never sent to a server.
+#[wasm_bindgen(js_name = setAccountInPane)]
+pub fn set_account_in_pane(account_id: f64, in_pane: bool) -> Answer {
+    app()
+        .store
+        .set_account_in_pane(nomailer_core::model::AccountId(id(account_id)), in_pane)
+        .map_err(|e| fail(store_error(&e)))?;
+    json(&())
+}
+
 /// Records the order of the user's own accounts (card ux-38, D50); a local
 /// preference, never sent to a server.
 #[wasm_bindgen(js_name = setAccountOrder)]

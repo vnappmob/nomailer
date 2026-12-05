@@ -52,6 +52,7 @@ fn main() {
             "rename_account",
             "set_account_order",
             "set_account_colour",
+            "set_account_in_pane",
             "set_default_account",
             "get_privacy",
             "set_remote_images",

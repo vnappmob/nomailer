@@ -9,9 +9,9 @@
 import type { Account } from "../bridge";
 import type { Module } from "./modules.ts";
 import { paneOrder } from "./sharing.ts";
-import { ownAccounts } from "./accounts.ts";
+import { ownAccounts, sectionShown } from "./accounts.ts";
 
-type Listed = Pick<Account, "id" | "parentId">;
+type Listed = Pick<Account, "id" | "parentId"> & { inPane?: boolean };
 
 /** What the rail shows: the open module and the filtered account, or null for every account. */
 export interface RailState {
@@ -43,10 +43,16 @@ export function liveFilter(accounts: readonly Listed[], filter: number | null): 
   return filter;
 }
 
-/** The accounts of the folder pane, in pane order: all of them, or the filtered one with its linked accounts. */
+/**
+ * The accounts of the folder pane, in pane order: all of them but those the
+ * user hid (card ux-42, D88), or the filtered one with its linked accounts,
+ * hidden or not: filtering by an account shows it again for as long as the
+ * filter lasts.
+ */
 export function paneAccounts<T extends Listed>(accounts: readonly T[], filter: number | null): T[] {
   const ordered = paneOrder([...accounts]);
-  return filter === null ? ordered : ordered.filter((a) => a.id === filter || a.parentId === filter);
+  if (filter !== null) return ordered.filter((a) => a.id === filter || a.parentId === filter);
+  return ordered.filter((a) => sectionShown(accounts, a));
 }
 
 /**

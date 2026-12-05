@@ -78,6 +78,7 @@ mod tests {
             colour: None,
             paired_with: None,
             paired_secret: false,
+            in_pane: true,
             parent: None,
             remote_account: None,
             id: AccountId(1),

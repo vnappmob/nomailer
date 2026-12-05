@@ -81,7 +81,9 @@
     allInboxesUnread,
     ACCOUNT_COLOURS,
     COLOUR_NAMES,
+    canHideAccount,
     collapseOthers,
+    hiddenAccounts,
     moveAccount,
     reordered,
     inboxUnreadOf,
@@ -90,7 +92,10 @@
     mergeByAccount,
     ownAccounts,
     saveSections,
+    sectionShown,
+    setAllCollapsed,
     setCollapsed,
+    wouldChange,
     type OfAccount,
     type Sections,
   } from "./lib/accounts";
@@ -169,7 +174,7 @@
   import AskDialog from "./lib/AskDialog.svelte";
   import ShareDialog from "./lib/ShareDialog.svelte";
   import { filterAfterOpen, liveFilter, paneAccounts, railClick } from "./lib/railFilter";
-  import { isLinked, READ_ONLY_FOLDER, shareMenuLabel, type ShareKind } from "./lib/sharing";
+  import { isLinked, paneOrder, READ_ONLY_FOLDER, shareMenuLabel, type ShareKind } from "./lib/sharing";
   import {
     SORT_CHOICES,
     canDropFolder,
@@ -291,6 +296,8 @@
   });
   /** The context menu of an account icon on the rail. */
   let accountMenu = $state<{ id: number; x: number; y: number } | null>(null);
+  /** The folder pane's own menu (blank space, the All accounts header; card ux-42, D88); `hidden` lists the accounts hidden from the pane. */
+  let paneMenu = $state<{ x: number; y: number; hidden: boolean } | null>(null);
   /** Something the Contacts module is asked to show (from the sender card). */
   let contactsTarget = $state<ContactsTarget | null>(null);
   /** Bumped after every sync, so Contacts reads its lists again. */
@@ -725,7 +732,7 @@
       favouritesRead = true;
       favouriteList = migrateFavourites(
         () => localStorage,
-        paneAccounts(accounts, null).map((a) => a.id),
+        paneOrder([...accounts]).map((a) => a.id),
       );
     }
     const kept = withoutRemovedAccounts(
@@ -898,6 +905,98 @@
     };
   }
 
+  /** Expands or collapses every section the pane shows, linked accounts included, and remembers it (card ux-42, D88). */
+  function setAllSections(collapsed: boolean) {
+    sections = setAllCollapsed(sections, shownAccounts, collapsed);
+    saveSections(() => localStorage, sections);
+  }
+
+  /** Items for Expand all accounts and Collapse all accounts, dimmed when they would change nothing. */
+  function expandCollapseItems(separator = false): MenuItem[] {
+    return [
+      { label: "Expand all accounts", separator, disabled: !wouldChange(sections, shownAccounts, false), onselect: () => setAllSections(false) },
+      { label: "Collapse all accounts", disabled: !wouldChange(sections, shownAccounts, true), onselect: () => setAllSections(true) },
+    ];
+  }
+
+  const HIDDEN_NOTICE_KEY = "nomailer.hiddenNoticeSeen";
+
+  /**
+   * Hides an account from the folder pane (card ux-42, D88): at once, without
+   * asking. The first time, a notice says how to get it back, with Undo. A
+   * local preference of the device, stored and read back; the other windows
+   * hear of it.
+   */
+  async function hideAccount(a: Account) {
+    if (!bridge) return;
+    await setInPane(a.id, false);
+    let seen = true;
+    try {
+      seen = localStorage.getItem(HIDDEN_NOTICE_KEY) === "1";
+      if (!seen) localStorage.setItem(HIDDEN_NOTICE_KEY, "1");
+    } catch {
+      // The notice then shows again next time.
+    }
+    if (!seen) {
+      toast = {
+        text: `${a.name} is hidden. Right-click the folder pane to show it.`,
+        seconds: 5,
+        undo: () => {
+          toast = null;
+          void setInPane(a.id, true);
+        },
+      };
+    }
+  }
+
+  /** Shows or hides an account in the folder pane and reads the accounts back. */
+  async function setInPane(id: number, inPane: boolean) {
+    if (!bridge) return;
+    await act(async () => {
+      await bridge!.setAccountInPane(id, inPane);
+      setAccounts(await bridge!.listAccounts());
+    });
+  }
+
+  /** The menu of the folder pane's blank space and its All accounts header; "Show hidden accounts ›" swaps in the list of hidden accounts. */
+  const paneMenuItems = $derived.by((): MenuItem[] => {
+    const m = paneMenu;
+    if (!m) return [];
+    const hidden = hiddenAccounts(accounts);
+    const done = (f: () => void) => () => {
+      paneMenu = null;
+      f();
+    };
+    if (m.hidden) {
+      return [
+        ...hidden.map((a) => ({
+          label: a.name === a.username ? a.name : `${a.name} · ${a.username}`,
+          dot: `--c: var(--cal-${accountColour(accounts, a.id) ?? 1});`,
+          onselect: done(() => void setInPane(a.id, true)),
+        })),
+        ...(hidden.length >= 2
+          ? [
+              {
+                label: "Show all",
+                separator: true,
+                onselect: done(() => void act(async () => {
+                  for (const a of hidden) await bridge!.setAccountInPane(a.id, true);
+                  setAccounts(await bridge!.listAccounts());
+                })),
+              },
+            ]
+          : []),
+      ];
+    }
+    return [
+      ...expandCollapseItems(),
+      ...(hidden.length > 0
+        ? [{ label: "Show hidden accounts ›", separator: true, onselect: () => (paneMenu = { ...m, hidden: true }) }]
+        : []),
+      { label: "Account settings…", separator: hidden.length === 0, onselect: done(() => openSettings("accounts")) },
+    ];
+  });
+
   /** Collapses or expands an account's section and remembers it. */
   function toggleSection(a: Account, collapsed = !isCollapsed(sections, a)) {
     sections = setCollapsed(sections, a.id, collapsed);
@@ -978,9 +1077,12 @@
         separator: i === 0,
         onselect: done(() => void setColour(a.id, c)),
       }))),
+      ...(sectionShown(accounts, a) && filter === null
+        ? expandCollapseItems(true).map((i) => ({ ...i, onselect: done(i.onselect) }))
+        : []),
       {
         label: "Collapse other accounts",
-        separator: true,
+        separator: !(sectionShown(accounts, a) && filter === null),
         onselect: done(() => {
           sections = collapseOthers(sections, accounts, a.id);
           saveSections(() => localStorage, sections);
@@ -991,6 +1093,12 @@
         disabled: (unreadByAccount[a.id] ?? 0) === 0,
         onselect: done(() => askMarkAccountRead(a)),
       },
+      // Switch the account off in the folder pane, or on again from its rail icon (card ux-42, D88).
+      ...(a.inPane === false
+        ? [{ label: "Show in folder pane", onselect: done(() => void setInPane(a.id, true)) }]
+        : filter === null && canHideAccount(accounts, a.id)
+          ? [{ label: "Hide from folder pane", onselect: done(() => void hideAccount(a)) }]
+          : []),
       // Folders can be created on the account (cards p6-03 and ux-74).
       ...(canCreateTopLevel(a)
         ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
@@ -3757,6 +3865,10 @@
     return [
       { label: syncing ? "Syncing…" : "Sync", hint: hint("sync"), disabled: syncing, onselect: choose(() => void sync()) },
       { label: "Open message file…", hint: hint("openFile"), onselect: choose(() => void openEmlFile()) },
+      // Reached from here on macOS, where Outlook has no key for it (card ux-42, D88).
+      ...(module === "mail" && account
+        ? [{ label: "Go to folder…", hint: hint("goToFolder"), onselect: choose(() => (goToDialog = true)) }]
+        : []),
       ...(module === "mail" && selected && message && !composing && !multi
         ? [{ label: "Print message…", hint: hint("print"), onselect: choose(printCurrent) }]
         : []),
@@ -4601,7 +4713,17 @@
           {/if}
           <nav class="folders" data-reorder-group="panes" class:open={foldersOpen} id="pane-folders" aria-label="Mailboxes">
             <!-- svelte-ignore a11y_no_static_element_interactions (arrow keys move between the folder buttons inside) -->
-            <div class="tree" onkeydown={folderKey}>
+            <div
+              class="tree"
+              onkeydown={folderKey}
+              oncontextmenu={(e) => {
+                // The blank space of the pane (card ux-42, D88); rows and headers have menus of their own.
+                if ((e.target as HTMLElement).closest("button, a, [data-folder], .account")) return;
+                if (ownAccounts(accounts).length < 2 && hiddenAccounts(accounts).length === 0) return;
+                e.preventDefault();
+                paneMenu = { x: e.clientX, y: e.clientY, hidden: false };
+              }}
+            >
               {#if account}
                 <div class="favourites">
                   <button
@@ -4632,6 +4754,10 @@
                       class="section"
                       aria-expanded={unifiedOpen}
                       onclick={() => (unifiedOpen = !unifiedOpen)}
+                      oncontextmenu={(e) => {
+                        e.preventDefault();
+                        paneMenu = { x: e.clientX, y: e.clientY, hidden: false };
+                      }}
                       ><Icon name={unifiedOpen ? "chevronDown" : "chevronRight"} size={12} /><span>All accounts</span></button
                     >
                     {#if unifiedOpen}
@@ -5256,6 +5382,9 @@
 {#if savedMenu}
   <ContextMenu x={savedMenu.x} y={savedMenu.y} items={savedMenuItems} label="Saved search actions" onclose={() => (savedMenu = null)} />
 {/if}
+{#if paneMenu}
+  <ContextMenu x={paneMenu.x} y={paneMenu.y} items={paneMenuItems} label={paneMenu.hidden ? "Hidden accounts" : "Folder pane actions"} onclose={() => (paneMenu = null)} />
+{/if}
 {#if accountMenu}
   <ContextMenu x={accountMenu.x} y={accountMenu.y} items={accountMenuItems} label="Account actions" onclose={() => (accountMenu = null)} />
 {/if}
@@ -5416,9 +5545,16 @@
     subject=""
     title="Go to folder"
     goTo
-    onmove={(id) => {
+    sets={folderSets}
+    onmove={() => {}}
+    ongoto={(accountId, id) => {
       goToDialog = false;
-      void selectMailbox(id).then(() => tick()).then(() => document.querySelector<HTMLElement>(`[data-folder="${id}"]`)?.focus());
+      const target = accounts.find((x) => x.id === accountId);
+      if (!target) return;
+      // Another account's folder opens it and clears the rail filter (D53); an account hidden from the pane gets no focus there (D88).
+      void selectFolder(target, id)
+        .then(() => tick())
+        .then(() => (document.querySelector<HTMLElement>(`#pane-folders [data-folder="${id}"]`) ?? document.getElementById("pane-list")?.querySelector<HTMLElement>("[role=option], button.row, button"))?.focus());
     }}
     oncancel={() => (goToDialog = false)}
     oncreated={() => {}}

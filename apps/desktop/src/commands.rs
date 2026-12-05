@@ -52,6 +52,9 @@ pub struct AccountDto {
     send_on_behalf: bool,
     /// The account's colour, 1 to 8 (card ux-38, D50), a local preference.
     colour: Option<u8>,
+    /// The account has a section in the folder pane (card ux-42, D88), a
+    /// local preference.
+    in_pane: bool,
     /// The account provides mail (D59); an account without mail has no
     /// place in the Mail module.
     mail: bool,
@@ -198,6 +201,7 @@ impl From<Account> for AccountDto {
             owner_email: a.owner_email,
             send_on_behalf: false,
             colour: a.colour,
+            in_pane: a.in_pane,
             mail: crate::subscription::provides_mail(&a.session_url),
             downloads_mail: downloads_mail(&a.session_url),
             can_create_folders: crate::subscription::provides_mail(&a.session_url),
@@ -588,6 +592,24 @@ pub fn set_account_colour(
 ) -> Result<(), String> {
     app.store
         .set_account_colour(AccountId(account_id), colour)
+        .map_err(|e| store_error(&e))?;
+    crate::windows::notify(&handle, "accounts");
+    Ok(())
+}
+
+/// Shows or hides an account in the folder pane (card ux-42, slice 7, D88).
+/// A preference of this device: stored locally and never sent to a server,
+/// so it does not go through the queue. Every window reads the account list
+/// again.
+#[tauri::command]
+pub fn set_account_in_pane(
+    handle: tauri::AppHandle,
+    app: AppState<'_>,
+    account_id: i64,
+    in_pane: bool,
+) -> Result<(), String> {
+    app.store
+        .set_account_in_pane(AccountId(account_id), in_pane)
         .map_err(|e| store_error(&e))?;
     crate::windows::notify(&handle, "accounts");
     Ok(())

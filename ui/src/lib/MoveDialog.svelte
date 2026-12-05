@@ -4,8 +4,10 @@
   import Icon from "./Icon.svelte";
   import { accountCreatesFolders } from "./folderCreate";
   import RoleIcon from "./RoleIcon.svelte";
-  import { mailboxTree } from "./format";
-  import { filterTree, firstChoosable, stepChoice } from "./moveTargets";
+  import { mailboxTree, type MailboxNode } from "./format";
+  import { filterTree, firstChoosable, flatMatches, matchCountText, stepChoice } from "./moveTargets";
+  import { accountColour, sectionShown } from "./accounts";
+  import { paneOrder } from "./sharing";
   import TreeTwisty from "./TreeTwisty.svelte";
   import { descendantIds, revealFolder, saveOpenFolders, setOpen, treeKey, visibleRows, type OpenFolders } from "./folderTree";
 
@@ -20,7 +22,11 @@
    * choosing a folder opens it, every folder of the account can be chosen and
    * there is no New folder. New folder is offered when the account can
    * create folders (card ux-74) and acts on the account whose folders the
-   * dialog shows.
+   * dialog shows. Go to folder reaches the folders of every account (card
+   * ux-42, slice 7, D88): the current account first and open, the others in
+   * the account order and closed; typing lists the matching folders of all of
+   * them in one flat list grouped by account, naming an account the folder
+   * pane hides.
    */
   let {
     bridge,
@@ -37,6 +43,8 @@
     topLevel = false,
     onmovetop,
     goTo = false,
+    sets = {},
+    ongoto,
     openFolders = $bindable(),
   }: {
     bridge: CoreBridge;
@@ -61,6 +69,10 @@
     onmovetop?: () => void;
     /** Go to folder instead of Move: `onmove` opens the folder. */
     goTo?: boolean;
+    /** Go to folder: the stored folders of every account by id (the open account's list is `mailboxes`). */
+    sets?: Record<number, Mailbox[]>;
+    /** Go to folder: a folder of any account was chosen. */
+    ongoto?: (accountId: number, mailboxId: number) => void;
     /** The open folders of the folder pane (card ux-69), shared with it. */
     openFolders: OpenFolders;
   } = $props();
@@ -87,19 +99,50 @@
   const chosenFolder = $derived(mailboxes.find((m) => m.id === chosen) ?? null);
   const fromName = $derived(mailboxes.find((m) => m.id === from)?.name ?? null);
 
+  // ---- Go to folder across accounts (D88) ----
+  /** The accounts with mail, the open one first, then in the account order. */
+  const goAccounts = $derived(
+    goTo
+      ? [account, ...paneOrder(accounts.filter((a) => a.mail !== false)).filter((a) => a.id !== account.id)].map((a) => ({
+          account: a,
+          mailboxes: a.id === account.id ? mailboxes : (sets[a.id] ?? []),
+          hidden: !sectionShown(accounts, a),
+          dot: accounts.length > 1 ? accountColour(accounts, a.id) : null,
+        }))
+      : [],
+  );
+  /** Accounts the user opened or closed in the empty-text tree; the open account starts open, the others closed. */
+  let openAccounts = $state<Record<number, boolean>>({});
+  const accountOpen = (id: number) => openAccounts[id] ?? id === account.id;
+  const flat = $derived(
+    goTo && searching ? flatMatches(goAccounts.map((g) => ({ account: g.account.id, mailboxes: g.mailboxes })), text) : [],
+  );
+  /** The folder rows shown per account when the text is empty (the tree, honouring the open folders). */
+  const goRows = $derived(
+    goTo && !searching
+      ? goAccounts.map((g) => ({ ...g, rows: accountOpen(g.account.id) ? visibleRows(mailboxTree(g.mailboxes), openFolders) : [] }))
+      : [],
+  );
+  /** The folder ids in the order shown, for the arrow keys. */
+  const goIds = $derived(searching ? flat.map((f) => f.mailbox.id) : goRows.flatMap((g) => g.rows.map((r) => r.mailbox.id)));
+  const goOwner = (id: number) => goAccounts.find((g) => g.mailboxes.some((m) => m.id === id))?.account ?? null;
+  const matchedAccounts = $derived(new Set(flat.map((f) => f.account)).size);
+
   /** Opens or closes a folder; a choice inside a folder being closed moves to that folder. */
   function toggle(id: number, value: boolean) {
     openFolders = setOpen(openFolders, id, value);
     saveOpenFolders(() => localStorage, openFolders);
-    if (!value && chosen !== null && descendantIds(mailboxes, id).has(chosen)) chosen = id;
+    const list = goTo ? (goAccounts.find((g) => g.mailboxes.some((m) => m.id === id))?.mailboxes ?? mailboxes) : mailboxes;
+    if (!value && chosen !== null && descendantIds(list, id).has(chosen)) chosen = id;
   }
 
   onMount(() => {
     // The folders above the current folder are open, as the pane shows it.
     if (from !== null) openFolders = revealFolder(openFolders, mailboxes, from);
     search?.focus();
-    chosen = firstChoosable(shown, disabled);
+    chosen = goTo ? (goIds[0] ?? null) : firstChoosable(shown, disabled);
     // Other accounts are listed, switched off, so the user sees why they cannot be chosen.
+    if (!goTo)
     for (const a of accounts) {
       if (a.id === account.id) continue;
       bridge
@@ -112,6 +155,10 @@
   // The choice follows the filter: it stays while it is visible, otherwise the first match is chosen.
   $effect(() => {
     if (chosen === TOP) return;
+    if (goTo) {
+      if (chosen === null || !goIds.includes(chosen)) chosen = goIds[0] ?? null;
+      return;
+    }
     if (chosen === null || !shown.some((n) => n.mailbox.id === chosen)) chosen = firstChoosable(shown, disabled);
   });
 
@@ -122,11 +169,20 @@
       else oncancel();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      chosen = stepChoice(shown, disabled, chosen, e.key === "ArrowDown" ? 1 : -1);
+      chosen = goTo
+        ? stepChoice(
+            goIds.map((id) => ({ mailbox: { id } }) as MailboxNode),
+            disabled,
+            chosen,
+            e.key === "ArrowDown" ? 1 : -1,
+          )
+        : stepChoice(shown, disabled, chosen, e.key === "ArrowDown" ? 1 : -1);
       void tick().then(() => document.getElementById(`move-${chosen}`)?.scrollIntoView({ block: "nearest" }));
     } else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !creating && !searching && chosen !== null && chosen !== TOP && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
       // Right and Left open, close and walk the tree, as in the folder pane.
-      const k = treeKey(shownRows, mailboxes, chosen, e.key);
+      const own = goTo ? goOwner(chosen) : account;
+      const g = goTo ? goRows.find((x) => x.account.id === own?.id) : null;
+      const k = treeKey(g ? g.rows : shownRows, g ? g.mailboxes : mailboxes, chosen, e.key);
       if (k) {
         e.preventDefault();
         if (k.do === "focus") {
@@ -142,7 +198,10 @@
 
   function move() {
     if (chosen === TOP) onmovetop?.();
-    else if (chosen !== null && !disabled.has(chosen)) onmove(chosen);
+    else if (goTo && chosen !== null) {
+      const owner = goOwner(chosen);
+      if (owner) ongoto?.(owner.id, chosen);
+    } else if (chosen !== null && !disabled.has(chosen)) onmove(chosen);
   }
 
   async function openCreate() {
@@ -207,6 +266,59 @@
       />
     </div>
     <div class="tree" id="move-list" role="listbox" aria-label="Folders">
+    {#if goTo}
+      {#snippet goOption(m: Mailbox, depth: number, note: string | null, ownerId: number, twisty: { has: boolean; open: boolean } | null)}
+        <div
+          id="move-{m.id}"
+          class="option"
+          class:chosen={chosen === m.id}
+          role="option"
+          aria-selected={chosen === m.id}
+          style:padding-left="{0.7 + depth * 1.1}rem"
+          tabindex="-1"
+          onclick={() => (chosen = m.id)}
+          ondblclick={() => ongoto?.(ownerId, m.id)}
+          onkeydown={() => {}}
+        >
+          {#if twisty}
+            <TreeTwisty hasChildren={twisty.has} open={twisty.open} ontoggle={() => toggle(m.id, !twisty.open)} />
+          {/if}
+          <RoleIcon role={m.role} />
+          <span class="name">{m.name}</span>
+          {#if note}<span class="note">{note}</span>{/if}
+        </div>
+      {/snippet}
+      {#snippet goHead(g: (typeof goAccounts)[number], twisty: boolean)}
+        <div class="account-line go" role="presentation" data-go-account={g.account.id}>
+          {#if twisty}
+            <TreeTwisty hasChildren open={accountOpen(g.account.id)} ontoggle={() => (openAccounts = { ...openAccounts, [g.account.id]: !accountOpen(g.account.id) })} />
+          {/if}
+          {#if g.dot !== null}<span class="adot" style="--ab: var(--cal-{g.dot})" aria-hidden="true"></span>{/if}
+          <span class="account-name">{g.account.name}</span>
+          <span class="muted tail">{g.hidden ? "Hidden from the folder pane" : g.account.name !== g.account.username ? g.account.username : ""}</span>
+        </div>
+      {/snippet}
+      {#if searching}
+        {#each goAccounts as g (g.account.id)}
+          {@const mine = flat.filter((f) => f.account === g.account.id)}
+          {#if mine.length > 0}
+            {@render goHead(g, false)}
+            {#each mine as f (f.mailbox.id)}
+              {@render goOption(f.mailbox, 0, f.parent ? `in ${f.parent}` : null, g.account.id, null)}
+            {/each}
+          {/if}
+        {:else}
+          <p class="muted none">No folder matches “{text}”.</p>
+        {/each}
+      {:else}
+        {#each goRows as g (g.account.id)}
+          {@render goHead(g, true)}
+          {#each g.rows as node (node.mailbox.id)}
+            {@render goOption(node.mailbox, node.depth, null, g.account.id, { has: node.hasChildren, open: node.open })}
+          {/each}
+        {/each}
+      {/if}
+    {:else}
       <div class="account-line" role="presentation">
         <span class="account-name">{account.name}</span>
         <span class="muted">{account.name !== account.username ? account.username : ""}</span>
@@ -270,6 +382,7 @@
           </div>
         {/each}
       {/each}
+    {/if}
     </div>
     {#if others.length > 0 && !goTo}
       <p class="muted hint">Moving mail to another account is not available yet.</p>
@@ -301,6 +414,7 @@
           <Icon name="plus" /> New folder…
         </button>
       {/if}
+      {#if goTo && searching && flat.length > 0}<span class="muted count">{matchCountText(flat.length, matchedAccounts)}</span>{/if}
       <span class="spacer"></span>
       <button type="button" onclick={oncancel}>Cancel</button>
       <button type="button" class="primary" onclick={move} disabled={chosen === null || creating}>{goTo ? "Go" : "Move"}</button>
@@ -365,6 +479,25 @@
   .account-name {
     font-weight: var(--weight-strong);
     color: var(--text);
+  }
+  /* Go to folder: an account line with its colour dot, name and address (D88). */
+  .account-line.go {
+    justify-content: flex-start;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .account-line .tail {
+    margin-left: auto;
+  }
+  .adot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ab);
+    flex: none;
+  }
+  .count {
+    font-size: var(--text-sm);
   }
   .option {
     display: flex;

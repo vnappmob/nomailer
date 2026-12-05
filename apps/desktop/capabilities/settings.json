@@ -40,6 +40,7 @@
     "allow-rename-account",
     "allow-set-account-order",
     "allow-set-account-colour",
+    "allow-set-account-in-pane",
     "allow-update-password",
     "allow-account-settings",
     "allow-test-account-settings",

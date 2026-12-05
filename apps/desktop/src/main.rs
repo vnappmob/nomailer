@@ -384,6 +384,7 @@ fn main() {
             commands::rename_account,
             commands::set_account_order,
             commands::set_account_colour,
+            commands::set_account_in_pane,
             commands::set_default_account,
             commands::get_privacy,
             commands::set_remote_images,

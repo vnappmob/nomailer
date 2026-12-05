@@ -8,7 +8,7 @@ import type { Account } from "../bridge";
 import { paneOrder } from "./sharing.ts";
 
 /** The fields these helpers read. */
-type Listed = Pick<Account, "id" | "parentId"> & { colour?: number | null };
+type Listed = Pick<Account, "id" | "parentId"> & { colour?: number | null; inPane?: boolean };
 
 /**
  * The user's own accounts, in the order the store lists them (slice 3 makes
@@ -219,4 +219,45 @@ export function inboxUnreadOf(folders: Readonly<Record<number, readonly { role: 
   const out: Record<number, number> = {};
   for (const [id, boxes] of Object.entries(folders)) out[Number(id)] = boxes.find((m) => m.role === "inbox")?.unread ?? 0;
   return out;
+}
+
+// ---- Slice 7: Collapse all and Show in folder pane (card ux-42, D88) ---------
+
+/** Expands or collapses every one of `accounts` (the sections the pane shows) at once. */
+export function setAllCollapsed(sections: Sections, accounts: readonly Listed[], collapsed: boolean): Sections {
+  const next: Record<number, boolean> = { ...sections };
+  for (const a of accounts) next[a.id] = collapsed;
+  return next;
+}
+
+/** Whether Expand all (`collapsed` false) or Collapse all (true) would change a section; the menu item is dimmed when not. */
+export function wouldChange(sections: Sections, accounts: readonly Listed[], collapsed: boolean): boolean {
+  return accounts.some((a) => isCollapsed(sections, a) !== collapsed);
+}
+
+/** The user's own accounts switched off in the folder pane, in the order given. */
+export function hiddenAccounts<T extends Listed>(accounts: readonly T[]): T[] {
+  return ownAccounts(accounts).filter((a) => a.inPane === false);
+}
+
+/**
+ * Whether an account's section is in the folder pane: not for an own account
+ * the user hid, and not for a linked account whose parent is hidden (it goes
+ * with the account it is reached through).
+ */
+export function sectionShown(accounts: readonly Listed[], a: Listed): boolean {
+  if (a.parentId == null) return a.inPane !== false;
+  const parent = accounts.find((x) => x.id === a.parentId);
+  return parent === undefined || parent.inPane !== false;
+}
+
+/**
+ * Whether "Hide from folder pane" is offered for an account: an own account
+ * that is shown, while at least one other own account stays in the pane (the
+ * pane never ends up without accounts), and with two or more own accounts.
+ */
+export function canHideAccount(accounts: readonly Listed[], id: number): boolean {
+  const own = ownAccounts(accounts);
+  const shown = own.filter((a) => a.inPane !== false);
+  return own.length >= 2 && shown.length >= 2 && shown.some((a) => a.id === id);
 }
