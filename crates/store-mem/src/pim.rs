@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nomailer_core::backend::pim::{PimKind, RemoteCollection, RemoteCollectionId, RemoteObjectId};
 use nomailer_core::model::{AccountId, OperationKind, OperationState};
+use nomailer_core::pim::refused::{RefusedChange, RefusedId};
 use nomailer_core::pim::reminders::{ReminderKey, ReminderState};
 use nomailer_core::pim::store::{BlobPurpose, NewObject, PimBlob, ServerWrite};
 use nomailer_core::pim::{
@@ -62,6 +63,8 @@ pub(crate) struct PimData {
     reminders: HashMap<ReminderKey, ReminderState>,
     /// Photos and event attachments (card p4-22), by row id.
     blobs: BTreeMap<i64, PimBlob>,
+    /// Refused changes (card ux-87), by id.
+    refused: BTreeMap<RefusedId, RefusedChange>,
 }
 
 impl PimData {
@@ -98,6 +101,7 @@ impl PimData {
     }
 
     pub(crate) fn clear_account(&mut self, account: AccountId) {
+        self.refused.retain(|_, r| r.account != account);
         self.blobs.retain(|_, b| b.account != account);
         self.states.retain(|(a, _), _| *a != account);
         self.collections.retain(|_, c| c.account != account);
@@ -1001,6 +1005,39 @@ impl PimStore for MemStore {
 
     fn remove_object(&self, id: ObjectId) -> Result<(), StoreError> {
         self.with(|s| s.pim.remove_object(id, &mut s.operations))
+    }
+
+    fn add_refused_change(&self, change: &RefusedChange) -> Result<RefusedId, StoreError> {
+        self.with(|s| {
+            let id = RefusedId(s.next_id());
+            let mut row = change.clone();
+            row.id = id;
+            s.pim.refused.insert(id, row);
+            id
+        })
+    }
+
+    fn refused_changes(&self, account: AccountId) -> Result<Vec<RefusedChange>, StoreError> {
+        self.with(|s| {
+            s.pim
+                .refused
+                .values()
+                .rev()
+                .filter(|r| r.account == account)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn remove_refused_change(&self, account: AccountId, id: RefusedId) -> Result<bool, StoreError> {
+        self.with(|s| {
+            if s.pim.refused.get(&id).is_some_and(|r| r.account == account) {
+                s.pim.refused.remove(&id);
+                true
+            } else {
+                false
+            }
+        })
     }
 
     fn rehome_held_objects(

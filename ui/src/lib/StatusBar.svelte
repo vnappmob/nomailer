@@ -2,6 +2,7 @@
   import type { RulesSorted } from "../bridge";
   import { runningLine, sortedLine, sortedTitle } from "../settings/summary";
   import Icon from "./Icon.svelte";
+  import { tick } from "svelte";
   /**
    * The status bar (D28): sync state, outbox, and on the right automatic
    * replies and the number of accounts. Everything comes from state the
@@ -27,6 +28,9 @@
     rulesSorted = null,
     onrulessorted,
     rulesProgress = null,
+    unsavedMenu = null,
+    onunsavedpick,
+    onunsavedclose,
   }: {
     syncing: boolean;
     /** The account a running sync is at, and the new messages found so far. */
@@ -59,7 +63,52 @@
     onrulessorted?: () => void;
     /** Run rules now is sending its changes (card p5-14; settings-rules-local-run). */
     rulesProgress?: { done: number; total: number } | null;
+    /** Changes not saved in several modules: the menu above the count, the open module first (card ux-87, mockup `mail-changes-refused-menu`). */
+    unsavedMenu?: { module: "mail" | "calendar" | "contacts"; count: number }[] | null;
+    /** A module of the menu was chosen. */
+    onunsavedpick?: (module: "mail" | "calendar" | "contacts") => void;
+    /** The menu closed without a choice (Esc, or a click elsewhere). */
+    onunsavedclose?: () => void;
   } = $props();
+
+  const MODULE_NAME = { mail: "Mail", calendar: "Calendar", contacts: "Contacts" } as const;
+  let unsavedButton = $state<HTMLButtonElement | null>(null);
+  let menuBox = $state<HTMLDivElement | null>(null);
+  let menuAt = $state<{ left: number; bottom: number } | null>(null);
+  $effect(() => {
+    if (!unsavedMenu || !unsavedButton) {
+      menuAt = null;
+      return;
+    }
+    const r = unsavedButton.getBoundingClientRect();
+    menuAt = { left: Math.max(4, r.left), bottom: window.innerHeight - r.top + 6 };
+    void tick().then(() => menuBox?.querySelector<HTMLElement>("[role=menuitem]")?.focus());
+  });
+  function closeMenu() {
+    onunsavedclose?.();
+    unsavedButton?.focus();
+  }
+  function menuKey(e: KeyboardEvent) {
+    const items = [...(menuBox?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = (at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    } else if (e.key === "Tab") {
+      closeMenu();
+    }
+  }
+  function outside(e: PointerEvent) {
+    if (!unsavedMenu) return;
+    const t = e.target as Node;
+    if (menuBox?.contains(t) || unsavedButton?.contains(t)) return;
+    onunsavedclose?.();
+  }
 
   const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 </script>
@@ -87,7 +136,14 @@
     <button class="item link-like bad-text" onclick={onsignin}>{signIn}: sign-in needed</button>
   {/if}
   {#if unsaved > 0 && onunsaved}
-    <button class="item link-like bad-text" onclick={onunsaved}>{unsaved} {unsaved === 1 ? "change" : "changes"} not saved</button>
+    <button
+      class="item link-like bad-text"
+      class:menu-open={unsavedMenu !== null}
+      bind:this={unsavedButton}
+      aria-haspopup={unsavedMenu !== null ? "menu" : undefined}
+      aria-expanded={unsavedMenu !== null ? true : undefined}
+      onclick={() => (unsavedMenu ? onunsavedclose?.() : onunsaved?.())}>{unsaved} {unsaved === 1 ? "change" : "changes"} not saved</button
+    >
   {/if}
   {#if rulesProgress && rulesProgress.done < rulesProgress.total}
     <span class="item" data-rules-progress><Icon name="rules" size={12} />{runningLine(rulesProgress.done, rulesProgress.total)}</span>
@@ -112,7 +168,71 @@
   {/if}
 </footer>
 
+<svelte:window onpointerdown={outside} />
+{#if unsavedMenu && menuAt}
+  <!-- svelte-ignore a11y_interactive_supports_focus -->
+  <div class="unsaved-menu" role="menu" aria-label="Changes not saved" bind:this={menuBox} style:left="{menuAt.left}px" style:bottom="{menuAt.bottom}px" onkeydown={menuKey}>
+    <p>Changes not saved, by where they were made:</p>
+    {#each unsavedMenu as m (m.module)}
+      <button role="menuitem" class="quiet" onclick={() => onunsavedpick?.(m.module)}
+        ><Icon name={m.module} size={14} />{MODULE_NAME[m.module]}<span class="chip">{m.count}</span></button
+      >
+    {/each}
+  </div>
+{/if}
+
 <style>
+  .unsaved-menu {
+    position: fixed;
+    z-index: 30;
+    width: 260px;
+    padding: 6px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-raised, var(--surface));
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.18));
+    font-size: var(--text-md);
+  }
+  .unsaved-menu p {
+    margin: 4px 8px 6px;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    line-height: 1.4;
+    white-space: normal;
+  }
+  .unsaved-menu [role="menuitem"] {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    justify-content: flex-start;
+  }
+  .unsaved-menu [role="menuitem"]:focus-visible,
+  .unsaved-menu [role="menuitem"]:focus {
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    outline: 2px solid var(--focus, var(--accent));
+    outline-offset: -2px;
+  }
+  .unsaved-menu [role="menuitem"] > :global(svg) {
+    color: var(--text-tertiary);
+  }
+  .chip {
+    margin-left: auto;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+  }
+  .menu-open {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
   .status {
     display: flex;
     align-items: center;

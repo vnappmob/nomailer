@@ -60,6 +60,8 @@
   import EmptyState from "./lib/EmptyState.svelte";
   import Calendar from "./calendar/Calendar.svelte";
   import FailedChanges from "./lib/FailedChanges.svelte";
+  import { refusedPim } from "./lib/refusedStore.svelte";
+  import { countsByModule, unsavedTarget } from "./lib/refusedPim";
   import EmlViewer from "./lib/EmlViewer.svelte";
   import PrintView from "./lib/PrintView.svelte";
   import { printDocument } from "./lib/print";
@@ -394,6 +396,39 @@
   function backgroundSync(event: SyncErrorEvent) {
     if (account?.id !== event.accountId || syncing) return;
     syncError = event.error;
+  }
+
+  /** Changes not saved in every module and account: the status bar's count (card ux-87). */
+  const unsavedCount = $derived(unsaved.length + refusedPim.items.length);
+  /** The status bar's menu when changes not saved are in several modules. */
+  let unsavedMenu = $state<{ module: "mail" | "calendar" | "contacts"; count: number }[] | null>(null);
+  /** "n changes not saved" in the status bar: the module's notice, or a menu of modules (mockup `mail-changes-refused-menu`). */
+  async function showAnyUnsaved() {
+    const open = module === "calendar" || module === "contacts" ? module : "mail";
+    const t = unsavedTarget(countsByModule(refusedPim.items, unsaved.length), open);
+    if (t.kind === "menu") unsavedMenu = t.modules;
+    else if (t.kind === "focus") await showUnsavedIn(t.module);
+  }
+  async function showUnsavedIn(where: "mail" | "calendar" | "contacts") {
+    unsavedMenu = null;
+    if (where === "mail") return showUnsaved();
+    module = where;
+    await tick();
+    // The module shows its notice once it has read its lists.
+    for (let i = 0; i < 10; i++) {
+      const notice = document.getElementById(`refused-${where}`);
+      if (notice) {
+        notice.scrollIntoView({ block: "nearest" });
+        notice.focus();
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  /** Reads the refused calendar and contacts changes of every account again. */
+  async function loadRefused() {
+    if (!bridge) return;
+    await refusedPim.load(bridge, everyAccount.map((a) => a.id)).catch(() => {});
   }
 
   /** "Couldn't save" in the folder pane: the list, with its notice in view and focused. */
@@ -1457,6 +1492,8 @@
       // Push synced the contacts alone; the Contacts module lists every account's.
       stopPimChanged = await b.onPimChanged((e) => {
         if (e.contacts) contactsVersion += 1;
+        // A queue run may have refused or made a change (card ux-87).
+        void loadRefused();
       });
       stopMenuCommand = await b.onMenuCommand((action) => menuCommand(action));
       // A new-mail notification was clicked (card ux-49).
@@ -1563,6 +1600,7 @@
    * or a change was refused, the server changed, so the lists are read
    * again (the queue syncs after each successful write). */
   async function refreshOutbox() {
+    void loadRefused();
     if (!bridge || !account) return;
     const b = bridge;
     try {
@@ -4944,9 +4982,12 @@
       onupdating={() => openSettings("accounts")}
       onautoreplies={() => openMailSettings("auto-replies")}
       signIn={signInFailed && account ? account.name : null}
-      unsaved={unsaved.length}
+      unsaved={unsavedCount}
       onsignin={() => void showSignIn()}
-      onunsaved={() => void showUnsaved()}
+      onunsaved={() => void showAnyUnsaved()}
+      {unsavedMenu}
+      onunsavedpick={(m) => void showUnsavedIn(m)}
+      onunsavedclose={() => (unsavedMenu = null)}
       {rulesSorted}
       {rulesProgress}
       onrulessorted={() => { const id = rulesSorted?.accountId; rulesSorted = null; if (id !== undefined) openSettings(accountPage("rules", id)); }}

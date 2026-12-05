@@ -1433,6 +1433,19 @@ pub fn respond_invitation(email_id: f64, response: String) -> Answer {
     json(&pim::calendar::respond_invitation(&app(), id(email_id), response).map_err(fail)?)
 }
 
+/// Calendar and contacts changes the server refused (card ux-87).
+#[wasm_bindgen(js_name = listRefusedPimChanges)]
+pub fn list_refused_pim_changes(account_id: f64) -> Answer {
+    json(&pim::calendar::refused_changes(&app(), AccountId(id(account_id))).map_err(fail)?)
+}
+
+#[wasm_bindgen(js_name = dismissRefusedPimChange)]
+pub fn dismiss_refused_pim_change(account_id: f64, refused_id: f64) -> Answer {
+    pim::calendar::dismiss_refused_change(&app(), AccountId(id(account_id)), id(refused_id))
+        .map_err(fail)?;
+    json(&())
+}
+
 #[wasm_bindgen(js_name = proposeTime)]
 pub fn propose_time(email_id: f64, start: f64, end: f64) -> Answer {
     pim::calendar::propose_time(&app(), id(email_id), id(start), id(end)).map_err(fail)?;

@@ -8,6 +8,9 @@ use std::collections::HashMap;
 
 use nomailer_core::backend::pim::{PimKind, RemoteCollection, RemoteCollectionId, RemoteObjectId};
 use nomailer_core::model::{AccountId, OperationKind};
+use nomailer_core::pim::refused::{
+    RefusalReason, RefusedAction, RefusedChange, RefusedId, RefusedItem,
+};
 use nomailer_core::pim::reminders::{ReminderKey, ReminderState};
 use nomailer_core::pim::store::{BlobPurpose, NewObject, PimBlob, ServerWrite};
 use nomailer_core::pim::{
@@ -1541,6 +1544,106 @@ impl PimStore for SqliteStore {
         delete_row(&tx, id.0)?;
         tx.commit().map_err(err)?;
         Ok(())
+    }
+
+    fn add_refused_change(&self, change: &RefusedChange) -> Result<RefusedId, StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO pim_refused (account_id, at, item, action, object_id, collection_id,
+                                      uid, title, start, organizer, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                change.account.0,
+                change.at,
+                change.item.as_str(),
+                change.action.as_str(),
+                change.object.map(|o| o.0),
+                change.collection.map(|c| c.0),
+                change.uid,
+                change.title,
+                change.start,
+                change.organizer,
+                change.reason.as_str(),
+            ],
+        )
+        .map_err(err)?;
+        Ok(RefusedId(conn.last_insert_rowid()))
+    }
+
+    fn refused_changes(&self, account: AccountId) -> Result<Vec<RefusedChange>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, at, item, action, object_id, collection_id, uid, title, start,
+                        organizer, reason
+                 FROM pim_refused WHERE account_id = ?1 ORDER BY id DESC",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![account.0], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                    r.get::<_, String>(10)?,
+                ))
+            })
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(
+                |(
+                    id,
+                    at,
+                    item,
+                    action,
+                    object,
+                    collection,
+                    uid,
+                    title,
+                    start,
+                    organizer,
+                    reason,
+                )| {
+                    // A row written by a later version with a kind this one
+                    // does not know is left out.
+                    Some(RefusedChange {
+                        id: RefusedId(id),
+                        account,
+                        at,
+                        item: RefusedItem::parse(&item)?,
+                        action: RefusedAction::parse(&action)?,
+                        object: object.map(ObjectId),
+                        collection: collection.map(CollectionId),
+                        uid,
+                        title,
+                        start,
+                        organizer,
+                        reason: RefusalReason::parse(&reason),
+                    })
+                },
+            )
+            .collect())
+    }
+
+    fn remove_refused_change(&self, account: AccountId, id: RefusedId) -> Result<bool, StoreError> {
+        let conn = self.conn()?;
+        let n = conn
+            .execute(
+                "DELETE FROM pim_refused WHERE id = ?1 AND account_id = ?2",
+                params![id.0, account.0],
+            )
+            .map_err(err)?;
+        Ok(n > 0)
     }
 
     fn rehome_held_objects(

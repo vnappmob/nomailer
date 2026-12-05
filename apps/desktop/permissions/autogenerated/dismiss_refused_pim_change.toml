@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-refused-pim-change"
+description = "Enables the dismiss_refused_pim_change command without any pre-configured scope."
+commands.allow = ["dismiss_refused_pim_change"]
+
+[[permission]]
+identifier = "deny-dismiss-refused-pim-change"
+description = "Denies the dismiss_refused_pim_change command without any pre-configured scope."
+commands.deny = ["dismiss_refused_pim_change"]

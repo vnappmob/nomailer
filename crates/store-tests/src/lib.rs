@@ -159,6 +159,7 @@ macro_rules! conformance {
             a_linked_account_goes_only_after_two_syncs_without_it,
             read_only_folders_refuse_changes,
             pim_blobs_are_kept_per_account,
+            refused_changes_are_kept_per_account_newest_first,
             a_rebuild_keeps_exactly_what_stays,
             a_rebuild_keeps_downloaded_mail_as_local_folders,
             held_changes_wait_for_their_message_and_drop_when_folders_are_complete,
@@ -7212,6 +7213,85 @@ pub fn a_linked_account_goes_only_after_two_syncs_without_it<S: Store>(store: &S
     // Two in a row: gone.
     store.replace_linked_accounts(parent, &[]).unwrap();
     assert!(store.account(added[0]).unwrap().is_none());
+}
+
+/// Calendar and contacts changes the server refused (card ux-87).
+pub fn refused_changes_are_kept_per_account_newest_first<S: Store + PimStore>(store: &S) {
+    use nomailer_core::pim::refused::{
+        RefusalReason, RefusedAction, RefusedChange, RefusedId, RefusedItem,
+    };
+    use nomailer_core::pim::{CollectionId, ObjectId};
+    let a = account(store);
+    let b = store
+        .create_account(&NewAccount {
+            name: "bob".into(),
+            session_url: "https://mail.example.test/jmap/session".into(),
+            username: "bob@example.test".into(),
+        })
+        .unwrap();
+    let answer = RefusedChange {
+        id: RefusedId(0),
+        account: a,
+        at: 10,
+        item: RefusedItem::Event,
+        action: RefusedAction::Accept,
+        object: Some(ObjectId(7)),
+        collection: None,
+        uid: Some("uid-review".into()),
+        title: "Design review".into(),
+        start: Some("2026-11-27T15:00:00".into()),
+        organizer: Some("Lan Nguyen".into()),
+        reason: RefusalReason::Permission,
+    };
+    let colour = RefusedChange {
+        at: 20,
+        item: RefusedItem::Calendar,
+        action: RefusedAction::Colour,
+        object: None,
+        collection: Some(CollectionId(3)),
+        uid: None,
+        title: "Team".into(),
+        start: None,
+        organizer: None,
+        reason: RefusalReason::Other,
+        ..answer.clone()
+    };
+    let first = store.add_refused_change(&answer).unwrap();
+    let second = store.add_refused_change(&colour).unwrap();
+    let other = store
+        .add_refused_change(&RefusedChange {
+            account: b,
+            ..answer.clone()
+        })
+        .unwrap();
+    let listed = store.refused_changes(a).unwrap();
+    assert_eq!(
+        listed.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [second, first]
+    );
+    assert_eq!(
+        listed[1],
+        RefusedChange {
+            id: first,
+            ..answer.clone()
+        }
+    );
+    assert_eq!(
+        listed[0],
+        RefusedChange {
+            id: second,
+            ..colour
+        }
+    );
+    // Another account's record is neither listed nor removed.
+    assert!(!store.remove_refused_change(a, other).unwrap());
+    assert!(store.remove_refused_change(a, first).unwrap());
+    assert!(!store.remove_refused_change(a, first).unwrap());
+    assert_eq!(store.refused_changes(a).unwrap().len(), 1);
+    // They go with their account.
+    store.delete_account(b).unwrap();
+    assert!(store.refused_changes(b).unwrap().is_empty());
+    assert_eq!(store.refused_changes(a).unwrap().len(), 1);
 }
 
 /// Photos and event attachments in `pim_blobs` (card p4-22).

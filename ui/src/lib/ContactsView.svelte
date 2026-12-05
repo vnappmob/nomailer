@@ -43,6 +43,11 @@
   import CreateCollectionDialog from "./CreateCollectionDialog.svelte";
   import { blockLabel, creatingText, emptyBlock, type EmptyAction } from "./davEmpty";
   import type { RefusedCreate } from "../bridge";
+  import FailedChanges from "./FailedChanges.svelte";
+  import RefusedNotice from "./RefusedNotice.svelte";
+  import { moduleOf } from "./refusedPim";
+  import { refusedPim } from "./refusedStore.svelte";
+  import type { RefusedPimChange } from "../bridge/types";
   let {
     bridge,
     accounts,
@@ -401,6 +406,42 @@
   function searched() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => void loadRows(), 120);
+  }
+
+  /** Contacts changes the server refused (card ux-87), newest first. */
+  const refused = $derived(refusedPim.items.filter((r) => moduleOf(r) === "contacts"));
+  /** A line names its account only when more than one account has contacts. */
+  function refusedAccount(id: number): string | null {
+    return tree.filter((t) => t.books.length > 0).length > 1 ? (accounts.find((a) => a.id === id)?.name ?? null) : null;
+  }
+  function dismissRefused(r: RefusedPimChange) {
+    void refusedPim.dismiss(bridge, r).catch((e: unknown) => (error = fail(e)));
+  }
+  /** Open: the contact (or group) in its address book, as the sender card's request does. */
+  async function openRefused(r: RefusedPimChange) {
+    if (r.objectId === null) return;
+    const t1 = tree.find((x) => x.account.id === r.accountId);
+    try {
+      const c = await bridge.getContact(r.objectId);
+      const b = t1?.books.find((b) => c.bookIds.includes(b.id));
+      if (c.isGroup && b) {
+        pickBook(r.accountId, b.id, r.objectId);
+        return;
+      }
+      if (b) pickBook(r.accountId, b.id, null);
+      await openContact(r.objectId);
+    } catch (e) {
+      error = fail(e);
+    }
+  }
+  /** "Couldn't save" at the bottom of the column: the notice in view and focused. */
+  async function showRefused() {
+    if (sel?.groupId != null) pickBook(sel.accountId, sel.bookId, null);
+    dirAccount = null;
+    await tick();
+    const n = document.getElementById("refused-contacts");
+    n?.scrollIntoView({ block: "nearest" });
+    n?.focus();
   }
 
   // Requests from the sender card.
@@ -840,6 +881,7 @@
         {/if}
       {/each}
       {#if withoutLine}<p class="note muted without">{withoutLine}</p>{/if}
+      <div class="couldnt"><FailedChanges count={refused.length} onshow={() => void showRefused()} /></div>
     </nav>
 
     {#if dirAccount !== null}
@@ -944,6 +986,15 @@
             autocomplete="off"
           />
         </div>
+        <RefusedNotice
+          items={refused}
+          module="contacts"
+          narrow
+          accountName={refusedAccount}
+          onopen={(r) => void openRefused(r)}
+          ondismiss={dismissRefused}
+          ondismissall={() => void refusedPim.dismissAll(bridge, refused).catch((e: unknown) => (error = fail(e)))}
+        />
         <div class="body">
         <div class="scroller">
           {#if rows.length === 0}
@@ -1143,6 +1194,10 @@
     margin: 0;
   }
   /* ---- Address books ---- */
+  .couldnt {
+    /* At the bottom of the column, as the Mail folder pane's row (card ux-87). */
+    margin-top: auto;
+  }
   .books {
     display: flex;
     flex-direction: column;

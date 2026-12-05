@@ -393,6 +393,10 @@ export interface CoreBridge {
   /** Changes the server refused; their effect was undone. */
   listFailedChanges(accountId: number): Promise<FailedChange[]>;
   dismissChange(accountId: number, operationId: number): Promise<void>;
+  /** Calendar and contacts changes the server refused and rolled back, newest first (card ux-87). */
+  listRefusedPimChanges(accountId: number): Promise<RefusedPimChange[]>;
+  /** Removes one refused calendar or contacts change, wherever it is shown. */
+  dismissRefusedPimChange(accountId: number, id: number): Promise<void>;
   /**
    * Makes a refused change again, if its message and destination folder
    * still exist; otherwise rejects and the change stays listed.
@@ -1095,6 +1099,32 @@ export interface FailedChange {
   subject: string | null;
   error: string | null;
   errorKind: ErrorKind | null;
+}
+
+/**
+ * A calendar or contacts change the server refused; its effect is undone
+ * (card ux-87, "Refused calendar and contacts changes" in
+ * docs/02-architecture.md). The UI words `action` and `reason`.
+ */
+export interface RefusedPimChange {
+  id: number;
+  accountId: number;
+  /** When it was refused, in milliseconds since the Unix epoch. */
+  at: number;
+  item: "event" | "contact" | "group" | "calendar" | "addressBook";
+  action: "accept" | "tentative" | "decline" | "create" | "save" | "move" | "delete" | "colour" | "share";
+  objectId: number | null;
+  collectionId: number | null;
+  /** The event's or card's `uid`; an invitation finds the answer to it. */
+  uid: string | null;
+  title: string;
+  /** An event's local start, `YYYY-MM-DDTHH:MM:SS` or a date. */
+  start: string | null;
+  /** The meeting's organizer, by name or address. */
+  organizer: string | null;
+  reason: "permission" | "changed" | "gone" | "full" | "other";
+  /** The item is still on the server: offer Open. */
+  open: boolean;
 }
 
 /** What kind of failure an error is (card ux-05). */

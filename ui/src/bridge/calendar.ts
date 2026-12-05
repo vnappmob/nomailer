@@ -231,6 +231,8 @@ export interface Invitation {
   recurrenceId?: string | null;
   /** The message's `SEQUENCE`; above 0 for an organizer's update. */
   sequence?: number;
+  /** The meeting's `uid`, to find a refused answer to it (card ux-87). */
+  uid?: string | null;
 }
 
 export type InvitationFreshness = "newer" | "same" | "older";

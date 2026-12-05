@@ -1392,6 +1392,8 @@ pub struct InvitationDto {
     /// The message's `SEQUENCE`: above 0, the organizer changed the
     /// meeting since the first invitation.
     sequence: u64,
+    /// The meeting's `uid`, to find a refused answer to it (card ux-87).
+    uid: Option<String>,
 }
 
 /// A version of a meeting as the invitation card shows it.
@@ -1588,6 +1590,7 @@ pub(crate) fn invitation_of(
             .get("sequence")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        uid: view.uid.clone(),
     }))
 }
 
@@ -2104,6 +2107,104 @@ pub(crate) fn answer_event(
     Ok(out)
 }
 
+// ---- refused changes (card ux-87) ----------------------------------------------
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedPimDto {
+    id: i64,
+    account_id: i64,
+    /// Milliseconds since the Unix epoch.
+    at: i64,
+    /// `event`, `contact`, `group`, `calendar` or `addressBook`.
+    item: &'static str,
+    /// `accept`, `tentative`, `decline`, `create`, `save`, `move`,
+    /// `delete`, `colour` or `share`.
+    action: &'static str,
+    object_id: Option<i64>,
+    collection_id: Option<i64>,
+    uid: Option<String>,
+    title: String,
+    start: Option<String>,
+    organizer: Option<String>,
+    /// `permission`, `changed`, `gone`, `full` or `other`; the UI words it.
+    reason: &'static str,
+    /// The item is still on the server: offer Open.
+    open: bool,
+}
+
+/// Whether the stored event is someone else's meeting the user is invited
+/// to, so its deletion was a Decline (architecture document, "Refused
+/// calendar and contacts changes").
+fn declines(app: &App, account: AccountId, object: Option<ObjectId>) -> bool {
+    let Some(o) = object.and_then(|id| app.store.object(id).ok().flatten()) else {
+        return false;
+    };
+    let body = o.effective();
+    let me = my_addresses(app, account);
+    let organizer = event::view(&body).organizer;
+    organizer.is_some_and(|org| !me.iter().any(|m| m.eq_ignore_ascii_case(&org)))
+        && edit::my_participant(&body, &me).is_some()
+}
+
+pub(crate) fn refused_changes(app: &App, account: AccountId) -> Result<Vec<RefusedPimDto>, String> {
+    use nomailer_core::pim::refused::{self, RefusedAction, RefusedItem};
+    Ok(refused::list(&app.store, account)
+        .map_err(|e| store_error(&e))?
+        .into_iter()
+        .map(|v| {
+            let c = v.change;
+            let decline = c.action == RefusedAction::Delete
+                && c.item == RefusedItem::Event
+                && declines(app, account, c.object);
+            RefusedPimDto {
+                id: c.id.0,
+                account_id: account.0,
+                at: c.at,
+                item: c.item.as_str(),
+                action: if decline {
+                    RefusedAction::Decline.as_str()
+                } else {
+                    c.action.as_str()
+                },
+                object_id: c.object.map(|o| o.0),
+                collection_id: c.collection.map(|c| c.0),
+                uid: c.uid,
+                title: c.title,
+                start: c.start,
+                organizer: c.organizer,
+                reason: c.reason.as_str(),
+                open: v.open,
+            }
+        })
+        .collect())
+}
+
+/// The account's calendar and contacts changes the server refused, newest
+/// first (card ux-87).
+#[tauri::command]
+pub fn list_refused_pim_changes(
+    app: AppState<'_>,
+    account_id: i64,
+) -> Result<Vec<RefusedPimDto>, String> {
+    refused_changes(&app, AccountId(account_id))
+}
+
+/// Dismisses one refused change, wherever it is shown.
+#[tauri::command]
+pub fn dismiss_refused_pim_change(
+    app: AppState<'_>,
+    account_id: i64,
+    id: i64,
+) -> Result<(), String> {
+    nomailer_core::pim::refused::dismiss(
+        &app.store,
+        AccountId(account_id),
+        nomailer_core::pim::refused::RefusedId(id),
+    )
+    .map_err(|e| pim_error(&e))
+}
+
 // ---- free/busy ------------------------------------------------------------------
 
 #[derive(Serialize)]
@@ -2330,6 +2431,104 @@ mod unpaired_sender_tests {
                 }],
             )
             .unwrap();
+    }
+
+    /// Card ux-87: a refused deletion of someone else's meeting the user is
+    /// invited to reads as a refused Decline; of the user's own, a Delete.
+    #[test]
+    fn a_refused_deletion_of_an_invitation_reads_as_a_decline() {
+        use nomailer_core::backend::pim::{RemoteCollection, RemoteCollectionId, RemoteObjectId};
+        use nomailer_core::pim::refused::{
+            RefusalReason, RefusedAction, RefusedChange, RefusedId, RefusedItem,
+        };
+        use nomailer_core::pim::store::ServerWrite;
+        with_app("ux87-decline", |app, dav| {
+            app.store
+                .replace_collections(
+                    dav,
+                    PimKind::Calendar,
+                    &[RemoteCollection {
+                        id: RemoteCollectionId("work".into()),
+                        name: "Work".into(),
+                        color: None,
+                        sort_order: 0,
+                        is_default: true,
+                        is_visible: true,
+                        may_write: true,
+                        may_delete: true,
+                        may_share: false,
+                        share_with: None,
+                    }],
+                )
+                .unwrap();
+            let meeting = |uid: &str, organizer: &str| -> Map<String, Value> {
+                serde_json::json!({"@type": "Event", "uid": uid, "title": "Review",
+                "start": "2026-11-27T15:00:00",
+                "organizer": format!("mailto:{organizer}"),
+                "participants": {
+                    "o": {"email": organizer, "roles": {"owner": true}},
+                    "a": {"email": "ann@example.test", "roles": {"attendee": true}}
+                }})
+                .as_object()
+                .cloned()
+                .unwrap()
+            };
+            let mut ids = Vec::new();
+            for (uid, organizer) in [
+                ("u-theirs", "lan@example.test"),
+                ("u-mine", "ann@example.test"),
+            ] {
+                let body = meeting(uid, organizer);
+                app.store
+                    .write_server_objects(
+                        dav,
+                        PimKind::Calendar,
+                        &[ServerWrite {
+                            local: None,
+                            remote_id: RemoteObjectId(format!("r-{uid}")),
+                            uid: uid.into(),
+                            index: nomailer_core::pim::index(PimKind::Calendar, &body),
+                            body,
+                            collections: vec![RemoteCollectionId("work".into())],
+                        }],
+                    )
+                    .unwrap();
+                let id = app
+                    .store
+                    .objects_by_uid(dav, PimKind::Calendar, &[uid.to_owned()])
+                    .unwrap()[0]
+                    .id;
+                app.store
+                    .add_refused_change(&RefusedChange {
+                        id: RefusedId(0),
+                        account: dav,
+                        at: 1,
+                        item: RefusedItem::Event,
+                        action: RefusedAction::Delete,
+                        object: Some(id),
+                        collection: None,
+                        uid: Some(uid.into()),
+                        title: "Review".into(),
+                        start: None,
+                        organizer: Some(organizer.into()),
+                        reason: RefusalReason::Permission,
+                    })
+                    .unwrap();
+                ids.push(id);
+            }
+            let listed = refused_changes(app, dav).unwrap();
+            let actions: Vec<_> = listed
+                .iter()
+                .map(|r| (r.uid.as_deref(), r.action, r.open))
+                .collect();
+            assert_eq!(
+                actions,
+                [
+                    (Some("u-mine"), "delete", true),
+                    (Some("u-theirs"), "decline", true)
+                ]
+            );
+        });
     }
 
     /// A calendar account on a server without scheduling, and a hook to
