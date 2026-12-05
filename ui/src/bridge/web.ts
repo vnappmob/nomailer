@@ -305,6 +305,8 @@ export const bridge: CoreBridge = {
     call(() => core.setConversationFlagged(emailId, mailboxId, flagged)),
   destroyEmail: (emailId) => call(() => core.destroyEmail(emailId)),
   listFailedChanges: (accountId) => call(() => core.listFailedChanges(accountId)),
+  listRefusedPimChanges: (accountId) => call(() => core.listRefusedPimChanges(accountId)),
+  dismissRefusedPimChange: (accountId, id) => call(() => core.dismissRefusedPimChange(accountId, id)),
   dismissChange: (accountId, operationId) =>
     call(() => core.dismissChange(accountId, operationId)),
   retryChange: (accountId, operationId) => call(() => core.retryChange(accountId, operationId)),

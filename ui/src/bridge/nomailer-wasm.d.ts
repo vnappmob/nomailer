@@ -85,6 +85,8 @@ declare module "nomailer-wasm" {
   export function destroyEmail(emailId: number): Json;
   export function listFailedChanges(accountId: number): Json;
   export function dismissChange(accountId: number, operationId: number): Json;
+  export function listRefusedPimChanges(accountId: number): Json;
+  export function dismissRefusedPimChange(accountId: number, id: number): Json;
   export function retryChange(accountId: number, operationId: number): Json;
   export function updatePassword(accountId: number, password: string): Promise<Json>;
   export function getAutoReplies(accountId: number): Json;

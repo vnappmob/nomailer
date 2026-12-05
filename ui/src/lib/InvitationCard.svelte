@@ -17,6 +17,10 @@
     tagOf,
     updateHint,
   } from "./invitationState";
+  import type { RefusedPimChange } from "../bridge/types";
+  import RefusedAnswer from "./RefusedAnswer.svelte";
+  import { answerFor } from "./refusedPim";
+  import { refusedPim } from "./refusedStore.svelte";
 
   /**
    * A meeting invitation in the reading pane (P3). Nothing is added to a
@@ -29,11 +33,14 @@
     calendar,
     emailId,
     onopenevent,
+    ondismissrefused,
   }: {
     calendar: CalendarBridge;
     emailId: number;
     /** Shows a stored event in the Calendar module; no Open in Calendar without it. */
     onopenevent?: (eventId: number, recurrenceId: string | null) => void;
+    /** Dismisses the refused answer shown above the answer buttons (card ux-87); no Dismiss without it. */
+    ondismissrefused?: (refused: RefusedPimChange) => void;
   } = $props();
 
   const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -52,6 +59,11 @@
   let propDate = $state("");
   let propStart = $state("");
   let propEnd = $state("");
+  // The last answer to this meeting was refused and rolled back (card ux-87,
+  // mockup `mail-invitation-answer-refused`): the organizer was not told.
+  const refused = $derived(invitation ? answerFor(refusedPim.items, { uid: invitation.uid, eventId: invitation.eventId }) : null);
+  /** The refused answer a new answer is being saved over: "Saving your answer…" until the list changes. */
+  let savingOver = $state<number | null>(null);
 
   async function load() {
     try {
@@ -81,8 +93,10 @@
     // the update and send nothing.
     const before = invitation;
     const applying = before !== null && cardState(before) === "update" && (response === "update" || response === answerOf(before));
+    const over = refused?.id ?? null;
     try {
       const result = await calendar.respondInvitation(emailId, response);
+      savingOver = over;
       if (applying) applied = new Date();
       else answered = response === "update" ? null : response;
       if (response === "remove") removed = true;
@@ -202,6 +216,11 @@
         {/if}
         <p class="hint">{olderHint(i)}</p>
       {:else if kind === "invitation" || kind === "update"}
+        {#if refused}
+          <div class="refused-line">
+            <RefusedAnswer {refused} saving={savingOver === refused.id} ondismiss={() => ondismissrefused?.(refused)} />
+          </div>
+        {/if}
         {#if i.canRespond}
           <div class="actions">
             {#if kind === "update"}
@@ -283,6 +302,9 @@
 {/if}
 
 <style>
+  .refused-line {
+    margin-top: var(--space-3);
+  }
   .invite {
     display: flex;
     gap: var(--space-5);

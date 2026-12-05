@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import type { CalendarBridge, CalendarEvent, EventResponse, Occurrence } from "../bridge";
   import Icon from "../lib/Icon.svelte";
+  import RefusedAnswer from "../lib/RefusedAnswer.svelte";
+  import { answerFor } from "../lib/refusedPim";
+  import { refusedPim } from "../lib/refusedStore.svelte";
 
   /**
    * Details of an event next to where it was clicked (design system,
@@ -17,6 +20,7 @@
     onedit,
     ondelete,
     onclose,
+    ondismissrefused,
   }: {
     calendar: CalendarBridge;
     occurrence: Occurrence;
@@ -27,7 +31,15 @@
     onedit: () => void;
     ondelete: () => void;
     onclose: () => void;
+    /** Dismisses the refused answer shown above the answer buttons (card ux-87). */
+    ondismissrefused?: (id: number, accountId: number) => void;
   } = $props();
+
+  // The last answer to this meeting was refused (card ux-87, decision 3): the
+  // invitation card's line, above the answer buttons.
+  const refused = $derived(answerFor(refusedPim.items, { eventId: occurrence.eventId }));
+  /** The refused answer a new answer is being saved over: "Saving your answer…" until the list changes. */
+  let savingOver = $state<number | null>(null);
 
   let event = $state<CalendarEvent | null>(null);
   let error = $state<string | null>(null);
@@ -77,8 +89,10 @@
     if (!event || !calendar.respondEvent || answering) return;
     answering = true;
     error = null;
+    const over = refused?.id ?? null;
     try {
       await calendar.respondEvent(event.eventId, response);
+      savingOver = over;
       event = await calendar.loadEvent(occurrence.eventId, occurrence.recurrenceId);
     } catch (e) {
       error = String(e);
@@ -129,6 +143,15 @@
   {#if event?.myStatus}
     <p class="mine">Your answer: {STATUS[event.myStatus] ?? event.myStatus}</p>
   {/if}
+  {#if refused}
+    <div class="refused-line">
+      <RefusedAnswer
+        {refused}
+        saving={savingOver === refused.id}
+        ondismiss={() => ondismissrefused?.(refused.id, refused.accountId)}
+      />
+    </div>
+  {/if}
   {#if canRespond}
     <div class="rsvp" role="group" aria-label="Answer">
       <button class="small" disabled={answering} aria-pressed={event?.myStatus === "accepted"} onclick={() => respond("accepted")}
@@ -160,6 +183,9 @@
 </div>
 
 <style>
+  .refused-line {
+    margin: var(--space-2) 0;
+  }
   .scrim {
     position: fixed;
     inset: 0;

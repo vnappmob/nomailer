@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import type { Account, CalendarEvent, CalendarInfo, CoreBridge, DavSyncState, Occurrence, Scope } from "../bridge";
   import CommandBar, { type Command } from "../lib/CommandBar.svelte";
   import EmptyState from "../lib/EmptyState.svelte";
@@ -46,6 +46,10 @@
   import { exportedText } from "../lib/filesInOut";
   import AccountTitle from "../lib/AccountTitle.svelte";
   import { calendarPrintData } from "./printData";
+  import FailedChanges from "../lib/FailedChanges.svelte";
+  import RefusedNotice from "../lib/RefusedNotice.svelte";
+  import { moduleOf } from "../lib/refusedPim";
+  import { refusedPim } from "../lib/refusedStore.svelte";
 
   /**
    * The Calendar module (P3): the command bar with New event and the views,
@@ -303,7 +307,11 @@
       // The work week has no weekend to show the event on.
       if (view === "workweek" && [0, 6].includes(anchor.getDay())) view = "week";
       await refresh();
-      const o = occurrences.find((x) => x.eventId === eventId && (!x.recurring || x.recurrenceId === recurrenceId));
+      // Without a recurrence id (a refused change's Open, card ux-87), the
+      // series' first occurrence in view.
+      const o = occurrences.find(
+        (x) => x.eventId === eventId && (!x.recurring || recurrenceId === null || x.recurrenceId === recurrenceId),
+      );
       if (!o) {
         notice = "The event is no longer in this calendar.";
         return;
@@ -314,6 +322,26 @@
       notice = String(e);
     }
   }
+  // ---- refused changes (card ux-87) -------------------------------------------
+
+  /** Calendar changes the server refused, every account's, newest first. */
+  const refused = $derived(refusedPim.items.filter((r) => moduleOf(r) === "calendar"));
+  /** The account a line names, when more than one account has calendars. */
+  function refusedAccount(id: number): string | null {
+    return accountGroups.length > 1 ? (accounts.find((a) => a.id === id)?.name ?? null) : null;
+  }
+  function dismissRefused(id: number, accountId: number) {
+    const item = refusedPim.items.find((r) => r.id === id && r.accountId === accountId);
+    if (item) void refusedPim.dismiss(bridge, item).catch((e: unknown) => (notice = String(e)));
+  }
+  /** "Couldn't save" at the bottom of the column: the notice in view and focused. */
+  async function showRefused() {
+    await tick();
+    const n = document.getElementById("refused-calendar");
+    n?.scrollIntoView({ block: "nearest" });
+    n?.focus();
+  }
+
   let lastShown = 0;
   $effect(() => {
     const request = eventToShow;
@@ -943,6 +971,7 @@
       {/if}
       {#if loaded && withoutLine}<p class="muted none">{withoutLine}</p>{/if}
     </div>
+    <div class="couldnt"><FailedChanges count={refused.length} onshow={() => void showRefused()} /></div>
   </aside>
   <section class="main" aria-label="Calendar">
     <div class="nav">
@@ -956,6 +985,14 @@
       <h2>{heading}</h2>
       <span class="zone" title="Times are shown in {ZONE}">{zoneLabel}</span>
     </div>
+    <RefusedNotice
+      items={refused}
+      module="calendar"
+      accountName={refusedAccount}
+      onopen={(r) => r.objectId !== null && void showEvent(r.objectId, null)}
+      ondismiss={(r) => dismissRefused(r.id, r.accountId)}
+      ondismissall={() => void refusedPim.dismissAll(bridge, refused).catch((e: unknown) => (notice = String(e)))}
+    />
     {#if notice}
       <p class="notice" role="status">{notice} <button class="link" onclick={() => (notice = null)}>Dismiss</button></p>
     {/if}
@@ -1026,6 +1063,7 @@
     onedit={() => popover && edit(popover.o)}
     ondelete={() => popover && remove(popover.o)}
     onclose={() => (popover = null)}
+    ondismissrefused={dismissRefused}
   />
 {/if}
 
@@ -1159,10 +1197,16 @@
     min-height: 0;
   }
   .side {
+    display: flex;
+    flex-direction: column;
     background: var(--pane-folders);
     border-right: 1px solid var(--line);
     overflow: auto;
     min-height: 0;
+  }
+  .couldnt {
+    /* At the bottom of the column, as the Mail folder pane's row (card ux-87). */
+    margin-top: auto;
   }
   .list {
     padding: 0 var(--space-4) var(--space-4);
@@ -1281,7 +1325,7 @@
   }
   .main {
     display: grid;
-    grid-template-rows: auto auto auto 1fr;
+    grid-template-rows: auto auto auto auto 1fr;
     min-height: 0;
     min-width: 0;
     background: var(--surface);
@@ -1321,7 +1365,7 @@
   .view {
     /* The last row, which takes the rest of the height, whether or not the
        notice and error rows above it are shown (ux-01). */
-    grid-row: 4;
+    grid-row: 5;
     min-height: 0;
     overflow: hidden;
   }

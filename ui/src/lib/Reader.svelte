@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refusedPim } from "./refusedStore.svelte";
   import type { CategoryDef, CoreBridge, EmailRow, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
   import { NOT_DOWNLOADED } from "./offlineMail";
   import { shownAll } from "./categories";
@@ -260,7 +261,7 @@
           {/key}
         {/if}
         {#if message && bridge.calendar.available && !readOnly}
-          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} />
+          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} />
         {/if}
       </div>
       {#if error && notDownloaded}

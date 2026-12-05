@@ -44,6 +44,7 @@ import type {
   FileDropEvent,
   EventHit,
   FailedChange,
+  RefusedPimChange,
   FolderDeletion,
   ImportJob,
   ImportProgress,
@@ -235,6 +236,8 @@ export const nativeBridge: CoreBridge = {
     invoke<void>("set_conversation_flagged", { emailId, mailboxId, flagged }),
   destroyEmail: (emailId) => invoke<void>("destroy_email", { emailId }),
   listFailedChanges: (accountId) => invoke<FailedChange[]>("list_failed_changes", { accountId }),
+  listRefusedPimChanges: (accountId) => invoke<RefusedPimChange[]>("list_refused_pim_changes", { accountId }),
+  dismissRefusedPimChange: (accountId, id) => invoke<void>("dismiss_refused_pim_change", { accountId, id }),
   dismissChange: (accountId, operationId) =>
     invoke<void>("dismiss_change", { accountId, operationId }),
   retryChange: (accountId, operationId) => invoke<void>("retry_change", { accountId, operationId }),

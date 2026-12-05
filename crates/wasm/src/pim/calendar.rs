@@ -1008,6 +1008,8 @@ pub struct InvitationDto {
     /// The message's `SEQUENCE`: above 0, the organizer changed the
     /// meeting since the first invitation.
     sequence: u64,
+    /// The meeting's `uid`, to find a refused answer to it (card ux-87).
+    uid: Option<String>,
 }
 
 /// A version of a meeting as the invitation card shows it.
@@ -1137,6 +1139,7 @@ pub fn load_invitation(
             .get("sequence")
             .and_then(Value::as_u64)
             .unwrap_or(0),
+        uid: view.uid.clone(),
     }))
 }
 
