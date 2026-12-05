@@ -533,6 +533,7 @@ fn announce(handle: &tauri::AppHandle, id: AccountId) {
     };
     if let Some(event) = crate::push::pim_event(id, kinds) {
         let _ = handle.emit(crate::push::PIM_CHANGED, event);
+        crate::due::nudge();
     }
 }
 
@@ -726,6 +727,7 @@ pub async fn sync_pim_on_open(
         };
         if let Some(event) = crate::push::pim_event(id, kinds) {
             let _ = handle.emit(crate::push::PIM_CHANGED, event);
+            crate::due::nudge();
         }
     }
     Ok(ids)

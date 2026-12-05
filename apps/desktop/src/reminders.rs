@@ -16,7 +16,6 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use nomailer_core::backend::pim::PimKind;
 use nomailer_core::followup::{self, FollowUpReminder};
@@ -39,9 +38,6 @@ pub const CHANGED: &str = "reminders-changed";
 
 /// Event sent to the main window to show an event.
 pub const OPEN: &str = "reminder-open";
-
-/// How often due alerts are looked for.
-const TICK: Duration = Duration::from_secs(10);
 
 /// The longest a snooze may be, in seconds.
 const MAX_SNOOZE_SECS: i64 = 7 * 24 * 3600;
@@ -123,15 +119,28 @@ fn zone() -> String {
 
 /// The alerts that are due, across the accounts, oldest first.
 fn collect(app: &App) -> Result<Vec<(AccountId, Reminder)>, String> {
+    Ok(collect_and_next(app)?.0)
+}
+
+/// The due alerts, and the next time, in seconds, an event alert fires or
+/// a snooze of one ends (card p2-37).
+/// The due alerts of every account, and the next time anything fires.
+type DueAndNext = (Vec<(AccountId, Reminder)>, Option<i64>);
+
+fn collect_and_next(app: &App) -> Result<DueAndNext, String> {
     let zone = zone();
     let mut out = Vec::new();
+    let mut next: Option<i64> = None;
     for account in app.store.accounts().map_err(|e| store_error(&e))? {
-        let list = reminders::due(&app.store, &SystemClock, account.id, &zone)
+        let (list, at) = reminders::due_and_next(&app.store, &SystemClock, account.id, &zone)
             .map_err(|e| store_error(&e))?;
         out.extend(list.into_iter().map(|r| (account.id, r)));
+        if let Some(at) = at {
+            next = Some(next.map_or(at, |n| n.min(at)));
+        }
     }
     out.sort_by(|a, b| (a.1.fire_at, &a.1.key).cmp(&(b.1.fire_at, &b.1.key)));
-    Ok(out)
+    Ok((out, next))
 }
 
 fn dto(app: &App, account: AccountId, r: Reminder) -> ReminderDto {
@@ -296,6 +305,8 @@ pub fn open_reminder_item(handle: AppHandle, item: ReminderRef) -> Result<(), St
 /// Tells the windows the list changed, updates the window title and closes
 /// the window when nothing is due.
 fn changed(handle: &AppHandle, app: &App) {
+    // A dismissed or snoozed alert changes the next time to wait for.
+    crate::due::nudge();
     let count = count(app).unwrap_or(0);
     if let Some(window) = handle.get_webview_window(WINDOW) {
         if count == 0 {
@@ -513,12 +524,27 @@ pub fn start(handle: AppHandle, app: Arc<App>) {
     let _ = handle
         .notification()
         .on_action(move |performed| on_action(&for_actions, performed));
+    let woken = crate::due::register();
     std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(TICK);
-            if let Ok(due) = collect(&app) {
+        // Waits until the next alert, follow-up reminder or end of a
+        // snooze instead of reading the store on a timer (card p2-37).
+        crate::due::run(
+            &woken,
+            || SystemClock.now_unix_millis(),
+            || {
+                let now = SystemClock.now_unix_millis();
+                let Ok((due, next)) = collect_and_next(&app) else {
+                    // The store failed: tried again a minute later.
+                    return Some(now + crate::due::SLICE_MS);
+                };
                 announce(&handle, &app, &due);
-            }
-        }
+                let follow = followup::next(&app.store, now).ok().flatten();
+                [next, follow]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .map(|at| at.saturating_mul(1000))
+            },
+        );
     });
 }

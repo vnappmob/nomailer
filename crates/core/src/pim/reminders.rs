@@ -96,7 +96,28 @@ pub fn due<S: PimStore, C: Clock>(
     account: AccountId,
     zone: &str,
 ) -> Result<Vec<Reminder>, StoreError> {
+    Ok(due_and_next(store, clock, account, zone)?.0)
+}
+
+/// [`due`], and the earliest time after now at which its answer changes by
+/// the clock alone (an alert that fires, a snooze that ends), in seconds;
+/// `None` when no alert of the read window is still to come. A shell waits
+/// until then instead of checking on a timer (card p2-37). Occurrences
+/// beyond [`LOOKAHEAD_SECS`] are not read, so the shell asks again before
+/// that much time has passed.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn due_and_next<S: PimStore, C: Clock>(
+    store: &S,
+    clock: &C,
+    account: AccountId,
+    zone: &str,
+) -> Result<(Vec<Reminder>, Option<i64>), StoreError> {
     let now = clock.now_unix_millis().div_euclid(1000);
+    let mut next: Option<i64> = None;
+    let mut later = |at: i64| next = Some(next.map_or(at, |n: i64| n.min(at)));
     let from = now - SNOOZE_REACH_SECS;
     let until = now + LOOKAHEAD_SECS;
     let viewer = ViewerZone::named(zone, event::year_of(until).saturating_add(1));
@@ -125,13 +146,18 @@ pub fn due<S: PimStore, C: Clock>(
                     Some(s) => {
                         if let Some(until) = s.snooze_until {
                             if until > now {
+                                later(until);
                                 continue;
                             }
                             snoozed_until = Some(until);
                         }
                     }
                     None => {
-                        if fire_at > now || fire_at < now - LOOKBACK_SECS {
+                        if fire_at > now {
+                            later(fire_at);
+                            continue;
+                        }
+                        if fire_at < now - LOOKBACK_SECS {
                             continue;
                         }
                     }
@@ -151,7 +177,7 @@ pub fn due<S: PimStore, C: Clock>(
         }
     }
     out.sort_by(|a, b| (a.fire_at, &a.key).cmp(&(b.fire_at, &b.key)));
-    Ok(out)
+    Ok((out, next))
 }
 
 /// Dismisses an alert: it does not show again unless the event or its alert

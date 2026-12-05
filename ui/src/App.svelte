@@ -53,6 +53,7 @@
   import FloatingComposers from "./lib/FloatingComposers.svelte";
   import SettingsApp from "./settings/SettingsApp.svelte";
   import InPageReminders from "./reminders/InPageReminders.svelte";
+  import { coalesce } from "./lib/coalesce";
   import * as dockState from "./lib/composerDock";
   import { loadFromGroups, type FromGroup } from "./lib/fromAccounts";
   import ContactsView, { type ContactsTarget } from "./lib/ContactsView.svelte";
@@ -233,6 +234,8 @@
   /** How often the outbox and refused changes are read from the store while
    * the window is visible; a local query (paused while hidden, card p2-35). */
   const OUTBOX_POLL_MS = 3000;
+  /** With queue events (desktop), the outbox poll is only a safety net (card p2-37). */
+  const OUTBOX_FALLBACK_MS = 60_000;
   /** How long after a sync opening the account syncs it again, when the shell cannot say (card p2-34). */
   const OPEN_SYNC_FRESH_MS = 60_000;
   /** Pause after typing before searching. */
@@ -657,6 +660,7 @@
   let stopExport: (() => void) | undefined;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
   let stopOutboxPoll: (() => void) | undefined;
+  let stopQueueChanged: (() => void) | undefined;
   /** Wakes snoozed mail in the web client (card ux-56); the desktop shell has its own timer. */
   let snoozePoll: ReturnType<typeof setInterval> | undefined;
   let stopMailChanged: (() => void) | undefined;
@@ -1476,7 +1480,11 @@
       void loadFolderSets();
       void loadOfflineMail();
       void watchUpdates(b);
-      stopOutboxPoll = visiblePoll(() => void refreshOutbox(), OUTBOX_POLL_MS, document);
+      // The desktop shell announces queue changes (card p2-37): the outbox
+      // is read on them, with a slow poll only as a safety net.
+      const queueEvents = (await b.onQueueChanged?.(coalesce(refreshOutbox))) ?? undefined;
+      stopQueueChanged = queueEvents;
+      stopOutboxPoll = visiblePoll(() => void refreshOutbox(), queueEvents ? OUTBOX_FALLBACK_MS : OUTBOX_POLL_MS, document);
       snoozePoll = setInterval(async () => {
         try {
           if ((await b.wakeSnoozed()) > 0) await refresh();
@@ -1592,6 +1600,7 @@
     stopOpenMessage?.();
     clearTimeout(stepTimer);
     stopOutboxPoll?.();
+    stopQueueChanged?.();
     clearInterval(snoozePoll);
     clearTimeout(searchTimer);
   });

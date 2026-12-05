@@ -8,7 +8,6 @@
 //! here logs a subject or an address.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use nomailer_core::model::{AccountId, EmailId};
 use nomailer_core::shell::{Clock, Store};
@@ -16,9 +15,6 @@ use tauri::Emitter;
 
 use crate::mail::App;
 use crate::platform::SystemClock;
-
-/// How often snoozed mail is looked at. Snooze times are to the minute.
-const TICK: Duration = Duration::from_secs(20);
 
 /// Wakes what is due for one account or all; tells the UI and announces
 /// each message. Returns how many came back.
@@ -85,12 +81,29 @@ fn announce(app: &App, handle: &tauri::AppHandle, woken: &[(AccountId, EmailId)]
     crate::notify::show(handle, &shown);
 }
 
-/// Starts the timer.
+/// Starts the thread that brings snoozed mail back: it waits until the
+/// earliest snooze time instead of reading the store on a timer, and is
+/// woken by a local change or a sync (card p2-37).
 pub fn start(app: Arc<App>) {
+    let woken = crate::due::register();
     std::thread::spawn(move || {
-        loop {
-            wake(&app, None);
-            std::thread::sleep(TICK);
-        }
+        crate::due::run(
+            &woken,
+            || SystemClock.now_unix_millis(),
+            || {
+                wake(&app, None);
+                let now = SystemClock.now_unix_millis();
+                let next = nomailer_core::snooze::next_wake(&app.store)
+                    .ok()
+                    .flatten()
+                    .map(|at| at.saturating_mul(1000));
+                // A message that could not come back now (or a failed
+                // read) is tried again a minute later, not at once.
+                match next {
+                    Some(at) if at <= now => Some(now + crate::due::SLICE_MS),
+                    next => next,
+                }
+            },
+        );
     });
 }

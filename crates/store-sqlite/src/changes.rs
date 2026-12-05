@@ -395,6 +395,29 @@ pub fn with_addresses(
 }
 
 /// Emails with a keyword that starts with `prefix`, newest first.
+/// The keyword prefixes with a partial index (migration of card p2-37).
+/// They contain no quote, so they can be written as SQL literals.
+pub(crate) const INDEXED_PREFIXES: [&str; 3] = [
+    nomailer_core::snooze::UNTIL_PREFIX,
+    nomailer_core::followup::REMIND_PREFIX,
+    nomailer_core::mute::MUTED,
+];
+
+/// The query of [`with_keyword_prefix`]; `?1` is the account, `?2` the
+/// prefix after a space.
+pub(crate) fn keyword_prefix_query(prefix: &str) -> String {
+    let term = if INDEXED_PREFIXES.contains(&prefix) {
+        format!("instr(' ' || e.keywords, ' {prefix}') > 0 AND ?2 IS NOT NULL")
+    } else {
+        "instr(' ' || e.keywords, ?2) > 0".to_owned()
+    };
+    format!(
+        "SELECT {LIST_COLUMNS} FROM emails e
+         WHERE e.account_id = ?1 AND {term}
+         ORDER BY e.received_at DESC, e.id DESC"
+    )
+}
+
 pub fn with_keyword_prefix(
     conn: &Connection,
     account: AccountId,
@@ -404,14 +427,10 @@ pub fn with_keyword_prefix(
         return Ok(Vec::new());
     }
     // Keywords are stored space-separated, so a keyword starts after a
-    // space.
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {LIST_COLUMNS} FROM emails e
-             WHERE e.account_id = ?1 AND instr(' ' || e.keywords, ?2) > 0
-             ORDER BY e.received_at DESC, e.id DESC"
-        ))
-        .map_err(err)?;
+    // space. A prefix with a partial index of its own is written as the
+    // literal of the index's expression, so SQLite uses that index (card
+    // p2-37); the parameter is still bound for the other prefixes.
+    let mut stmt = conn.prepare(&keyword_prefix_query(prefix)).map_err(err)?;
     stmt.query_map(params![account.0, format!(" {prefix}")], list_item)
         .map_err(err)?
         .collect::<Result<_, _>>()

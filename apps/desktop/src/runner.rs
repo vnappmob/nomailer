@@ -67,6 +67,8 @@ fn run_once(app: &App) {
     for account in accounts {
         tauri::async_runtime::handle().block_on(run_account(app, account));
     }
+    // What was sent, refused or postponed shows in the outbox (card p2-37).
+    app.queue_changed();
 }
 
 // The guard is held across awaits on purpose: this future is driven by
@@ -201,5 +203,6 @@ fn announce_creates(app: &App, account: AccountId, kinds: nomailer_core::push::S
     if let (Some(handle), Some(event)) = (app.handle.get(), crate::push::pim_event(account, kinds))
     {
         let _ = handle.emit(crate::push::PIM_CHANGED, event);
+        crate::due::nudge();
     }
 }

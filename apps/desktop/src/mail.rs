@@ -36,6 +36,10 @@ use crate::notify;
 use crate::platform::{OsRandom, SystemClock};
 use crate::secrets::{CachedSecrets, Keychain};
 
+/// Event sent to every window when the operation queue changed (card
+/// p2-37).
+pub const QUEUE_CHANGED: &str = "queue-changed";
+
 pub struct App {
     pub store: SqliteStore,
     pub http: ReqwestHttp,
@@ -62,6 +66,19 @@ impl App {
         if let Ok(wake) = self.wake.lock() {
             // The runner only stops with the app.
             let _ = wake.send(());
+        }
+        // Every local change is queued: a snooze, a follow-up reminder or
+        // an event may have a new time (card p2-37).
+        crate::due::nudge();
+        self.queue_changed();
+    }
+
+    /// Tells the windows that the queue changed, so the outbox, failed
+    /// changes and pending settings are read on it rather than on a short
+    /// timer (card p2-37).
+    pub fn queue_changed(&self) {
+        if let Some(handle) = self.handle.get() {
+            let _ = tauri::Emitter::emit(handle, QUEUE_CHANGED, ());
         }
     }
 
@@ -1502,6 +1519,8 @@ pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncRep
     // Snoozed mail whose time has come returns to the Inbox (card ux-56,
     // D61); another device may have changed the times since the last check.
     crate::snooze::wake(app, Some(id));
+    // The sync may have stored new snooze or reminder times (card p2-37).
+    crate::due::nudge();
     // Keyword changes held through a switch to a moved mailbox (card
     // ux-41), and local mail the user chose to upload once the folders are
     // listed.

@@ -349,6 +349,26 @@ pub fn due<S: Store>(
     Ok(out)
 }
 
+/// The earliest reminder time after `now_millis` among the stored emails of
+/// every account, in seconds, so a shell can wait until then instead of
+/// checking on a timer (card p2-37).
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn next<S: Store>(store: &S, now_millis: i64) -> Result<Option<i64>, StoreError> {
+    let now = now_millis.div_euclid(1000);
+    let mut next: Option<i64> = None;
+    for account in store.accounts()? {
+        for item in store.emails_with_keyword_prefix(account.id, REMIND_PREFIX)? {
+            if let Some(at) = state(&item.keywords).remind_at.filter(|at| *at > now) {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        }
+    }
+    Ok(next)
+}
+
 /// Removes the reminder of an email through the queue, so it is dismissed
 /// on every device. The flag and date stay.
 ///
