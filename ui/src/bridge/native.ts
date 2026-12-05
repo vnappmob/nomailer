@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
+import { dropPoint, pictureType } from "../lib/pictureDrop";
 import type {
   AccountSettingsForm,
   OAuthFinish,
@@ -42,6 +43,7 @@ import type {
   ExportedFile,
   ExportProgress,
   FileDropEvent,
+  PictureDropEvent,
   EventHit,
   FailedChange,
   RefusedPimChange,
@@ -112,6 +114,53 @@ async function listenForFileDrops(handler: (event: FileDropEvent) => void): Prom
       } catch (e) {
         handler({ type: "error", message: toBridgeError(e).message });
       }
+    }),
+  ]);
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+/**
+ * Dropped pictures, for the composer. Paths from the shell's drop event go to
+ * `read_dropped_picture`, which reads only files that start like a picture;
+ * the page receives `File` objects, never paths (invariant 4).
+ */
+async function listenForPictureDrops(handler: (event: PictureDropEvent) => void): Promise<() => void> {
+  const point = (p: { x: number; y: number }) =>
+    dropPoint(p, /Mac/i.test(navigator.platform), window.devicePixelRatio);
+  // Only a drag that carries a picture is followed (the over event has no paths).
+  let carrying = false;
+  const stops = await Promise.all([
+    listen<{ paths?: string[]; position: { x: number; y: number } }>("tauri://drag-enter", (event) => {
+      carrying = (event.payload.paths ?? []).some((p) => pictureType(p) !== null);
+      if (carrying) handler({ type: "over", ...point(event.payload.position) });
+    }),
+    listen<{ position: { x: number; y: number } }>("tauri://drag-over", (event) => {
+      if (carrying) handler({ type: "over", ...point(event.payload.position) });
+    }),
+    listen("tauri://drag-leave", () => {
+      carrying = false;
+      handler({ type: "leave" });
+    }),
+    listen<{ paths?: string[]; position: { x: number; y: number } }>("tauri://drag-drop", async (event) => {
+      carrying = false;
+      const paths = (event.payload.paths ?? []).filter((p) => pictureType(p) !== null);
+      if (paths.length === 0) {
+        handler({ type: "leave" });
+        return;
+      }
+      const files: File[] = [];
+      for (const path of paths) {
+        try {
+          const bytes = await invoke<ArrayBuffer>("read_dropped_picture", { path });
+          const name = path.slice(path.lastIndexOf("/") + 1);
+          files.push(new File([bytes], name, { type: pictureType(path) ?? "" }));
+        } catch {
+          // A file that is not a picture after all is left out.
+        }
+      }
+      handler(files.length > 0 ? { type: "dropped", ...point(event.payload.position), files } : { type: "leave" });
     }),
   ]);
   return () => {
@@ -333,6 +382,7 @@ export const nativeBridge: CoreBridge = {
   dragAttachment: (emailId, index) => invokeChecked<void>("drag_attachment", { emailId, index }),
   openEmlFile: () => invokeChecked<EmlFile | null>("eml_pick", {}),
   onFileDrop: (handler) => listenForFileDrops(handler),
+  onPictureDrop: (handler) => listenForPictureDrops(handler),
   renderEml: (token, showImages) => invokeChecked<Message>("eml_render", { token, showImages }),
   saveEmlAttachment: (token, index, open) =>
     invokeChecked<string | null>("eml_attachment", { token, index, open }),

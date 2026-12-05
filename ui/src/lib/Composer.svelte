@@ -2,7 +2,7 @@
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
   import { Editor, type JSONContent } from "@tiptap/core";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -414,7 +414,34 @@
     }
   }
 
+  /** True when a point of the window (CSS pixels) is over the body. */
+  function overBody(x: number, y: number): boolean {
+    const r = editorElement?.getBoundingClientRect();
+    return r !== undefined && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  }
+
+  /** Pictures the desktop shell reports as dropped (card ux-30); see `onPictureDrop`. */
+  function pictureDrop(event: PictureDropEvent) {
+    if (event.type === "leave") {
+      dropping = false;
+    } else if (event.type === "over") {
+      dropping = overBody(event.x, event.y);
+    } else {
+      dropping = false;
+      if (!overBody(event.x, event.y)) return;
+      const at = editor?.view.posAtCoords({ left: event.x, top: event.y })?.pos;
+      void insertPictures(event.files, at);
+    }
+  }
+
+  let stopPictureDrop: (() => void) | undefined;
+  let unmounted = false;
+
   onMount(() => {
+    bridge
+      .onPictureDrop(pictureDrop)
+      .then((stop) => (unmounted ? stop() : (stopPictureDrop = stop)))
+      .catch(() => {});
     bridge
       .listDraftAttachments(draftId)
       .then((list) => (attachments = list))
@@ -443,6 +470,8 @@
 
   onDestroy(() => {
     clearTimeout(timer);
+    unmounted = true;
+    stopPictureDrop?.();
     // Leaving the composer any way (another message, Reply, New message)
     // keeps what was typed: the last changes are saved without waiting.
     if (dirty) {

@@ -10,6 +10,7 @@ fn main() {
             "print_window",
             "eml_pick",
             "eml_open_path",
+            "read_dropped_picture",
             "eml_render",
             "eml_attachment",
             "eml_save_copy",

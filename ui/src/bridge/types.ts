@@ -698,6 +698,15 @@ export interface CoreBridge {
    * files are dropped on it (opened, or the reason one was not).
    */
   onFileDrop(handler: (event: FileDropEvent) => void): Promise<() => void>;
+  /**
+   * Calls `handler` while picture files are dragged over the window and when
+   * they are dropped, with the pointer position in the window's CSS pixels.
+   * Only the desktop shell needs it: its drag-and-drop handler takes every
+   * drag that enters the window, so the page sees no HTML5 `drop` for a file
+   * (card ux-30). The web client delivers those drops to the page itself and
+   * never calls the handler.
+   */
+  onPictureDrop(handler: (event: PictureDropEvent) => void): Promise<() => void>;
   /** The opened message again, with its remote images shown when `showImages`. */
   renderEml(token: string, showImages: boolean): Promise<Message>;
   /** Saves or opens an attachment of an opened message file; see `saveAttachment`. */
@@ -2034,6 +2043,12 @@ export type FileDropEvent =
   | { type: "leave" }
   | { type: "opened"; file: EmlFile }
   | { type: "error"; message: string };
+
+/** Pictures dragged from outside the app over the window (see `onPictureDrop`). */
+export type PictureDropEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "leave" }
+  | { type: "dropped"; x: number; y: number; files: File[] };
 
 /** What importing an opened message file did. */
 export interface EmlImportResult {

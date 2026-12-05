@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.
+
 ## [0.1.20] - 2026-12-05
 
 ### Fixed

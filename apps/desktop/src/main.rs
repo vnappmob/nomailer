@@ -132,6 +132,7 @@ mod dev_server_test;
 mod directory;
 mod dns;
 mod drag_out;
+mod drop_in;
 mod due;
 mod eml;
 mod exports;
@@ -526,6 +527,7 @@ fn main() {
             windows::print_window,
             eml::eml_pick,
             eml::eml_open_path,
+            drop_in::read_dropped_picture,
             eml::eml_render,
             eml::eml_attachment,
             eml::eml_save_copy,

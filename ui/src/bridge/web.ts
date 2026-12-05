@@ -547,6 +547,8 @@ export const bridge: CoreBridge = {
       window.removeEventListener("drop", drop);
     });
   },
+  // The page receives these drops itself (HTML5 drag and drop).
+  onPictureDrop: () => Promise.resolve(() => undefined),
   renderEml: async (token, showImages) => {
     const file = openedEml(token);
     return call<Message>(() => core.renderRaw(file.data, showImages));
