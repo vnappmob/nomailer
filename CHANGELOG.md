@@ -4,6 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.18] - 2026-12-05
+
+### Added
+
+- **Calendar and contacts changes the server refused are now shown.** Until now, when a calendar or contacts server refused a change (saving or deleting an event or a contact, answering an invitation, changing a calendar's colour or sharing), the change was undone without a word. Calendar and Contacts now list each refused change with what it was, the item, the account and why, with Open to make the change again and Dismiss. The status bar's "changes not saved" counts them too and takes you to the right place, with a menu when several modules have refused changes. The list is kept until you dismiss it or make the change again. This covers calendars and contacts accounts without mail.
+- **A refused answer to an invitation says so.** The invitation in the reading pane and the meeting's popover in Calendar show that your answer was not saved and that the organizer was not told, with the reason, so you can choose an answer again. An answer refused only because the meeting changed on the server at the same moment is tried once more on the server's version before it is reported.
+
 ## [0.1.17] - 2026-12-04
 
 ### Added
@@ -244,7 +251,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.17...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.18...HEAD
+[0.1.18]: https://github.com/vnappmob/nomailer/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/vnappmob/nomailer/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/vnappmob/nomailer/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/vnappmob/nomailer/compare/v0.1.14...v0.1.15
