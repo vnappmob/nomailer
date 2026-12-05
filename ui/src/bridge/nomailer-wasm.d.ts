@@ -8,6 +8,7 @@ declare module "nomailer-wasm" {
   export default function init(): Promise<unknown>;
   export function coreVersion(): string;
   export function listAccounts(): Json;
+  export function setAccountInPane(accountId: number, inPane: boolean): Json;
   export function setAccountOrder(accountIds: Float64Array): Json;
   export function setAccountColour(accountId: number, colour: number): Json;
   export function discoverServer(email: string): Promise<Json>;

@@ -802,6 +802,7 @@ impl Store for MemStore {
                     colour: Some(colour),
                     paired_with: None,
                     paired_secret: false,
+                    in_pane: true,
                 },
             );
             id
@@ -850,6 +851,7 @@ impl Store for MemStore {
                             colour: Some(colour),
                             paired_with: None,
                             paired_secret: false,
+                            in_pane: true,
                         },
                     );
                     created.push(id);
@@ -1051,6 +1053,14 @@ impl Store for MemStore {
             let chosen = colour.unwrap_or_else(|| s.new_account_colour(Some(account)));
             if let Some(a) = s.accounts.get_mut(&account) {
                 a.colour = Some(chosen);
+            }
+        })
+    }
+
+    fn set_account_in_pane(&self, account: AccountId, in_pane: bool) -> Result<(), StoreError> {
+        self.with(|s| {
+            if let Some(a) = s.accounts.get_mut(&account) {
+                a.in_pane = in_pane;
             }
         })
     }

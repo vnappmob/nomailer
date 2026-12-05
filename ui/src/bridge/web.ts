@@ -213,6 +213,7 @@ export const bridge: CoreBridge = {
   setNotifications: notYet("Notifications"),
   renameAccount: notYet("Renaming an account"),
   setAccountColour: (accountId, colour) => call(() => core.setAccountColour(accountId, colour ?? 0)),
+  setAccountInPane: (accountId, inPane) => call(() => core.setAccountInPane(accountId, inPane)),
   setAccountOrder: (accountIds) => call(() => core.setAccountOrder(new Float64Array(accountIds))),
   updatePassword: (accountId, password) => call(() => core.updatePassword(accountId, password)),
   // Microsoft sign-in needs IMAP, which the web client cannot open (D84).

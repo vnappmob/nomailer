@@ -434,6 +434,7 @@ mod tests {
             colour: None,
             paired_with: None,
             paired_secret: false,
+            in_pane: true,
         });
         log.log(
             Level::Warn,

@@ -156,6 +156,8 @@ export interface CoreBridge {
   setAccountOrder(accountIds: number[]): Promise<void>;
   /** Sets an account's colour, 1 to 8; null gives it the first colour no other account uses. A local preference (D50). */
   setAccountColour(accountId: number, colour: number | null): Promise<void>;
+  /** Shows or hides an account in the folder pane (card ux-42, slice 7, D88). A local preference of the device; the account still syncs, counts in the unified views and keeps its rail icon. */
+  setAccountInPane(accountId: number, inPane: boolean): Promise<void>;
   /**
    * Replaces the account's saved password: signs in to the account's
    * servers with it first and stores it only when they accept it. Rejects
@@ -1577,6 +1579,8 @@ export interface Account {
   contacts?: boolean;
   /** The account's colour, 1 to 8 (`--cal-1` … `--cal-8`); a local preference of the device (D50). */
   colour?: number | null;
+  /** Whether the account has a section in the folder pane (D88); absent means it has. A local preference of the device. */
+  inPane?: boolean;
   /**
    * `server`: the account signed in through the browser's OAuth flow and
    * signs in again instead of taking a new password (web client only).

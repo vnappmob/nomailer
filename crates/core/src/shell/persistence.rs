@@ -235,6 +235,11 @@ pub trait Store {
     /// accounts are ignored; a colour outside 1 to 8 is an error.
     fn set_account_colour(&self, account: AccountId, colour: Option<u8>) -> Result<(), StoreError>;
 
+    /// Shows or hides the account in the folder pane (card ux-42, slice 7,
+    /// D88). A local preference of this device; never sent to a server.
+    /// Unknown accounts are ignored.
+    fn set_account_in_pane(&self, account: AccountId, in_pane: bool) -> Result<(), StoreError>;
+
     /// Pairs the account with the mail account it was found from (card
     /// p5-15, D83), or ends the pairing with `None`; `same_secret` records
     /// that it uses that account's password (always false without a pair).

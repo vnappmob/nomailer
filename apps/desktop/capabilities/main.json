@@ -15,6 +15,7 @@
     "allow-list-accounts",
     "allow-set-account-order",
     "allow-set-account-colour",
+    "allow-set-account-in-pane",
     "allow-discover-server",
     "allow-open-link",
     "allow-add-account",

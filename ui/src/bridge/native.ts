@@ -205,6 +205,7 @@ export const nativeBridge: CoreBridge = {
   setNotifications: (enabled) => invoke<void>("set_notifications", { enabled }),
   renameAccount: (accountId, name) => invoke<void>("rename_account", { accountId, name }),
   setAccountColour: (accountId, colour) => invoke<void>("set_account_colour", { accountId, colour }),
+  setAccountInPane: (accountId, inPane) => invoke<void>("set_account_in_pane", { accountId, inPane }),
   setAccountOrder: (accountIds) => invoke<void>("set_account_order", { accountIds }),
   updatePassword: (accountId, password) => invokeChecked<void>("update_password", { accountId, password }),
   startOAuthSignIn: (target) => invokeChecked<void>("start_oauth_sign_in", { target }),

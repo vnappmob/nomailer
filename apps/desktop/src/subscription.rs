@@ -1022,6 +1022,7 @@ mod tests {
             colour: Some(1),
             paired_with: None,
             paired_secret: false,
+            in_pane: true,
         };
         report::learn_accounts(&mut redactor, std::slice::from_ref(&account));
         let lines: Vec<String> = [

@@ -604,6 +604,11 @@ BEGIN
     UPDATE emails SET body_size = NULL WHERE id = OLD.email_id;
 END;
 ",
+    // Version 28: whether an account has a section in the folder pane (card
+    // ux-42, slice 7, D88), a preference of this device.
+    r"
+ALTER TABLE accounts ADD COLUMN in_pane INTEGER NOT NULL DEFAULT 1;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -1044,10 +1049,11 @@ fn account_row(row: &Row<'_>) -> rusqlite::Result<Account> {
             .and_then(|c| u8::try_from(c).ok()),
         paired_with: row.get::<_, Option<i64>>(9)?.map(AccountId),
         paired_secret: row.get::<_, i64>(10)? != 0,
+        in_pane: row.get::<_, i64>(11)? != 0,
     })
 }
 
-const ACCOUNT_COLUMNS: &str = "id, name, session_url, username, mail_state, parent_id, remote_account, owner_email, colour, paired_with, paired_secret";
+const ACCOUNT_COLUMNS: &str = "id, name, session_url, username, mail_state, parent_id, remote_account, owner_email, colour, paired_with, paired_secret, in_pane";
 
 /// The colour for a new account, or for `except` when it is reset: the first
 /// palette entry no other account uses.
@@ -1403,6 +1409,16 @@ impl Store for SqliteStore {
         conn.execute(
             "UPDATE accounts SET colour = ?2 WHERE id = ?1",
             params![account.0, chosen],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    fn set_account_in_pane(&self, account: AccountId, in_pane: bool) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE accounts SET in_pane = ?2 WHERE id = ?1",
+            params![account.0, i64::from(in_pane)],
         )
         .map_err(err)?;
         Ok(())

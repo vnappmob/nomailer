@@ -62,6 +62,11 @@ pub struct Account {
     /// it into the account's own secret item when it was added, and offers
     /// to update both together. False once the pairing ends.
     pub paired_secret: bool,
+    /// Whether the account has a section in the folder pane (card ux-42,
+    /// slice 7, D88); a local preference of this device. An account that is
+    /// off still syncs, still counts in the unified views and keeps its rail
+    /// icon.
+    pub in_pane: bool,
 }
 
 /// A stored email as the same-mailbox check of card ux-41 (D51) compares
