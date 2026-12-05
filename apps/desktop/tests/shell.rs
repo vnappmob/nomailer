@@ -1041,9 +1041,13 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                     k.eq_ignore_ascii_case("r") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
                 })
                 && key_of("Forward") == Some(("j".into(), COMMAND))
-                && key_of("Mark as Unread") == Some(("u".into(), COMMAND))
+                && key_of("Mark as Unread").is_some_and(|(k, m)| {
+                    k.eq_ignore_ascii_case("t") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
+                })
+                // Mark as Read takes no key: Cmd+T is the font panel in the composer (ux-22).
+                && key_of("Mark as Read").is_none_or(|(k, _)| k.trim().is_empty())
                 && key_of("Move to…").is_some_and(|(k, m)| {
-                    k.eq_ignore_ascii_case("v") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
+                    k.eq_ignore_ascii_case("m") && m & (COMMAND | SHIFT) == COMMAND | SHIFT
                 })
                 && key_of("Check Mail").is_some_and(|(k, m)| k == "\u{F70C}" && m & COMMAND == 0)
                 && key_of("Flag").is_some_and(|(k, _)| k == "\u{F727}")

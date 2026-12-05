@@ -7,6 +7,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Added
 
 - **Unread Mail in Search folders, and Outlook's names for special folders.** Every account has an Unread Mail search folder before Flagged: its unread mail, leaving out Junk Email, Deleted Items, Sent Items and Drafts. Special folders are now called Inbox, Drafts, Sent Items, Archive, Junk Email and Deleted Items, whatever your server calls them (a Gmail account's Trash and Spam too); the server's name shows in the folder's tooltip, and Move to folder and Go to folder find a folder by either name. Only the names shown change; nothing is renamed on the server. Folders you made keep their names.
+- **Outlook for Mac keys on macOS.** Mark as read is ⌘T, Mark as unread ⇧⌘T (⌘U still works), Mark all as read ⌥⌘T, Move to folder ⇧⌘M (⇧⌘V still works), Delete permanently ⇧⌫, and ⌃] and ⌃[ go to the next and previous message. Flag with no date is ⌃5, Today to Next week are ⌃1 to ⌃4, a custom date ⌃6, Add reminder ⌃= and Mark complete ⌃0. Menus and tooltips show them. The new keys work only with the focus in the folders, the message list or the reading pane. A new Settings page, Keyboard shortcuts, lists every key for macOS and Windows. Windows and Linux keys are unchanged.
 
 ### Fixed
 

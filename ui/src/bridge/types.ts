@@ -1002,6 +1002,7 @@ export interface SettingsShell {
 export type SettingsPage =
   | "accounts"
   | "appearance"
+  | "shortcuts"
   | "signatures"
   | "templates"
   | "auto-replies"

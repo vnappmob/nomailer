@@ -134,7 +134,7 @@ test("the folder menu of a POP folder starts with New subfolder and keeps the p4
   const menu = page.getByRole("menu", { name: "Folder actions" });
   const items = menu.getByRole("menuitem");
   await expect(items.first()).toContainText("New subfolder…");
-  await expect(items.first()).toContainText((await isMac(page)) ? "⌘⇧N" : "Ctrl+Shift+E");
+  await expect(items.first()).toContainText((await isMac(page)) ? "⇧⌘N" : "Ctrl+Shift+E");
   for (const name of ["Add to Favourites", "Mark all as read", "Export as .mbox…", "Rename folder…", "Move folder…", "Delete folder…"]) {
     await expect(menu.getByRole("menuitem", { name: new RegExp(`^${name.replace(/[.…]/g, ".")}`) })).toBeVisible();
   }

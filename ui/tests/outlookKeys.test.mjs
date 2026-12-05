@@ -55,9 +55,7 @@ test("the Outlook for Windows keys are bound on Windows and Linux", () => {
   assert.equal(win("e", { mod: true }), "search");
 });
 
-test("on macOS the unverified Outlook keys are not bound, and Cmd+, stays free for Settings", () => {
-  assert.equal(mac("Delete", { shift: true }), null);
-  assert.equal(mac("Backspace", { shift: true }), null);
+test("on macOS the Windows-only Outlook keys stay unbound, and Cmd+, stays free for Settings", () => {
   assert.equal(mac("g", { mod: true, shift: true }), null);
   assert.equal(mac("y", { mod: true }), null);
   assert.equal(mac("i", { mod: true, shift: true }), null);
@@ -66,6 +64,41 @@ test("on macOS the unverified Outlook keys are not bound, and Cmd+, stays free f
   assert.equal(mac("F3"), null);
   // The Windows keys pressed with Ctrl on a Mac are nothing either.
   assert.equal(mac("y", { ctrl: true }), null);
+});
+
+test("Outlook for Mac keys (ux-22): read, unread, mark all read, move, delete permanently", () => {
+  assert.equal(mac("t", { mod: true }), "markRead");
+  assert.equal(mac("T", { mod: true, shift: true }), "markUnread");
+  assert.equal(mac("u", { mod: true }), "markUnread");
+  assert.equal(mac("†", { mod: true, alt: true, code: "KeyT" }), "markAllRead");
+  assert.equal(mac("M", { mod: true, shift: true }), "moveTo");
+  assert.equal(mac("v", { mod: true, shift: true }), "moveTo");
+  assert.equal(mac("Backspace", { shift: true }), "deletePermanently");
+  assert.equal(mac("Delete", { shift: true }), "deletePermanently");
+  // Windows and Linux are unchanged.
+  assert.equal(win("q", { mod: true }), "markRead");
+  assert.equal(win("t", { mod: true }), null);
+  assert.equal(win("t", { mod: true, alt: true, code: "KeyT" }), null);
+  assert.equal(win("m", { mod: true, shift: true }), null);
+});
+
+test("Outlook for Mac follow-up and navigation keys use the Control key (ux-22)", () => {
+  const expected = { 1: "followToday", 2: "followTomorrow", 3: "followThisWeek", 4: "followNextWeek", 5: "followNoDate", 6: "followUp", 0: "followComplete" };
+  for (const [k, action] of Object.entries(expected)) {
+    assert.equal(mac(k, { ctrl: true }), action, `Ctrl+${k}`);
+    // Cmd+digit is Go to Mail/Calendar/Contacts; plain digits are nothing.
+    assert.equal(mac(k), null);
+    assert.equal(win(k, { ctrl: true }), k === "1" || k === "2" || k === "3" ? "go" + ["", "Mail", "Calendar", "Contacts"][Number(k)] : null);
+  }
+  assert.equal(mac("=", { ctrl: true }), "followReminder");
+  assert.equal(mac("]", { ctrl: true }), "next");
+  assert.equal(mac("[", { ctrl: true }), "previous");
+  // Control keys that the system turns into other characters match by physical key.
+  assert.equal(mac("\u001d", { ctrl: true, code: "BracketRight" }), "next");
+  // Control together with Cmd or Option is not a follow-up key.
+  assert.equal(mac("5", { ctrl: true, mod: true }), null);
+  assert.equal(mac("5", { ctrl: true, alt: true, code: "Digit5" }), null);
+  assert.equal(win("5", { ctrl: true }), null);
 });
 
 test("composer keys: Escape closes, Cmd/Ctrl+S saves the draft", () => {
@@ -81,7 +114,7 @@ test("no two actions share a binding on a platform", () => {
     const seen = new Map();
     for (const s of SHORTCUTS) {
       for (const b of s[side] ?? []) {
-        const id = `${b.key.toLowerCase()}|${!!b.mod}|${!!b.shift}|${!!b.alt}`;
+        const id = `${b.key.toLowerCase()}|${!!b.mod}|${!!b.shift}|${!!b.alt}|${!!b.ctrl}`;
         assert.ok(!seen.has(id), `${side}: ${s.action} and ${seen.get(id)} share ${id}`);
         seen.set(id, s.action);
       }
@@ -94,7 +127,16 @@ test("labels for the new keys", () => {
   assert.equal(shortcutLabel("selectAll", false), "Ctrl+A");
   assert.equal(shortcutLabel("undo", true), "⌘Z");
   assert.equal(shortcutLabel("deletePermanently", false), "Shift+Delete");
-  assert.equal(shortcutLabel("deletePermanently", true), "");
+  assert.equal(shortcutLabel("deletePermanently", true), "⇧⌫");
+  assert.equal(shortcutLabel("markRead", true), "⌘T");
+  assert.equal(shortcutLabel("markUnread", true), "⇧⌘T");
+  assert.equal(shortcutLabel("markAllRead", true), "⌥⌘T");
+  assert.equal(shortcutLabel("markAllRead", false), "");
+  assert.equal(shortcutLabel("moveTo", true), "⇧⌘M");
+  assert.equal(shortcutLabel("followNoDate", true), "⌃5");
+  assert.equal(shortcutLabel("followReminder", true), "⌃=");
+  assert.equal(shortcutLabel("next", true), "↓");
+  assert.equal(shortcutLabel("followUp", true), "⌃6");
   assert.equal(shortcutLabel("followUp", false), "Ctrl+Shift+G");
   assert.equal(shortcutLabel("goToFolder", false), "Ctrl+Y");
   assert.equal(shortcutLabel("goInbox", false), "Ctrl+Shift+I");

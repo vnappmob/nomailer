@@ -469,6 +469,13 @@ mod mac {
         );
         check(
             handle,
+            "keys: Outlook for Mac's Ctrl+5 and Ctrl+= act on the selected message and not in the search box (ux-22)",
+            "index.html",
+            "",
+            include_str!("shell_ui/mac-keys.js"),
+        );
+        check(
+            handle,
             "print: the memo document is laid out, styled and out of sight in the print frame",
             "index.html",
             "",

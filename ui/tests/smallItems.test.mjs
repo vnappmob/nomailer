@@ -30,6 +30,10 @@ test("Cmd or Ctrl with + = - _ 0 are zoom keys; Alt or no modifier is not", () =
   assert.equal(zoomKey(key("-", { metaKey: true })), -1);
   assert.equal(zoomKey(key("0", { ctrlKey: true })), 0);
   assert.equal(zoomKey(key("+")), null);
+  // On a Mac Control is not the zoom modifier: Ctrl+= and Ctrl+0 are follow-up keys (ux-22).
+  assert.equal(zoomKey(key("=", { ctrlKey: true }), true), null);
+  assert.equal(zoomKey(key("0", { ctrlKey: true }), true), null);
+  assert.equal(zoomKey(key("0", { metaKey: true }), true), 0);
   assert.equal(zoomKey(key("+", { metaKey: true, altKey: true })), null);
   assert.equal(zoomKey(key("r", { metaKey: true })), null);
 });

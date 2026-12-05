@@ -12,18 +12,22 @@
    */
   let {
     due: initialDue = null,
+    remind: startRemind = false,
     onset,
     oncancel,
   }: {
     /** The current due date, `YYYY-MM-DD`. */
     due?: string | null;
+    /** Open with the reminder on and its field focused. */
+    remind?: boolean;
     onset: (target: FollowUpTarget) => void;
     oncancel: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
   let due = $state(initialDue ?? isoDay(new Date()));
-  let remindOn = $state(false);
+  // svelte-ignore state_referenced_locally
+  let remindOn = $state(startRemind);
   // svelte-ignore state_referenced_locally
   let remind = $state(`${initialDue ?? isoDay(new Date())}T09:00`);
   let dialog = $state<HTMLDivElement | null>(null);
@@ -31,7 +35,11 @@
   const result = $derived(customTarget(due, remindOn ? remind : null));
   const problem = $derived("error" in result ? result.error : null);
 
-  onMount(() => dialog?.querySelector<HTMLInputElement>("input")?.focus());
+  onMount(() => {
+    // With the reminder on, the focus goes to its field (the last input before the buttons).
+    const inputs = dialog?.querySelectorAll<HTMLInputElement>("input:not([type=checkbox])");
+    (startRemind && inputs && inputs.length > 1 ? inputs[inputs.length - 1] : inputs?.[0])?.focus();
+  });
 
   function set() {
     if ("target" in result) onset(result.target);

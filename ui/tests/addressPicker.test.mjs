@@ -82,7 +82,7 @@ test("Cmd/Ctrl+Shift+B is the address book and clashes with nothing", () => {
   assert.equal(key(true, { metaKey: true, shiftKey: true }), "addressBook");
   assert.equal(key(false, { ctrlKey: true, shiftKey: true }), "addressBook");
   assert.equal(key(false, { ctrlKey: true }), null);
-  assert.equal(shortcutLabel("addressBook", true), "⌘⇧B");
+  assert.equal(shortcutLabel("addressBook", true), "⇧⌘B");
   assert.equal(shortcutLabel("addressBook", false), "Ctrl+Shift+B");
   assert.ok(SHORTCUTS.some((s) => s.action === "addressBook"));
 });
