@@ -173,6 +173,10 @@
         { page: "about", label: "About NoMailer", icon: "info" },
       ],
     },
+    {
+      group: "Advanced",
+      items: [{ page: "outlook", label: "Moving from Outlook", icon: "import" }],
+    },
   ];
   const PAGES = new Set<string>(NAV.flatMap((g) => g.items.map((i) => i.page)));
 
@@ -416,7 +420,7 @@
   );
   const shownHits = $derived(hits.filter((h) => !hiddenPages.has(h.page)));
   const mailPage = $derived(
-    page === "signatures" || page === "templates" || page === "auto-replies" || page === "rules" || page === "categories",
+    page === "signatures" || page === "templates" || page === "auto-replies" || page === "rules" || page === "categories" || page === "outlook",
   );
   /** The chosen account's master list of categories (card p4-23). */
   let categoryList = $state<CategoryDef[]>([]);
@@ -3082,6 +3086,98 @@
               <span class="desc">Add events from an .ics file, or contacts from a .vcf file or a CSV file (Outlook's contact export, for example).</span>
             </div>
             <button disabled={mailAccounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
+          </div>
+        </section>
+      {:else if page === "outlook"}
+        <h1>Moving from Outlook</h1>
+        <p class="lead">
+          For people moving a mailbox from Outlook, and the IT admins who help them. Mail on the server comes over by itself; these are the things Outlook kept on the computer.
+        </p>
+        {#if mailAccounts.length === 0}
+          <section class="section" data-outlook-empty>
+            <div class="row">
+              <div class="text">
+                <span class="label">Add a mail account first.</span>
+                <span class="desc">The steps below work on one account.</span>
+              </div>
+              <button class="primary" onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
+            </div>
+          </section>
+        {/if}
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Account</span>
+              <span class="desc">The account you are moving to. Each step below works on it.</span>
+            </div>
+            <select aria-label="Account" disabled={mailAccounts.length === 0} value={accountId ?? ""} onchange={(e) => chooseAccount(Number(e.currentTarget.value))}>
+              {#each mailAccounts as a (a.id)}
+                <option value={a.id}>{a.name} ({a.username})</option>
+              {/each}
+            </select>
+          </div>
+        </section>
+        <section class="section" data-outlook-bring>
+          <h2>Bring over from Outlook</h2>
+          {#if !hiddenPages.has("import")}
+            <div class="row">
+              <div class="text">
+                <span class="label">Import mail from an Outlook data file (.pst)</span>
+                <span class="desc">
+                  Mail Outlook kept only on this computer. {account?.downloadsMail
+                    ? "It is kept in folders on this computer."
+                    : `It is uploaded to ${account?.name ?? "the account"} in the background.`}
+                </span>
+              </div>
+              <button disabled={account === null} onclick={() => void show("import")}>Import…</button>
+            </div>
+          {/if}
+          <div class="row">
+            <div class="text">
+              <span class="label">Set up your signature</span>
+              <span class="desc">Outlook signatures stay in Outlook. Paste yours, pictures included.</span>
+            </div>
+            <button disabled={account === null} onclick={() => void show("signatures")}>Signatures…</button>
+          </div>
+          {#if rulesState === null || rulesState.supported}
+            <div class="row">
+              <div class="text">
+                <span class="label">Recreate your rules</span>
+                <span class="desc">
+                  Rules you made in Outlook on your computer don't move. {account?.downloadsMail
+                    ? "Rules run on this computer while mail downloads."
+                    : "Rules on the server are already here."}
+                </span>
+              </div>
+              <button disabled={account === null} onclick={() => void show("rules")}>Rules…</button>
+            </div>
+          {/if}
+        </section>
+        <section class="section" data-outlook-look>
+          <h2>Look like Outlook</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Density</span>
+              <span class="desc">Comfortable adds a preview line, like Outlook's default. Same setting as Appearance.</span>
+            </div>
+            <Segmented
+              label="Density"
+              value={prefs.density}
+              options={[{ value: "compact", label: "Compact" }, { value: "comfortable", label: "Comfortable" }]}
+              onchange={(v) => setPref("density", v)}
+            />
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Reading pane</span>
+              <span class="desc">Where a message opens. Same setting as Appearance.</span>
+            </div>
+            <Segmented
+              label="Reading pane"
+              value={prefs.readingPane}
+              options={[{ value: "right", label: "Right" }, { value: "bottom", label: "Bottom" }, { value: "off", label: "Off" }]}
+              onchange={(v) => setPref("readingPane", v)}
+            />
           </div>
         </section>
       {:else if page === "diagnostics"}

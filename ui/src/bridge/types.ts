@@ -1014,6 +1014,8 @@ export type SettingsPage =
   | "import"
   | "diagnostics"
   | "about"
+  /** Advanced, Moving from Outlook (card ux-27). */
+  | "outlook"
   /** Accounts, with the password field of the account with this id open (ux-05). */
   | `password-${number}`
   /** Accounts, with "Change account settings" of the account with this id open (ux-41). */

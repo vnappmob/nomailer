@@ -41,7 +41,16 @@ test("a query with no match gives an empty list", () => {
 test("every entry names a page of the window", () => {
   const pages = new Set([
     "accounts", "general", "appearance", "calendar", "contacts", "signatures", "templates", "auto-replies", "rules", "categories",
-    "notifications", "privacy", "import", "diagnostics", "about",
+    "notifications", "privacy", "import", "diagnostics", "about", "outlook",
   ]);
   for (const entry of INDEX) assert.ok(pages.has(entry.page), entry.title);
+});
+
+test("the words people use for moving from Outlook find its page (card ux-27)", () => {
+  for (const q of ["outlook", "pst", "import", "migrate"]) {
+    assert.ok(
+      searchSettings(q).some((h) => h.page === "outlook" && h.within === ""),
+      `"${q}" should find Moving from Outlook`,
+    );
+  }
 });

@@ -20,7 +20,8 @@ export type SettingsPageId =
   | "privacy"
   | "import"
   | "diagnostics"
-  | "about";
+  | "about"
+  | "outlook";
 
 export interface SearchEntry {
   page: SettingsPageId;
@@ -48,6 +49,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   import: "Import data files",
   diagnostics: "Diagnostics",
   about: "About NoMailer",
+  outlook: "Moving from Outlook",
 };
 
 const page = (id: SettingsPageId, words: string): SearchEntry => ({ page: id, title: PAGE_TITLE[id], within: "", words });
@@ -101,6 +103,7 @@ export const INDEX: readonly SearchEntry[] = [
   setting("diagnostics", "Problem report", "save log bug"),
   page("about", "version licence open source"),
   setting("about", "Open-source Licences", "third-party notices"),
+  page("outlook", "advanced admin it pst import migrate migration move moving switch change from outlook data file signature rules density reading pane"),
 ];
 
 /** Lower case, accents folded, so "Notifications" and "notifications" match. */

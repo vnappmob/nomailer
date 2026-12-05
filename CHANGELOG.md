@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- **Settings has a "Moving from Outlook" page under a new "Advanced" group.** It is meant for people moving from Outlook and the IT administrators who help them. Choose the account, then go straight to importing an Outlook data file (.pst), setting up your signature or recreating your rules, and set Density and the Reading pane the way Outlook looks (the same two settings as in Appearance). Steps an account or the web client cannot do are left out. Searching Settings for "outlook", "pst", "import" or "migrate" finds it. Nothing pops up after you add an account.
 - **Choose which message opens with a folder.** Settings, Appearance has a new choice, "When a folder opens": show the newest message (the default), the first message in the list, the message you had open there (remembered between runs), or none. It applies to folders, Search folders and the combined views such as All Inboxes, never with the reading pane off, in search results or in an empty folder. A message opened this way is marked as read as "Mark as read" says, so with "Immediately" the newest message is read as soon as you open the folder. To keep the old behaviour, choose "Don't show a message".
 
 ### Fixed
