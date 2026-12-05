@@ -7,6 +7,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.
+- **No more CPU use from notifications left on screen (macOS).** While new-mail or reminder notifications stayed in Notification Centre, NoMailer used about 3 % of a CPU core and wrote about 100 lines a second to the system log, because it checked each notification twice a second until it was clicked or dismissed. Notifications now go through the system's current notification service, which tells the app about a click instead. macOS may ask once for permission to show notifications.
 
 ## [0.1.20] - 2026-12-05
 

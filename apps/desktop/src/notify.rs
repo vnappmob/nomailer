@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use nomailer_core::model::{AccountId, EmailId, EmailListItem, MailboxId};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 
 /// The event the main window receives when a new-mail notification is clicked.
 pub const OPEN_EVENT: &str = "open-message";
@@ -130,13 +129,17 @@ pub fn target_of(extra: &HashMap<String, serde_json::Value>) -> Option<Target> {
 }
 
 /// Handles a click on a new-mail notification: brings the main window
-/// forward and asks it to open the message. Registered once at start-up;
-/// notifications of other kinds and their actions are left alone.
-fn on_action(handle: &tauri::AppHandle, performed: &tauri_plugin_notification::ActionPerformed) {
-    if performed.action_id() != "tap" {
+/// forward and asks it to open the message. Notifications of other kinds
+/// and their actions are left alone (card p2-39: called by `os_notify`).
+pub fn on_response(
+    handle: &tauri::AppHandle,
+    action: &str,
+    extra: &HashMap<String, serde_json::Value>,
+) {
+    if action != crate::os_notify::TAP {
         return;
     }
-    let Some(target) = performed.notification().and_then(|n| target_of(n.extra())) else {
+    let Some(target) = target_of(extra) else {
         return;
     };
     let Some(main) = handle.get_webview_window("main") else {
@@ -148,15 +151,6 @@ fn on_action(handle: &tauri::AppHandle, performed: &tauri_plugin_notification::A
     let _ = main.show();
     let _ = main.set_focus();
     let _ = handle.emit_to("main", OPEN_EVENT, target);
-}
-
-/// Starts reporting clicks on new-mail notifications. Notifications shown
-/// before a handler exists report nothing, so this runs at start-up.
-pub fn start(handle: &tauri::AppHandle) {
-    let for_actions = handle.clone();
-    let _ = handle
-        .notification()
-        .on_action(move |performed| on_action(&for_actions, performed));
 }
 
 /// The number for the Dock icon: unread messages in every Inbox, or `None`
@@ -199,21 +193,27 @@ pub fn refresh_badge(app: &crate::mail::App) {
     }
 }
 
+/// What a new-mail notification carries: local ids only.
+fn post_of(item: &Shown) -> crate::os_notify::Post {
+    let mut extra = serde_json::Map::new();
+    extra.insert(KEY_ACCOUNT.to_owned(), item.target.account_id.into());
+    extra.insert(KEY_FOLDER.to_owned(), item.target.mailbox_id.into());
+    if let Some(email) = item.target.email_id {
+        extra.insert(KEY_EMAIL.to_owned(), email.into());
+    }
+    crate::os_notify::Post {
+        title: item.title.clone(),
+        body: item.body.clone(),
+        category: None,
+        extra,
+    }
+}
+
 /// Shows the notifications. Failures are ignored: a missing permission or
 /// notification service must not break a sync.
 pub fn show(handle: &tauri::AppHandle, items: &[Shown]) {
     for item in items {
-        let mut builder = handle
-            .notification()
-            .builder()
-            .title(&item.title)
-            .body(&item.body)
-            .extra(KEY_ACCOUNT, item.target.account_id)
-            .extra(KEY_FOLDER, item.target.mailbox_id);
-        if let Some(email) = item.target.email_id {
-            builder = builder.extra(KEY_EMAIL, email);
-        }
-        let _ = builder.show();
+        crate::os_notify::post(handle, post_of(item));
     }
 }
 
@@ -322,6 +322,23 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_posted_notification_routes_back_to_its_message() {
+        let shown = Shown {
+            title: "Alice".into(),
+            body: "Hello".into(),
+            target: Target {
+                account_id: 1,
+                mailbox_id: 2,
+                email_id: Some(3),
+            },
+        };
+        let post = post_of(&shown);
+        assert_eq!(post.category, None);
+        let extra: HashMap<String, serde_json::Value> = post.extra.into_iter().collect();
+        assert_eq!(target_of(&extra), Some(shown.target));
     }
 
     #[test]
