@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
-  import { isLinked, presetLabel, summaryText } from "../lib/sharing";
+  import { isLinked, paneOrder, presetLabel, summaryText } from "../lib/sharing";
   import { reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "../lib/rowDrag";
   import { COLOUR_NAMES, accountColour, accountInitials, movedText, moveAccount, reordered } from "../lib/accounts";
   import SubscribeForm from "../lib/SubscribeForm.svelte";
@@ -62,9 +62,21 @@
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
   import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";
   import { IS_MAC } from "../lib/shortcuts";
-  import { setWeekStart } from "../calendar/dates";
+  import { colourIndex, setWeekStart } from "../calendar/dates";
+  import { colourStyle } from "../calendar/colours";
+  import PopList, { type PopGroup } from "../lib/PopList.svelte";
+  import {
+    calendarLabel,
+    loadNewEventPrefs,
+    newEventOrder,
+    saveNewEventTarget,
+    fallbackCalendar,
+    unavailableText,
+    type NewEventPrefs,
+  } from "../calendar/newEvent";
+  import { groupHead as davGroupHead } from "../lib/dav";
   import CategoryList from "../lib/CategoryList.svelte";
-  import type { CategoryDef, DavDiscovery } from "../bridge";
+  import type { CalendarInfo, CategoryDef, DavDiscovery } from "../bridge";
   import DavOffer from "../lib/DavOffer.svelte";
   import { fileSize } from "../lib/format";
   import { messages } from "../lib/accountSettings";
@@ -233,6 +245,95 @@
     saveCalendarPrefs(() => localStorage, next);
     void notifyChanged("calendar");
   }
+
+  // ---- New events go to (card ux-89) ----------------------------------------
+  let newEventPrefs = $state<NewEventPrefs>(loadNewEventPrefs(() => localStorage));
+  /** The writable and read-only calendars of every account that has some, in the calendar column's order. */
+  let calendarChoices = $state<{ accountId: number; name: string; calendars: CalendarInfo[] }[]>([]);
+  let calendarChoicesLoaded = $state(false);
+  let newEventOpen = $state(false);
+  let newEventButton = $state<HTMLButtonElement | null>(null);
+  const severalCalendarAccounts = $derived(calendarChoices.length > 1);
+  const everyCalendar = $derived(calendarChoices.flatMap((g) => g.calendars));
+  const writableChoices = $derived(
+    calendarChoices
+      .map((g) => ({ ...g, calendars: g.calendars.filter((c) => c.mayWrite) }))
+      .filter((g) => g.calendars.length > 0),
+  );
+  const accountOfChoice = (id: number) => calendarChoices.find((g) => g.calendars.some((c) => c.id === id));
+  /** Where a new event goes when neither the grid nor the choice decides: the app's own fallback. */
+  const fallbackNow = $derived.by(() => {
+    const defaultId = accounts.find((a) => a.isDefault)?.id ?? null;
+    const c = fallbackCalendar(newEventOrder(calendarChoices.map((g) => ({ accountId: g.accountId, calendars: g.calendars })), defaultId));
+    return c ? calendarLabel(c.name, severalCalendarAccounts ? (accountOfChoice(c.id)?.name ?? null) : null) : null;
+  });
+  const chosenCalendar = $derived(
+    newEventPrefs.target.kind === "fixed" ? (everyCalendar.find((c) => c.id === (newEventPrefs.target as { id: number }).id && c.mayWrite) ?? null) : null,
+  );
+  /** The notice under the choice when the calendar it names is gone or can no longer be changed. */
+  const newEventNotice = $derived(
+    calendarChoicesLoaded && newEventPrefs.target.kind === "fixed" && chosenCalendar === null
+      ? unavailableText(newEventPrefs.target.name, fallbackNow)
+      : null,
+  );
+  const newEventLabel = $derived(
+    newEventPrefs.target.kind === "last"
+      ? "The calendar I used last"
+      : chosenCalendar
+        ? calendarLabel(chosenCalendar.name, severalCalendarAccounts ? (accountOfChoice(chosenCalendar.id)?.name ?? null) : null)
+        : newEventPrefs.target.name,
+  );
+  const newEventGroups = $derived.by<PopGroup[]>(() => {
+    const colourOf = (c: CalendarInfo) => colourStyle(c.color, colourIndex(everyCalendar.findIndex((x) => x.id === c.id)));
+    return [
+      { items: [{ value: "last", label: "The calendar I used last" }] },
+      ...writableChoices.map((g, i) => ({
+        heading: g.name,
+        rule: i === 0,
+        items: g.calendars.map((c) => ({
+          value: String(c.id),
+          label: c.name,
+          swatch: colourOf(c),
+          note: c.isDefault ? "Default on the server" : null,
+        })),
+      })),
+    ];
+  });
+  async function loadCalendarChoices() {
+    if (!bridge) return;
+    try {
+      const all = (await bridge.listAccounts()).filter((a) => a.calendar !== false && !calendarOnly(a));
+      const read = await Promise.all(
+        withPairs(paneOrder(all)).map(async (a) => ({
+          accountId: a.id,
+          name: davGroupHead(a, all).name,
+          calendars: await bridge!.calendar.listCalendars(a.id).catch(() => [] as CalendarInfo[]),
+        })),
+      );
+      calendarChoices = read.filter((g) => g.calendars.length > 0);
+      calendarChoicesLoaded = true;
+    } catch {
+      // Without the list the choice is shown by its stored name only.
+    }
+  }
+  $effect(() => {
+    if (page === "calendar" && bridge) {
+      newEventPrefs = loadNewEventPrefs(() => localStorage);
+      void loadCalendarChoices();
+    }
+  });
+  function chooseNewEvent(value: string) {
+    newEventOpen = false;
+    if (value === "last") newEventPrefs = { ...newEventPrefs, target: { kind: "last" } };
+    else {
+      const c = everyCalendar.find((x) => String(x.id) === value);
+      if (!c) return;
+      newEventPrefs = { ...newEventPrefs, target: { kind: "fixed", id: c.id, name: c.name } };
+    }
+    saveNewEventTarget(() => localStorage, newEventPrefs.target);
+    void notifyChanged("calendar");
+  }
+
   function setWorkTimes() {
     const start = timeToMinutes(workStart);
     const end = timeToMinutes(workEnd);
@@ -2619,6 +2720,44 @@
       {:else if page === "calendar"}
         <h1>Calendar</h1>
         <p class="lead">What the calendar shows. Changes apply right away, on this computer.</p>
+        <section class="section" id="new-events">
+          <h2>New events</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label" id="new-events-label">New events go to</span>
+              <span class="desc">The calendar a new event starts in. You can change it in each event.</span>
+            </div>
+            {#if calendarChoicesLoaded && writableChoices.length === 0}
+              <span class="desc">No calendar you can add events to.</span>
+            {:else}
+              <button
+                type="button"
+                class="choice"
+                bind:this={newEventButton}
+                aria-haspopup="listbox"
+                aria-expanded={newEventOpen}
+                aria-labelledby="new-events-label"
+                aria-label="New events go to: {newEventLabel}"
+                onclick={() => (newEventOpen = !newEventOpen)}
+              >
+                <span class="choice-text">{newEventLabel}</span><Icon name="chevronDown" size={12} />
+              </button>
+            {/if}
+          </div>
+          {#if newEventNotice}
+            <p class="desc notice" role="status">{newEventNotice}</p>
+          {/if}
+        </section>
+        {#if newEventOpen && newEventButton}
+          <PopList
+            anchor={newEventButton}
+            groups={newEventGroups}
+            selected={newEventPrefs.target.kind === "last" ? "last" : chosenCalendar ? String(chosenCalendar.id) : null}
+            label="New events go to"
+            onselect={chooseNewEvent}
+            onclose={() => (newEventOpen = false)}
+          />
+        {/if}
         <section class="section">
           <h2>Work week</h2>
           <div class="row">
@@ -4227,5 +4366,23 @@
     overflow-wrap: anywhere;
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--text-sm);
+  }
+  .choice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    min-width: 15.5rem;
+    max-width: 22rem;
+  }
+  .choice-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notice {
+    margin: 0;
+    padding: 0 var(--space-6) var(--space-4);
+    color: var(--warning, var(--text-secondary));
   }
 </style>

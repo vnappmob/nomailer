@@ -4952,6 +4952,7 @@
             accounts={everyAccount}
             defaultAccountId={(accounts.find((a) => a.isDefault) ?? account)?.id ?? null}
             onaddaccount={() => openSettings("accounts")}
+            onchoosecalendar={() => openSettings("calendar")}
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}

@@ -154,10 +154,10 @@ test("a new event can go to a calendar of another account", async ({ page }) => 
   await page.getByRole("button", { name: /New event/ }).first().click();
   const dialog = page.getByRole("dialog", { name: "New event" });
   await dialog.getByRole("textbox", { name: /Title/ }).fill("Synthetic event");
-  const select = dialog.getByRole("combobox", { name: "Calendar" });
-  await expect(select.locator("optgroup")).toHaveCount(2);
-  await expect(select).toHaveValue("1");
-  await select.selectOption({ label: "Team calendar" });
+  const box = dialog.getByRole("button", { name: /^Calendar: / });
+  await expect(box).toHaveText(/Calendar\s*·\s*Work/);
+  await box.click();
+  await page.getByRole("listbox").getByRole("option", { name: "Team calendar" }).click();
   await dialog.getByRole("button", { name: /^Save/ }).click();
   await expect.poll(() => calls(page)).toContain("calendar.createEvent");
   const [create] = await argsOf(page, "calendar.createEvent");

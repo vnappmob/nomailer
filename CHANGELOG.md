@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Choose which calendar a new event starts in.** Settings › Calendar has a new block, "New events go to": "The calendar I used last" (the default) or one calendar of your choice, listed by account. The choice stays on this computer. The event editor now always shows the calendar beside the title, with its account when you have calendars in more than one account, and its list says why a calendar is chosen ("Used last", "Your choice in Settings", "Default on the server"), dims calendars you cannot add to, and ends with "Choose where new events go…". A calendar you have hidden in the calendar column can still be your choice; the editor then tells you it is hidden. If you double-click or drag on the grid while only one calendar is shown, the event starts in that calendar. The list opens above the dialog, never cut off by it.
+
 ### Fixed
 
 - **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.
