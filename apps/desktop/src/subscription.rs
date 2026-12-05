@@ -689,6 +689,7 @@ fn announce(handle: &tauri::AppHandle, id: AccountId) {
     };
     if let Some(event) = crate::push::pim_event(id, calendar) {
         let _ = handle.emit(crate::push::PIM_CHANGED, event);
+        crate::due::nudge();
     }
 }
 

@@ -1885,7 +1885,12 @@ fn a_follow_up_reminder_comes_due_and_is_dismissed_or_snoozed_through_the_queue(
     );
     // Three keyword changes are queued.
     assert_eq!(env.store.operations(env.account).unwrap().len(), 3);
-    // Not before 09:00, then due.
+    // Not before 09:00, then due; a shell waits until 09:00 (card p2-37).
+    assert_eq!(
+        followup::next(&env.store, 8 * 3600 * 1000).unwrap(),
+        Some(9 * 3600)
+    );
+    assert_eq!(followup::next(&env.store, 9 * 3600 * 1000).unwrap(), None);
     assert!(
         followup::due(&env.store, None, 8 * 3600 * 1000)
             .unwrap()
@@ -1897,6 +1902,10 @@ fn a_follow_up_reminder_comes_due_and_is_dismissed_or_snoozed_through_the_queue(
     assert_eq!(due[0].due.as_deref(), Some("1970-01-01"));
     // Snoozed to 10:00: not due at 09:30.
     followup::snooze(&env.store, &env.clock, email, 10 * 3600).unwrap();
+    assert_eq!(
+        followup::next(&env.store, 9 * 3600 * 1000 + 1_800_000).unwrap(),
+        Some(10 * 3600)
+    );
     assert!(
         followup::due(&env.store, None, 9 * 3600 * 1000 + 1_800_000)
             .unwrap()

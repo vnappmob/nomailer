@@ -227,6 +227,7 @@ impl Host for AppHost<'_> {
             };
             if changed && let Some(event) = pim_event(self.id, calendar) {
                 let _ = self.handle.emit(PIM_CHANGED, event);
+                crate::due::nudge();
             }
             return;
         }
@@ -242,6 +243,7 @@ impl Host for AppHost<'_> {
                     };
                     if let Some(event) = pim_event(self.id, pim) {
                         let _ = self.handle.emit(PIM_CHANGED, event);
+                        crate::due::nudge();
                     }
                     // The UI reads automatic replies and rules again on
                     // `mail-changed`.

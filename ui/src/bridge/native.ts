@@ -427,6 +427,7 @@ export const nativeBridge: CoreBridge = {
   refreshDirectory: (accountId) => invoke<Directory>("refresh_directory", { accountId }),
   sharedWithMe: (accountId) => invoke<LinkedSummary[]>("shared_with_me", { accountId }),
   onAccountsChanged: (handler) => listen("accounts-changed", () => handler()),
+  onQueueChanged: (handler) => listen("queue-changed", () => handler()),
   onOpenMessage: (handler) => listen<OpenTarget>("open-message", (event) => handler(event.payload)),
   listAddressBooks: (accountId) => invoke<AddressBook[]>("list_address_books", { accountId }),
   listContacts: (accountId, bookId, query) =>

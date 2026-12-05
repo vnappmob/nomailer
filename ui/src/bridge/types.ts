@@ -870,6 +870,12 @@ export interface CoreBridge {
   /** The account list changed (linked accounts added or removed); desktop only. */
   onAccountsChanged?(handler: () => void): Promise<() => void>;
   /**
+   * The operation queue changed: a change was queued, or a run of the queue
+   * finished (card p2-37). The outbox, failed changes and pending settings
+   * are read again on it instead of every few seconds; desktop only.
+   */
+  onQueueChanged?(handler: () => void): Promise<() => void>;
+  /**
    * A new-mail notification was clicked (card ux-49): open this folder and,
    * when given, this message. Desktop only; the shell has already brought the
    * main window forward.

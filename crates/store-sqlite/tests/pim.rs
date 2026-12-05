@@ -1196,6 +1196,39 @@ fn reminders_come_due_and_can_be_dismissed_or_snoozed() {
     assert!(due(&e).is_empty());
 }
 
+fn next(e: &Env) -> Option<i64> {
+    pim::reminders::due_and_next(&e.store, &e.clock, e.account, "UTC")
+        .unwrap()
+        .1
+}
+
+/// A shell waits until the next alert or the end of a snooze instead of
+/// checking on a timer (card p2-37).
+#[test]
+fn the_next_reminder_time_is_the_next_alert_or_snooze_end() {
+    use pim::reminders::{dismiss, snooze};
+    let e = env();
+    e.server.put(PimKind::Calendar, "x", with_alert("-PT15M"));
+    e.server.put(
+        PimKind::Calendar,
+        "y",
+        event("No alert", "2027-03-05T10:00:00"),
+    );
+    e.sync(PimKind::Calendar);
+    let fire = BOARD_START - 900;
+    e.clock.0.set((fire - 3600) * 1000);
+    assert_eq!(next(&e), Some(fire));
+    // Due now: nothing more to wait for.
+    e.clock.0.set(fire * 1000);
+    assert_eq!(due(&e).len(), 1);
+    assert_eq!(next(&e), None);
+    let key = due(&e)[0].key.clone();
+    snooze(&e.store, &key, fire, fire + 600).unwrap();
+    assert_eq!(next(&e), Some(fire + 600));
+    dismiss(&e.store, &key, fire).unwrap();
+    assert_eq!(next(&e), None);
+}
+
 #[test]
 fn a_moved_event_reminds_again_and_old_alerts_are_not_gathered() {
     use pim::reminders::dismiss;

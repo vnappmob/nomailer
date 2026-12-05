@@ -557,6 +557,19 @@ CREATE TABLE pim_refused (
 );
 CREATE INDEX pim_refused_by_account ON pim_refused (account_id, id);
 ",
+    // Card p2-37: partial indexes for the keyword prefixes looked up on
+    // every check of snoozed mail and follow-up reminders and after every
+    // sync (muted conversations), so those reads touch only the marked
+    // messages instead of every message of the account. The expressions
+    // must stay the ones `changes::with_keyword_prefix` writes.
+    "
+CREATE INDEX emails_snoozed ON emails (account_id)
+    WHERE instr(' ' || keywords, ' snooze:until:') > 0;
+CREATE INDEX emails_follow_up_reminders ON emails (account_id)
+    WHERE instr(' ' || keywords, ' followup:remind:') > 0;
+CREATE INDEX emails_muted ON emails (account_id)
+    WHERE instr(' ' || keywords, ' $muted') > 0;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -2906,6 +2919,31 @@ mod tests {
             missing.is_empty(),
             "foreign keys without an index: {missing:?}"
         );
+    }
+
+    /// The keyword prefixes read on every snooze and reminder check and
+    /// after every sync use their partial index instead of reading every
+    /// message of the account (card p2-37).
+    #[test]
+    fn checked_keyword_prefixes_use_their_index() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn().unwrap();
+        for prefix in changes::INDEXED_PREFIXES {
+            let sql = changes::keyword_prefix_query(prefix);
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(params![1, format!(" {prefix}")], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.starts_with("SEARCH e USING INDEX emails_")
+                        && !step.contains("emails_by_")),
+                "{prefix}: {plan:?}"
+            );
+        }
     }
 
     /// A database as slice 2 left it: schema version 2 with one account,
