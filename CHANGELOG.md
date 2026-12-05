@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.21] - 2026-12-05
+
 ### Added
 
 - **Collapse all, hide an account from the folder pane, and Go to folder in every account.** The menu of an account header has Expand all accounts and Collapse all accounts, and Hide from folder pane. A hidden account disappears from the folder pane without a trace, but it still syncs, still counts in All Inboxes and keeps its icon on the rail; the first time, a notice says how to get it back, with Undo. Show it again from the pane's right-click menu ("Show hidden accounts"), from its rail icon's menu, or in Settings › Accounts › General. Go to folder now lists the folders of every account, finds them by Outlook's name or the server's, and says which accounts the folder pane hides; it is also in More, so it can be opened on a Mac.
@@ -277,7 +279,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.20...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.21...HEAD
+[0.1.21]: https://github.com/vnappmob/nomailer/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/vnappmob/nomailer/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/vnappmob/nomailer/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/vnappmob/nomailer/compare/v0.1.17...v0.1.18
