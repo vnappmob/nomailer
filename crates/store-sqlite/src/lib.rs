@@ -536,6 +536,27 @@ ALTER TABLE accounts ADD COLUMN paired_with INTEGER REFERENCES accounts(id) ON D
 ALTER TABLE accounts ADD COLUMN paired_secret INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS accounts_by_paired ON accounts (paired_with);
 ",
+    // Schema 32 (card ux-87): calendar and contacts changes the server
+    // refused, kept until the user dismisses them or makes the change again.
+    // `object_id` and `collection_id` are not foreign keys: a refused
+    // create's object is gone, and the record outlives it.
+    r"
+CREATE TABLE pim_refused (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    at             INTEGER NOT NULL,
+    item           TEXT NOT NULL,
+    action         TEXT NOT NULL,
+    object_id      INTEGER,
+    collection_id  INTEGER,
+    uid            TEXT,
+    title          TEXT NOT NULL,
+    start          TEXT,
+    organizer      TEXT,
+    reason         TEXT NOT NULL
+);
+CREATE INDEX pim_refused_by_account ON pim_refused (account_id, id);
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.

@@ -11,6 +11,7 @@ use crate::backend::pim::{PimKind, RemoteCollection, RemoteCollectionId, RemoteO
 use crate::model::AccountId;
 use crate::shell::persistence::StoreError;
 
+use super::refused::{RefusedChange, RefusedId};
 use super::reminders::{ReminderKey, ReminderState};
 use super::{Collection, CollectionId, LocalPatch, ObjectId, ObjectIndex, StoredObject};
 
@@ -394,4 +395,17 @@ pub trait PimStore {
         kind: PimKind,
         now: i64,
     ) -> Result<usize, StoreError>;
+
+    // ---- refused changes (card ux-87) ----
+
+    /// Records a refused change and returns its id (the change's own `id`
+    /// is ignored).
+    fn add_refused_change(&self, change: &RefusedChange) -> Result<RefusedId, StoreError>;
+
+    /// The account's refused changes, newest first.
+    fn refused_changes(&self, account: AccountId) -> Result<Vec<RefusedChange>, StoreError>;
+
+    /// Removes one of the account's refused changes; false when there is
+    /// none with this id.
+    fn remove_refused_change(&self, account: AccountId, id: RefusedId) -> Result<bool, StoreError>;
 }

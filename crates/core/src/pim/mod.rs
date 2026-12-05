@@ -16,6 +16,7 @@ pub mod invite;
 pub mod itip;
 pub mod ops;
 pub mod photos;
+pub mod refused;
 pub mod related;
 pub mod reminders;
 pub mod schedule;

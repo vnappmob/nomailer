@@ -18,7 +18,9 @@ use crate::queue::{RunReport, backoff_millis};
 use crate::shell::persistence::StoreError;
 use crate::shell::{Clock, Random, Store};
 
-use super::store::NewObject;
+use super::event::ParticipationStatus;
+use super::refused::{self, Pending, RefusalReason};
+use super::store::{NewObject, ServerWrite};
 use super::{CollectionId, LocalPatch, ObjectId, PimStore, StoredObject, diff, index, new_uid};
 
 /// Why a command was refused.
@@ -533,6 +535,10 @@ pub enum PimOpError {
     Store(StoreError),
     /// Nothing left to do: the object is gone locally or on the server.
     Gone,
+    /// The object was deleted on the server while the change waited; the
+    /// local object is removed and the change is recorded as refused
+    /// (card ux-87).
+    Removed,
     /// The operation cannot be sent as it is.
     Invalid(&'static str),
 }
@@ -726,7 +732,79 @@ async fn update<B: PimBackend, S: PimStore>(
         Err(MailError::NotFound) => {
             // Deleted on the server meanwhile: the server wins.
             store.remove_object(object.id)?;
-            Err(PimOpError::Gone)
+            Err(PimOpError::Removed)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Makes a refused answer again on the server's current copy (card ux-87,
+/// decision 1): reads it, sets only the participant's status and writes
+/// the participants. On success the store takes that copy and drops any
+/// other local change made with the answer.
+///
+/// # Errors
+///
+/// Returns the backend's error for the queue to fail and roll back.
+async fn retry_answer<B: PimBackend, S: PimStore>(
+    backend: &mut B,
+    store: &S,
+    id: ObjectId,
+    key: &str,
+    status: &ParticipationStatus,
+    notify: bool,
+) -> Result<(), PimOpError> {
+    let object = match store.object(id)? {
+        Some(o) if !o.deleted => o,
+        _ => return Err(PimOpError::Gone),
+    };
+    let Some(remote) = object.remote_id.clone() else {
+        return Err(PimOpError::Invalid("The event is not on the server yet."));
+    };
+    let kind = object.kind;
+    let notify = notify
+        && backend
+            .pim_capabilities(kind)
+            .is_some_and(|c| c.server_scheduling);
+    let Some(fresh) = backend
+        .get_objects(kind, std::slice::from_ref(&remote))
+        .await?
+        .into_iter()
+        .next()
+    else {
+        store.remove_object(id)?;
+        return Err(PimOpError::Removed);
+    };
+    let Some(answered) = super::edit::with_participation(&fresh.body, key, status) else {
+        // The user is no longer invited in the server's copy.
+        return Err(MailError::Rejected(super::refused::CONFLICT.into()).into());
+    };
+    let patch = diff(&fresh.body, &answered);
+    match backend
+        .update_object(kind, &remote, None, &patch, notify)
+        .await
+    {
+        Ok(()) => {
+            let remote_id = backend.moved_id(kind, &remote).unwrap_or(remote);
+            let idx = index(kind, &answered);
+            store.write_server_objects(
+                object.account,
+                kind,
+                &[ServerWrite {
+                    local: Some(id),
+                    remote_id,
+                    uid: object.uid.clone(),
+                    body: answered,
+                    collections: fresh.collections,
+                    index: idx.clone(),
+                }],
+            )?;
+            store.discard_local_changes(id, &idx)?;
+            Ok(())
+        }
+        Err(MailError::NotFound) => {
+            store.remove_object(id)?;
+            Err(PimOpError::Removed)
         }
         Err(e) => Err(e.into()),
     }
@@ -885,9 +963,37 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
             continue;
         }
         let attempts = op.attempts + 1;
-        let (result, object) = match &op.kind {
+        let (result, object, pending) = match &op.kind {
             OperationKind::SaveCollection(id) => {
+                let before = refused::pending_collection(store, *id)?;
                 let result = save_collection(backend, store, *id).await;
+                // What is still pending after a failure is what was not
+                // made; the rest was (card ux-87).
+                let left = match &result {
+                    Ok(()) => Vec::new(),
+                    Err(_) => refused::pending_collection(store, *id)?,
+                };
+                let refusal = match &result {
+                    Err(PimOpError::Mail(e))
+                        if *e != MailError::Authentication && !e.is_transient() =>
+                    {
+                        Some(RefusalReason::of_mail(e))
+                    }
+                    Err(PimOpError::Invalid(_)) => Some(RefusalReason::Other),
+                    _ => None,
+                };
+                if refusal.is_some() || result.is_ok() {
+                    for p in &before {
+                        if !left.iter().any(|l| l.action() == p.action()) {
+                            refused::made(store, p)?;
+                        }
+                    }
+                }
+                if let Some(reason) = refusal {
+                    for p in &left {
+                        refused::record(store, p, reason, clock.now_unix_millis())?;
+                    }
+                }
                 // A refusal drops the colour; the server's colour wins.
                 match &result {
                     Err(PimOpError::Mail(e))
@@ -904,7 +1010,7 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
                     _ => {}
                 }
                 match result {
-                    Ok(()) | Err(PimOpError::Gone) => {
+                    Ok(()) | Err(PimOpError::Gone | PimOpError::Removed) => {
                         store.finish_operation(op.id)?;
                         report.done += 1;
                     }
@@ -952,7 +1058,7 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
                 )
                 .await;
                 match result {
-                    Ok(()) | Err(PimOpError::Gone) => {
+                    Ok(()) | Err(PimOpError::Gone | PimOpError::Removed) => {
                         store.finish_operation(op.id)?;
                         report.done += 1;
                     }
@@ -987,25 +1093,64 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
                 }
                 continue;
             }
-            OperationKind::SaveObject { object, notify } => (
-                save(backend, store, *object, op.attempts > 0, *notify).await,
-                *object,
-            ),
+            OperationKind::SaveObject { object, notify } => {
+                let pending = refused::pending_object(store, *object, false)?;
+                let mut result = save(backend, store, *object, op.attempts > 0, *notify).await;
+                // An answer refused because the server's copy changed is
+                // made once more on that copy (card ux-87, decision 1).
+                if let (
+                    Err(e),
+                    Some(Pending {
+                        answer: Some((key, status)),
+                        ..
+                    }),
+                ) = (&result, &pending)
+                    && matches!(e, PimOpError::Mail(_))
+                    && RefusalReason::of(e) == RefusalReason::Changed
+                {
+                    result = retry_answer(backend, store, *object, key, status, *notify).await;
+                }
+                (result, *object, pending)
+            }
             OperationKind::DestroyObject {
                 object,
                 kind,
                 remote,
                 notify,
-            } => (
-                destroy(backend, store, *object, *kind, remote, *notify).await,
-                *object,
-            ),
+            } => {
+                let pending = refused::pending_object(store, *object, true)?;
+                (
+                    destroy(backend, store, *object, *kind, remote, *notify).await,
+                    *object,
+                    pending,
+                )
+            }
             // Not a calendar or contact operation; filtered out above.
             _ => continue,
         };
+        let record = |reason: RefusalReason| -> Result<(), StoreError> {
+            if let Some(p) = &pending {
+                refused::record(store, p, reason, clock.now_unix_millis())?;
+            }
+            Ok(())
+        };
         match result {
-            Ok(()) | Err(PimOpError::Gone) => {
+            Ok(()) => {
                 store.finish_operation(op.id)?;
+                if let Some(p) = &pending {
+                    refused::made(store, p)?;
+                }
+                report.done += 1;
+            }
+            Err(PimOpError::Gone) => {
+                store.finish_operation(op.id)?;
+                report.done += 1;
+            }
+            Err(PimOpError::Removed) => {
+                // Deleted on the server meanwhile: nothing to roll back,
+                // but the change was not made.
+                store.finish_operation(op.id)?;
+                record(RefusalReason::Gone)?;
                 report.done += 1;
             }
             Err(PimOpError::Store(e)) => {
@@ -1030,12 +1175,14 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
             }
             Err(PimOpError::Mail(e)) => {
                 store.fail_operation(op.id, &describe(&e))?;
+                record(RefusalReason::of_mail(&e))?;
                 roll_back(store, object)?;
                 report.failed += 1;
                 report.rolled_back += 1;
             }
             Err(PimOpError::Invalid(why)) => {
                 store.fail_operation(op.id, why)?;
+                record(RefusalReason::Other)?;
                 roll_back(store, object)?;
                 report.failed += 1;
                 report.rolled_back += 1;

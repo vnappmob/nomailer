@@ -1612,3 +1612,399 @@ fn contact_photos_are_downloaded_and_pruned_after_a_sync() {
             .is_empty()
     );
 }
+
+// ---- refused changes (card ux-87) -------------------------------------------
+
+use nomailer_core::pim::refused::{self, RefusalReason, RefusedAction, RefusedItem};
+
+/// A meeting Lan organizes, with the test account invited.
+fn meeting(me: &str, other: &str) -> Value {
+    json!({"@type": "Event", "uid": "uid-review", "title": "Design review",
+    "start": "2026-11-27T15:00:00", "timeZone": "Europe/Berlin", "duration": "PT1H",
+    "organizer": "mailto:lan@example.test",
+    "participants": {
+        "o": {"@type": "Participant", "name": "Lan Nguyen", "email": "lan@example.test",
+              "roles": {"owner": true}},
+        "me": {"@type": "Participant", "email": "alice@example.test",
+               "roles": {"attendee": true}, "participationStatus": me,
+               "expectReply": true},
+        "x": {"@type": "Participant", "email": "minh@example.test",
+              "roles": {"attendee": true}, "participationStatus": other}
+    }})
+}
+
+impl Env {
+    fn refused(&self) -> Vec<refused::RefusedView> {
+        refused::list(&self.store, self.account).unwrap()
+    }
+
+    /// Syncs the meeting from the server and answers it as the user.
+    fn answer(&self, status: &str) -> ObjectId {
+        let id = self
+            .objects(PimKind::Calendar)
+            .iter()
+            .find(|o| o.uid == "uid-review")
+            .unwrap()
+            .id;
+        let body = self.store.object(id).unwrap().unwrap().effective();
+        let status = match status {
+            "accepted" => pim::event::ParticipationStatus::Accepted,
+            "tentative" => pim::event::ParticipationStatus::Tentative,
+            _ => pim::event::ParticipationStatus::Declined,
+        };
+        let answered = pim::edit::with_participation(&body, "me", &status).unwrap();
+        ops::edit_object(&self.store, &self.clock, id, answered).unwrap();
+        id
+    }
+
+    fn refuse_next(&self, kind: &str) {
+        self.server
+            .fail_writes
+            .borrow_mut()
+            .push(MailError::Rejected(kind.into()));
+    }
+}
+
+#[test]
+fn a_refused_save_is_listed_with_its_reason_until_dismissed() {
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "x",
+        event("Supplier visit", "2026-11-25T10:00:00"),
+    );
+    e.sync(PimKind::Calendar);
+    let id = e.objects(PimKind::Calendar)[0].id;
+    let mut edited = e.store.object(id).unwrap().unwrap().effective();
+    edited.insert("title".into(), json!("Supplier visit moved"));
+    ops::edit_object(&e.store, &e.clock, id, edited).unwrap();
+    e.refuse_next("invalidProperties");
+    let r = e.run();
+    assert_eq!((r.failed, r.rolled_back), (1, 1));
+    let listed = e.refused();
+    assert_eq!(listed.len(), 1);
+    let change = &listed[0].change;
+    assert_eq!(
+        (change.item, change.action, change.reason),
+        (
+            RefusedItem::Event,
+            RefusedAction::Save,
+            RefusalReason::Other
+        )
+    );
+    // Described as the user saw it before the roll-back.
+    assert_eq!(change.title, "Supplier visit moved");
+    assert_eq!(change.start.as_deref(), Some("2026-11-25T10:00:00"));
+    assert_eq!(change.organizer, None);
+    assert_eq!(change.at, 1_000_000);
+    assert!(listed[0].open);
+    assert_eq!(
+        e.store.object(id).unwrap().unwrap().effective()["title"],
+        "Supplier visit"
+    );
+    refused::dismiss(&e.store, e.account, change.id).unwrap();
+    assert!(e.refused().is_empty());
+    assert!(refused::dismiss(&e.store, e.account, change.id).is_err());
+}
+
+#[test]
+fn a_refused_answer_names_the_organizer_and_goes_when_answered_again() {
+    let e = env();
+    e.server
+        .put(PimKind::Calendar, "m", meeting("needs-action", "accepted"));
+    e.sync(PimKind::Calendar);
+    let id = e.answer("accepted");
+    e.refuse_next("forbidden");
+    e.server.calls.borrow_mut().clear();
+    e.run();
+    let listed = e.refused();
+    assert_eq!(listed.len(), 1);
+    let change = &listed[0].change;
+    assert_eq!(
+        (change.action, change.reason),
+        (RefusedAction::Accept, RefusalReason::Permission)
+    );
+    assert_eq!(change.organizer.as_deref(), Some("Lan Nguyen"));
+    assert_eq!(change.uid.as_deref(), Some("uid-review"));
+    assert_eq!(change.object, Some(id));
+    // Rolled back: the server's copy, not answered.
+    let body = e.store.object(id).unwrap().unwrap().effective();
+    assert_eq!(
+        body["participants"]["me"]["participationStatus"],
+        "needs-action"
+    );
+    // Not retried: only a concurrent change is.
+    assert!(!e.server.calls.borrow().iter().any(|c| c.starts_with("get")));
+
+    // An unrelated save of the same event leaves the refused answer.
+    let mut edited = e.store.object(id).unwrap().unwrap().effective();
+    edited.insert("description".into(), json!("Agenda"));
+    ops::edit_object(&e.store, &e.clock, id, edited).unwrap();
+    e.run();
+    assert_eq!(e.refused().len(), 1);
+    // Answering again successfully removes it.
+    e.answer("tentative");
+    assert_eq!(e.run().done, 1);
+    assert!(e.refused().is_empty());
+}
+
+#[test]
+fn an_answer_refused_as_a_concurrent_change_is_made_again_on_the_servers_copy() {
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "m",
+        meeting("needs-action", "needs-action"),
+    );
+    e.sync(PimKind::Calendar);
+    let id = e.answer("accepted");
+    // Meanwhile another attendee answered and the organizer renamed it.
+    let mut changed = meeting("needs-action", "declined");
+    changed["title"] = json!("Design review (moved)");
+    e.server.put(PimKind::Calendar, "m", changed);
+    e.refuse_next(refused::CONFLICT);
+    let r = e.run();
+    assert_eq!((r.done, r.failed), (1, 0));
+    assert!(e.refused().is_empty());
+    let server = e.server.body(PimKind::Calendar, "m").unwrap();
+    assert_eq!(
+        server["participants"]["me"]["participationStatus"],
+        "accepted"
+    );
+    assert!(server["participants"]["me"].get("expectReply").is_none());
+    // The other attendee's answer and the new title are kept.
+    assert_eq!(
+        server["participants"]["x"]["participationStatus"],
+        "declined"
+    );
+    assert_eq!(server["title"], "Design review (moved)");
+    let calls = e.server.calls.borrow().clone();
+    let n = calls.len();
+    assert_eq!(
+        calls[n - 3..],
+        [
+            "update [\"participants\"]",
+            "get 1",
+            "update [\"participants\"]"
+        ]
+        .map(String::from)
+    );
+    // The store holds the server's copy with the answer, nothing pending.
+    let o = e.store.object(id).unwrap().unwrap();
+    assert!(o.patch.is_empty());
+    assert_eq!(
+        o.server.as_ref().unwrap()["participants"]["me"]["participationStatus"],
+        "accepted"
+    );
+    assert_eq!(o.effective()["title"], "Design review (moved)");
+    assert!(
+        e.store
+            .operations(e.account)
+            .unwrap()
+            .iter()
+            .all(|op| op.state != OperationState::Failed)
+    );
+}
+
+#[test]
+fn an_answer_refused_twice_is_reported() {
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "m",
+        meeting("needs-action", "needs-action"),
+    );
+    e.sync(PimKind::Calendar);
+    let id = e.answer("declined");
+    e.refuse_next(refused::CONFLICT);
+    e.refuse_next(refused::CONFLICT);
+    let r = e.run();
+    assert_eq!((r.failed, r.rolled_back), (1, 1));
+    let listed = e.refused();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].change.action, listed[0].change.reason),
+        (RefusedAction::Decline, RefusalReason::Changed)
+    );
+    let body = e.store.object(id).unwrap().unwrap().effective();
+    assert_eq!(
+        body["participants"]["me"]["participationStatus"],
+        "needs-action"
+    );
+    let failed = e
+        .store
+        .operations(e.account)
+        .unwrap()
+        .into_iter()
+        .filter(|op| op.state == OperationState::Failed)
+        .count();
+    assert_eq!(failed, 1);
+}
+
+#[test]
+fn a_save_refused_as_a_concurrent_change_is_not_retried() {
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "x",
+        event("Board", "2027-03-05T10:00:00"),
+    );
+    e.sync(PimKind::Calendar);
+    let id = e.objects(PimKind::Calendar)[0].id;
+    let mut edited = e.store.object(id).unwrap().unwrap().effective();
+    edited.insert("title".into(), json!("Board 2"));
+    ops::edit_object(&e.store, &e.clock, id, edited).unwrap();
+    e.refuse_next(refused::CONFLICT);
+    e.server.calls.borrow_mut().clear();
+    e.run();
+    assert!(!e.server.calls.borrow().iter().any(|c| c.starts_with("get")));
+    assert_eq!(e.refused()[0].change.reason, RefusalReason::Changed);
+}
+
+#[test]
+fn refused_creates_deletes_and_server_deletions_offer_open_only_when_the_item_is_there() {
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "d",
+        event("Dentist", "2026-11-26T15:00:00"),
+    );
+    e.server
+        .put(PimKind::Calendar, "g", event("Gone", "2026-11-26T09:00:00"));
+    e.sync(PimKind::Calendar);
+    let cal = e.calendar();
+    let objects = e.objects(PimKind::Calendar);
+    let dentist = objects.iter().find(|o| o.uid == "uid-Dentist").unwrap().id;
+    let gone = objects.iter().find(|o| o.uid == "uid-Gone").unwrap().id;
+
+    // A refused create: the event goes, the record stays, without Open.
+    ops::create_object(
+        &e.store,
+        &e.random,
+        &e.clock,
+        e.account,
+        PimKind::Calendar,
+        &[cal],
+        map(event("Offsite", "2026-12-01T09:00:00")),
+    )
+    .unwrap();
+    e.refuse_next("overQuota");
+    e.run();
+    // A refused delete: the event is back, with Open.
+    ops::delete_object(&e.store, &e.clock, dentist).unwrap();
+    e.refuse_next("forbidden");
+    e.run();
+    // Edited here, deleted on the server meanwhile.
+    e.server.remove(PimKind::Calendar, "g");
+    let mut edited = e.store.object(gone).unwrap().unwrap().effective();
+    edited.insert("title".into(), json!("Too late"));
+    ops::edit_object(&e.store, &e.clock, gone, edited).unwrap();
+    e.run();
+    assert!(e.store.object(gone).unwrap().is_none());
+
+    let listed = e.refused();
+    let summary: Vec<_> = listed
+        .iter()
+        .map(|v| {
+            (
+                v.change.action,
+                v.change.title.as_str(),
+                v.change.reason,
+                v.open,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (RefusedAction::Save, "Too late", RefusalReason::Gone, false),
+            (
+                RefusedAction::Delete,
+                "Dentist",
+                RefusalReason::Permission,
+                true
+            ),
+            (RefusedAction::Create, "Offsite", RefusalReason::Full, false),
+        ]
+    );
+    // Deleting the event successfully removes what was refused about it.
+    ops::delete_object(&e.store, &e.clock, dentist).unwrap();
+    e.run();
+    assert_eq!(e.refused().len(), 2);
+}
+
+#[test]
+fn a_refused_colour_is_listed_without_open_and_goes_when_made_again() {
+    let e = env();
+    e.sync(PimKind::Calendar);
+    let id = e.calendar();
+    ops::set_collection_color(&e.store, &e.clock, id, "#be185d").unwrap();
+    e.refuse_next("forbidden");
+    e.run();
+    let listed = e.refused();
+    assert_eq!(listed.len(), 1);
+    let c = &listed[0].change;
+    assert_eq!(
+        (c.item, c.action, c.reason, c.collection, listed[0].open),
+        (
+            RefusedItem::Calendar,
+            RefusedAction::Colour,
+            RefusalReason::Permission,
+            Some(id),
+            false
+        )
+    );
+    assert_eq!(c.title, "Default calendar");
+    ops::set_collection_color(&e.store, &e.clock, id, "#0f766e").unwrap();
+    e.run();
+    assert!(e.refused().is_empty());
+}
+
+#[test]
+fn refused_changes_survive_reopening_the_store() {
+    let dir = std::env::temp_dir().join(format!(
+        "nomailer-ux87-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("store.sqlite");
+    let account;
+    {
+        let store = SqliteStore::open(&path).unwrap();
+        account = store
+            .create_account(&NewAccount {
+                name: "Test".into(),
+                session_url: "http://127.0.0.1:18080/.well-known/jmap".into(),
+                username: "alice@example.test".into(),
+            })
+            .unwrap();
+        store
+            .add_refused_change(&refused::RefusedChange {
+                id: refused::RefusedId(0),
+                account,
+                at: 5,
+                item: RefusedItem::Contact,
+                action: RefusedAction::Save,
+                object: Some(ObjectId(4)),
+                collection: None,
+                uid: Some("uid-card".into()),
+                title: "Harbor Supplies Billing".into(),
+                start: None,
+                organizer: None,
+                reason: RefusalReason::Permission,
+            })
+            .unwrap();
+    }
+    let store = SqliteStore::open(&path).unwrap();
+    let listed = refused::list(&store, account).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].change.title, "Harbor Supplies Billing");
+    // The object is not stored here, so it cannot be opened.
+    assert!(!listed[0].open);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
