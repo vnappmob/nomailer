@@ -3,8 +3,12 @@
  * bridge. U5, U7, U8 and U9 are follow-ups of the ux-03 audit.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
+import { pinClock, noAutoOpen } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);

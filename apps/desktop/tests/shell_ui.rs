@@ -155,6 +155,9 @@ mod mac {
     /// Helpers every scenario script may use, as `qa.…`.
     const HELPERS: &str = include_str!("shell_ui/helpers.js");
 
+    /// The scenarios open a message themselves, so the folder starts with none shown (card ux-29, "When a folder opens").
+    const NO_AUTO_OPEN: &str = "try { if (localStorage.getItem('whenFolderOpens') === null) localStorage.setItem('whenFolderOpens', 'none'); } catch (e) {}";
+
     static NEXT: Mutex<u32> = Mutex::new(0);
 
     /// A hidden, unfocused window at `page` with `init` run before the UI.
@@ -174,7 +177,7 @@ mod mac {
             .focused(false)
             .focusable(false)
             .inner_size(1280.0, 800.0)
-            .initialization_script(format!("{HELPERS}\n{init}"))
+            .initialization_script(format!("{HELPERS}\n{NO_AUTO_OPEN}\n{init}"))
             .build()
             .unwrap()
     }

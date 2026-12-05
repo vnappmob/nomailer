@@ -210,6 +210,7 @@
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
+  import { memoryKey, loadLastOpened, pickOnOpen, rememberOpened } from "./lib/openFolder";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
   import {
     PANE_LIMITS,
@@ -1410,6 +1411,7 @@
     } finally {
       if (view === name) listLoading = false;
     }
+    if (view === name) await openOnArrival();
   }
 
   /** The version of this build and, where the build can update itself, a check at start-up, every hour and when the window regains focus (card rel-06). */
@@ -1930,6 +1932,7 @@
     foldersOpen = false;
     clearSearch();
     await refresh();
+    await openOnArrival();
     void loadCategories();
     // The outbox and refused changes show at once, not on the first poll (ux-03).
     void refreshOutbox();
@@ -1986,6 +1989,7 @@
       );
     }
     listLoading = false;
+    if (arrivalPending !== null && arrivalPending === openedKey() && emails.length > 0) await openOnArrival();
     if (selection.ids.length > 0) {
       const kept = selection.ids.filter((id) => emails.some((e) => e.id === id));
       if (kept.length !== selection.ids.length) selection = { ...selection, ids: kept };
@@ -2089,6 +2093,57 @@
     }
   }
 
+  // ---- "When a folder opens" (card ux-29) ----------------------------------------
+
+  /** The message last open in each folder, kept on this computer. */
+  let lastOpened = loadLastOpened(() => localStorage);
+  /** Folders opened earlier in this run: returning to one shows the message that was open. */
+  const visitedFolders = new Set<string>();
+  /** A folder that opened empty while the first sync ran: its first rows are opened like the rest. */
+  let arrivalPending: string | null = null;
+
+  /** The memory key of what the list shows: a Search folder, a unified view or a folder; none for a typed search. */
+  function openedKey(): string | null {
+    if (searched !== null) return account && activeSaved !== null ? memoryKey.saved(account.id, activeSaved) : null;
+    if (view !== null) return memoryKey.view(view);
+    return mailboxId !== null ? memoryKey.mailbox(mailboxId) : null;
+  }
+
+  /**
+   * Opens the message the preference names in the list just loaded, if
+   * nothing is selected. It is opened without moving to the reader and
+   * without taking the keyboard focus from the folder pane.
+   */
+  async function openOnArrival() {
+    const key = openedKey();
+    arrivalPending = null;
+    if (key === null || selected !== null || composing !== null) return;
+    if (emails.length === 0 && syncing) {
+      arrivalPending = key;
+      return;
+    }
+    const remembered = lastOpened.find(([k]) => k === key)?.[1] ?? null;
+    const visited = visitedFolders.has(key);
+    visitedFolders.add(key);
+    const row = pickOnOpen({
+      choice: prefs.whenFolderOpens,
+      readingPane: prefs.readingPane !== "off",
+      rows: emails,
+      multiple: multi,
+      searching: searched !== null && activeSaved === null,
+      opensComposer: currentMailbox?.role === "drafts" && searched === null,
+      remembered,
+      visitedThisRun: visited,
+    });
+    if (!row) return;
+    const full = emails.find((e) => e.id === row.id);
+    if (!full) return;
+    selection = { ids: [], anchor: full.id };
+    await open(full, false);
+    await tick();
+    list?.reveal(full.id);
+  }
+
   async function selectMailbox(id: number, keepFilter = false) {
     if (!bridge) return;
     if (!keepFilter) readFilter = "all";
@@ -2111,6 +2166,7 @@
     } finally {
       if (mailboxId === id) listLoading = false;
     }
+    if (mailboxId === id) await openOnArrival();
   }
 
   /**
@@ -2257,6 +2313,8 @@
     }
     composing = null;
     selected = row;
+    const key = openedKey();
+    if (key !== null) lastOpened = rememberOpened(() => localStorage, lastOpened, key, row.id);
     thread = [];
     message = null;
     messageError = null;
@@ -2853,6 +2911,8 @@
       if (serial === searchSerial) searchNote = errorText(e);
       return;
     }
+    // A Search folder opens like a folder; a search the person typed does not (card ux-29).
+    if (activeSaved !== null) await openOnArrival();
     // The server searches text only; with filters alone there is nothing to ask it.
     if (text === "") return;
     searchingServer = true;

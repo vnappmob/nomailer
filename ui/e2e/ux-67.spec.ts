@@ -4,7 +4,11 @@
  * scrolling. Mail, Calendar and Contacts, Ribbon and Simplified.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { calls, pinClock } from "./helpers";
+import { calls, pinClock, noAutoOpen } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);

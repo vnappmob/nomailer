@@ -3,7 +3,11 @@
  * bridge. Each test names the finding it covers in the card's audit.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
+import { pinClock, noAutoOpen } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);

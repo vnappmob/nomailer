@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Choose which message opens with a folder.** Settings, Appearance has a new choice, "When a folder opens": show the newest message (the default), the first message in the list, the message you had open there (remembered between runs), or none. It applies to folders, Search folders and the combined views such as All Inboxes, never with the reading pane off, in search results or in an empty folder. A message opened this way is marked as read as "Mark as read" says, so with "Immediately" the newest message is read as soon as you open the folder. To keep the old behaviour, choose "Don't show a message".
+
 ### Fixed
 
 - **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.

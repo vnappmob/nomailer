@@ -59,6 +59,7 @@
   import Switch from "../lib/Switch.svelte";
   import { loadPlacement } from "../lib/signature";
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
+  import { WHEN_OPENS_CHOICES, parseWhenOpens } from "../lib/openFolder";
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
   import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";
   import { IS_MAC } from "../lib/shortcuts";
@@ -2574,6 +2575,23 @@
               onchange={(v) => setPref("readingPane", v)}
             />
           </div>
+          <div class="row" class:dim={prefs.readingPane === "off"}>
+            <div class="text">
+              <span class="label">When a folder opens</span>
+              <span class="desc">{prefs.readingPane === "off" ? "Only with a reading pane." : "Which message the reading pane shows. It is marked as read as set below."}</span>
+            </div>
+            <select
+              aria-label="When a folder opens"
+              value={prefs.whenFolderOpens}
+              disabled={prefs.readingPane === "off"}
+              title={WHEN_OPENS_CHOICES.find((c) => c.value === prefs.whenFolderOpens)?.hint}
+              onchange={(e) => setPref("whenFolderOpens", parseWhenOpens(e.currentTarget.value))}
+            >
+              {#each WHEN_OPENS_CHOICES as c (c.value)}
+                <option value={c.value} title={c.hint}>{c.label}</option>
+              {/each}
+            </select>
+          </div>
           <div class="row">
             <div class="text">
               <span class="label">Mark as read</span>
@@ -3501,6 +3519,10 @@
   }
   .row + .row {
     border-top: 1px solid var(--line);
+  }
+  .row.dim .label,
+  .row.dim .desc {
+    opacity: 0.55;
   }
   .text {
     display: grid;

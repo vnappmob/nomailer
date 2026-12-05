@@ -31,6 +31,7 @@ test("stored values are read back, unknown values fall back", () => {
     senderImages: false,
     conversations: false,
     readingPane: "right",
+    whenFolderOpens: "newest",
     markReadAfter: 0,
     undoSend: 0,
     readReceipts: "ask",
@@ -112,4 +113,10 @@ test("text zoom and the spell-check language are stored and checked (card p4-22)
   s.setItem(KEYS.spellLanguage, "xx-YY");
   assert.equal(loadPrefs(() => s).textZoom, 100);
   assert.equal(loadPrefs(() => s).spellLanguage, "");
+});
+
+test("the choice for a folder that opens is stored and an unknown value is the default (card ux-29)", () => {
+  assert.equal(loadPrefs(() => memory({ [KEYS.whenFolderOpens]: "last" })).whenFolderOpens, "last");
+  assert.equal(loadPrefs(() => memory({ [KEYS.whenFolderOpens]: "x" })).whenFolderOpens, "newest");
+  assert.equal(DEFAULTS.whenFolderOpens, "newest");
 });
