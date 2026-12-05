@@ -1652,6 +1652,8 @@
   /** The shell synced an account by itself (push or the periodic fallback). */
   async function mailChanged(id: number) {
     syncedAt.set(id, Date.now());
+    // A sync may have stored a new quota; the outbox poll no longer reads it every few seconds (card p2-37).
+    void loadQuotas().catch(() => undefined);
     // The web client learns of shared accounts from the account list after
     // a sync (cards p4-16, p4-17).
     if (bridge && !bridge.onAccountsChanged) {
