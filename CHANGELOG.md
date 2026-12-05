@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **No more CPU use from notifications left on screen (macOS).** While new-mail or reminder notifications stayed in Notification Centre, NoMailer used about 3 % of a CPU core and wrote about 100 lines a second to the system log, because it checked each notification twice a second until it was clicked or dismissed. Notifications now go through the system's current notification service, which tells the app about a click instead. macOS may ask once for permission to show notifications.
+
 ## [0.1.20] - 2026-12-05
 
 ### Fixed

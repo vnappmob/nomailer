@@ -14,7 +14,7 @@
 //! The Reminders window loads the same UI with `?window=reminders`; its
 //! commands are granted in `capabilities/reminders.json`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nomailer_core::backend::pim::PimKind;
@@ -25,7 +25,6 @@ use nomailer_core::pim::{ObjectId, PimStore};
 use nomailer_core::shell::{Clock, Store};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
 use crate::mail::{App, queue_error, store_error};
 use crate::platform::SystemClock;
@@ -45,8 +44,6 @@ const MAX_SNOOZE_SECS: i64 = 7 * 24 * 3600;
 /// At most this many notifications are shown for one check; the Reminders
 /// window lists the rest.
 const NOTIFICATIONS: usize = 3;
-
-const ACTION_TYPE: &str = "reminder";
 
 type AppState<'a> = State<'a, Arc<App>>;
 
@@ -356,29 +353,42 @@ const SNOOZES: &[(&str, &str, i64)] = &[
     ("snooze-60", "Snooze 1 hour", 60),
 ];
 
-fn register_actions(handle: &AppHandle) {
-    let mut actions: Vec<Action> = SNOOZES
-        .iter()
-        .map(|(id, label, _)| Action::builder(*id, *label).build())
-        .collect();
-    actions.push(Action::builder("dismiss", "Dismiss").build());
-    let kind = ActionType::builder(ACTION_TYPE).actions(actions).build();
-    let _ = handle.notification().register_action_types(vec![kind]);
+/// The actions of an event reminder's notification, registered by
+/// `os_notify` at start-up: the snooze choices of [`SNOOZES`], then Dismiss.
+pub const CATEGORY: crate::os_notify::Category = (
+    "reminder",
+    &[
+        ("snooze-5", "Snooze 5 minutes"),
+        ("snooze-10", "Snooze 10 minutes"),
+        ("snooze-start", "Snooze until it starts"),
+        ("snooze-60", "Snooze 1 hour"),
+        ("dismiss", "Dismiss"),
+    ],
+);
+
+/// What a response to a reminder notification asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Response {
+    Dismiss(ReminderKey, i64),
+    /// The key, the alert's time and the end of the snooze, in seconds.
+    Snooze(ReminderKey, i64, i64),
+    /// A click on the notification: show what is due.
+    Open,
 }
 
-/// Handles a click on a reminder notification: Dismiss, a snooze choice, or
-/// the notification itself (shows the Reminders window).
-fn on_action(handle: &AppHandle, performed: &tauri_plugin_notification::ActionPerformed) {
-    let Some(notification) = performed.notification() else {
-        return;
-    };
-    let extra = notification.extra();
+/// Reads a response from the action id and the notification's `extra`
+/// data; `None` for a notification that is not an event reminder.
+fn response(
+    action: &str,
+    extra: &HashMap<String, serde_json::Value>,
+    now_ms: i64,
+) -> Option<Response> {
     let (Some(event), Some(alert), Some(fire)) = (
         extra.get("eventId").and_then(serde_json::Value::as_i64),
         extra.get("alert").and_then(serde_json::Value::as_str),
         extra.get("fireAt").and_then(serde_json::Value::as_i64),
     ) else {
-        return;
+        return None;
     };
     let item = ReminderRef {
         event_id: event,
@@ -391,36 +401,53 @@ fn on_action(handle: &AppHandle, performed: &tauri_plugin_notification::ActionPe
         until: None,
         email_id: None,
     };
-    let Some(app) = handle.try_state::<Arc<App>>() else {
-        return;
-    };
-    let id = performed.action_id();
-    let now = SystemClock.now_unix_millis();
-    if id == "dismiss" {
-        let _ = reminders::dismiss(&app.store, &key_of(&item), fire.div_euclid(1000));
-    } else if let Some((_, _, minutes)) = SNOOZES.iter().find(|(a, _, _)| *a == id) {
+    let fire = fire.div_euclid(1000);
+    if action == "dismiss" {
+        return Some(Response::Dismiss(key_of(&item), fire));
+    }
+    if let Some((_, _, minutes)) = SNOOZES.iter().find(|(a, _, _)| *a == action) {
         let start = extra
             .get("start")
             .and_then(serde_json::Value::as_i64)
-            .unwrap_or(now);
+            .unwrap_or(now_ms);
         let until = if *minutes == 0 {
-            start.max(now)
+            start.max(now_ms)
         } else {
-            now + minutes * 60_000
+            now_ms + minutes * 60_000
         };
-        let _ = reminders::snooze(
-            &app.store,
-            &key_of(&item),
-            fire.div_euclid(1000),
+        return Some(Response::Snooze(
+            key_of(&item),
+            fire,
             until.div_euclid(1000),
-        );
-    } else {
-        // A click on the notification: show what is due.
-        let count = count(&app).unwrap_or(0);
-        if count > 0 {
-            open_window(handle, count);
-        }
+        ));
+    }
+    (action == crate::os_notify::TAP).then_some(Response::Open)
+}
+
+/// Handles a response to a reminder notification: Dismiss, a snooze choice,
+/// or the notification itself (shows the Reminders window). Called by
+/// `os_notify` for every notification; others are left alone.
+pub fn on_response(handle: &AppHandle, action: &str, extra: &HashMap<String, serde_json::Value>) {
+    let Some(response) = response(action, extra, SystemClock.now_unix_millis()) else {
         return;
+    };
+    let Some(app) = handle.try_state::<Arc<App>>() else {
+        return;
+    };
+    match response {
+        Response::Dismiss(key, fire) => {
+            let _ = reminders::dismiss(&app.store, &key, fire);
+        }
+        Response::Snooze(key, fire, until) => {
+            let _ = reminders::snooze(&app.store, &key, fire, until);
+        }
+        Response::Open => {
+            let count = count(&app).unwrap_or(0);
+            if count > 0 {
+                open_window(handle, count);
+            }
+            return;
+        }
     }
     changed(handle, &app);
 }
@@ -442,12 +469,14 @@ fn announce_follow_ups(
     *seen = current;
     drop(seen);
     for r in fresh.iter().take(NOTIFICATIONS) {
-        let _ = handle
-            .notification()
-            .builder()
-            .title(r.subject.as_deref().unwrap_or("(no subject)"))
-            .body("Follow up")
-            .show();
+        crate::os_notify::post(
+            handle,
+            crate::os_notify::Post {
+                title: r.subject.as_deref().unwrap_or("(no subject)").to_owned(),
+                body: "Follow up".to_owned(),
+                ..Default::default()
+            },
+        );
     }
     !fresh.is_empty()
 }
@@ -484,22 +513,34 @@ fn announce(handle: &AppHandle, app: &App, due: &[(AccountId, Reminder)]) {
             Some(l) => format!("{when} · {l}"),
             None => when,
         };
-        let _ = handle
-            .notification()
-            .builder()
-            .title(&r.title)
-            .body(body)
-            .action_type_id(ACTION_TYPE)
-            .extra("eventId", r.key.object.0)
-            .extra("recurrenceId", r.key.recurrence_id.clone())
-            .extra("alert", r.key.alert.clone())
-            .extra("fireAt", r.fire_at.saturating_mul(1000))
-            .extra("start", r.start.saturating_mul(1000))
-            .show();
+        crate::os_notify::post(
+            handle,
+            crate::os_notify::Post {
+                title: r.title.clone(),
+                body,
+                category: Some(CATEGORY.0),
+                extra: post_extra(r),
+            },
+        );
     }
     let total = due.len() + follow.len();
     open_window(handle, total);
     let _ = handle.emit(CHANGED, total);
+}
+
+/// The ids an event reminder's notification carries, read back by
+/// [`response`].
+fn post_extra(r: &Reminder) -> serde_json::Map<String, serde_json::Value> {
+    let mut extra = serde_json::Map::new();
+    extra.insert("eventId".to_owned(), r.key.object.0.into());
+    extra.insert(
+        "recurrenceId".to_owned(),
+        r.key.recurrence_id.clone().into(),
+    );
+    extra.insert("alert".to_owned(), r.key.alert.clone().into());
+    extra.insert("fireAt".to_owned(), r.fire_at.saturating_mul(1000).into());
+    extra.insert("start".to_owned(), r.start.saturating_mul(1000).into());
+    extra
 }
 
 /// "In 15 minutes", "Now" or "4 hours ago", from the alert to the start.
@@ -519,11 +560,6 @@ fn describe_when(r: &Reminder) -> String {
 
 /// Starts the check that announces due alerts.
 pub fn start(handle: AppHandle, app: Arc<App>) {
-    register_actions(&handle);
-    let for_actions = handle.clone();
-    let _ = handle
-        .notification()
-        .on_action(move |performed| on_action(&for_actions, performed));
     let woken = crate::due::register();
     std::thread::spawn(move || {
         // Waits until the next alert, follow-up reminder or end of a
@@ -547,4 +583,78 @@ pub fn start(handle: AppHandle, app: Arc<App>) {
             },
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use nomailer_core::pim::CollectionId;
+
+    use super::*;
+
+    fn reminder() -> Reminder {
+        Reminder {
+            key: ReminderKey {
+                object: ObjectId(5),
+                recurrence_id: "2027-01-04T09:00:00".into(),
+                alert: "a1".into(),
+            },
+            fire_at: 1_000,
+            snoozed_until: None,
+            start: 1_900,
+            end: 3_700,
+            all_day: false,
+            title: "Synthetic meeting".into(),
+            location: None,
+            collections: vec![CollectionId(1)],
+        }
+    }
+
+    fn extra(r: &Reminder) -> HashMap<String, serde_json::Value> {
+        post_extra(r).into_iter().collect()
+    }
+
+    #[test]
+    fn the_notification_offers_every_snooze_then_dismiss() {
+        let ids: Vec<&str> = CATEGORY.1.iter().map(|(id, _)| *id).collect();
+        let mut expected: Vec<&str> = SNOOZES.iter().map(|(id, _, _)| *id).collect();
+        expected.push("dismiss");
+        assert_eq!(ids, expected);
+        for ((id, label), (sid, slabel, _)) in CATEGORY.1.iter().zip(SNOOZES) {
+            assert_eq!((id, label), (sid, slabel));
+        }
+    }
+
+    #[test]
+    fn dismiss_and_snooze_route_to_the_alert_they_name() {
+        let r = reminder();
+        let now = 1_200_000;
+        assert_eq!(
+            response("dismiss", &extra(&r), now),
+            Some(Response::Dismiss(r.key.clone(), 1_000))
+        );
+        assert_eq!(
+            response("snooze-10", &extra(&r), now),
+            Some(Response::Snooze(r.key.clone(), 1_000, 1_800))
+        );
+        // Until it starts: the start, or now once it has started.
+        assert_eq!(
+            response("snooze-start", &extra(&r), now),
+            Some(Response::Snooze(r.key.clone(), 1_000, 1_900))
+        );
+        assert_eq!(
+            response("snooze-start", &extra(&r), 2_000_000),
+            Some(Response::Snooze(r.key.clone(), 1_000, 2_000))
+        );
+        assert_eq!(response("tap", &extra(&r), now), Some(Response::Open));
+        assert_eq!(response("unknown", &extra(&r), now), None);
+    }
+
+    #[test]
+    fn other_notifications_are_left_alone() {
+        let mut mail = HashMap::new();
+        mail.insert("mailAccount".to_owned(), serde_json::json!(1));
+        mail.insert("mailFolder".to_owned(), serde_json::json!(2));
+        assert_eq!(response("tap", &mail, 0), None);
+        assert_eq!(response("dismiss", &HashMap::new(), 0), None);
+    }
 }

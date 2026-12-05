@@ -72,7 +72,12 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 # already in the tree through wry (MIT).
 objc2 = "0.6.4"
 # `NSProcessInfo` for Low Power Mode (`conditions.rs`, card ux-35).
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSProcessInfo", "NSURL", "NSError"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSProcessInfo", "NSURL", "NSError", "NSBundle", "NSDictionary", "NSArray", "NSSet", "NSObject"] }
+# System notifications through `UNUserNotificationCenter` with a delegate
+# for clicks, instead of the notification plugin's waiting thread
+# (`os_notify.rs`, card p2-39, D86). Already in the lock file through the
+# iOS-only `objc2-ui-kit`, newly built on macOS (Zlib OR Apache-2.0 OR MIT).
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "bitflags", "UNUserNotificationCenter", "UNNotification", "UNNotificationRequest", "UNNotificationContent", "UNNotificationResponse", "UNNotificationAction", "UNNotificationCategory", "UNNotificationTrigger"] }
 # Opening an attachment with `NSWorkspace` and bringing the application to the
 # front (`files::open_with_system`, card ux-52); already in the tree through
 # wry (MIT).

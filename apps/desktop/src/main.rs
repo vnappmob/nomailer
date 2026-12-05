@@ -150,6 +150,7 @@ mod notices;
 mod notify;
 mod oauth;
 mod oauth_sign_in;
+mod os_notify;
 mod platform;
 mod push;
 mod receipts;
@@ -329,6 +330,9 @@ fn main() {
             // Subscription addresses are secrets the log must never show
             // (card l-01, D59).
             tauri::async_runtime::block_on(subscription::learn_addresses(&state));
+            // Before anything syncs, so every notification of the run
+            // takes the same path (card p2-39).
+            os_notify::start(app.handle());
             let state = Arc::new(state);
             runner::start(Arc::clone(&state), woken);
             backfill::start(Arc::clone(&state));
@@ -337,7 +341,6 @@ fn main() {
             app.manage(Arc::clone(&state));
             app.manage(push);
             app.manage(reminders::Announced::default());
-            notify::start(app.handle());
             snooze::start(Arc::clone(&state));
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
