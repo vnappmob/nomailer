@@ -3365,7 +3365,8 @@
       showEml(e.file);
     } else {
       dropOver = false;
-      toast = { text: e.message };
+      // A picture dropped on the composer is the composer's (card ux-30).
+      if (!composing) toast = { text: e.message };
     }
   }
 

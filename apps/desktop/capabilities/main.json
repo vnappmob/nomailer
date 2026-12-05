@@ -120,6 +120,7 @@
     "allow-print-window",
     "allow-eml-pick",
     "allow-eml-open-path",
+    "allow-read-dropped-picture",
     "allow-eml-render",
     "allow-eml-attachment",
     "allow-eml-save-copy",

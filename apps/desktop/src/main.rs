@@ -132,6 +132,7 @@ mod dev_server_test;
 mod directory;
 mod dns;
 mod drag_out;
+mod drop_in;
 mod due;
 mod eml;
 mod exports;
@@ -284,6 +285,7 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Star
 
 fn main() {
     let result = tauri::Builder::default()
+        .on_window_event(drop_in::note)
         .plugin(tauri_plugin_notification::init())
         .plugin(updates::plugin())
         .plugin(native::plugin())
@@ -342,6 +344,7 @@ fn main() {
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));
+            app.manage(drop_in::Dropped::default());
             app.manage(Arc::new(exports::Exports::default()));
             app.manage(updates::Pending::default());
             Ok(())
@@ -526,6 +529,7 @@ fn main() {
             windows::print_window,
             eml::eml_pick,
             eml::eml_open_path,
+            drop_in::read_dropped_picture,
             eml::eml_render,
             eml::eml_attachment,
             eml::eml_save_copy,
