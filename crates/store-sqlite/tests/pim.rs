@@ -2008,3 +2008,29 @@ fn refused_changes_survive_reopening_the_store() {
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_save_that_writes_nothing_keeps_the_refusal() {
+    // A second save queued while the first was in flight runs after the
+    // roll-back with nothing left to write: it must not count as the change
+    // made again (card ux-87).
+    let e = env();
+    e.server.put(
+        PimKind::Calendar,
+        "x",
+        event("Supplier visit", "2026-11-25T10:00:00"),
+    );
+    e.sync(PimKind::Calendar);
+    let id = e.objects(PimKind::Calendar)[0].id;
+    let mut edited = e.store.object(id).unwrap().unwrap().effective();
+    edited.insert("title".into(), json!("Supplier visit moved"));
+    ops::edit_object(&e.store, &e.clock, id, edited).unwrap();
+    e.refuse_next("forbidden");
+    let r = e.run();
+    assert_eq!((r.failed, r.rolled_back), (1, 1));
+    assert_eq!(e.refused().len(), 1);
+    let unchanged = e.store.object(id).unwrap().unwrap().effective();
+    ops::edit_object(&e.store, &e.clock, id, unchanged).unwrap();
+    e.run();
+    assert_eq!(e.refused().len(), 1);
+}

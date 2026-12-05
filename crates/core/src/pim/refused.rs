@@ -329,7 +329,7 @@ fn organizer_of(body: &Map<String, Value>) -> Option<String> {
 }
 
 /// What a queued save (`destroy` false) or destroy of `object` is about to
-/// do. `None` when the object is gone.
+/// do. `None` when the object is gone, or a save has nothing to write.
 ///
 /// # Errors
 ///
@@ -342,6 +342,11 @@ pub fn pending_object<S: PimStore>(
     let Some(o) = store.object(object)? else {
         return Ok(None);
     };
+    // A save with nothing to write (queued while an earlier one was refused
+    // and rolled back) makes no change, so it neither records nor clears one.
+    if !destroy && o.remote_id.is_some() && o.patch.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(pending_of(&o, destroy)))
 }
 
