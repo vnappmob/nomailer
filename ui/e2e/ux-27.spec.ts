@@ -91,3 +91,13 @@ test("searching for outlook, pst, import or migrate lists the page", async ({ pa
     await expect(page.getByRole("list", { name: "Search results" }).getByRole("button", { name: /Moving from Outlook/ })).toBeVisible();
   }
 });
+
+test("only the Moving from Outlook row is selected in the navigation, and its rows have icons", async ({ page }) => {
+  await page.goto("/?window=settings#appearance");
+  await page.getByRole("button", { name: "Moving from Outlook" }).click();
+  await expect(page.getByRole("heading", { name: "Moving from Outlook" })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Settings" });
+  await expect(nav.locator("button[aria-current='page']")).toHaveText("Moving from Outlook");
+  await expect(nav.locator("button.active")).toHaveCount(1);
+  await expect(page.locator("main .row-icon")).toHaveCount(5);
+});

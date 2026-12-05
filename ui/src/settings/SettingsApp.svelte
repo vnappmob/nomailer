@@ -3121,6 +3121,7 @@
           <h2>Bring over from Outlook</h2>
           {#if !hiddenPages.has("import")}
             <div class="row">
+              <span class="row-icon" aria-hidden="true"><Icon name="import" /></span>
               <div class="text">
                 <span class="label">Import mail from an Outlook data file (.pst)</span>
                 <span class="desc">
@@ -3133,6 +3134,7 @@
             </div>
           {/if}
           <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="signature" /></span>
             <div class="text">
               <span class="label">Set up your signature</span>
               <span class="desc">Outlook signatures stay in Outlook. Paste yours, pictures included.</span>
@@ -3141,6 +3143,7 @@
           </div>
           {#if rulesState === null || rulesState.supported}
             <div class="row">
+              <span class="row-icon" aria-hidden="true"><Icon name="rules" /></span>
               <div class="text">
                 <span class="label">Recreate your rules</span>
                 <span class="desc">
@@ -3156,6 +3159,7 @@
         <section class="section" data-outlook-look>
           <h2>Look like Outlook</h2>
           <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="palette" /></span>
             <div class="text">
               <span class="label">Density</span>
               <span class="desc">Comfortable adds a preview line, like Outlook's default. Same setting as Appearance.</span>
@@ -3168,6 +3172,7 @@
             />
           </div>
           <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="mail" /></span>
             <div class="text">
               <span class="label">Reading pane</span>
               <span class="desc">Where a message opens. Same setting as Appearance.</span>
@@ -3615,6 +3620,16 @@
   }
   .row + .row {
     border-top: 1px solid var(--line);
+  }
+  .row-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-selected);
+    color: var(--accent);
   }
   .row.dim .label,
   .row.dim .desc {
