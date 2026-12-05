@@ -5,6 +5,11 @@
  * tested in Rust.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { noAutoOpen } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 type Recorded = { method: string; args: unknown[] };
 

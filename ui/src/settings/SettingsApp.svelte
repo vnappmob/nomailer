@@ -60,6 +60,7 @@
   import { GROUPS, filterRows, shortcutRows } from "../lib/shortcutsTable";
   import { loadPlacement } from "../lib/signature";
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
+  import { WHEN_OPENS_CHOICES, parseWhenOpens } from "../lib/openFolder";
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
   import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";
   import { IS_MAC } from "../lib/shortcuts";
@@ -185,6 +186,10 @@
         { page: "diagnostics", label: "Diagnostics", icon: "pulse" },
         { page: "about", label: "About NoMailer", icon: "info" },
       ],
+    },
+    {
+      group: "Advanced",
+      items: [{ page: "outlook", label: "Moving from Outlook", icon: "import" }],
     },
   ];
   const PAGES = new Set<string>(NAV.flatMap((g) => g.items.map((i) => i.page)));
@@ -520,7 +525,7 @@
   );
   const shownHits = $derived(hits.filter((h) => !hiddenPages.has(h.page)));
   const mailPage = $derived(
-    page === "signatures" || page === "templates" || page === "auto-replies" || page === "rules" || page === "categories",
+    page === "signatures" || page === "templates" || page === "auto-replies" || page === "rules" || page === "categories" || page === "outlook",
   );
   /** The chosen account's master list of categories (card p4-23). */
   let categoryList = $state<CategoryDef[]>([]);
@@ -2697,6 +2702,23 @@
               onchange={(v) => setPref("readingPane", v)}
             />
           </div>
+          <div class="row" class:dim={prefs.readingPane === "off"}>
+            <div class="text">
+              <span class="label">When a folder opens</span>
+              <span class="desc">{prefs.readingPane === "off" ? "Only with a reading pane." : "Which message the reading pane shows. It is marked as read as set below."}</span>
+            </div>
+            <select
+              aria-label="When a folder opens"
+              value={prefs.whenFolderOpens}
+              disabled={prefs.readingPane === "off"}
+              title={WHEN_OPENS_CHOICES.find((c) => c.value === prefs.whenFolderOpens)?.hint}
+              onchange={(e) => setPref("whenFolderOpens", parseWhenOpens(e.currentTarget.value))}
+            >
+              {#each WHEN_OPENS_CHOICES as c (c.value)}
+                <option value={c.value} title={c.hint}>{c.label}</option>
+              {/each}
+            </select>
+          </div>
           <div class="row">
             <div class="text">
               <span class="label">Mark as read</span>
@@ -3275,6 +3297,103 @@
             <button disabled={mailAccounts.length === 0} onclick={() => (importingFile = true)}>Import a file…</button>
           </div>
         </section>
+      {:else if page === "outlook"}
+        <h1>Moving from Outlook</h1>
+        <p class="lead">
+          For people moving a mailbox from Outlook, and the IT admins who help them. Mail on the server comes over by itself; these are the things Outlook kept on the computer.
+        </p>
+        {#if mailAccounts.length === 0}
+          <section class="section" data-outlook-empty>
+            <div class="row">
+              <div class="text">
+                <span class="label">Add a mail account first.</span>
+                <span class="desc">The steps below work on one account.</span>
+              </div>
+              <button class="primary" onclick={() => (adding = true)}><Icon name="plus" />Add account…</button>
+            </div>
+          </section>
+        {/if}
+        <section class="section">
+          <div class="row">
+            <div class="text">
+              <span class="label">Account</span>
+              <span class="desc">The account you are moving to. Each step below works on it.</span>
+            </div>
+            <select aria-label="Account" disabled={mailAccounts.length === 0} value={accountId ?? ""} onchange={(e) => chooseAccount(Number(e.currentTarget.value))}>
+              {#each mailAccounts as a (a.id)}
+                <option value={a.id}>{a.name} ({a.username})</option>
+              {/each}
+            </select>
+          </div>
+        </section>
+        <section class="section" data-outlook-bring>
+          <h2>Bring over from Outlook</h2>
+          {#if !hiddenPages.has("import")}
+            <div class="row">
+              <span class="row-icon" aria-hidden="true"><Icon name="import" /></span>
+              <div class="text">
+                <span class="label">Import mail from an Outlook data file (.pst)</span>
+                <span class="desc">
+                  Mail Outlook kept only on this computer. {account?.downloadsMail
+                    ? "It is kept in folders on this computer."
+                    : `It is uploaded to ${account?.name ?? "the account"} in the background.`}
+                </span>
+              </div>
+              <button disabled={account === null} onclick={() => void show("import")}>Import…</button>
+            </div>
+          {/if}
+          <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="signature" /></span>
+            <div class="text">
+              <span class="label">Set up your signature</span>
+              <span class="desc">Outlook signatures stay in Outlook. Paste yours, pictures included.</span>
+            </div>
+            <button disabled={account === null} onclick={() => void show("signatures")}>Signatures…</button>
+          </div>
+          {#if rulesState === null || rulesState.supported}
+            <div class="row">
+              <span class="row-icon" aria-hidden="true"><Icon name="rules" /></span>
+              <div class="text">
+                <span class="label">Recreate your rules</span>
+                <span class="desc">
+                  Rules you made in Outlook on your computer don't move. {account?.downloadsMail
+                    ? "Rules run on this computer while mail downloads."
+                    : "Rules on the server are already here."}
+                </span>
+              </div>
+              <button disabled={account === null} onclick={() => void show("rules")}>Rules…</button>
+            </div>
+          {/if}
+        </section>
+        <section class="section" data-outlook-look>
+          <h2>Look like Outlook</h2>
+          <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="palette" /></span>
+            <div class="text">
+              <span class="label">Density</span>
+              <span class="desc">Comfortable adds a preview line, like Outlook's default. Same setting as Appearance.</span>
+            </div>
+            <Segmented
+              label="Density"
+              value={prefs.density}
+              options={[{ value: "compact", label: "Compact" }, { value: "comfortable", label: "Comfortable" }]}
+              onchange={(v) => setPref("density", v)}
+            />
+          </div>
+          <div class="row">
+            <span class="row-icon" aria-hidden="true"><Icon name="mail" /></span>
+            <div class="text">
+              <span class="label">Reading pane</span>
+              <span class="desc">Where a message opens. Same setting as Appearance.</span>
+            </div>
+            <Segmented
+              label="Reading pane"
+              value={prefs.readingPane}
+              options={[{ value: "right", label: "Right" }, { value: "bottom", label: "Bottom" }, { value: "off", label: "Off" }]}
+              onchange={(v) => setPref("readingPane", v)}
+            />
+          </div>
+        </section>
       {:else if page === "diagnostics"}
         <h1>Diagnostics</h1>
         <p class="lead">Information that helps the maintainers find a problem.</p>
@@ -3787,6 +3906,20 @@
   }
   .row + .row {
     border-top: 1px solid var(--line);
+  }
+  .row-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-selected);
+    color: var(--accent);
+  }
+  .row.dim .label,
+  .row.dim .desc {
+    opacity: 0.55;
   }
   .text {
     display: grid;

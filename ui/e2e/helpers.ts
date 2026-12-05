@@ -97,3 +97,17 @@ export async function openDetails(page: Page, name?: string, tab?: string) {
   if (tab) await sheet.getByRole("tab", { name: tab }).click();
   return sheet;
 }
+
+/**
+ * Starts with "Don't show a message" for "When a folder opens" (card ux-29), for specs that
+ * look at an empty reading pane or pick the first message themselves; call before `page.goto`.
+ */
+export async function noAutoOpen(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      if (localStorage.getItem("whenFolderOpens") === null) localStorage.setItem("whenFolderOpens", "none");
+    } catch {
+      // The default then applies.
+    }
+  });
+}

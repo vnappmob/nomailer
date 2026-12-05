@@ -4,7 +4,11 @@
  * from this pass's keyboard audit.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { calls } from "./helpers";
+import { calls, noAutoOpen } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 async function openInbox(page: Page) {
   await page.goto("/");
@@ -23,7 +27,7 @@ function focused(page: Page): Promise<string> {
 test("G1: every select is drawn at the field height with its own chevron", async ({ page }) => {
   await page.goto("/?window=settings");
   await page.getByRole("button", { name: /Add account/ }).first().click();
-  await page.getByText("Advanced").first().click();
+  await page.getByText("Advanced").last().click();
   await page.getByText("IMAP and SMTP servers").click();
   const security = page.getByLabel("Security").first();
   const host = page.getByLabel("Host").first();

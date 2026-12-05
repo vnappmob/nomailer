@@ -7,8 +7,12 @@
  * Mailbox under Work, and Harbor Shop (Inbox only).
  */
 import { expect, test, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
+import { pinClock, noAutoOpen } from "./helpers";
 import { calls } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await noAutoOpen(page);
+});
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);

@@ -8,6 +8,7 @@
  * the app closes, because these are conveniences, never mail data.
  */
 
+import { DEFAULT_WHEN_OPENS, parseWhenOpens, type WhenOpens } from "./openFolder.ts";
 import { DEFAULT_ZOOM, parseZoom } from "./textZoom.ts";
 
 export type Theme = "system" | "light" | "dark";
@@ -38,6 +39,8 @@ export interface Prefs {
   /** One row per conversation instead of one per message. */
   conversations: boolean;
   readingPane: ReadingPane;
+  /** Which message opens with a folder (card ux-29). */
+  whenFolderOpens: WhenOpens;
   markReadAfter: MarkReadDelay;
   undoSend: UndoSend;
   /** What a read-receipt request does when a message is opened (card p4-14). */
@@ -71,6 +74,7 @@ export const KEYS: Readonly<Record<keyof Prefs, string>> = {
   senderImages: "senderImages",
   conversations: "groupByConversation",
   readingPane: "readingPane",
+  whenFolderOpens: "whenFolderOpens",
   markReadAfter: "markReadAfter",
   undoSend: "undoSendSeconds",
   readReceipts: "readReceipts",
@@ -87,6 +91,7 @@ export const DEFAULTS: Readonly<Prefs> = {
   senderImages: true,
   conversations: true,
   readingPane: "right",
+  whenFolderOpens: DEFAULT_WHEN_OPENS,
   markReadAfter: 0,
   undoSend: 0,
   readReceipts: "ask",
@@ -130,6 +135,7 @@ export function loadPrefs(storage: () => StorageLike): Prefs {
     senderImages: read(storage, KEYS.senderImages) !== "false",
     conversations: read(storage, KEYS.conversations) !== "false",
     readingPane: pane === "bottom" || pane === "off" ? pane : "right",
+    whenFolderOpens: parseWhenOpens(read(storage, KEYS.whenFolderOpens)),
     markReadAfter: parseDelay(read(storage, KEYS.markReadAfter)),
     undoSend: parseUndoSend(read(storage, KEYS.undoSend)),
     readReceipts: receipts === "never" || receipts === "always" ? receipts : "ask",
