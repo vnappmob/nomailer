@@ -582,6 +582,13 @@ mod mac {
         );
         check(
             handle,
+            "event editor: the calendar list floats above the dialog, right edge on the box, and Escape closes only the list (ux-89)",
+            "index.html",
+            include_str!("shell_ui/calendar-choice.init.js"),
+            include_str!("shell_ui/calendar-choice.js"),
+        );
+        check(
+            handle,
             "command bar: New message is 40 px high in the Ribbon; a narrow window has no scroll and More holds the hidden commands (ux-67)",
             "index.html",
             "",

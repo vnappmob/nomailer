@@ -36,6 +36,8 @@
   } from "./dates";
   import { instantOf, localIn } from "./schedule";
   import SchedulingAssistant from "./SchedulingAssistant.svelte";
+  import PopList, { type PopGroup } from "../lib/PopList.svelte";
+  import { calendarNote, loadNewEventPrefs, saveLastUsedCalendar } from "./newEvent";
 
   /**
    * The event editor, laid out like Outlook's event window: title and
@@ -56,6 +58,9 @@
     calendars,
     styleOfCalendar,
     categories = [],
+    hiddenCalendars = new Set<number>(),
+    severalAccounts = false,
+    onchoosecalendar,
     event,
     scope,
     initial,
@@ -81,6 +86,12 @@
     styleOfCalendar: (id: number | null) => string;
     /** The master list of categories, offered as names (card p4-23). */
     categories?: CategoryDef[];
+    /** Calendars unticked in the calendar column: an event saved in one is not on the grid (card ux-89). */
+    hiddenCalendars?: ReadonlySet<number>;
+    /** Two or more accounts have calendars: the calendar box names the account too (card ux-89). */
+    severalAccounts?: boolean;
+    /** "Choose where new events go…": opens Settings, Calendar (card ux-89). */
+    onchoosecalendar?: () => void;
     /** The event to edit; null for a new one. */
     event: CalendarEvent | null;
     /** Which events of a series the change applies to. */
@@ -208,7 +219,7 @@
   /** The calendars by account, for the Calendar list when it holds several accounts. */
   const byAccount = $derived.by(() => {
     const out: { id: number; name: string; calendars: CalendarInfo[] }[] = [];
-    for (const c of readOnly ? calendars : writable) {
+    for (const c of calendars) {
       const a = accountOfCalendar?.(c.id) ?? { id: accountId, name: "" };
       const g = out.find((x) => x.id === a.id);
       if (g) g.calendars.push(c);
@@ -216,6 +227,26 @@
     }
     return out;
   });
+  const calendarName = $derived(calendars.find((c) => c.id === calendarId)?.name ?? "");
+  const calendarAccount = $derived(severalAccounts ? (accountOfCalendar?.(calendarId)?.name ?? null) : null);
+  /** The choices of Settings, read when the editor opens: they explain the rows of the list. */
+  const newEventPrefs = untrack(() => loadNewEventPrefs(() => localStorage));
+  let calendarOpen = $state(false);
+  let calendarBox = $state<HTMLButtonElement | null>(null);
+  const calendarGroups = $derived.by<PopGroup[]>(() =>
+    byAccount.map((g) => ({
+      heading: byAccount.length > 1 ? g.name : undefined,
+      items: g.calendars.map((c) => ({
+        value: String(c.id),
+        label: c.name,
+        swatch: styleOfCalendar(c.id),
+        note: event === null ? calendarNote(c, newEventPrefs) : c.mayWrite ? null : "Read-only",
+        disabled: !c.mayWrite,
+      })),
+    })),
+  );
+  /** A new event in a calendar the column hides would seem to vanish: say so before saving. */
+  const hiddenNote = $derived(event === null && calendarId !== null && hiddenCalendars.has(calendarId) ? `${calendarName} is hidden in the calendar view.` : null);
   let allDay = $state(init.allDay);
   let startDate = $state(init.startDate);
   let startTime = $state(init.startTime);
@@ -449,6 +480,7 @@
         const moved = seriesScope && calendarId !== event.calendarIds[0] ? calendarId : null;
         await calendar.updateEvent(event.eventId, event.recurrenceId, scope, fields, moved, sends);
       }
+      if (event === null) saveLastUsedCalendar(() => localStorage, calendarId);
       onsaved();
     } catch (err) {
       error = String(err);
@@ -478,24 +510,21 @@
       <legend class="visually-hidden">{heading}</legend>
       <div class="top">
         <input class="title" bind:this={titleBox} bind:value={title} placeholder="Add a title" aria-label="Title" />
-        <span class="cal" style={styleOfCalendar(calendarId)}>
+        <button
+          type="button"
+          class="cal"
+          style={styleOfCalendar(calendarId)}
+          bind:this={calendarBox}
+          aria-label="Calendar: {calendarName}{calendarAccount ? `, ${calendarAccount}` : ''}"
+          aria-haspopup="listbox"
+          aria-expanded={calendarOpen}
+          disabled={!seriesScope}
+          onclick={() => (calendarOpen = !calendarOpen)}
+        >
           <span class="swatch" aria-hidden="true"></span>
-          <select bind:value={calendarId} aria-label="Calendar" disabled={!seriesScope}>
-            {#if byAccount.length > 1}
-              {#each byAccount as g (g.id)}
-                <optgroup label={g.name}>
-                  {#each g.calendars as c (c.id)}
-                    <option value={c.id}>{c.name}</option>
-                  {/each}
-                </optgroup>
-              {/each}
-            {:else}
-              {#each readOnly ? calendars : writable as c (c.id)}
-                <option value={c.id}>{c.name}</option>
-              {/each}
-            {/if}
-          </select>
-        </span>
+          <span class="cal-name">{calendarName}</span>{#if calendarAccount}<span class="cal-account">· {calendarAccount}</span>{/if}
+          <Icon name="chevronDown" size={12} />
+        </button>
       </div>
       <!-- Only a heading that says something the empty or filled title does not:
            which occurrences of a series change (F32). -->
@@ -728,7 +757,9 @@
         </button>
       {/if}
       <span class="note">
-        {#if readOnly}
+        {#if hiddenNote}
+          {hiddenNote}
+        {:else if readOnly}
           This calendar is read-only.
         {:else if sends && sendsFrom}
           Invitations are sent from {sendsFrom.email} ({sendsFrom.account}). {sendNote.replace(/\.$/, "")}; sent when you're online.
@@ -756,6 +787,21 @@
   </form>
   </div>
 </div>
+
+{#if calendarOpen && calendarBox}
+  <PopList
+    anchor={calendarBox}
+    groups={calendarGroups}
+    selected={calendarId === null ? null : String(calendarId)}
+    label="Calendar"
+    footer={event === null && onchoosecalendar ? { label: "Choose where new events go…", onselect: () => { calendarOpen = false; onchoosecalendar(); } } : null}
+    onselect={(v) => {
+      calendarId = Number(v);
+      calendarOpen = false;
+    }}
+    onclose={() => (calendarOpen = false)}
+  />
+{/if}
 
 {#if previewKey && event}
   {@const ev = event}
@@ -816,7 +862,23 @@
     align-items: center;
     gap: var(--space-3);
   }
+  button.cal {
+    max-width: 22rem;
+    min-height: 28px;
+    padding: 0 var(--space-3);
+    font-weight: 400;
+  }
+  .cal-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cal-account {
+    color: var(--text-tertiary);
+    white-space: nowrap;
+  }
   .swatch {
+    flex-shrink: 0;
     width: 12px;
     height: 12px;
     border-radius: 3px;

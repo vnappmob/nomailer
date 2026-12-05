@@ -22,6 +22,7 @@
   import { categoryStyle } from "../lib/categories";
   import type { CategoryDef } from "../bridge";
   import { isCalendarPrefKey, loadCalendarPrefs } from "./prefs";
+  import { loadNewEventPrefs, newEventOrder, pickCalendar } from "./newEvent";
   import EventEditor from "./EventEditor.svelte";
   import EventPopover from "./EventPopover.svelte";
   import MiniMonth from "./MiniMonth.svelte";
@@ -70,6 +71,7 @@
     printRequest = 0,
     onnotice,
     onaddaccount,
+    onchoosecalendar,
     onaccountserver,
     onaccountpassword,
     onreportproblem,
@@ -95,6 +97,8 @@
     onnotice?: (text: string) => void;
     /** Add an account, from the empty state. */
     onaddaccount?: () => void;
+    /** "Choose where new events go…" in the event editor: Settings, Calendar (card ux-89). */
+    onchoosecalendar?: () => void;
     /** Opens an account's Server tab in Settings (a CalDAV account that cannot sign in). */
     onaccountserver?: (accountId: number) => void;
     /** Opens the password field of an account's settings (a refresh refused the password, card ux-80). */
@@ -627,20 +631,29 @@
    * on the default account; an existing event only its own account's
    * calendars (D50).
    */
+  /** The calendars a new event may go to, the default account's first: the order the fallback reads them in. */
+  function newEventCalendars() {
+    return newEventOrder(
+      shownGroups.map((g) => ({ accountId: g.account.id, calendars: g.calendars })),
+      defaultAccountId,
+    );
+  }
+  /** Accounts that have at least one calendar: with two or more, calendars are named with their account (card ux-89). */
+  const accountsWithCalendars = $derived(groups.filter((g) => g.calendars.length > 0).length);
+
   function editorAccounts(event: CalendarEvent | null, calendarId: number | null) {
     const home = accountOf(event?.calendarIds[0] ?? calendarId) ?? defaultGroup?.account ?? shownGroups[0]?.account ?? accounts[0];
-    const list = event ? (groups.find((g) => g.account.id === home?.id)?.calendars ?? []) : [
-      ...(defaultGroup?.calendars ?? []),
-      ...calendars.filter((c) => !defaultGroup?.calendars.some((d) => d.id === c.id)),
-    ];
+    const list = event ? (groups.find((g) => g.account.id === home?.id)?.calendars ?? []) : newEventCalendars();
     return {
       calendars: list,
+      hiddenCalendars: new Set(calendars.filter((c) => !isShown(c)).map((c) => c.id)),
+      severalAccounts: accountsWithCalendars > 1,
       accountId: home?.id ?? 0,
       ownAddress: home ? (home.ownerEmail ?? home.username) : "",
       categories: groups.find((g) => g.account.id === home?.id)?.categories ?? [],
       accountOfCalendar: (id: number | null) => {
         const a = accountOf(id);
-        return a ? { id: a.id, name: a.name, address: a.ownerEmail ?? a.username } : null;
+        return a ? { id: a.id, name: groupHead(a, accounts).name, address: a.ownerEmail ?? a.username } : null;
       },
     };
   }
@@ -660,7 +673,14 @@
     const s = start ?? nextHalfHour();
     const e = end ?? new Date(s.getTime() + 30 * 60_000);
     popover = null;
-    editor = { event: null, scope: "series", initial: { start: localText(s), end: localText(e), allDay, calendarId: null } };
+    // The calendar: the only one shown (from the grid), Settings, then the fallback (card ux-89).
+    const picked = pickCalendar({
+      calendars: newEventCalendars(),
+      shown: shownCalendars,
+      fromGrid: start !== undefined,
+      prefs: loadNewEventPrefs(() => localStorage),
+    });
+    editor = { event: null, scope: "series", initial: { start: localText(s), end: localText(e), allDay, calendarId: picked.id } };
   }
 
   function nextHalfHour(): Date {
@@ -1168,6 +1188,7 @@
     workHours={prefs.workHours}
     {...editorAccounts(ed.event, ed.initial.calendarId)}
     {styleOfCalendar}
+    onchoosecalendar={onchoosecalendar}
     event={ed.event}
     scope={ed.scope}
     initial={ed.initial}
