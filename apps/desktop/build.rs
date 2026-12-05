@@ -226,6 +226,8 @@ fn main() {
             "load_invitation",
             "respond_invitation",
             "respond_event",
+            "list_refused_pim_changes",
+            "dismiss_refused_pim_change",
             "propose_time",
             "lookup_availability",
             "get_update_state",

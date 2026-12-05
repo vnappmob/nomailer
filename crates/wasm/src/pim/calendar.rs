@@ -1495,6 +1495,93 @@ pub async fn attachment_data(app: &App, event_id: i64, key: &str) -> Result<Vec<
     .map_err(|e| ops::describe(&e))
 }
 
+// ---- refused changes (card ux-87) ----------------------------------------------
+
+/// A calendar or contacts change the server refused, as the desktop shell
+/// lists it (`list_refused_pim_changes`).
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedPimDto {
+    id: i64,
+    account_id: i64,
+    at: i64,
+    item: &'static str,
+    action: &'static str,
+    object_id: Option<i64>,
+    collection_id: Option<i64>,
+    uid: Option<String>,
+    title: String,
+    start: Option<String>,
+    organizer: Option<String>,
+    reason: &'static str,
+    open: bool,
+}
+
+/// Whether the stored event is someone else's meeting the user is invited
+/// to, so its deletion was a Decline.
+fn declines(app: &App, account: AccountId, object: Option<ObjectId>) -> bool {
+    let Some(o) = object.and_then(|id| app.store.object(id).ok().flatten()) else {
+        return false;
+    };
+    let body = o.effective();
+    let me = my_addresses(app, account);
+    let organizer = event::view(&body).organizer;
+    organizer.is_some_and(|org| !me.iter().any(|m| m.eq_ignore_ascii_case(&org)))
+        && edit::my_participant(&body, &me).is_some()
+}
+
+/// The account's refused calendar and contacts changes, newest first.
+///
+/// # Errors
+///
+/// Fails if the store fails.
+pub fn refused_changes(app: &App, account: AccountId) -> Result<Vec<RefusedPimDto>, String> {
+    use nomailer_core::pim::refused::{self, RefusedAction, RefusedItem};
+    Ok(refused::list(&app.store, account)
+        .map_err(|e| store_error(&e))?
+        .into_iter()
+        .map(|v| {
+            let c = v.change;
+            let decline = c.action == RefusedAction::Delete
+                && c.item == RefusedItem::Event
+                && declines(app, account, c.object);
+            RefusedPimDto {
+                id: c.id.0,
+                account_id: account.0,
+                at: c.at,
+                item: c.item.as_str(),
+                action: if decline {
+                    RefusedAction::Decline.as_str()
+                } else {
+                    c.action.as_str()
+                },
+                object_id: c.object.map(|o| o.0),
+                collection_id: c.collection.map(|c| c.0),
+                uid: c.uid,
+                title: c.title,
+                start: c.start,
+                organizer: c.organizer,
+                reason: c.reason.as_str(),
+                open: v.open,
+            }
+        })
+        .collect())
+}
+
+/// Dismisses one refused change, wherever it is shown.
+///
+/// # Errors
+///
+/// Fails when the account has no such record, or the store fails.
+pub fn dismiss_refused_change(app: &App, account: AccountId, id: i64) -> Result<(), String> {
+    nomailer_core::pim::refused::dismiss(
+        &app.store,
+        account,
+        nomailer_core::pim::refused::RefusedId(id),
+    )
+    .map_err(|e| pim_error(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

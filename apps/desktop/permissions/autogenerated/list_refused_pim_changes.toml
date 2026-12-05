@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-refused-pim-changes"
+description = "Enables the list_refused_pim_changes command without any pre-configured scope."
+commands.allow = ["list_refused_pim_changes"]
+
+[[permission]]
+identifier = "deny-list-refused-pim-changes"
+description = "Denies the list_refused_pim_changes command without any pre-configured scope."
+commands.deny = ["list_refused_pim_changes"]

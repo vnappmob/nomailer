@@ -569,6 +569,8 @@ fn main() {
             calendar::load_invitation,
             calendar::respond_invitation,
             calendar::respond_event,
+            calendar::list_refused_pim_changes,
+            calendar::dismiss_refused_pim_change,
             calendar::propose_time,
             calendar::lookup_availability,
             updates::get_update_state,
