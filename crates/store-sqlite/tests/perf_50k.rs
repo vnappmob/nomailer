@@ -65,6 +65,17 @@ const CATEGORY_BUDGET: Duration = SEARCH_BUDGET;
 /// sync waits at most this long.
 const BACKFILL_PAGE_BUDGET: Duration = Duration::from_millis(1000);
 
+/// One step of the body prefetch (card p2-38, D49): the store's and the
+/// core's work around one batch of downloads, the network excluded. No
+/// stated target; small next to the network so that the prefetch does not
+/// keep a processor busy.
+const PREFETCH_STEP_BUDGET: Duration = Duration::from_millis(1000);
+/// The prefetch's candidate query and cache usage, each on its own.
+const PREFETCH_QUERY_BUDGET: Duration = Duration::from_millis(1000);
+/// A prefetch step that evicts half the cache: rare (after a smaller limit,
+/// or once every tenth of the limit fetched), and it holds the store.
+const PREFETCH_EVICT_BUDGET: Duration = Duration::from_millis(1000);
+
 /// A fixed clock for the queue; nothing here sleeps.
 struct FixedClock;
 
@@ -231,6 +242,7 @@ fn add_account(
             role: match *n {
                 "inbox" => Some(MailboxRole::Inbox),
                 "archive" => Some(MailboxRole::Archive),
+                "junk" => Some(MailboxRole::Junk),
                 _ => None,
             },
             can_hold_emails: true,
@@ -572,6 +584,239 @@ impl MailBackend for Listing {
     }
 }
 
+/// A backend that serves message bodies from memory for the body
+/// prefetch: each body is a synthetic message padded to the size the
+/// summary gave, built from one template so that the benchmark measures
+/// the store and the core, not the backend.
+struct Bodies {
+    caps: MailCapabilities,
+    template: Vec<u8>,
+    sizes: HashMap<RemoteEmailId, usize>,
+}
+
+impl MailBackend for Bodies {
+    fn capabilities(&self) -> &MailCapabilities {
+        &self.caps
+    }
+    async fn list_mailboxes(&mut self) -> Result<Vec<RemoteMailbox>, MailError> {
+        Err(MailError::Unsupported("not used"))
+    }
+    async fn list_emails(
+        &mut self,
+        _: &RemoteMailboxId,
+        _: &PageRequest,
+    ) -> Result<EmailPage, MailError> {
+        Err(MailError::Unsupported("not used"))
+    }
+    async fn get_emails(&mut self, _: &[RemoteEmailId]) -> Result<Vec<EmailSummary>, MailError> {
+        Err(MailError::Unsupported("not used"))
+    }
+    async fn fetch_raw(&mut self, id: &RemoteEmailId) -> Result<Vec<u8>, MailError> {
+        let size = *self.sizes.get(id).ok_or(MailError::NotFound)?;
+        Ok(self.template[..size.min(self.template.len())].to_vec())
+    }
+    async fn current_state(&mut self, _: &SyncScope) -> Result<SyncToken, MailError> {
+        Ok(SyncToken("s1".into()))
+    }
+    async fn changes(&mut self, _: &SyncScope, _: &SyncToken) -> Result<ChangesOutcome, MailError> {
+        Err(MailError::Unsupported("not used"))
+    }
+    async fn list_ids(
+        &mut self,
+        _: &RemoteMailboxId,
+        _: Option<&PageCursor>,
+        _: u32,
+    ) -> Result<IdPage, MailError> {
+        Err(MailError::Unsupported("not used"))
+    }
+}
+
+fn caps() -> MailCapabilities {
+    MailCapabilities {
+        mailboxes: true,
+        email_in_several_mailboxes: true,
+        sync_scope: SyncScopeKind::Account,
+        change_tracking: ChangeTracking::Exact,
+        custom_keywords: true,
+        stable_mailbox_ids: true,
+        server_preview: true,
+        server_threads: false,
+        server_search: false,
+        list_by_date: false,
+        list_ids: true,
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// The body prefetch (card p2-38, D49) over the spread mailbox with a Junk
+/// folder (a tenth of the mail, never prefetched) in place of the fifth
+/// folder, every folder's headers already listed and the newest 2,000
+/// bodies held: the
+/// core's background steps run to the end against a backend that answers
+/// from memory, so each step's time is the store's and the core's work
+/// that a step adds to the network's. The store's candidate query and the
+/// cache usage are also timed alone, before the prefetch and at its end.
+fn prefetch(dir: &Path, r: &mut Report) {
+    use nomailer_core::prefetch::{Background, Step};
+    use nomailer_core::shell::UnknownConditions;
+    use nomailer_core::shell::persistence::BodyQuery;
+
+    let names = ["inbox", "sent", "archive", "work", "junk"];
+    let folder_of = |i: usize| if i % 10 < 6 { 0 } else { 1 + i % 4 };
+    let summaries = emails(&names, folder_of);
+    let wanted = (0..TOTAL - 2000).filter(|i| folder_of(*i) != 4).count();
+    // `NOMAILER_PERF_PREFETCH_STEPS=<n>` stops after n steps, to compare
+    // builds on the same part of the work.
+    let most: Option<usize> = std::env::var("NOMAILER_PERF_PREFETCH_STEPS")
+        .ok()
+        .map(|v| v.parse().unwrap());
+    let path = dir.join("prefetch.sqlite");
+    let account = build(&path, &names, &summaries, r);
+    let store = SqliteStore::open(&path).unwrap();
+    for m in store.mailboxes(account).unwrap() {
+        store.set_mailbox_backfill(m.id, None, true).unwrap();
+    }
+    store.set_mail_state(account, Some("s1")).unwrap();
+    let mut backend = Bodies {
+        caps: caps(),
+        template: {
+            let mut t = raw_message(0);
+            t.resize(64 * 1024, b' ');
+            t
+        },
+        sizes: summaries
+            .iter()
+            .map(|e| (e.id.clone(), usize::try_from(e.size).unwrap()))
+            .collect(),
+    };
+    // A day after the newest message: every message is inside the default
+    // window of three months, the newest 7 days count as recent.
+    let now = summaries[TOTAL - 1].received_at.unwrap() + 86_400;
+    let query = BodyQuery {
+        received_since: None,
+        skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
+        max_size: nomailer_core::prefetch::MAX_PREFETCH_SIZE,
+        limit: 200,
+    };
+    let queries = |r: &mut Report, when: &str| {
+        let found = r.timed(
+            &format!("prefetch candidates (200), {when}"),
+            Some(PREFETCH_QUERY_BUDGET),
+            || store.emails_without_body(account, &query).unwrap(),
+        );
+        r.timed(
+            &format!("prefetch cache usage, {when}"),
+            Some(PREFETCH_QUERY_BUDGET),
+            || store.body_usage(account).unwrap(),
+        );
+        found.len()
+    };
+    queries(r, "2,000 bodies held");
+    let mut background = Background::new();
+    let mut times: Vec<Duration> = Vec::new();
+    let mut stored_total = 0;
+    let started = Instant::now();
+    loop {
+        let step = Instant::now();
+        let out = ready(background.step(
+            &mut backend,
+            &store,
+            account,
+            None,
+            None,
+            &UnknownConditions,
+            now,
+        ))
+        .unwrap();
+        times.push(step.elapsed());
+        match out {
+            Step::Bodies { stored, .. } => stored_total += stored,
+            Step::Done => break,
+            other => panic!("unexpected step {other:?}"),
+        }
+        if times.len().is_multiple_of(250) {
+            let recent = &times[times.len() - 250..];
+            println!(
+                "PERF   after {} steps ({stored_total} bodies): last 250 steps {:.1} ms on average",
+                times.len(),
+                ms(recent.iter().sum::<Duration>() / 250)
+            );
+        }
+        if most.is_some_and(|n| times.len() >= n) {
+            break;
+        }
+    }
+    let total = started.elapsed();
+    let steps = times.len();
+    let mut sorted = times.clone();
+    sorted.sort();
+    let pick = |q: f64| sorted[((steps - 1) as f64 * q) as usize];
+    let first: Duration = times[..steps.min(20)].iter().sum::<Duration>() / steps.min(20) as u32;
+    let last: Duration = times[steps.saturating_sub(21)..steps - 1]
+        .iter()
+        .sum::<Duration>()
+        / 20;
+    println!(
+        "PERF prefetch: {stored_total} bodies in {steps} steps, {:.1} s in all; \
+         per step median {:.1} ms, p95 {:.1} ms, slowest {:.1} ms; first 20 {:.1} ms, last 20 {:.1} ms \
+         (budget {} ms)",
+        total.as_secs_f64(),
+        ms(pick(0.5)),
+        ms(pick(0.95)),
+        ms(pick(1.0)),
+        ms(first),
+        ms(last),
+        PREFETCH_STEP_BUDGET.as_millis()
+    );
+    if pick(0.95) > PREFETCH_STEP_BUDGET {
+        r.misses
+            .push(format!("prefetch step p95: {:.1} ms", ms(pick(0.95))));
+    }
+    if most.is_some() {
+        queries(r, &format!("after {steps} steps"));
+        return;
+    }
+    assert_eq!(queries(r, "every body held"), 0);
+    // Every message fits the default limit; Junk is left out.
+    assert_eq!(stored_total, wanted);
+    // A smaller limit (Settings): the next step evicts down to 90 % of it,
+    // outside the window first and then the oldest inside it.
+    let usage = store.body_usage(account).unwrap();
+    let limit_mb = usage / (1024 * 1024) / 2;
+    store.set_body_policy(account, 3, limit_mb).unwrap();
+    let out = r.timed(
+        &format!(
+            "prefetch step evicting {} MB down to 90 % of {limit_mb} MB",
+            usage / (1024 * 1024)
+        ),
+        Some(PREFETCH_EVICT_BUDGET),
+        || {
+            ready(background.step(
+                &mut backend,
+                &store,
+                account,
+                None,
+                None,
+                &UnknownConditions,
+                now,
+            ))
+            .unwrap()
+        },
+    );
+    assert!(
+        matches!(out, Step::Bodies { evicted, .. } if evicted > 0),
+        "{out:?}"
+    );
+    assert!(store.body_usage(account).unwrap() <= limit_mb * 1024 * 1024);
+    println!(
+        "PERF prefetch db size: {} MB",
+        std::fs::metadata(&path).unwrap().len() / 1_000_000
+    );
+}
+
 /// Drives a future that never waits, as the in-memory backend's do.
 fn ready<F: std::future::Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
@@ -902,6 +1147,26 @@ fn perf_50k() {
     println!("PERF == header backfill of 50,000 messages into an empty store ==");
     backfill(&dir, &mut r);
 
+    std::fs::remove_dir_all(&dir).ok();
+    if cfg!(debug_assertions) {
+        println!("PERF debug build: budgets not checked");
+    } else {
+        assert!(r.misses.is_empty(), "over budget: {:?}", r.misses);
+    }
+}
+
+/// The body prefetch on its own (card p2-38), so that it can be run
+/// without the rest: `cargo test -p nomailer-store-sqlite --release --
+/// --ignored --nocapture perf_50k_prefetch`. The filter `perf_50k` runs it
+/// with the rest.
+#[test]
+#[ignore = "benchmark; run explicitly"]
+fn perf_50k_prefetch() {
+    let dir = std::env::temp_dir().join(format!("nomailer-perf-prefetch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = Report { misses: Vec::new() };
+    println!("PERF == body prefetch of 48,000 messages ==");
+    prefetch(&dir, &mut r);
     std::fs::remove_dir_all(&dir).ok();
     if cfg!(debug_assertions) {
         println!("PERF debug build: budgets not checked");

@@ -570,6 +570,38 @@ CREATE INDEX emails_follow_up_reminders ON emails (account_id)
 CREATE INDEX emails_muted ON emails (account_id)
     WHERE instr(' ' || keywords, ' $muted') > 0;
 ",
+    // Schema 34 (card p2-38): the size of an email's stored body, copied
+    // onto the email and kept in step by triggers on `bodies`, NULL when
+    // none is stored. `bodies.size` sits after the raw message in each row,
+    // so reading it walked every overflow page of every body: the cache
+    // usage read the whole cache at each prefetch step, and the prefetch's
+    // candidate query looked up every email that already had its body.
+    // The two partial indexes serve those reads from the emails alone: the
+    // emails without a body in the prefetch's order, and the body sizes
+    // with what the usage filters on. The copy is filled in one pass over
+    // the bodies, which reads every body once.
+    "
+ALTER TABLE emails ADD COLUMN body_size INTEGER;
+UPDATE emails
+   SET body_size = (SELECT coalesce(b.size, length(b.raw)) FROM bodies b WHERE b.email_id = emails.id)
+ WHERE id IN (SELECT email_id FROM bodies);
+CREATE INDEX emails_without_body ON emails (account_id, received_at DESC, id DESC)
+    WHERE body_size IS NULL;
+CREATE INDEX emails_body_sizes ON emails (account_id, body_size, remote_id)
+    WHERE body_size IS NOT NULL;
+CREATE TRIGGER bodies_size_on_insert AFTER INSERT ON bodies
+BEGIN
+    UPDATE emails SET body_size = coalesce(NEW.size, length(NEW.raw)) WHERE id = NEW.email_id;
+END;
+CREATE TRIGGER bodies_size_on_update AFTER UPDATE OF raw, size ON bodies
+BEGIN
+    UPDATE emails SET body_size = coalesce(NEW.size, length(NEW.raw)) WHERE id = NEW.email_id;
+END;
+CREATE TRIGGER bodies_size_on_delete AFTER DELETE ON bodies
+BEGIN
+    UPDATE emails SET body_size = NULL WHERE id = OLD.email_id;
+END;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -3614,6 +3646,128 @@ mod tests {
         );
         drop(store);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The schema-34 copy of each body's size onto its email (card p2-38):
+    /// filled from the bodies a database already holds, then kept in step
+    /// with every write of a body, an eviction and an email's removal.
+    #[test]
+    fn body_sizes_follow_the_bodies() {
+        let path = std::env::temp_dir().join(format!("nomailer-v33-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            for (index, migration) in MIGRATIONS.iter().take(33).enumerate() {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(migration).unwrap();
+                after_migration(index + 1, &tx).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO accounts (id, name, session_url, username)
+                     VALUES (1, 'A', 'https://jmap.example.test', 'a@example.test');
+                 INSERT INTO emails (id, account_id, remote_id, from_json, keywords, size, received_at)
+                     VALUES (1, 1, 'e1', '[]', '', 1, 10), (2, 1, 'e2', '[]', '', 1, 20),
+                            (3, 1, 'e3', '[]', '', 1, 30);
+                 INSERT INTO bodies (email_id, raw, size) VALUES (1, X'48656C6C6F', 5);
+                 INSERT INTO bodies (email_id, raw) VALUES (2, X'4869');
+                 PRAGMA user_version = 33;",
+            )
+            .unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        let sizes = |store: &SqliteStore| -> Vec<Option<i64>> {
+            store
+                .conn()
+                .unwrap()
+                .prepare("SELECT body_size FROM emails ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        // A body stored before schema 19 without its size is measured.
+        assert_eq!(sizes(&store), [Some(5), Some(2), None]);
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 7);
+        store.set_raw_body(EmailId(3), b"abc", 1).unwrap();
+        store.set_raw_body(EmailId(1), b"replaced!", 1).unwrap();
+        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3)]);
+        // Opening a message changes no size.
+        store.set_body_opened(EmailId(1), 2).unwrap();
+        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3)]);
+        let evicted = store
+            .evict_bodies(
+                AccountId(1),
+                &Eviction {
+                    target: 10,
+                    window_start: Some(0),
+                    in_window_before: Some(25),
+                    keep: &[],
+                },
+            )
+            .unwrap();
+        // Oldest inside the window first: email 1 (9 octets) brings 14 to 5.
+        assert_eq!((evicted.count, evicted.freed, evicted.usage), (1, 9, 5));
+        assert_eq!(sizes(&store), [None, Some(2), Some(3)]);
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 5);
+        store
+            .conn()
+            .unwrap()
+            .execute("DELETE FROM emails WHERE id = 2", [])
+            .unwrap();
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 3);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The prefetch's candidate query and the cache usage read the partial
+    /// indexes of schema 34 and never the bodies (card p2-38): with a time,
+    /// the candidates are a range of the index, not a walk to its end.
+    #[test]
+    fn prefetch_reads_use_their_index() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn().unwrap();
+        let plan = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Vec<String> {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(params, |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let args: [&dyn rusqlite::ToSql; 5] = [&1, &Some(5_i64), &10, &"[]", &10];
+        let with_time = plan(&bodies::without_body_query(true), &args);
+        assert!(
+            with_time.iter().any(|s| s.starts_with(
+                "SEARCH e USING INDEX emails_without_body (account_id=? AND received_at>?)"
+            )),
+            "{with_time:?}"
+        );
+        let any_time = plan(&bodies::without_body_query(false), &args);
+        assert!(
+            any_time
+                .iter()
+                .any(|s| s.starts_with("SEARCH e USING INDEX emails_without_body (account_id=?)")),
+            "{any_time:?}"
+        );
+        for steps in [&with_time, &any_time] {
+            assert!(
+                !steps
+                    .iter()
+                    .any(|s| s.contains("bodies") || s.contains("TEMP B-TREE")),
+                "{steps:?}"
+            );
+        }
+        let usage = plan(bodies::USAGE_QUERY, &[&1]);
+        assert!(
+            usage
+                .iter()
+                .any(|s| s.starts_with("SEARCH e USING COVERING INDEX emails_body_sizes")),
+            "{usage:?}"
+        );
+        assert!(!usage.iter().any(|s| s.contains("bodies")), "{usage:?}");
     }
 
     #[test]
