@@ -81,6 +81,10 @@ const PREFETCH_QUERY_BUDGET: Duration = Duration::from_millis(20);
 /// (2026-12-05: 250 ms for 462 MB).
 const PREFETCH_EVICT_BUDGET: Duration = Duration::from_millis(1000);
 
+/// The migration to schema 34 on the prefetched mailbox (card p2-38); it
+/// runs before the first window shows.
+const MIGRATION_BUDGET: Duration = Duration::from_secs(5);
+
 /// A fixed clock for the queue; nothing here sleeps.
 struct FixedClock;
 
@@ -787,6 +791,9 @@ fn prefetch(dir: &Path, r: &mut Report) {
     assert_eq!(queries(r, "every body held"), 0);
     // Every message fits the default limit; Junk is left out.
     assert_eq!(stored_total, wanted);
+    drop(store);
+    migration(&path, r);
+    let store = SqliteStore::open(&path).unwrap();
     // A smaller limit (Settings): the next step evicts down to 90 % of it,
     // outside the window first and then the oldest inside it.
     let usage = store.body_usage(account).unwrap();
@@ -820,6 +827,66 @@ fn prefetch(dir: &Path, r: &mut Report) {
         "PERF prefetch db size: {} MB",
         std::fs::metadata(&path).unwrap().len() / 1_000_000
     );
+}
+
+/// The migration to schema 34 (card p2-38) on the prefetched mailbox: a
+/// copy is taken back to schema 33 (the copy of the body sizes, its indexes
+/// and triggers removed) and opened, which fills the copy from every body.
+/// The two ways to read a body's size are then timed alone on the copy:
+/// `bodies.size` sits after the raw message in each row, `length(raw)` is
+/// in the row's header. The page cache is warm (the bodies were just
+/// written), so a first launch after the update may take longer.
+fn migration(path: &Path, r: &mut Report) {
+    let copy = path.with_extension("v33.sqlite");
+    {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+    std::fs::copy(path, &copy).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&copy).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER bodies_size_on_insert;
+             DROP TRIGGER bodies_size_on_update;
+             DROP TRIGGER bodies_size_on_delete;
+             DROP INDEX emails_without_body;
+             DROP INDEX emails_body_sizes;
+             ALTER TABLE emails DROP COLUMN body_size;
+             PRAGMA user_version = 33;",
+        )
+        .unwrap();
+        let (bodies, bytes): (i64, i64) = conn
+            .query_row("SELECT count(*), sum(length(raw)) FROM bodies", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        println!(
+            "PERF schema 33 copy: {bodies} bodies, {} MB of bodies, {} MB database",
+            bytes / 1_000_000,
+            std::fs::metadata(&copy).unwrap().len() / 1_000_000
+        );
+    }
+    // Timed first, before anything else reads the bodies of the copy.
+    let store = r.timed(
+        "open at schema 33: migration to schema 34",
+        Some(MIGRATION_BUDGET),
+        || SqliteStore::open(&copy).unwrap(),
+    );
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&copy).unwrap();
+        let by_length: i64 = r.timed("sum of length(raw) over every body", None, || {
+            conn.query_row("SELECT sum(length(raw)) FROM bodies", [], |row| row.get(0))
+                .unwrap()
+        });
+        let by_size: i64 = r.timed("sum of bodies.size over every body", None, || {
+            conn.query_row("SELECT sum(size) FROM bodies", [], |row| row.get(0))
+                .unwrap()
+        });
+        assert_eq!(by_length, by_size);
+    }
+    std::fs::remove_file(&copy).ok();
 }
 
 /// Drives a future that never waits, as the in-memory backend's do.

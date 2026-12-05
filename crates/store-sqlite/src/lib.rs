@@ -578,12 +578,14 @@ CREATE INDEX emails_muted ON emails (account_id)
     // candidate query looked up every email that already had its body.
     // The two partial indexes serve those reads from the emails alone: the
     // emails without a body in the prefetch's order, and the body sizes
-    // with what the usage filters on. The copy is filled in one pass over
-    // the bodies, which reads every body once.
+    // with what the usage filters on. The copy is filled from `length(raw)`,
+    // which SQLite reads from each row's header, not from `bodies.size`,
+    // which would walk every body again; the two are equal (every write
+    // since schema 19 stores `size = length(raw)`).
     "
 ALTER TABLE emails ADD COLUMN body_size INTEGER;
 UPDATE emails
-   SET body_size = (SELECT coalesce(b.size, length(b.raw)) FROM bodies b WHERE b.email_id = emails.id)
+   SET body_size = (SELECT length(b.raw) FROM bodies b WHERE b.email_id = emails.id)
  WHERE id IN (SELECT email_id FROM bodies);
 CREATE INDEX emails_without_body ON emails (account_id, received_at DESC, id DESC)
     WHERE body_size IS NULL;
