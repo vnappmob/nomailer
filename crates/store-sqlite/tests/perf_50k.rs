@@ -68,12 +68,17 @@ const BACKFILL_PAGE_BUDGET: Duration = Duration::from_millis(1000);
 /// One step of the body prefetch (card p2-38, D49): the store's and the
 /// core's work around one batch of downloads, the network excluded. No
 /// stated target; small next to the network so that the prefetch does not
-/// keep a processor busy.
-const PREFETCH_STEP_BUDGET: Duration = Duration::from_millis(1000);
-/// The prefetch's candidate query and cache usage, each on its own.
-const PREFETCH_QUERY_BUDGET: Duration = Duration::from_millis(1000);
+/// keep a processor busy. Checked on the 95th percentile of the steps. Set
+/// from the first run after the card (2026-12-05: median 16 ms, p95 27 ms,
+/// mostly storing and indexing the 25 bodies; 0.1.19 took 191 ms a step
+/// after 15,000 bodies and grew with the cache).
+const PREFETCH_STEP_BUDGET: Duration = Duration::from_millis(100);
+/// The prefetch's candidate query and cache usage, each on its own
+/// (2026-12-05: at most 5 ms and 2 ms with every body held).
+const PREFETCH_QUERY_BUDGET: Duration = Duration::from_millis(20);
 /// A prefetch step that evicts half the cache: rare (after a smaller limit,
-/// or once every tenth of the limit fetched), and it holds the store.
+/// or once every tenth of the limit fetched), and it holds the store
+/// (2026-12-05: 250 ms for 462 MB).
 const PREFETCH_EVICT_BUDGET: Duration = Duration::from_millis(1000);
 
 /// A fixed clock for the queue; nothing here sleeps.

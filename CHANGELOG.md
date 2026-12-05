@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Much less CPU while messages are downloaded in the background.** With a large mailbox, NoMailer used about 10 % of a CPU core while it downloaded the contents of recent messages for offline reading, and the cost grew as more messages were downloaded. Each step of that download no longer reads every stored message to find the next ones and to check the storage limit. What is downloaded, in which order, and the storage limit are unchanged. The first start after the update reads the stored messages once to prepare this.
+
 ## [0.1.19] - 2026-12-05
 
 ### Fixed

@@ -3667,11 +3667,16 @@ mod tests {
             conn.execute_batch(
                 "INSERT INTO accounts (id, name, session_url, username)
                      VALUES (1, 'A', 'https://jmap.example.test', 'a@example.test');
+                 INSERT INTO accounts (id, name, session_url, username, parent_id)
+                     VALUES (2, 'Shared', 'https://jmap.example.test', 'a@example.test', 1);
                  INSERT INTO emails (id, account_id, remote_id, from_json, keywords, size, received_at)
                      VALUES (1, 1, 'e1', '[]', '', 1, 10), (2, 1, 'e2', '[]', '', 1, 20),
-                            (3, 1, 'e3', '[]', '', 1, 30);
+                            (3, 1, 'e3', '[]', '', 1, 30), (4, 2, 'e4', '[]', '', 1, 40),
+                            (5, 1, 'computer:e5', '[]', '', 1, 15);
                  INSERT INTO bodies (email_id, raw, size) VALUES (1, X'48656C6C6F', 5);
                  INSERT INTO bodies (email_id, raw) VALUES (2, X'4869');
+                 INSERT INTO bodies (email_id, raw, size) VALUES (4, X'4869', 2);
+                 INSERT INTO bodies (email_id, raw, size) VALUES (5, X'414243', 3);
                  PRAGMA user_version = 33;",
             )
             .unwrap();
@@ -3689,14 +3694,16 @@ mod tests {
                 .unwrap()
         };
         // A body stored before schema 19 without its size is measured.
-        assert_eq!(sizes(&store), [Some(5), Some(2), None]);
-        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 7);
+        assert_eq!(sizes(&store), [Some(5), Some(2), None, Some(2), Some(3)]);
+        // The linked account's body counts, local mail does not.
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 9);
+        assert_eq!(store.body_usage(AccountId(2)).unwrap(), 9);
         store.set_raw_body(EmailId(3), b"abc", 1).unwrap();
         store.set_raw_body(EmailId(1), b"replaced!", 1).unwrap();
-        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3)]);
+        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3), Some(2), Some(3)]);
         // Opening a message changes no size.
         store.set_body_opened(EmailId(1), 2).unwrap();
-        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3)]);
+        assert_eq!(sizes(&store), [Some(9), Some(2), Some(3), Some(2), Some(3)]);
         let evicted = store
             .evict_bodies(
                 AccountId(1),
@@ -3708,16 +3715,17 @@ mod tests {
                 },
             )
             .unwrap();
-        // Oldest inside the window first: email 1 (9 octets) brings 14 to 5.
-        assert_eq!((evicted.count, evicted.freed, evicted.usage), (1, 9, 5));
-        assert_eq!(sizes(&store), [None, Some(2), Some(3)]);
-        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 5);
+        // Oldest inside the window first, local mail never: email 1 (9
+        // octets) brings 16 to 7.
+        assert_eq!((evicted.count, evicted.freed, evicted.usage), (1, 9, 7));
+        assert_eq!(sizes(&store), [None, Some(2), Some(3), Some(2), Some(3)]);
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 7);
         store
             .conn()
             .unwrap()
             .execute("DELETE FROM emails WHERE id = 2", [])
             .unwrap();
-        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 3);
+        assert_eq!(store.body_usage(AccountId(1)).unwrap(), 5);
         drop(store);
         let _ = std::fs::remove_file(&path);
     }
