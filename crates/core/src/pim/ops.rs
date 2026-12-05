@@ -1147,10 +1147,16 @@ pub async fn run_due<B: PimBackend, S: Store + PimStore, C: Clock>(
                 report.done += 1;
             }
             Err(PimOpError::Removed) => {
-                // Deleted on the server meanwhile: nothing to roll back,
-                // but the change was not made.
+                // Deleted on the server meanwhile: nothing to roll back. An
+                // edit or an answer was not made; a Decline wanted the
+                // meeting gone, and it is (card ux-87).
                 store.finish_operation(op.id)?;
-                record(RefusalReason::Gone)?;
+                if !pending
+                    .as_ref()
+                    .is_some_and(|p| p.action() == refused::RefusedAction::Decline)
+                {
+                    record(RefusalReason::Gone)?;
+                }
                 report.done += 1;
             }
             Err(PimOpError::Store(e)) => {

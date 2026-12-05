@@ -2034,3 +2034,43 @@ fn a_save_that_writes_nothing_keeps_the_refusal() {
     e.run();
     assert_eq!(e.refused().len(), 1);
 }
+
+#[test]
+fn a_decline_or_delete_of_an_item_gone_on_the_server_records_nothing() {
+    // The user wanted the meeting or the event gone, and it is: done, not
+    // refused (card ux-87). An accept of a gone meeting is still reported.
+    let e = env();
+    e.server
+        .put(PimKind::Calendar, "m", meeting("needs-action", "accepted"));
+    e.server.put(
+        PimKind::Calendar,
+        "x",
+        event("Dentist", "2026-11-26T09:00:00"),
+    );
+    e.sync(PimKind::Calendar);
+    let objects = e.objects(PimKind::Calendar);
+    let meeting_id = objects.iter().find(|o| o.uid == "uid-review").unwrap().id;
+    let dentist = objects.iter().find(|o| o.uid == "uid-Dentist").unwrap().id;
+    e.answer("declined");
+    ops::delete_object(&e.store, &e.clock, dentist).unwrap();
+    e.server.remove(PimKind::Calendar, "m");
+    e.server.remove(PimKind::Calendar, "x");
+    let r = e.run();
+    assert_eq!((r.failed, r.rolled_back), (0, 0));
+    assert!(e.refused().is_empty());
+    assert!(e.store.object(meeting_id).unwrap().is_none());
+    assert!(e.store.object(dentist).unwrap().is_none());
+
+    e.server
+        .put(PimKind::Calendar, "m2", meeting("needs-action", "accepted"));
+    e.sync(PimKind::Calendar);
+    e.answer("accepted");
+    e.server.remove(PimKind::Calendar, "m2");
+    e.run();
+    let listed = e.refused();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].change.action, listed[0].change.reason),
+        (RefusedAction::Accept, RefusalReason::Gone)
+    );
+}
