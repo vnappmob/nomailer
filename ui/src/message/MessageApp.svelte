@@ -239,6 +239,7 @@
           error={null}
           confirmDestroy={confirmDelete}
           {zoom}
+          invitationCard={false}
           onreply={(mode) => void reply(mode)}
           onopened={() => undefined}
           onconfirm={() => void remove()}

@@ -43,6 +43,7 @@
     oncategorize,
     onfollowup,
     readOnly = false,
+    invitationCard = true,
     ondragattachment,
     onsaveall,
     onprint,
@@ -97,6 +98,8 @@
     onprivacy?: () => void;
     /** A message file or a message in a read-only view: no reply buttons, no invitation card (card p4-20). */
     readOnly?: boolean;
+    /** False in the message window, whose capability grants no calendar commands (card ux-88): no invitation card; answer from the main window. */
+    invitationCard?: boolean;
     /** Saves the attachments with these indexes into one folder (card ux-26); no "Save all…" without it. */
     onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
@@ -260,7 +263,7 @@
             />
           {/key}
         {/if}
-        {#if message && bridge.calendar.available && !readOnly}
+        {#if message && bridge.calendar.available && !readOnly && invitationCard}
           <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} />
         {/if}
       </div>
