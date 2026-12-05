@@ -186,6 +186,7 @@
     saveListSort,
     saveSavedSearches,
     shownSearchFolders,
+    UNREAD_MAIL,
     savedSearch,
     subtree,
     type SavedSearch,
@@ -207,6 +208,7 @@
     type TreeRow,
   } from "./lib/folderTree";
   import { addressLabel, fileSize, initials, mailboxTree, readingDate } from "./lib/format";
+  import { folderHint } from "./lib/folderNames";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
@@ -305,6 +307,8 @@
    * selected message, so commands of one account act on its account.
    */
   let view = $state<UnifiedName | null>(null);
+  /** The one account a view covers: Unread Mail of that account (card ux-28, D87); null for the views of every account. */
+  let viewOnly = $state<number | null>(null);
   /** The rows of the list. Raw, not a deep proxy: it is always replaced whole, and a
    * folder can hold 50,000 rows, which a deep proxy made slow to lay out (card p1-exit-01). */
   let emails = $state.raw<EmailRow[]>([]);
@@ -573,7 +577,7 @@
   let savedSearches = $state<SavedSearch[]>([]);
   let searchesOpen = $state(true);
   let activeSaved = $state<string | null>(null);
-  let savedMenu = $state<{ x: number; y: number; search: SavedSearch } | null>(null);
+  let savedMenu = $state<{ x: number; y: number; search: SavedSearch; of: Account } | null>(null);
   /** The date choice of the filter row, so a saved search keeps "past 7 days" rather than dates. */
   let datePreset = $state<DatePreset>("any");
   /** The search scope the user chose (D68); null for the default of what is shown. */
@@ -735,6 +739,8 @@
   const conversational = $derived(grouped && searched === null && (view === null || view === "inboxes"));
   /** The accounts the unified views cover (D50): the user's own, in order. */
   const included = $derived(unifiedAccounts(accounts));
+  /** The accounts the open view lists: one for Unread Mail, else every included account. */
+  const viewAccounts = $derived(view !== null && viewOnly !== null ? [viewOnly] : included);
   /** The "All accounts" section: two or more own accounts, in a shell that stores every folder (not the web client). */
   const showUnified = $derived(bridge?.unifiedViews === true && showsUnified(accounts));
   /** What decides the search scope's choices (D68): the account the search started from, not the one a row made current. */
@@ -743,14 +749,17 @@
     mailboxId: view === null ? mailboxId : null,
     accountId: searched !== null && searchHome !== null ? searchHome : (account?.id ?? null),
     allOffered: showUnified && filter === null,
+    viewOnly: view !== null ? viewOnly : null,
   });
   const scopeOptions = $derived(scopeChoices(scopeContext).map((value) => ({ value, label: SCOPE_LABELS[value] })));
   const scope = $derived(effectiveScope(scopeChoice, scopeContext));
   /** The list holds rows of several accounts: a unified view, or a search across accounts (D68). */
-  const listAcross = $derived(searched !== null ? new Set(searchTargets.map((t) => t.accountId)).size > 1 : view !== null);
+  const listAcross = $derived(searched !== null ? new Set(searchTargets.map((t) => t.accountId)).size > 1 : view !== null && viewOnly === null);
   const viewCounts = $derived(
     unifiedCounts(account && mailboxes.length > 0 ? { ...folderSets, [account.id]: mailboxes } : folderSets, included),
   );
+  /** The stored folders of every account, the open account's live list included. */
+  const unreadFolders = $derived(account && mailboxes.length > 0 ? { ...folderSets, [account.id]: mailboxes } : folderSets);
   const tree = $derived(mailboxTree(mailboxes));
   /** The accounts the folder pane shows: all, or the filtered one with its linked accounts (D53). */
   const shownAccounts = $derived(paneAccounts(accounts, filter));
@@ -803,6 +812,15 @@
   /** The folders shown in an account's section: the open account's live list, the stored one of the others. */
   function foldersOf(id: number): Mailbox[] {
     return id === account?.id ? mailboxes : (folderSets[id] ?? []);
+  }
+
+  /** The tooltip of a folder row: its account where rows are marked, then where its shown name comes from (card ux-28, D87). */
+  function folderTitle(m: Mailbox, owner: Account | null, marked: boolean): string | undefined {
+    const lines: string[] = [];
+    if (marked && owner) lines.push(`${owner.name} · ${owner.username}`);
+    const hint = folderHint(m, owner ? foldersOf(owner.id) : mailboxes);
+    if (hint) lines.push(hint);
+    return lines.length > 0 ? lines.join("\n") : undefined;
   }
 
   /** New folder (card p6-03): opens the dialog for the account, under `parentId` or at the top. */
@@ -1318,8 +1336,8 @@
     // The Unread view is the filter's own, so it is never filtered further.
     const read = name === "unread" ? "all" : readFilter;
     return name === "inboxes" && grouped
-      ? b.listViewConversations(included, offset, limit, read, listSort)
-      : b.listViewEmails(name, included, offset, limit, { ...listSort, read });
+      ? b.listViewConversations(viewAccounts, offset, limit, read, listSort)
+      : b.listViewEmails(name, viewAccounts, offset, limit, { ...listSort, read });
   }
 
   /** The folders of an account: the open account's live list, the stored one of the others. */
@@ -1383,13 +1401,14 @@
   }
 
   /** Opens a unified view (D50): every included account's mail that the view selects. */
-  async function selectView(name: UnifiedName, keepFilter = false) {
+  async function selectView(name: UnifiedName, keepFilter = false, only: number | null = null) {
     if (!bridge) return;
     if (!keepFilter) readFilter = "all";
     heldRows.clear();
-    // The unified views cover every account (D53).
-    railFilter = null;
+    // The unified views cover every account (D53); Unread Mail covers one and keeps the filter.
+    if (only === null) railFilter = null;
     clearSearch();
+    viewOnly = only;
     view = name;
     mailboxId = null;
     selected = null;
@@ -1663,7 +1682,7 @@
     void loadFolderSets(id);
     if (account?.id !== id) {
       // A unified view shows every included account's mail (D50).
-      if (listAcross && (searched !== null ? searchTargets.some((t) => t.accountId === id) : included.includes(id))) {
+      if (listAcross && (searched !== null ? searchTargets.some((t) => t.accountId === id) : viewAccounts.includes(id))) {
         await refresh().catch(() => undefined);
       }
       return;
@@ -1820,7 +1839,9 @@
   const editWhenBack = new Set<number>();
   /** The mailbox quota of each account the server reports one for (cards p4-15 and ux-71). */
   /** The folder or view the message list shows, as its heading says it. */
-  const listTitle = $derived(searched !== null ? "Search results" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? ""));
+  const listTitle = $derived(
+    searched !== null ? "Search results" : view !== null ? (viewOnly !== null ? UNREAD_MAIL.name : viewLabel(view)) : (currentMailbox?.name ?? ""),
+  );
 
   let quotas = $state<Record<number, Quota>>({});
   /** Whether each account's folder pane section shows its mailbox space line (card ux-71); on unless turned off. */
@@ -2839,7 +2860,7 @@
     const targets = scopeTargets(
       scope,
       scopeContext,
-      included,
+      viewAccounts,
       (id) => accountFolders(id).find((m) => m.role === "inbox")?.id ?? null,
       filters.mailboxId,
     );
@@ -4056,6 +4077,11 @@
 
   /** A row of Search folders: the account's search runs on that account. */
   async function openSaved(a: Account, s: SavedSearch) {
+    if (s.id === UNREAD_MAIL.id) {
+      // A view of the account's unread mail, not a search (card ux-28, D87); the rows say their account.
+      await selectView("unread", false, a.id);
+      return;
+    }
     if (a.id !== account?.id) {
       await openAccountAtInbox(a);
       savedSearches = loadSavedSearches(() => localStorage, a.id);
@@ -4111,6 +4137,7 @@
       savedMenu = null;
       work();
     };
+    if (s.id === UNREAD_MAIL.id) return [{ label: "Open", onselect: choose(() => void openSaved(savedMenu!.of, s)) }];
     if (s.id === "flagged") return [{ label: "Open", onselect: choose(() => runSaved(s)) }];
     return [
       { label: "Open", onselect: choose(() => runSaved(s)) },
@@ -4291,8 +4318,8 @@
       data-folder
       data-view={name}
       data-pinned={pinned ? "" : undefined}
-      tabindex={view === name ? 0 : -1}
-      class:active={view === name && searched === null}
+      tabindex={view === name && viewOnly === null ? 0 : -1}
+      class:active={view === name && viewOnly === null && searched === null}
       style:padding-left="0.8rem"
       onclick={() => void selectView(name)}
       oncontextmenu={(e) => {
@@ -4320,7 +4347,7 @@
     data-folder={m.id}
     class:marked={mark}
     style={mark && owner ? accountColourStyle(accounts, owner.id) : undefined}
-    title={mark && owner ? `${owner.name} · ${owner.username}` : undefined}
+    title={folderTitle(m, owner, mark)}
     tabindex={m.id === mailboxId ? 0 : -1}
     class:active={m.id === mailboxId}
     class:drop={dropTarget === m.id}
@@ -4521,7 +4548,9 @@
                             tabindex="-1"
                             class="search-folder"
                             class:marked={mark}
-                            class:active={activeSaved === s.id && r.account.id === account?.id && searched !== null}
+                            class:active={s.id === UNREAD_MAIL.id
+                              ? view === "unread" && viewOnly === r.account.id && searched === null
+                              : activeSaved === s.id && r.account.id === account?.id && searched !== null}
                             style:padding-left="0.8rem"
                             style={mark ? accountColourStyle(accounts, r.account.id) : undefined}
                             title={mark ? `${r.account.name} · ${r.account.username}` : undefined}
@@ -4530,12 +4559,15 @@
                               e.preventDefault();
                               const at = { x: e.clientX, y: e.clientY };
                               // Its actions act on its own account, so it opens first (D56).
-                              if (r.account.id !== account?.id) await openAccountAtInbox(r.account);
-                              savedMenu = { ...at, search: s };
+                              if (r.account.id !== account?.id && s.id !== UNREAD_MAIL.id) await openAccountAtInbox(r.account);
+                              savedMenu = { ...at, search: s, of: r.account };
                             }}
-                            ><span class="label"><Icon name={s.id === "flagged" ? "flag" : "search"} size={14} /><span class="name">{s.name}</span
+                            ><span class="label"><Icon name={s.id === "flagged" ? "flag" : s.id === UNREAD_MAIL.id ? "unread" : "search"} size={14} /><span class="name">{s.name}</span
                               >{#if mark}<span class="of-account" data-of-account>{r.account.name}</span>{/if}</span
-                            ></button
+                            >{#if s.id === UNREAD_MAIL.id}
+                              {@const n = unifiedCounts(unreadFolders, [r.account.id]).unread}
+                              {#if n > 0}<span class="count plain" data-unread-mail-count>{n}</span>{/if}
+                            {/if}</button
                           >
                         </li>
                       {/each}
@@ -4663,7 +4695,12 @@
                     <span class="list-account">{emails.length} {emails.length === 1 ? "result" : "results"}{#if listAcross}
                         · <span data-search-accounts>{new Set(searchTargets.map((t) => t.accountId)).size} accounts</span>{/if}</span>
                   {:else if view !== null}
-                    <span class="list-account" title="{included.length} accounts">{included.length} accounts</span>
+                    {@const only = viewOnly === null ? null : accounts.find((a) => a.id === viewOnly)}
+                    {#if only}
+                      <span class="list-account" title={only.name}>{only.name}</span>
+                    {:else}
+                      <span class="list-account" title="{included.length} accounts">{included.length} accounts</span>
+                    {/if}
                   {:else if account}
                     <span class="list-account" title={account.name}>{account.name}</span>
                   {/if}
@@ -4771,7 +4808,7 @@
                   </EmptyState>
                 {/if}
               {:else}
-                {@const empty = view !== null && searched === null ? emptyView(view) : emptyList(currentMailbox, searched)}
+                {@const empty = view !== null && searched === null ? emptyView(view, viewOnly !== null) : emptyList(currentMailbox, searched)}
                 <EmptyState icon={empty.icon} title={empty.title} text={empty.text} />
               {/if}
             {/if}
@@ -4843,7 +4880,7 @@
             {#if mode.single && !composing && showReader && !multi}
               {@const at = selected ? emails.findIndex((e) => e.id === selected?.id) : -1}
               <div class="backbar">
-                <button class="quiet" onclick={back} aria-label="Back to {view !== null ? viewLabel(view) : (currentMailbox?.name ?? 'the list')}"><Icon name="chevronLeft" />{searched !== null ? "Search" : view !== null ? viewLabel(view) : (currentMailbox?.name ?? "Back")}</button>
+                <button class="quiet" onclick={back} aria-label="Back to {view !== null ? listTitle : (currentMailbox?.name ?? 'the list')}"><Icon name="chevronLeft" />{searched !== null ? "Search" : view !== null ? listTitle : (currentMailbox?.name ?? "Back")}</button>
                 {#if at >= 0}
                   <span class="pos">{at + 1} of {emails.length}</span>
                   <button class="quiet icon-only" title="Previous message" aria-label="Previous message" disabled={at === 0} onclick={() => step(-1)}><Icon name="chevronLeft" /></button>

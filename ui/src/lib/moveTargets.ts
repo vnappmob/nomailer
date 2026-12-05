@@ -4,6 +4,7 @@
  */
 
 import type { MailboxNode } from "./format";
+import { folderNames } from "./folderNames.ts";
 
 /** Lower case for matching; folder names are compared as people read them. */
 function fold(text: string): string {
@@ -21,7 +22,7 @@ export function filterTree(tree: MailboxNode[], text: string): MailboxNode[] {
   if (needle === "") return tree;
   const keep = new Array<boolean>(tree.length).fill(false);
   tree.forEach((node, i) => {
-    if (!fold(node.mailbox.name).includes(needle)) return;
+    if (!folderNames(node.mailbox).some((n) => fold(n).includes(needle))) return;
     keep[i] = true;
     // Walk back to the nearest shallower node, once per depth, to keep the ancestors.
     let depth = node.depth;

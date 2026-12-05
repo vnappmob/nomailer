@@ -105,7 +105,7 @@ test("shown favourites: missing folders drop out, the filter keeps its accounts,
   assert.deepEqual(shownFavourites(list, paneAccounts(accounts, null), of, false).some((f) => "view" in f), false);
 });
 
-test("search folders span the accounts shown, in their order; Flagged can be left out", () => {
+test("search folders span the accounts shown, in their order, built-ins can be left out", () => {
   const accounts = [acct(2), acct(1)];
   const mine = { id: "s-1", name: "Invoices", text: "invoice", filters: {}, date: "any" };
   const of = (id) => (id === 1 ? [FLAGGED, mine] : [FLAGGED]);

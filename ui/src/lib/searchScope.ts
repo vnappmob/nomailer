@@ -22,10 +22,13 @@ export interface ScopeContext {
   accountId: number | null;
   /** All accounts is offered: the All accounts section is shown (D68). */
   allOffered: boolean;
+  /** The view is one account's (Unread Mail, card ux-28, D87): the account it covers; absent for the views of every account. */
+  viewOnly?: number | null;
 }
 
 /** The choices of the scope control, in its order. */
 export function scopeChoices(ctx: ScopeContext): SearchScope[] {
+  if (ctx.view !== null && ctx.viewOnly != null) return ["account"];
   if (ctx.view === "inboxes") return ["folder", "all"];
   if (ctx.view !== null) return ["all"];
   const choices: SearchScope[] = ctx.mailboxId === null ? ["account"] : ["folder", "account"];
@@ -35,6 +38,7 @@ export function scopeChoices(ctx: ScopeContext): SearchScope[] {
 
 /** Where a search starts: This account in a folder, All accounts in a view. */
 export function defaultScope(ctx: ScopeContext): SearchScope {
+  if (ctx.view !== null && ctx.viewOnly != null) return "account";
   return ctx.view !== null ? "all" : "account";
 }
 
@@ -55,6 +59,7 @@ export function scopeTargets(
   inboxOf: (accountId: number) => number | null,
   folderFilter: number | null | undefined,
 ): SearchTarget[] {
+  if (ctx.view !== null && ctx.viewOnly != null) return [{ accountId: ctx.viewOnly, mailboxId: null }];
   if (ctx.view !== null) {
     if (scope === "folder" && ctx.view === "inboxes") {
       return included.flatMap((accountId) => {
