@@ -6,7 +6,7 @@ const pane = await qa.wait(() => qa.q("#pane-folders ul.account-folders"), "the 
 const row = (id) => qa.q(`ul.account-folders [data-folder='${id}']`, pane);
 const names = () => qa.all("[data-folder] .name", pane).map((e) => e.textContent);
 const work = await qa.wait(() => row(10), "Work");
-qa.expect(names().join() === "Inbox,Trash,Work", `closed at first: ${names()}`);
+qa.expect(names().join() === "Inbox,Deleted Items,Work", `closed at first: ${names()}`);
 qa.expect(work.getAttribute("aria-expanded") === "false", "Work is closed");
 const count = () => qa.q(".count", work);
 qa.expect(count() && count().textContent === "5", `combined unread ${count() && count().textContent}`);
@@ -20,7 +20,7 @@ qa.expect(hit && (hit === arrow || arrow.contains(hit)), `the arrow is hit-testa
 hit.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, composed: true, pointerId: 1, button: 0, clientX: r.left + 5, clientY: r.top + 5 }));
 hit.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, composed: true, pointerId: 1, button: 0, clientX: r.left + 5, clientY: r.top + 5 }));
 hit.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: r.left + 5, clientY: r.top + 5 }));
-await qa.wait(() => names().join() === "Inbox,Trash,Work,Alpha,Beta", `opened: ${names()}`);
+await qa.wait(() => names().join() === "Inbox,Deleted Items,Work,Alpha,Beta", `opened: ${names()}`);
 qa.expect(row(10).getAttribute("aria-expanded") === "true", "Work reports open");
 qa.expect(qa.q("[data-folder='1']", pane).classList.contains("active"), "the arrow did not select Work");
 qa.expect(!qa.q(".count", row(10)), "an open folder shows no combined count");
@@ -34,7 +34,7 @@ qa.expect(names().includes("Alpha"), "still open after selecting");
 // Keyboard on a focused folder: Left closes, Right opens, Right again moves to the first subfolder.
 row(10).focus();
 qa.key("ArrowLeft", {}, row(10));
-await qa.wait(() => names().join() === "Inbox,Trash,Work", "closed by Left");
+await qa.wait(() => names().join() === "Inbox,Deleted Items,Work", "closed by Left");
 qa.key("ArrowRight", {}, row(10));
 await qa.wait(() => names().includes("Alpha"), "opened by Right");
 qa.key("ArrowRight", {}, row(10));

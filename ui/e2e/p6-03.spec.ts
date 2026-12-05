@@ -249,10 +249,10 @@ test("deleting a folder in Deleted Items for good says the server copies go too"
 
 test("without copies left on the server the sentence says so; Empty folder uses it too", async ({ page }) => {
   await start(page, false);
-  await folder(page, "Trash").click({ button: "right" });
+  await folder(page, "Deleted Items").click({ button: "right" });
   await page.getByRole("menuitem", { name: /^Empty folder…/ }).click();
-  const ask = page.getByRole("alertdialog", { name: "Empty Trash?" });
-  await expect(ask).toContainText("The 4 messages in Trash are deleted from this computer. They are no longer on the mail server.");
+  const ask = page.getByRole("alertdialog", { name: "Empty Deleted Items?" });
+  await expect(ask).toContainText("The 4 messages in Deleted Items are deleted from this computer. They are no longer on the mail server.");
   await ask.getByRole("button", { name: "Delete for good" }).click();
   expect(await argsOf(page, "emptyMailbox")).toEqual([[5]]);
 });

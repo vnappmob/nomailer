@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Unread Mail in Search folders, and Outlook's names for special folders.** Every account has an Unread Mail search folder before Flagged: its unread mail, leaving out Junk Email, Deleted Items, Sent Items and Drafts. Special folders are now called Inbox, Drafts, Sent Items, Archive, Junk Email and Deleted Items, whatever your server calls them (a Gmail account's Trash and Spam too); the server's name shows in the folder's tooltip, and Move to folder and Go to folder find a folder by either name. Only the names shown change; nothing is renamed on the server. Folders you made keep their names.
+
 ### Fixed
 
 - **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.

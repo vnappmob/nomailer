@@ -230,7 +230,7 @@ test("a long folder name is cut before Filter and shown in full on hover", async
   await page.addInitScript((name) => {
     window.__nomailerStubOverrides = {
       ...window.__nomailerStubOverrides,
-      listMailboxes: [{ id: 1, name, role: "inbox", parentId: null, total: 3, unread: 0, listComplete: true }],
+      listMailboxes: [{ id: 1, name, role: null, parentId: null, total: 3, unread: 0, listComplete: true }],
     };
   }, FOLDER);
   await page.goto("/");

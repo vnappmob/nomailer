@@ -1880,6 +1880,11 @@ export interface Mailbox {
   backfill?: { stored: number; done: boolean } | null;
   /** The folder is only on this computer (card ux-41, D51): "On this computer" or one of its folders. */
   local?: boolean;
+  /**
+   * The server's own name, set by the UI when `name` is the one shown for the
+   * folder's role (card ux-28, D87) and differs from it.
+   */
+  serverName?: string;
 }
 
 /**

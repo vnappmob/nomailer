@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   FLAGGED,
+  UNREAD_MAIL,
   canDropFolder,
   canEmpty,
   chooseSort,
@@ -60,20 +61,24 @@ test("day groups show only in date order, for messages and conversations alike (
 
 test("saved searches keep Flagged first and relative dates as a choice", () => {
   const s = memory();
-  assert.deepEqual(loadSavedSearches(() => s, 1).map((x) => x.id), ["flagged"]);
+  assert.deepEqual(loadSavedSearches(() => s, 1).map((x) => x.id), ["unread-mail", "flagged"]);
   const week = savedSearch("s1", " Invoices ", " from:acme ", { from: "", unread: true, after: 5, before: null, hasAttachment: false }, "week");
   assert.deepEqual(week, { id: "s1", name: "Invoices", text: "from:acme", filters: { unread: true }, date: "week" });
   const custom = savedSearch("s2", "Q3", "", { after: 10, before: 20 }, "custom");
   assert.deepEqual(custom.filters, { after: 10, before: 20 });
   saveSavedSearches(() => s, 1, [FLAGGED, week, custom]);
   assert.equal(JSON.parse(s.data.get("savedSearches:1")).length, 2);
-  assert.deepEqual(loadSavedSearches(() => s, 1).map((x) => x.name), ["Flagged", "Invoices", "Q3"]);
-  assert.deepEqual(loadSavedSearches(() => s, 2).map((x) => x.id), ["flagged"]);
-  assert.deepEqual(loadSavedSearches(() => memory({ "savedSearches:1": "[1,{}]" }), 1).length, 1);
+  assert.deepEqual(loadSavedSearches(() => s, 1).map((x) => x.name), ["Unread Mail", "Flagged", "Invoices", "Q3"]);
+  assert.deepEqual(loadSavedSearches(() => s, 2).map((x) => x.id), ["unread-mail", "flagged"]);
+  assert.deepEqual(loadSavedSearches(() => memory({ "savedSearches:1": "[1,{}]" }), 1).length, 2);
   const list = loadSavedSearches(() => s, 1);
   assert.equal(nameProblem("invoices", list), "A saved search with that name exists.");
   assert.equal(nameProblem("invoices", list, "s1"), null);
   assert.equal(nameProblem("FLAGGED", list), "A saved search with that name exists.");
+  assert.equal(nameProblem("unread mail", list), "A saved search with that name exists.");
+  // Neither built-in is stored.
+  saveSavedSearches(() => s, 3, [UNREAD_MAIL, FLAGGED]);
+  assert.equal(JSON.parse(s.data.get("savedSearches:3")).length, 0);
   assert.equal(nameProblem("  ", list), "Enter a name for the search.");
 });
 

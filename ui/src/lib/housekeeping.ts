@@ -109,6 +109,26 @@ export const FLAGGED: Readonly<SavedSearch> = {
   date: "any",
 };
 
+/**
+ * The built-in Unread Mail (card ux-28, D87): the account's unread mail outside
+ * Junk, Deleted Items, Sent and Drafts. It is the Unread view of D50 narrowed
+ * to one account, not a search, so it has no filters and opens as a view.
+ */
+export const UNREAD_MAIL: Readonly<SavedSearch> = {
+  id: "unread-mail",
+  name: "Unread Mail",
+  text: "",
+  filters: {},
+  date: "any",
+};
+
+/** The built-in searches, in the order they are listed. */
+const BUILT_IN_IDS: readonly string[] = [UNREAD_MAIL.id, FLAGGED.id];
+
+export function isBuiltIn(s: Pick<SavedSearch, "id">): boolean {
+  return BUILT_IN_IDS.includes(s.id);
+}
+
 export function savedSearchesKey(accountId: number): string {
   return `savedSearches:${accountId}`;
 }
@@ -126,22 +146,26 @@ function valid(v: unknown): v is SavedSearch {
   );
 }
 
-/** The account's saved searches, Flagged first. */
+/** The account's saved searches, Unread Mail and Flagged first. */
 export function loadSavedSearches(storage: () => StorageLike, accountId: number): SavedSearch[] {
   let mine: SavedSearch[] = [];
   try {
     const raw = storage().getItem(savedSearchesKey(accountId));
     const list: unknown = raw === null ? [] : JSON.parse(raw);
-    if (Array.isArray(list)) mine = list.filter(valid).filter((s) => s.id !== FLAGGED.id);
+    if (Array.isArray(list)) mine = list.filter(valid).filter((s) => !isBuiltIn(s));
   } catch {
     mine = [];
   }
-  return [{ ...FLAGGED, filters: { ...FLAGGED.filters } }, ...mine];
+  return [
+    { ...UNREAD_MAIL, filters: {} },
+    { ...FLAGGED, filters: { ...FLAGGED.filters } },
+    ...mine,
+  ];
 }
 
 export function saveSavedSearches(storage: () => StorageLike, accountId: number, list: SavedSearch[]) {
   try {
-    storage().setItem(savedSearchesKey(accountId), JSON.stringify(list.filter((s) => s.id !== FLAGGED.id)));
+    storage().setItem(savedSearchesKey(accountId), JSON.stringify(list.filter((s) => !isBuiltIn(s))));
   } catch {
     // The list then lasts until the app closes.
   }
@@ -248,17 +272,17 @@ export function emptyQuestion(m: Mailbox, subfolders: number): { title: string; 
 /**
  * The Search folders section across accounts (card ux-42, D56): the saved
  * searches of the accounts shown, in their order, each with its account.
- * `hideFlagged` leaves out the built-in Flagged of every account, as the
- * All accounts section's Flagged covers them.
+ * `hideBuiltIn` leaves out the built-in Unread Mail and Flagged of every
+ * account, as the All accounts section's Unread and Flagged cover them.
  */
 export function shownSearchFolders<A extends { id: number }>(
   shown: readonly A[],
   searchesOf: (accountId: number) => readonly SavedSearch[],
-  hideFlagged: boolean,
+  hideBuiltIn: boolean,
 ): { account: A; search: SavedSearch }[] {
   return shown.flatMap((account) =>
     searchesOf(account.id)
-      .filter((s) => !(hideFlagged && s.id === FLAGGED.id))
+      .filter((s) => !(hideBuiltIn && isBuiltIn(s)))
       .map((search) => ({ account, search })),
   );
 }

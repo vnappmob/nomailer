@@ -124,3 +124,11 @@ test("a saved search keeps All accounts and drops the folder with it", () => {
   assert.equal(mine.scope, undefined);
   assert.deepEqual(mine.filters, { mailboxId: 4 });
 });
+
+test("a view of one account (Unread Mail) searches that account only", () => {
+  const ctx = { view: "unread", mailboxId: null, accountId: 2, allOffered: false, viewOnly: 2 };
+  assert.deepEqual(scopeChoices(ctx), ["account"]);
+  assert.equal(defaultScope(ctx), "account");
+  assert.deepEqual(scopeTargets("account", ctx, [1, 2], () => null, null), [{ accountId: 2, mailboxId: null }]);
+  assert.deepEqual(scopeChoices({ ...ctx, viewOnly: null }), ["all"]);
+});

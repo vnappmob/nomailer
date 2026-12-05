@@ -50,7 +50,7 @@ interface Folder {
 }
 
 /** Roles whose mail Unread leaves out. */
-const NOT_UNREAD = new Set(["junk", "trash", "sent", "drafts"]);
+export const NOT_UNREAD_ROLES = new Set(["junk", "trash", "sent", "drafts"]);
 
 /**
  * The counts the section shows, from the stored per-folder counts of the
@@ -68,7 +68,7 @@ export function unifiedCounts(
     for (const f of folders[id] ?? []) {
       const n = f.unread ?? 0;
       if (f.role === "inbox") inboxes += n;
-      if (!NOT_UNREAD.has(f.role ?? "")) unread += n;
+      if (!NOT_UNREAD_ROLES.has(f.role ?? "")) unread += n;
     }
   }
   return { inboxes, unread };
@@ -136,12 +136,12 @@ export function listNames(names: readonly string[]): string {
 }
 
 /** The empty state of a view. */
-export function emptyView(name: UnifiedName): { icon: "mail" | "read" | "flag"; title: string; text: string } {
+export function emptyView(name: UnifiedName, oneAccount = false): { icon: "mail" | "read" | "flag"; title: string; text: string } {
   switch (name) {
     case "inboxes":
       return { icon: "mail", title: "Nothing in All Inboxes", text: "New mail of every account shows up here." };
     case "unread":
-      return { icon: "read", title: "No unread messages", text: "Messages you haven't read, in any account, show up here." };
+      return { icon: "read", title: "No unread messages", text: oneAccount ? "Messages you haven't read in this account show up here." : "Messages you haven't read, in any account, show up here." };
     case "flagged":
       return { icon: "flag", title: "No flagged messages", text: "Flag a message in any account to keep it here." };
   }
