@@ -66,6 +66,30 @@ pub(crate) fn set_body_opened(
     Ok(())
 }
 
+/// The prefetch's candidate query (card p2-38): it walks the partial index
+/// of emails without a body (schema 34) newest first, so the emails that
+/// already have theirs are never read. With a time, the walk starts at the
+/// newest email and stops at that time instead of reading the older ones.
+pub(crate) fn without_body_query(since: bool) -> String {
+    let since = if since {
+        "AND e.received_at >= ?2"
+    } else {
+        "AND ?2 IS NULL"
+    };
+    format!(
+        "SELECT e.id, e.size, e.received_at FROM emails e INDEXED BY emails_without_body
+         WHERE e.account_id = ?1 AND e.body_size IS NULL
+           {since}
+           AND e.size <= ?3
+           AND EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
+                       WHERE m.email_id = e.id
+                         AND (x.role IS NULL
+                              OR x.role NOT IN (SELECT value FROM json_each(?4))))
+         ORDER BY e.received_at DESC, e.id DESC
+         LIMIT ?5"
+    )
+}
+
 pub(crate) fn emails_without_body(
     conn: &Connection,
     account: AccountId,
@@ -75,19 +99,7 @@ pub(crate) fn emails_without_body(
     let skip = serde_json::to_string(&skip).map_err(err)?;
     let max = i64::try_from(query.max_size).unwrap_or(i64::MAX);
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT e.id, e.size, e.received_at FROM emails e
-             WHERE e.account_id = ?1
-               AND (?2 IS NULL OR e.received_at >= ?2)
-               AND e.size <= ?3
-               AND NOT EXISTS (SELECT 1 FROM bodies b WHERE b.email_id = e.id)
-               AND EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
-                           WHERE m.email_id = e.id
-                             AND (x.role IS NULL
-                                  OR x.role NOT IN (SELECT value FROM json_each(?4))))
-             ORDER BY e.received_at DESC, e.id DESC
-             LIMIT ?5",
-        )
+        .prepare_cached(&without_body_query(query.received_since.is_some()))
         .map_err(err)?;
     stmt.query_map(
         params![account.0, query.received_since, max, skip, query.limit],
@@ -157,17 +169,18 @@ pub(crate) fn set_body_cut(
     Ok(())
 }
 
+/// The cache usage of a group: the body sizes copied onto the emails
+/// (schema 34), read from their partial index without touching a body.
+pub(crate) const USAGE_QUERY: &str = "SELECT coalesce(sum(e.body_size), 0)
+     FROM emails e INDEXED BY emails_body_sizes
+     WHERE e.account_id IN (SELECT id FROM accounts WHERE id = ?1 OR parent_id = ?1)
+       AND e.body_size IS NOT NULL AND e.remote_id NOT LIKE 'computer:%'";
+
 fn usage_of(conn: &Connection, root: i64) -> Result<u64, StoreError> {
     let sum: i64 = conn
-        .query_row(
-            &format!(
-                "SELECT coalesce(sum(coalesce(b.size, length(b.raw))), 0)
-                 FROM bodies b JOIN emails e ON e.id = b.email_id
-                 WHERE e.account_id IN ({GROUP}) AND e.remote_id NOT LIKE 'computer:%'"
-            ),
-            [root],
-            |r| r.get(0),
-        )
+        .prepare_cached(USAGE_QUERY)
+        .map_err(err)?
+        .query_row([root], |r| r.get(0))
         .map_err(err)?;
     Ok(u64::try_from(sum).unwrap_or(0))
 }
@@ -212,16 +225,23 @@ fn evictable(
                            WHERE m.email_id = b.email_id AND x.role = 'drafts')"
     );
     let outside = format!(
-        "SELECT b.email_id, coalesce(b.size, length(b.raw)), e.received_at {common}
+        "SELECT b.email_id, e.body_size, e.received_at {common}
            AND (e.received_at IS NULL OR (?2 IS NOT NULL AND e.received_at < ?2))
          ORDER BY coalesce(b.opened_at, b.fetched_at, 0), e.received_at, b.email_id"
     );
+    // Inside the window only the emails are read (their body sizes are
+    // copied onto them, schema 34), so the bodies that stay are not walked.
     let inside = format!(
-        "SELECT b.email_id, coalesce(b.size, length(b.raw)), e.received_at {common}
+        "SELECT e.id, e.body_size, e.received_at
+         FROM emails e
+         WHERE e.account_id IN ({GROUP}) AND e.body_size IS NOT NULL
+           AND e.remote_id NOT LIKE 'computer:%'
+           AND NOT EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
+                           WHERE m.email_id = e.id AND x.role = 'drafts')
            AND e.received_at IS NOT NULL
            AND (?2 IS NULL OR e.received_at >= ?2)
            AND (?3 IS NULL OR e.received_at < ?3)
-         ORDER BY e.received_at, b.email_id"
+         ORDER BY e.received_at, e.id"
     );
     let mut out = Vec::new();
     for (sql, in_window) in [(outside, false), (inside, true)] {
