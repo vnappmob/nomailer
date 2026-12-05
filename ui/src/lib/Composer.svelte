@@ -923,7 +923,7 @@
       <span class="muted">No sending address yet; sync the account.</span>
     {/if}
 
-    <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">To</button>
+    <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">To</button>
     <div class="with-toggle">
       <RecipientField {bridge} {accountId} id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} />
       {#if !showCopies}
@@ -931,9 +931,9 @@
       {/if}
     </div>
     {#if showCopies}
-      <button type="button" class="field-label" onclick={() => openPicker("cc")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">Cc</button>
+      <button type="button" class="field-label" onclick={() => openPicker("cc")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">Cc</button>
       <RecipientField {bridge} {accountId} id="{idPrefix}-cc" label="Cc" bind:value={cc} onchange={changed} />
-      <button type="button" class="field-label" onclick={() => openPicker("bcc")} title="Select recipients ({IS_MAC ? "⌘⇧B" : "Ctrl+Shift+B"})">Bcc</button>
+      <button type="button" class="field-label" onclick={() => openPicker("bcc")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">Bcc</button>
       <RecipientField {bridge} {accountId} id="{idPrefix}-bcc" label="Bcc" bind:value={bcc} onchange={changed} />
     {/if}
     <label for="{idPrefix}-subject">Subject</label>

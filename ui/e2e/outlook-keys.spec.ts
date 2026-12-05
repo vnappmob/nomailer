@@ -139,17 +139,11 @@ for (const p of PLATFORMS) {
 
     // ---- ux-23 --------------------------------------------------------------
 
-    test("ux-23: Shift+Delete asks before deleting permanently (Windows only)", async ({ page }) => {
+    test("ux-23: Shift+Delete asks before deleting permanently (Shift+Backspace on a Mac, ux-22)", async ({ page }) => {
       await openInbox(page);
       await page.locator(ROWS).first().click();
-      await page.keyboard.press("Shift+Delete");
+      await page.keyboard.press(p.mac ? "Shift+Backspace" : "Shift+Delete");
       const confirm = page.getByRole("alertdialog", { name: "Delete permanently" });
-      if (p.mac) {
-        await page.waitForTimeout(200);
-        await expect(confirm).toHaveCount(0);
-        expect(await argsOf(page, "deleteConversation")).toEqual([]);
-        return;
-      }
       await expect(confirm).toBeVisible();
       expect(await argsOf(page, "deleteConversation")).toEqual([]);
       await confirm.getByRole("button", { name: "Delete permanently" }).click();

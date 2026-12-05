@@ -7,6 +7,7 @@
   import { loadPlacement } from "../lib/signature";
   import { loadPrefs, refreshAppearance, savePref } from "../lib/prefs";
   import { zoomKey, zoomStep } from "../lib/textZoom";
+  import { IS_MAC } from "../lib/shortcuts";
 
   /**
    * The composer in a window of its own (card p2-21): the same composer as
@@ -52,7 +53,7 @@
   /** Text zoom (card p4-22): the editor follows the root variable, the quote this value. */
   let zoom = $state(loadPrefs(() => localStorage).textZoom);
   function keydown(e: KeyboardEvent) {
-    const z = zoomKey(e);
+    const z = zoomKey(e, IS_MAC);
     if (z === null) return;
     e.preventDefault();
     zoom = zoomStep(loadPrefs(() => localStorage).textZoom, z);

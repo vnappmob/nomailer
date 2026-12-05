@@ -12,6 +12,7 @@
   import { emailIdFromSearch, messageWindowTitle } from "../lib/messageWindow";
   import { loadPrefs, refreshAppearance, savePref } from "../lib/prefs";
   import { zoomKey, zoomStep } from "../lib/textZoom";
+  import { IS_MAC } from "../lib/shortcuts";
 
   /** Text zoom of the message (card p4-22), shared with the main window through the preferences. */
   let zoom = $state(loadPrefs(() => localStorage).textZoom);
@@ -179,7 +180,7 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    const z = zoomKey(e);
+    const z = zoomKey(e, IS_MAC);
     if (z !== null) {
       e.preventDefault();
       zoom = zoomStep(loadPrefs(() => localStorage).textZoom, z);

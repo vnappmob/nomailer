@@ -48,6 +48,14 @@ export type ShortcutAction =
   | "undo"
   | "deletePermanently"
   | "followUp"
+  | "markAllRead"
+  | "followToday"
+  | "followTomorrow"
+  | "followThisWeek"
+  | "followNextWeek"
+  | "followNoDate"
+  | "followReminder"
+  | "followComplete"
   | "goToFolder"
   | "goInbox"
   | "saveDraft"
@@ -63,6 +71,8 @@ export interface Binding {
   shift?: boolean;
   /** Option on macOS, Alt elsewhere. */
   alt?: boolean;
+  /** The Control key itself, for macOS bindings such as Ctrl+5 (Outlook for Mac's follow-up keys). Unused elsewhere. */
+  ctrl?: boolean;
 }
 
 export interface Shortcut {
@@ -71,9 +81,10 @@ export interface Shortcut {
   mac: Binding[] | null;
   other: Binding[] | null;
   /**
-   * Compared against Microsoft's Outlook keyboard shortcut page for Windows
-   * (classic and new Outlook, read 2026-11-23). The Outlook for Mac page
-   * could not be read, so no macOS binding is verified.
+   * Compared against Microsoft's Outlook keyboard shortcut pages: for Windows
+   * (classic and new Outlook, read 2026-11-23) and, for the macOS bindings of
+   * card ux-22, "Keyboard shortcuts in Outlook for Mac" (read 2026-12-05).
+   * A macOS binding is verified only where its note says so.
    */
   verifiedAgainstOutlook: boolean;
   /** Why a binding differs from Outlook or is missing. */
@@ -142,17 +153,18 @@ export const SHORTCUTS: Shortcut[] = [
   {
     action: "markRead",
     label: "Mark as read",
-    mac: null,
+    mac: [{ key: "t", mod: true }],
     other: [{ key: "q", mod: true }],
-    verifiedAgainstOutlook: false,
-    note: "Cmd+Q quits on macOS, so it is not bound there; use the context menu or the Mark read button.",
+    verifiedAgainstOutlook: true,
+    note: "Cmd+T in Outlook for Mac; Cmd+Q quits on macOS. In the composer Cmd+T is the font panel, so the key works only with the focus in the folders, the message list or the reading pane, and the native menu shows no key for it.",
   },
   {
     action: "markUnread",
     label: "Mark as unread",
-    mac: [{ key: "u", mod: true }],
+    mac: [{ key: "t", mod: true, shift: true }, { key: "u", mod: true }],
     other: [{ key: "u", mod: true }],
-    verifiedAgainstOutlook: false,
+    verifiedAgainstOutlook: true,
+    note: "Shift+Cmd+T in Outlook for Mac; Cmd+U stays as a second key on macOS (menus and tooltips show the first).",
   },
   {
     action: "flag",
@@ -160,30 +172,31 @@ export const SHORTCUTS: Shortcut[] = [
     mac: [{ key: "Insert" }],
     other: [{ key: "Insert" }],
     verifiedAgainstOutlook: false,
-    note: "Many Mac keyboards have no Insert key; use the context menu there.",
+    note: "Many Mac keyboards have no Insert key; on macOS use Ctrl+5 (flag with no date, which never clears a flag) or Clear flag in the context menu. Outlook for Mac has no key to clear a flag.",
   },
   {
     action: "moveTo",
     label: "Move to folder",
-    mac: [{ key: "v", mod: true, shift: true }],
+    mac: [{ key: "m", mod: true, shift: true }, { key: "v", mod: true, shift: true }],
     other: [{ key: "v", mod: true, shift: true }],
-    verifiedAgainstOutlook: false,
+    verifiedAgainstOutlook: true,
+    note: "Shift+Cmd+M in Outlook for Mac; Shift+Cmd+V stays as a second key on macOS.",
   },
   {
     action: "next",
     label: "Next message",
-    mac: [{ key: "ArrowDown" }],
+    mac: [{ key: "ArrowDown" }, { key: "]", ctrl: true }],
     other: [{ key: "ArrowDown" }, { key: ".", mod: true }],
-    verifiedAgainstOutlook: false,
-    note: "Ctrl+. is classic Outlook's next open message (ux-23). Not on macOS: Cmd+. is the system's Cancel, and the Outlook for Mac page could not be read.",
+    verifiedAgainstOutlook: true,
+    note: "Ctrl+. is classic Outlook's next open message (ux-23). On macOS Ctrl+] as in Outlook for Mac (ux-22); Cmd+. is the system's Cancel.",
   },
   {
     action: "previous",
     label: "Previous message",
-    mac: [{ key: "ArrowUp" }],
+    mac: [{ key: "ArrowUp" }, { key: "[", ctrl: true }],
     other: [{ key: "ArrowUp" }, { key: ",", mod: true }],
-    verifiedAgainstOutlook: false,
-    note: "Ctrl+, is classic Outlook's previous message (ux-23), so Settings has no Ctrl+, key on Windows and Linux. Not on macOS: Cmd+, opens Settings.",
+    verifiedAgainstOutlook: true,
+    note: "Ctrl+, is classic Outlook's previous message (ux-23), so Settings has no Ctrl+, key on Windows and Linux. On macOS Ctrl+[ as in Outlook for Mac (ux-22); Cmd+, opens Settings.",
   },
   {
     action: "contextMenu",
@@ -329,18 +342,60 @@ export const SHORTCUTS: Shortcut[] = [
   {
     action: "deletePermanently",
     label: "Delete permanently",
-    mac: null,
+    mac: [{ key: "Delete", shift: true }, { key: "Backspace", shift: true }],
     other: [{ key: "Delete", shift: true }],
     verifiedAgainstOutlook: true,
-    note: "Shift+Delete in new Outlook for Windows. Not bound on macOS: the Outlook for Mac page could not be read; use the context menu in Deleted Items.",
+    note: "Shift+Delete in new Outlook for Windows and in Outlook for Mac (ux-22; the Delete key of a Mac keyboard sends Backspace, so both are bound). Always asks first.",
   },
   {
     action: "followUp",
     label: "Follow up (custom date)",
-    mac: null,
+    mac: [{ key: "6", ctrl: true }],
     other: [{ key: "g", mod: true, shift: true }],
     verifiedAgainstOutlook: true,
-    note: "Classic Outlook's Ctrl+Shift+G. Not bound on macOS: the Outlook for Mac page could not be read.",
+    note: "Classic Outlook's Ctrl+Shift+G; Ctrl+6 (a custom date) in Outlook for Mac (ux-22).",
+  },
+  {
+    action: "markAllRead",
+    label: "Mark all as read (open folder)",
+    mac: [{ key: "t", mod: true, alt: true }],
+    other: null,
+    verifiedAgainstOutlook: true,
+    note: "Option+Cmd+T in Outlook for Mac (ux-22); asks first. Not bound on Windows and Linux (unchanged).",
+  },
+  ...(
+    [
+      ["followToday", "Follow up: today", "1"],
+      ["followTomorrow", "Follow up: tomorrow", "2"],
+      ["followThisWeek", "Follow up: this week", "3"],
+      ["followNextWeek", "Follow up: next week", "4"],
+      ["followNoDate", "Flag, no date", "5"],
+    ] as const
+  ).map(
+    ([action, label, key]): Shortcut => ({
+      action,
+      label,
+      mac: [{ key, ctrl: true }],
+      other: null,
+      verifiedAgainstOutlook: true,
+      note: `Ctrl+${key} in Outlook for Mac (ux-22).${action === "followNoDate" ? " Sets the flag and never clears it; Insert toggles. macOS may use Ctrl+1 to Ctrl+4 for Mission Control desktops when the user turned that on." : ""}`,
+    }),
+  ),
+  {
+    action: "followReminder",
+    label: "Follow up: add a reminder",
+    mac: [{ key: "=", ctrl: true }],
+    other: null,
+    verifiedAgainstOutlook: true,
+    note: "Ctrl+= in Outlook for Mac (ux-22); opens the Follow up box with the reminder on.",
+  },
+  {
+    action: "followComplete",
+    label: "Follow up: mark complete",
+    mac: [{ key: "0", ctrl: true }],
+    other: null,
+    verifiedAgainstOutlook: true,
+    note: "Ctrl+0 in Outlook for Mac (ux-22).",
   },
   {
     action: "goToFolder",
@@ -395,7 +450,8 @@ export const SHORTCUTS: Shortcut[] = [
 function matches(b: Binding, e: KeyboardEvent, mac: boolean): boolean {
   const mod = mac ? e.metaKey : e.ctrlKey;
   // The other platform's modifier must not be down: Ctrl+Cmd+R is not Reply.
-  const stray = mac ? e.ctrlKey : e.metaKey;
+  // A macOS binding made with the Control key itself needs it down.
+  const stray = mac ? e.ctrlKey !== !!b.ctrl : e.metaKey || !!b.ctrl;
   if (stray || !!b.alt !== e.altKey) return false;
   if (!!b.mod !== mod) return false;
   if (!!b.shift !== e.shiftKey) return false;
@@ -405,8 +461,16 @@ function matches(b: Binding, e: KeyboardEvent, mac: boolean): boolean {
     const code = /\d/.test(b.key) ? `Digit${b.key}` : `Key${b.key.toUpperCase()}`;
     return e.code === code;
   }
+  // Control can turn a key into a control character on macOS, so Control
+  // bindings are also compared by their physical key.
+  if (b.ctrl && e.code === CTRL_CODES[b.key]) return true;
   return e.key.toLowerCase() === b.key.toLowerCase();
 }
+
+const CTRL_CODES: Record<string, string> = {
+  "0": "Digit0", "1": "Digit1", "2": "Digit2", "3": "Digit3", "4": "Digit4", "5": "Digit5", "6": "Digit6",
+  "=": "Equal", "]": "BracketRight", "[": "BracketLeft",
+};
 
 /** The action a key event is bound to on this platform, or null. */
 export function shortcutFor(e: KeyboardEvent, mac: boolean): ShortcutAction | null {
@@ -428,12 +492,17 @@ const MAC_KEYS: Record<string, string> = {
   Escape: "⎋",
 };
 
+/** One binding as text for menus and tooltips: "⌘R", "Ctrl+Shift+R". */
+export function bindingLabel(b: Binding, mac: boolean): string {
+  const key = b.key.length === 1 ? b.key.toUpperCase() : (mac ? MAC_KEYS[b.key] : undefined) ?? b.key;
+  // macOS order: Control, Option, Shift, Command.
+  if (mac) return `${b.ctrl ? "⌃" : ""}${b.alt ? "⌥" : ""}${b.shift ? "⇧" : ""}${b.mod ? "⌘" : ""}${key}`;
+  return [b.mod ? "Ctrl" : "", b.alt ? "Alt" : "", b.shift ? "Shift" : "", key].filter(Boolean).join("+");
+}
+
 /** The first binding of an action as text for menus and tooltips: "⌘R", "Ctrl+Shift+R"; "" when unbound. */
 export function shortcutLabel(action: ShortcutAction, mac: boolean): string {
   const s = SHORTCUTS.find((x) => x.action === action);
   const b = (mac ? s?.mac : s?.other)?.[0];
-  if (!b) return "";
-  const key = b.key.length === 1 ? b.key.toUpperCase() : (mac ? MAC_KEYS[b.key] : undefined) ?? b.key;
-  if (mac) return `${b.alt ? "⌥" : ""}${b.mod ? "⌘" : ""}${b.shift ? "⇧" : ""}${key}`;
-  return [b.mod ? "Ctrl" : "", b.alt ? "Alt" : "", b.shift ? "Shift" : "", key].filter(Boolean).join("+");
+  return b ? bindingLabel(b, mac) : "";
 }

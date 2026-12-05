@@ -9,6 +9,7 @@ export type SettingsPageId =
   | "accounts"
   | "general"
   | "appearance"
+  | "shortcuts"
   | "signatures"
   | "templates"
   | "auto-replies"
@@ -36,6 +37,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   accounts: "Accounts",
   general: "General",
   appearance: "Appearance",
+  shortcuts: "Keyboard shortcuts",
   signatures: "Signatures",
   templates: "Templates",
   "auto-replies": "Automatic replies",
@@ -67,6 +69,7 @@ export const INDEX: readonly SearchEntry[] = [
   page("general", "notify new mail"),
   setting("general", "Notify about new mail", "notification alert"),
   page("appearance", "look theme"),
+  page("shortcuts", "keys hotkeys keyboard shortcuts keybindings cmd ctrl outlook"),
   setting("general", "Undo send", "take back send delay hold message outbox"),
   setting("general", "Spell-check language", "spelling spellcheck dictionary language vietnamese english"),
   setting("appearance", "Theme", "light dark system colour"),

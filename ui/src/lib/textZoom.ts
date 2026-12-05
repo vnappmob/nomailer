@@ -31,9 +31,14 @@ interface KeyLike {
   altKey: boolean;
 }
 
-/** What a key press asks of the zoom: Cmd/Ctrl with `+` (or `=`), `-` or `0`; null for anything else. */
-export function zoomKey(e: KeyLike): 1 | -1 | 0 | null {
-  if (!(e.metaKey || e.ctrlKey) || e.altKey) return null;
+/**
+ * What a key press asks of the zoom: Cmd/Ctrl with `+` (or `=`), `-` or `0`;
+ * null for anything else. On a Mac only Cmd counts: Ctrl+= and Ctrl+0 are
+ * Outlook for Mac's reminder and Mark complete keys (card ux-22).
+ */
+export function zoomKey(e: KeyLike, mac = false): 1 | -1 | 0 | null {
+  if (mac ? !e.metaKey || e.ctrlKey : !(e.metaKey || e.ctrlKey) || e.altKey) return null;
+  if (e.altKey) return null;
   if (e.key === "+" || e.key === "=") return 1;
   if (e.key === "-" || e.key === "_") return -1;
   if (e.key === "0") return 0;

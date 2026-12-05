@@ -20,6 +20,7 @@ pub const SETTINGS: &str = "settings";
 const PAGES: &[&str] = &[
     "accounts",
     "appearance",
+    "shortcuts",
     "signatures",
     "auto-replies",
     "rules",

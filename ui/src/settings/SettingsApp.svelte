@@ -57,6 +57,7 @@
   import TemplateEditor from "../lib/TemplateEditor.svelte";
   import { ofKind, preview } from "../lib/templates";
   import Switch from "../lib/Switch.svelte";
+  import { GROUPS, filterRows, shortcutRows } from "../lib/shortcutsTable";
   import { loadPlacement } from "../lib/signature";
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
@@ -143,6 +144,7 @@
         { page: "accounts", label: "Accounts", icon: "user" },
         { page: "general", label: "General", icon: "sliders" },
         { page: "appearance", label: "Appearance", icon: "palette" },
+        { page: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard" },
       ],
     },
     {
@@ -183,6 +185,8 @@
 
   let bridge = $state<CoreBridge | null>(null);
   let startError = $state<string | null>(null);
+  let shortcutQuery = $state("");
+  const SHORTCUT_ROWS = shortcutRows();
   let page = $state<Page>(untrack(() => (embedded ? (initial ?? "accounts") : pageFromHash())));
   let accounts = $state<Account[]>([]);
   /** What each mail account downloads for offline use and how far it has come (card ux-36, D49). */
@@ -2616,6 +2620,54 @@
             <Switch label="Show sender images in the message list" checked={prefs.senderImages} onchange={(on) => setPref("senderImages", on)} />
           </div>
         </section>
+      {:else if page === "shortcuts"}
+        <h1>Keyboard shortcuts</h1>
+        <p class="lead">The Outlook shortcuts you know. On a Mac they follow Outlook for Mac.</p>
+        <div class="sc-top">
+          <input
+            class="sc-filter"
+            type="search"
+            placeholder="Filter shortcuts"
+            aria-label="Filter shortcuts"
+            bind:value={shortcutQuery}
+          />
+          <span class="sc-note">Shortcuts can't be changed.</span>
+        </div>
+        {@const shown = filterRows(SHORTCUT_ROWS, shortcutQuery)}
+        {#if shown.length === 0}
+          <p class="lead">No shortcut matches "{shortcutQuery}".</p>
+        {/if}
+        <div class="sc-cols">
+          {#each [GROUPS.slice(0, 2), GROUPS.slice(2)] as column, c (c)}
+          <div class="sc-col">
+          {#each column as group (group)}
+            {@const rows = shown.filter((r) => r.group === group)}
+            {#if rows.length > 0}
+              <section class="section sc-section" aria-label={group}>
+                <table>
+                  <thead>
+                    <tr><th scope="col">{group}</th><th scope="col" class="k">macOS</th><th scope="col" class="k w">Windows</th></tr>
+                  </thead>
+                  <tbody>
+                    {#each rows as r (r.action)}
+                      <tr title={r.note}>
+                        <td>{r.label}</td>
+                        <td class="k" title={r.alsoMac.length > 0 ? `Also ${r.alsoMac.join(", ")}` : undefined}>
+                          {#if r.mac.length > 0}{#each r.mac as c, n (n)}<kbd>{c}</kbd>{/each}{:else}<span class="na">Not set</span>{/if}
+                        </td>
+                        <td class="k w" title={r.alsoWindows.length > 0 ? `Also ${r.alsoWindows.join(", ")}` : undefined}>
+                          {#if r.windows.length > 0}{#each r.windows as c, n (n)}<kbd>{c}</kbd>{/each}{:else}<span class="na">Not set</span>{/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </section>
+            {/if}
+          {/each}
+          </div>
+          {/each}
+        </div>
       {:else if page === "calendar"}
         <h1>Calendar</h1>
         <p class="lead">What the calendar shows. Changes apply right away, on this computer.</p>
@@ -3409,6 +3461,83 @@
     margin: 0 0 var(--space-2);
     font-size: var(--text-2xl);
     font-weight: var(--weight-strong);
+  }
+  .sc-top {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    margin-bottom: var(--space-4);
+  }
+  .sc-filter {
+    flex: 1;
+    max-width: 340px;
+  }
+  .sc-note {
+    margin-left: auto;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  .sc-cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-4);
+    align-items: start;
+  }
+  .sc-col {
+    display: grid;
+    gap: var(--space-4);
+  }
+  .sc-section {
+    margin-bottom: 0;
+  }
+  .sc-section table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .sc-section th {
+    padding: var(--space-3) var(--space-3);
+    text-align: left;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-strong);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+    border-bottom: 1px solid var(--line);
+  }
+  .sc-section th.k,
+  .sc-section td.k {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .sc-section td {
+    padding: 4px var(--space-3);
+    border-top: 1px solid var(--line);
+    font-size: var(--text-md);
+    height: 31px;
+  }
+  .sc-section tbody tr:first-child td {
+    border-top: 0;
+  }
+  .sc-section kbd {
+    display: inline-block;
+    min-width: 20px;
+    margin-left: 2px;
+    padding: 0 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    font: inherit;
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+  .sc-section .na {
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+  }
+  @media (max-width: 900px) {
+    .sc-cols {
+      grid-template-columns: 1fr;
+    }
   }
   .lead {
     margin: 0 0 var(--space-5);

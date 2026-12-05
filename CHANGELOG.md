@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Outlook for Mac keys on macOS.** Mark as read is ⌘T, Mark as unread ⇧⌘T (⌘U still works), Mark all as read ⌥⌘T, Move to folder ⇧⌘M (⇧⌘V still works), Delete permanently ⇧⌫, and ⌃] and ⌃[ go to the next and previous message. Flag with no date is ⌃5, Today to Next week are ⌃1 to ⌃4, a custom date ⌃6, Add reminder ⌃= and Mark complete ⌃0. Menus and tooltips show them. The new keys work only with the focus in the folders, the message list or the reading pane. A new Settings page, Keyboard shortcuts, lists every key for macOS and Windows. Windows and Linux keys are unchanged.
+
 ### Fixed
 
 - **Dropping a picture from the Finder into a message now works on macOS.** The picture is placed in the body where you drop it, and the body is outlined while you hold it over. Before, the drop was ignored.

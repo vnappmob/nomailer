@@ -40,7 +40,10 @@ pub const MAIL_MENU: &[Entry] = &[
     (Some("sync"), "Check Mail", Some("F9")),
 ];
 
-/// The Message menu. Mark as Read has no key on macOS (Cmd+Q quits). Delete
+/// The Message menu. Mark as Read shows no key although its binding is Cmd+T
+/// (card ux-22): Cmd+T is the font panel in the composer, and a menu key
+/// equivalent would take it there (and from a composer window); the main
+/// window's own handler runs it only with the focus in the mail panes. Delete
 /// shows none: its keys are Delete and Backspace without a modifier, and a
 /// key equivalent on Backspace could take the key from text fields; the main
 /// window's own handler keeps it.
@@ -50,10 +53,10 @@ pub const MESSAGE_MENU: &[Entry] = &[
     (Some("forward"), "Forward", Some("Cmd+J")),
     (None, "", None),
     (Some("markRead"), "Mark as Read", None),
-    (Some("markUnread"), "Mark as Unread", Some("Cmd+U")),
+    (Some("markUnread"), "Mark as Unread", Some("Cmd+Shift+T")),
     (Some("flag"), "Flag", Some("Insert")),
     (None, "", None),
-    (Some("moveTo"), "Move to…", Some("Cmd+Shift+V")),
+    (Some("moveTo"), "Move to…", Some("Cmd+Shift+M")),
     (Some("delete"), "Delete", None),
 ];
 

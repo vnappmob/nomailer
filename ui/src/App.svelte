@@ -506,6 +506,8 @@
   let categoriesDialog = $state(false);
   /** The follow-up menu's Custom… dialog, for these rows. */
   let followUpDialog = $state<EmailRow[] | null>(null);
+  /** The Follow up box opens with the reminder on (Ctrl+= and Add reminder…, card ux-22). */
+  let followReminder = $state(false);
   /** The Snooze menu's "Choose a date…" dialog, for these rows (card ux-56). */
   let snoozeDialog = $state<EmailRow[] | null>(null);
   /** The menu of the More command. */
@@ -646,6 +648,15 @@
   let selection = $state<Selection>({ ids: [], anchor: null });
   /** Single-pane layouts: the reading pane is showing, behind a Back button. */
   let viewing = $state(false);
+  /** The follow-up keys of macOS (Ctrl+1 to Ctrl+5, Ctrl+0) and the quick choice each sets. */
+  const FOLLOW_KEYS = new Map<ShortcutAction, "today" | "tomorrow" | "thisWeek" | "nextWeek" | "noDate" | "complete">([
+    ["followToday", "today"],
+    ["followTomorrow", "tomorrow"],
+    ["followThisWeek", "thisWeek"],
+    ["followNextWeek", "nextWeek"],
+    ["followNoDate", "noDate"],
+    ["followComplete", "complete"],
+  ]);
   /** The folder pane is open as a flyout. */
   let foldersOpen = $state(false);
   /** The notice with an Undo button after a move or delete. */
@@ -2875,6 +2886,16 @@
 
   // ---- keyboard ---------------------------------------------------------------
 
+  /** The macOS actions of card ux-22 that need the focus in a mail pane. */
+  const MAC_PANE_ACTIONS = new Set<ShortcutAction>(["markRead", "markUnread", "markAllRead", "followUp", "followReminder", ...FOLLOW_KEYS.keys()]);
+
+  /** True when the keyboard focus is in the folders, the message list or the reading pane, or nowhere in particular. */
+  function paneFocus(): boolean {
+    const el = document.activeElement;
+    if (!(el instanceof Element) || el === document.body) return true;
+    return el.closest("#pane-folders, #pane-list, #pane-reader") !== null;
+  }
+
   function typing(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
@@ -3163,7 +3184,7 @@
 
   function keydown(e: KeyboardEvent) {
     // Text zoom works everywhere in the window, the floating composer included.
-    const zoom = zoomKey(e);
+    const zoom = zoomKey(e, IS_MAC);
     if (zoom !== null) {
       e.preventDefault();
       changeZoom(zoom);
@@ -3245,8 +3266,11 @@
       return;
     }
     if (action === null || composing || typing(e.target) || !bridge) return;
+    // The macOS keys of card ux-22 work only with the focus in the folders,
+    // the message list or the reading pane (⌘T is the font panel in the composer).
+    if (IS_MAC && MAC_PANE_ACTIONS.has(action) && !paneFocus()) return;
     // Holding a key must not delete or flag one message after another.
-    if (e.repeat && ["delete", "deletePermanently", "flag", "new", "reply", "replyAll", "forward", "undo"].includes(action)) {
+    if (e.repeat && ["delete", "deletePermanently", "flag", "new", "reply", "replyAll", "forward", "undo", "markAllRead", ...FOLLOW_KEYS.keys()].includes(action)) {
       e.preventDefault();
       return;
     }
@@ -3308,6 +3332,33 @@
         e.preventDefault();
         const inbox = mailboxes.find((m) => m.role === "inbox");
         if (inbox) void selectMailbox(inbox.id);
+        return true;
+      }
+      case "markAllRead": {
+        // The open folder, after asking, as the Mark all as read of the folder menu does.
+        if (!currentMailbox || searched !== null || currentMailbox.readOnly || (currentMailbox.unread ?? 0) === 0) return false;
+        e.preventDefault();
+        askMarkFolderRead(currentMailbox);
+        return true;
+      }
+      case "followToday":
+      case "followTomorrow":
+      case "followThisWeek":
+      case "followNextWeek":
+      case "followNoDate":
+      case "followComplete": {
+        const rows = multi ? selectedRows : selected ? [selected] : [];
+        if (rows.length === 0 || currentMailbox?.readOnly) return false;
+        e.preventDefault();
+        void changeFollowUp(rows, { kind: FOLLOW_KEYS.get(action)! });
+        return true;
+      }
+      case "followReminder": {
+        const rows = multi ? selectedRows : selected ? [selected] : [];
+        if (rows.length === 0 || currentMailbox?.readOnly) return false;
+        e.preventDefault();
+        followReminder = true;
+        followUpDialog = rows;
         return true;
       }
       case "goToFolder":
@@ -3582,8 +3633,8 @@
           id: "flag",
           label: "Flag",
           icon: "flag",
-          title: locked(t(row?.flagged ? "Clear flag" : "Flag", "flag")),
-          hint: hint("flag"),
+          title: locked(flagHint(row?.flagged ?? false) ? `${row?.flagged ? "Clear flag" : "Flag"} (${flagHint(row?.flagged ?? false)})` : "Clear flag"),
+          hint: flagHint(row?.flagged ?? false),
           disabled: none || readOnly,
           pressed: row?.flagged ?? false,
           run: () => row && void flagRows([row], !row.flagged),
@@ -3694,6 +3745,25 @@
   }
 
   const hint = (action: ShortcutAction) => shortcutLabel(action, IS_MAC);
+  /**
+   * The key shown for Flag. On macOS it is Ctrl+5 (flag with no date, as in
+   * Outlook for Mac), which never clears a flag, so a flagged message's Clear
+   * flag shows none; elsewhere Insert toggles (card ux-22).
+   */
+  const flagHint = (flagged: boolean) => (IS_MAC ? (flagged ? "" : hint("followNoDate")) : hint("flag"));
+  /** The key of a follow-up choice, for the Follow up list. */
+  const followHint = (target: FollowUpTarget | "custom"): string => {
+    if (target === "custom") return hint("followUp");
+    const action = {
+      today: "followToday",
+      tomorrow: "followTomorrow",
+      thisWeek: "followThisWeek",
+      nextWeek: "followNextWeek",
+      noDate: "followNoDate",
+      complete: "followComplete",
+    }[target.kind as string] as ShortcutAction | undefined;
+    return action ? hint(action) : "";
+  };
 
   const menuItems = $derived.by((): MenuItem[] => {
     if (!menu) return [];
@@ -3745,9 +3815,13 @@
           {
             label: c.label,
             separator,
-            ...(target === "custom" ? { hint: hint("followUp") } : {}),
+            ...(followHint(target) ? { hint: followHint(target) } : {}),
             onselect: choose(() => (target === "custom" ? (followUpDialog = rows) : void changeFollowUp(rows, target))),
           },
+          // Outlook for Mac's Ctrl+= (card ux-22): the same box with the reminder on.
+          ...(IS_MAC && target === "custom"
+            ? [{ label: "Add reminder…", hint: hint("followReminder"), onselect: choose(() => { followReminder = true; followUpDialog = rows; }) }]
+            : []),
         ];
       });
     }
@@ -3778,7 +3852,7 @@
           hint: hint(anyUnread ? "markRead" : "markUnread"),
           onselect: choose(() => void bulk("read")),
         },
-        { label: allFlagged ? "Clear flag" : "Flag", hint: hint("flag"), onselect: choose(() => void bulk("flag")) },
+        { label: allFlagged ? "Clear flag" : "Flag", hint: flagHint(allFlagged), onselect: choose(() => void bulk("flag")) },
         { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
         { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
         ...(readOnlyHere ? [] : [{ label: "Snooze", onselect: () => { if (menu) menu = { ...menu, sub: "snooze" as const }; } }]),
@@ -3809,7 +3883,7 @@
       },
       {
         label: row.flagged ? "Clear flag" : "Flag",
-        hint: hint("flag"),
+        hint: flagHint(row.flagged),
         onselect: choose(() => void flagRows([row], !row.flagged)),
       },
       { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
@@ -3888,6 +3962,20 @@
     } catch (e) {
       ask = { ...current, busy: false, error: errorText(e) };
     }
+  }
+
+  /** Marks the open folder read after asking (Option+Cmd+T on macOS, card ux-22); queued like the folder menu's. */
+  function askMarkFolderRead(m: Mailbox) {
+    const n = m.unread ?? 0;
+    ask = {
+      title: "Mark all as read",
+      text: `Mark ${n === 1 ? "the unread message" : `all ${n} unread messages`} in ${m.name} as read?`,
+      action: "Mark as read",
+      run: async () => {
+        await bridge!.markMailboxRead(m.id);
+        await refresh();
+      },
+    };
   }
 
   async function markAllRead(m: Mailbox) {
@@ -5229,9 +5317,14 @@
   {@const rows = followUpDialog}
   <FollowUpDialog
     due={rows.length === 1 ? (rows[0]?.due ?? null) : null}
-    oncancel={() => (followUpDialog = null)}
+    remind={followReminder}
+    oncancel={() => {
+      followUpDialog = null;
+      followReminder = false;
+    }}
     onset={(target) => {
       followUpDialog = null;
+      followReminder = false;
       void changeFollowUp(rows, target);
     }}
   />

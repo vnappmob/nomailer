@@ -32,10 +32,18 @@ test("the menu holds exactly the UI's menu actions, in order", () => {
   assert.deepEqual(entries.map((e) => e.action), [...MENU_ACTIONS]);
 });
 
+/** Actions whose macOS binding the menu bar must not take: ⌘T is the font panel in the composer. */
+const NO_MENU_KEY = ["markRead"];
+
 test("every menu key is the action's macOS binding in shortcuts.ts", () => {
   for (const e of entries) {
     const s = SHORTCUTS.find((x) => x.action === e.action);
     assert.ok(s, `${e.action} is in the shortcut table`);
+    if (e.accel === null && NO_MENU_KEY.includes(e.action)) {
+      // Bound on macOS but deliberately without a key equivalent in the menu bar (see menu.rs).
+      assert.ok(s.mac, `${e.action} has a macOS binding`);
+      continue;
+    }
     if (e.accel === null) {
       // Only where macOS has no binding, or only bindings without a modifier
       // that a menu key equivalent could take from text fields.

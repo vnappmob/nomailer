@@ -58,7 +58,7 @@ test("the account header offers New folder and the dialog has no 'On this comput
   await start(page);
   await page.locator("button.account[data-account='1']").click({ button: "right" });
   const item = page.getByRole("menu", { name: "Account actions" }).getByRole("menuitem", { name: /^New folder…/ });
-  await expect(item).toContainText((await isMac(page)) ? "⌘⇧N" : "Ctrl+Shift+E");
+  await expect(item).toContainText((await isMac(page)) ? "⇧⌘N" : "Ctrl+Shift+E");
   await item.click();
   const dialog = page.getByRole("dialog", { name: "New folder" });
   await expect(dialog.getByLabel("Put it in").locator("option:checked")).toHaveText("Harbor Shop · top level");
