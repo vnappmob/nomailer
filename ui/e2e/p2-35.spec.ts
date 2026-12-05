@@ -69,20 +69,25 @@ test("the outbox poll stops while the window is hidden", async ({ page }) => {
   await page.goto("/");
   await expect.poll(async () => (await recorded(page, "syncAccount")).length).toBe(2);
   const outboxReads = async () => (await recorded(page, "listOutbox")).length;
-  // Visible: every 3 seconds, one read per account.
+  // Visible, with queue events (card p2-37): a read on each event, and the
+  // safety-net poll every 60 seconds, one read per account.
   let before = await outboxReads();
   await page.clock.runFor(9_000);
-  await expect.poll(outboxReads).toBeGreaterThanOrEqual(before + 6);
-  // Hidden: none.
+  await page.waitForTimeout(100);
+  expect(await outboxReads()).toBe(before);
+  await page.evaluate(() => window.__nomailerStub?.emit("onQueueChanged"));
+  await expect.poll(outboxReads).toBe(before + 2);
+  before = await outboxReads();
+  await page.clock.runFor(60_000);
+  await expect.poll(outboxReads).toBeGreaterThanOrEqual(before + 2);
+  // Hidden: no poll.
   await setHidden(page, true);
   await page.clock.runFor(500);
   before = await outboxReads();
-  await page.clock.runFor(30_000);
+  await page.clock.runFor(120_000);
   await page.waitForTimeout(100);
   expect(await outboxReads()).toBe(before);
   // Shown again: a read at once, without waiting for the interval.
   await setHidden(page, false);
   await expect.poll(outboxReads).toBe(before + 2);
-  await page.clock.runFor(3_000);
-  await expect.poll(outboxReads).toBe(before + 4);
 });
