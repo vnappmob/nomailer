@@ -32,6 +32,8 @@
   import { applyChoice, checkNames, hasUnresolved, type NameQuestion } from "./checkNames";
   import CheckNamesDialog from "./CheckNamesDialog.svelte";
   import type { PickerBox } from "./addressPicker";
+  import { commentLabel, commentStart, marksComments, type CommentPrefs } from "./commentMark";
+  import { editorVars, fontFor, isDefaultFont, SYSTEM_FONT_STACK, withDefaultFont } from "./composeDefaults";
   import { bodyPictureProblem, FONT_FAMILIES, fontLabel, HIGHLIGHT_COLOURS, type Alignment } from "./composerFormat";
   import { IS_MAC, shortcutFor } from "./shortcuts";
   import { rovingToolbar } from "./roving";
@@ -190,6 +192,12 @@
     }
   })();
   const spellLanguage = composePrefs?.spellLanguage ?? "";
+  // The default font of this message (card ux-93): read once, when the composer opens.
+  const defaultFont = composePrefs ? fontFor(composePrefs, isReply) : null;
+  const defaultVars = defaultFont ? editorVars(defaultFont) : "";
+  const comment: CommentPrefs | null = composePrefs
+    ? { mark: composePrefs.commentMark, name: composePrefs.commentName, colour: composePrefs.commentColour }
+    : null;
   const quoteZoom = $derived(zoom ?? composePrefs?.textZoom ?? 100);
   // Recipients outside the organization (card ux-95, D90): identity domains stand in for the
   // organization's, and only an account with a directory warns.
@@ -337,6 +345,39 @@
         .map((t) => [(t.trigger ?? "").toLowerCase(), t] as const),
     ),
   );
+
+  /**
+   * The first character typed inside the original of a reply or forward starts
+   * a comment (card ux-93): it gets the author's name in brackets, if asked
+   * for, and the comment colour; what follows continues it. Returns whether
+   * it handled the input.
+   */
+  function commentInput(from: number, to: number, text: string): boolean {
+    if (!editor || !comment || !isReply || !marksComments(comment) || text === "") return false;
+    const { doc, storedMarks } = editor.state;
+    let rule = -1;
+    doc.forEach((node, offset) => {
+      if (rule < 0 && node.type.name === "horizontalRule") rule = offset;
+    });
+    if (rule < 0 || from <= rule) return false;
+    const place = doc.resolve(from);
+    const name = identities.find((i) => i.id === identityId)?.name ?? null;
+    const label = commentLabel(comment, name);
+    const marks = storedMarks ?? place.marks();
+    const coloured = comment.colour !== null && marks.some((m) => m.type.name === "textStyle" && m.attrs.color === comment.colour);
+    const before = place.parent.textBetween(0, place.parentOffset, undefined, "\ufffc");
+    if (coloured || (label !== "" && before.includes(label))) return false;
+    const start = commentStart(comment, name, text);
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(
+        { from, to },
+        { type: "text", text: start.text, ...(start.colour ? { marks: [{ type: "textStyle", attrs: { color: start.colour } }] } : {}) },
+      )
+      .run();
+    return true;
+  }
 
   /** A trigger typed before this space becomes its quick text. */
   function expandTrigger(from: number, text: string): boolean {
@@ -644,7 +685,7 @@
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
-        handleTextInput: (_view, from, _to, text) => expandTrigger(from, text),
+        handleTextInput: (_view, from, to, text) => commentInput(from, to, text) || expandTrigger(from, text),
       },
       onUpdate: () => changed(),
       onTransaction: () => {
@@ -790,6 +831,25 @@
     }
   }
 
+  /**
+   * The body to save and send: the editor's HTML with the default font
+   * written on the text that has none of its own (card ux-93). A default that
+   * is the default adds nothing.
+   */
+  function bodyOut(): string {
+    if (!editor) return "";
+    if (!defaultFont || isDefaultFont(defaultFont)) return editor.getHTML();
+    const doc = editor.getJSON();
+    const scratch = new Editor({
+      injectCSS: false,
+      extensions: editorExtensions(),
+      content: { ...doc, content: withDefaultFont(doc.content ?? [], defaultFont) },
+    });
+    const html = scratch.getHTML();
+    scratch.destroy();
+    return html;
+  }
+
   function fields(): DraftFields {
     return {
       identityId,
@@ -797,7 +857,7 @@
       cc,
       bcc,
       subject,
-      bodyHtml: editor?.getHTML() ?? "",
+      bodyHtml: bodyOut(),
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
       importance,
       onBehalfOf,
@@ -1043,6 +1103,18 @@
     return typeof value === "string" && value !== "" ? value : null;
   }
 
+  /** The font the toolbar shows at the cursor; text with none of its own shows the default (card ux-93). */
+  function fontSelectValue(): string {
+    const own = styleValue("fontFamily");
+    if (own === SYSTEM_FONT_STACK) return "";
+    return fontLabel(own) ?? defaultFont?.family ?? "";
+  }
+
+  /** "System font" removes the font, or, under another default, writes the system font list. */
+  function systemFontChoice(): string | null {
+    return defaultFont?.family ? SYSTEM_FONT_STACK : null;
+  }
+
   function setStyle(change: Parameters<typeof applyTextStyle>[1]) {
     if (editor) applyTextStyle(editor, change);
   }
@@ -1240,7 +1312,7 @@
       if (e.target instanceof HTMLElement && e.target.closest("button")) e.preventDefault();
     }}
   >
-    <select class="font" aria-label="Font" title="Font" value={fontLabel(styleValue("fontFamily")) ?? ""} onchange={(e) => setStyle({ fontFamily: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
+    <select class="font" aria-label="Font" title="Font" value={fontSelectValue()} onchange={(e) => setStyle({ fontFamily: e.currentTarget.value === "" ? systemFontChoice() : e.currentTarget.value })}>
       {#each FONT_FAMILIES as font (font.label)}
         <option value={font.value ?? ""}>{font.label}</option>
       {/each}
@@ -1326,6 +1398,7 @@
   <div
     class="editor"
     class:dropping
+    style={defaultVars || undefined}
     bind:this={editorElement}
     onpastecapture={pasted}
     ondragover={dragged}
@@ -1852,6 +1925,19 @@
     /* Text zoom (card p4-22) scales the text, not the box; CSS zoom on an editable area misplaces the caret in some engines. */
     font-size: calc(var(--text-base) * var(--text-zoom, 1));
     line-height: 1.55;
+    /* The default font of Settings, Compose (card ux-93); unset, the editor looks as it always did. */
+    font-family: var(--compose-font, inherit);
+    color: var(--compose-colour, inherit);
+  }
+  .editor[style*="--compose-size"] {
+    font-size: calc(var(--compose-size) * var(--text-zoom, 1));
+  }
+  /* The original of a reply or forward, from its rule down, keeps its own look (card ux-91). */
+  .editor :global(.ProseMirror > hr),
+  .editor :global(.ProseMirror > hr ~ *) {
+    font-family: var(--font-ui);
+    font-size: calc(var(--text-base) * var(--text-zoom, 1));
+    color: var(--text);
   }
   .attach-question {
     display: flex;

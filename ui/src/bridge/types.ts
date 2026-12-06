@@ -1026,6 +1026,8 @@ export type SettingsPage =
   | "accounts"
   | "appearance"
   | "shortcuts"
+  /** Mail, Compose: the default font of new messages, replies and forwards (card ux-93). */
+  | "compose"
   | "signatures"
   | "templates"
   | "auto-replies"

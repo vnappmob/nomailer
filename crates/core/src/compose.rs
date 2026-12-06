@@ -2007,6 +2007,15 @@ mod tests {
         assert!(!sanitize_composed("<p style=\"color:red\">x</p>").contains("style"));
     }
 
+    /// The composer's default font (card ux-93) is written as the toolbar
+    /// writes a font: on a `span`, with a font list of plain names. The
+    /// "System font" list the composer sends under another default is one.
+    #[test]
+    fn the_default_font_of_the_composer_survives() {
+        let html = "<p><span style=\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 12pt; color: #0070c0\">x</span></p>";
+        assert_eq!(sanitize_composed(html), html);
+    }
+
     #[test]
     fn plain_text_writes_the_picture_alt_text() {
         let html = format!(

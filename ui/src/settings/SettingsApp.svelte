@@ -61,6 +61,9 @@
   import { loadPlacement } from "../lib/signature";
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
   import { WHEN_OPENS_CHOICES, parseWhenOpens } from "../lib/openFolder";
+  import { COMPOSE_SIZES, type ComposeFont } from "../lib/composeDefaults";
+  import { FONT_FAMILIES } from "../lib/composerFormat";
+  import { TEXT_COLOURS } from "../lib/signatureContent";
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
   import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";
   import { IS_MAC } from "../lib/shortcuts";
@@ -170,6 +173,7 @@
     {
       group: "Mail",
       items: [
+        { page: "compose", label: "Compose", icon: "compose" },
         { page: "signatures", label: "Signatures", icon: "signature" },
         { page: "templates", label: "Templates", icon: "template" },
         { page: "auto-replies", label: "Automatic replies", icon: "clock" },
@@ -1204,6 +1208,23 @@
     savePref(() => localStorage, key, value);
     prefs = refreshAppearance();
     void notifyChanged("appearance");
+  }
+
+  /** One field of the font of new messages, or of replies and forwards (card ux-93). */
+  function setComposeFont(which: "new" | "reply", change: Partial<ComposeFont>) {
+    if (which === "new") {
+      setPref("composeFont", { ...prefs.composeFont, ...change });
+      return;
+    }
+    // Changing any field of replies and forwards gives them a font of their own.
+    const base = prefs.replyOwn ? prefs.replyFont : prefs.composeFont;
+    setPref("replyFont", { ...base, ...change });
+    setPref("replyOwn", true);
+  }
+
+  /** The look of the sample on white paper. */
+  function sampleStyle(font: ComposeFont): string {
+    return `font-family: ${font.family ?? "var(--font-ui)"}; font-size: ${font.size}pt; color: ${font.colour ?? "#222"}`;
   }
 
   async function setNotifications(on: boolean) {
@@ -2942,6 +2963,81 @@
             />
           </div>
         </section>
+      {:else if page === "compose"}
+        <h1>Compose</h1>
+        <p class="lead">How new messages, replies and forwards start. Changes apply right away, to every account on this computer.</p>
+        <section class="section">
+          <h2>Message font</h2>
+          {#each [{ which: "new", label: "New messages", desc: "The font your text starts in.", font: prefs.composeFont }, { which: "reply", label: "Replies and forwards", desc: "Same as new messages, or a font of their own.", font: prefs.replyOwn ? prefs.replyFont : prefs.composeFont }] as const as r (r.which)}
+            <div class="row">
+              <div class="text">
+                <span class="label">{r.label}</span>
+                <span class="desc">{r.desc}</span>
+              </div>
+              <span class="font-row">
+                <select aria-label="{r.label} font" value={r.font.family ?? ""} onchange={(e) => setComposeFont(r.which, { family: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
+                  {#each FONT_FAMILIES as f (f.label)}
+                    <option value={f.value ?? ""}>{f.value === null ? "System font (default)" : f.label}</option>
+                  {/each}
+                </select>
+                <select aria-label="{r.label} size" value={String(r.font.size)} onchange={(e) => setComposeFont(r.which, { size: Number(e.currentTarget.value) })}>
+                  {#each COMPOSE_SIZES as n (n)}
+                    <option value={String(n)}>{n}</option>
+                  {/each}
+                </select>
+                <select aria-label="{r.label} colour" value={r.font.colour ?? ""} onchange={(e) => setComposeFont(r.which, { colour: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
+                  <option value="">Automatic</option>
+                  {#each TEXT_COLOURS as c (c.value)}
+                    <option value={c.value}>{c.name}</option>
+                  {/each}
+                </select>
+              </span>
+            </div>
+          {/each}
+          {#if prefs.replyOwn}
+            <div class="row">
+              <div class="text"><span class="desc">Replies and forwards use a font of their own.</span></div>
+              <button type="button" onclick={() => setPref("replyOwn", false)}>Same as new messages</button>
+            </div>
+          {/if}
+          <div class="paper-pair" aria-label="Preview">
+            <div class="paper" style={sampleStyle(prefs.composeFont)}>
+              <strong class="paper-h">New message</strong>
+              <p>Hi Lan,</p>
+              <p>Here is the plan for Saturday.</p>
+            </div>
+            <div class="paper" style={sampleStyle(prefs.replyOwn ? prefs.replyFont : prefs.composeFont)}>
+              <strong class="paper-h">Reply</strong>
+              <p>Thanks, that works for us.</p>
+            </div>
+          </div>
+          <p class="desc">The system font is the font of your computer's own apps. With it, a message you send names no font, so each reader shows it in its own. Any other choice is sent with the message.</p>
+        </section>
+        <section class="section">
+          <h2>Replies and forwards</h2>
+          <div class="row">
+            <div class="text">
+              <span class="label">Mark my comments with</span>
+              <span class="desc">When you type inside the original message, your text starts with this name in brackets. Empty uses the name of the address you send from.</span>
+            </div>
+            <span class="font-row">
+              <input type="text" aria-label="Name for my comments" maxlength="80" placeholder="Your name" value={prefs.commentName} onchange={(e) => setPref("commentName", e.currentTarget.value.trim())} />
+              <Switch label="Mark my comments" checked={prefs.commentMark} onchange={(on) => setPref("commentMark", on)} />
+            </span>
+          </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Colour of my comments</span>
+              <span class="desc">Your text inside the original message is in this colour. Automatic leaves it as it is.</span>
+            </div>
+            <select aria-label="Colour of my comments" value={prefs.commentColour ?? ""} onchange={(e) => setPref("commentColour", e.currentTarget.value === "" ? null : e.currentTarget.value)}>
+              <option value="">Automatic</option>
+              {#each TEXT_COLOURS as c (c.value)}
+                <option value={c.value}>{c.name}</option>
+              {/each}
+            </select>
+          </div>
+        </section>
       {:else if page === "signatures"}
         <div class="head">
           <div>
@@ -3894,6 +3990,30 @@
     border-bottom: 1px solid var(--line);
     font-size: var(--text-base);
     font-weight: var(--weight-strong);
+  }
+  .font-row {
+    display: inline-flex;
+    gap: var(--space-2);
+  }
+  .paper-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+    margin: var(--space-3) 0;
+  }
+  .paper {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md, 6px);
+    padding: var(--space-3) var(--space-4);
+  }
+  .paper p {
+    margin: 0.4em 0 0;
+  }
+  .paper-h {
+    font: 600 11px var(--font-ui);
+    color: #6b6b6b;
+    text-transform: uppercase;
   }
   .row {
     display: flex;
