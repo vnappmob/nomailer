@@ -239,6 +239,10 @@ const frameStyle = (margin: string) =>
 const FRAME_STYLE = frameStyle("24px 28px");
 /** `QUOTE_FRAME_STYLE`, used by `quote_document`. */
 const QUOTE_FRAME_STYLE = frameStyle("12px 16px");
+/** The core's `quote_document`: the frame of a complex original in the composer (card ux-91). */
+export function quoteDocument(body: string): string {
+  return htmlDocument(body, QUOTE_FRAME_STYLE);
+}
 function htmlDocument(body: string, style = FRAME_STYLE): string {
   return (
     `<!doctype html><html><head><meta charset="utf-8">` +
@@ -631,18 +635,24 @@ const answers: Record<string, Answer> = {
   loadMessage: (emailId: unknown) => message(Number(emailId)),
   listIdentities: identities,
   createDraft: () => newDraft(),
-  createReply: (emailId: unknown) => {
+  createReply: (emailId: unknown, mode: unknown) => {
     const row = inbox.find((r) => r.id === emailId);
     const sender = row?.from[0];
     const who = sender?.name ? `${sender.name} <${sender.email}>` : (sender?.email ?? "");
-    // Shaped like the core's quote (`compose.rs`): the intro line, then the original in a cite block.
-    const quote = htmlDocument(
-      `<p>On Fri, 20 Nov 2026 09:00:00 +0000, ${who.replace(/</g, "&lt;")} wrote:</p>` +
-        `<blockquote type="cite" style="margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex">` +
-        `<p>${row?.preview ?? ""}</p></blockquote>`,
-      QUOTE_FRAME_STYLE,
-    );
-    return newDraft({ to: sender?.email ?? "", subject: `Re: ${row?.subject ?? ""}`, quote });
+    const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const forward = mode === "forward";
+    // Shaped like the core's body of a reply or forward (`compose.rs`, card
+    // ux-91): the rule, the header block, then the original, all editable.
+    const bodyHtml =
+      `<hr><p><strong>From:</strong> ${esc(who)}<br><strong>Sent:</strong> Friday, 20 November 2026 09:00<br>` +
+      `<strong>To:</strong> Pilot &lt;pilot@example.test&gt;<br><strong>Subject:</strong> ${esc(row?.subject ?? "")}</p>` +
+      `<p>${esc(row?.preview ?? "")}</p>`;
+    return newDraft({
+      to: forward ? "" : (sender?.email ?? ""),
+      subject: `${forward ? "Fwd" : "Re"}: ${row?.subject ?? ""}`,
+      bodyHtml,
+      isReply: true,
+    });
   },
   loadDraft: (draftId: unknown) => drafts.get(Number(draftId)) ?? newDraft(),
   // As the core does: a new draft on the other account replaces the old one.

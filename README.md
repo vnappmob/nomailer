@@ -43,7 +43,7 @@ The commands in full, including the opt-in tests against a test server, are in [
 
 | Area | Features |
 |---|---|
-| Mail | JMAP accounts, HTML compose, attachments, drafts, search, conversation view, server-side rules, vacation responses, send later, delivery and read receipts, categories and follow-up flags, muted conversations, forward as attachment, attachment preview, quota, shared mailboxes and delegation |
+| Mail | JMAP accounts, HTML compose, replies and forwards with the original in the body, attachments, drafts, search, conversation view, server-side rules, vacation responses, send later, delivery and read receipts, categories and follow-up flags, muted conversations, forward as attachment, attachment preview, quota, shared mailboxes and delegation |
 | Calendar | Day, week and month views, recurrence, time zones, reminders, meeting invitations, room and resource booking, Show as and Private, attachments on events, a chosen first day of the week, shared calendars and delegation |
 | Contacts | Address books, groups, contact photos, the organization's directory and distribution lists, autocomplete while composing |
 | Migration | PST import, `.ics`, `.vcf` and CSV import |

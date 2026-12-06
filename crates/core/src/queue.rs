@@ -268,6 +268,13 @@ pub fn create_reply_within<S: Store, R: Random, C: Clock>(
         None => default_sender(store, account)?,
     };
     let attach_original = mode == ReplyMode::ForwardAttachment;
+    // The original in the body, Outlook's way (card ux-91, D89); none for a
+    // forward as attachment.
+    let (body_html, quote) = if attach_original {
+        (String::new(), None)
+    } else {
+        seed.original.draft_parts()
+    };
     let draft = store.create_draft(&NewDraft {
         account,
         message_id: new_message_id(random, &sender),
@@ -279,10 +286,10 @@ pub fn create_reply_within<S: Store, R: Random, C: Clock>(
             cc: seed.cc,
             bcc: Vec::new(),
             subject: seed.subject.replace(['\r', '\n'], " "),
-            body_html: String::new(),
+            body_html,
             receipts: crate::model::ReceiptRequests::default(),
         },
-        quote: (!attach_original).then_some(seed.quote),
+        quote,
         in_reply_to: seed.in_reply_to,
         references: seed.references,
         // The replied or forwarded mark is set on the original through the
@@ -431,6 +438,27 @@ pub fn save_draft<S: Store, C: Clock>(
     let account = store.draft(draft)?.ok_or(QueueError::NotFound)?.account;
     let content = checked_behalf(store, account, content)?;
     if store.save_draft(draft, &sanitized(content), clock.now_unix_millis())? {
+        Ok(())
+    } else {
+        Err(editability(store, draft)?)
+    }
+}
+
+/// Like [`save_draft`], then removes the draft's quote: "Edit original"
+/// moved the original into the body (card ux-91, D89). The quote goes only
+/// after the body that now holds it is stored.
+///
+/// # Errors
+///
+/// As [`save_draft`].
+pub fn save_draft_dropping_quote<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    draft: DraftId,
+    content: DraftContent,
+) -> Result<(), QueueError> {
+    save_draft(store, clock, draft, content)?;
+    if store.drop_draft_quote(draft)? {
         Ok(())
     } else {
         Err(editability(store, draft)?)
@@ -2203,7 +2231,12 @@ fn outgoing<S: Store>(
     let quote = draft.quote.as_ref();
     // Pictures of the body (a signature's) go out as inline parts, never as
     // `data:` or remote sources (card p2-sig-01).
-    let (body, inline) = inline_images(&draft.content.body_html, &draft.message_id);
+    // The quote's pictures too: the original's own, as `data:` since card
+    // ux-91 (D89).
+    let (html, inline) = inline_images(
+        &outgoing_html(&draft.content.body_html, quote),
+        &draft.message_id,
+    );
     let message = OutgoingMessage {
         message_id: draft.message_id.clone(),
         identity: identity.map(|i| i.remote_id.clone()),
@@ -2211,7 +2244,7 @@ fn outgoing<S: Store>(
         cc: draft.content.cc.clone(),
         bcc: draft.content.bcc.clone(),
         subject: draft.content.subject.clone(),
-        html: outgoing_html(&body, quote),
+        html,
         text: outgoing_text(&draft.content.body_html, quote),
         in_reply_to: draft.in_reply_to.clone(),
         references: draft.references.clone(),

@@ -378,7 +378,16 @@ fn dev_server_drafts_send_reply_forward() {
             assert!(stored.content.subject.starts_with(subject_prefix));
             assert_eq!(stored.references.last(), Some(&mid));
             let mut content = stored.content.clone();
-            content.body_html = "<p>Answer</p>".into();
+            // The original is in the body after Outlook's header block
+            // (card ux-91, D89); the answer goes above it.
+            assert!(
+                stored
+                    .content
+                    .body_html
+                    .starts_with("<hr><p><strong>From:</strong>"),
+                "{mode:?}"
+            );
+            content.body_html = format!("<p>Answer</p>{}", stored.content.body_html);
             if content.to.is_empty() {
                 content.to = env.content("", "").to;
             }
@@ -413,7 +422,8 @@ fn dev_server_drafts_send_reply_forward() {
                 threaded,
                 "{mode:?}"
             );
-            assert!(text.contains("> Hello bold") || !threaded, "{mode:?}");
+            assert!(text.contains("Sent: "), "{mode:?}");
+            assert!(text.contains("Hello"), "{mode:?}");
         }
 
         // A discarded draft leaves nothing on the server.

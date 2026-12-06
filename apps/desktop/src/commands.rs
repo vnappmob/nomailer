@@ -11,7 +11,7 @@ use nomailer_core::attachment::AttachmentInfo;
 use nomailer_core::backend::mail::Keyword;
 use nomailer_core::backend::mail::{EmailAddress, MailboxRole};
 use nomailer_core::backend::vacation::AutoReplySettings;
-use nomailer_core::compose::{ReplyMode, format_addresses, parse_addresses};
+use nomailer_core::compose::{ReplyMode, format_addresses, parse_addresses, sanitize_for_editor};
 use nomailer_core::message::quote_document;
 use nomailer_core::model::{
     Account, AccountId, AttachmentId, Conversation, Draft, DraftContent, DraftId, DraftStatus,
@@ -2051,6 +2051,11 @@ pub struct DraftDto {
     body_html: String,
     /// The quoted original as a sanitized document for a sandboxed frame.
     quote: Option<String>,
+    /// The quoted original made ready for the editor, for "Edit original"
+    /// (card ux-91, D89).
+    quote_editable: Option<String>,
+    /// A reply or forward: it has a quote or `References`.
+    is_reply: bool,
     /// Queued for sending; the content can no longer change.
     sending: bool,
     receipts: ReceiptsDto,
@@ -2091,6 +2096,8 @@ impl From<Draft> for DraftDto {
             bcc: format_addresses(&d.content.bcc),
             subject: d.content.subject,
             body_html: d.content.body_html,
+            is_reply: d.quote.is_some() || !d.references.is_empty(),
+            quote_editable: d.quote.as_ref().map(|q| sanitize_for_editor(&q.html)),
             quote: d.quote.map(|q| quote_document(&q.html)),
             sending: d.status == DraftStatus::Sending,
             receipts: ReceiptsDto {
@@ -2122,6 +2129,10 @@ pub struct DraftFieldsDto {
     /// Send on behalf of this address (card p4-16); absent for none.
     #[serde(default)]
     on_behalf_of: Option<AddressInputDto>,
+    /// "Edit original" moved the quote into the body (card ux-91, D89):
+    /// the save removes it. Absent keeps it.
+    #[serde(default)]
+    drop_quote: bool,
 }
 
 /// An address the composer sends back.
@@ -2338,7 +2349,12 @@ pub fn load_draft(app: AppState<'_>, draft_id: i64) -> Result<DraftDto, String> 
 
 #[tauri::command]
 pub fn save_draft(app: AppState<'_>, draft_id: i64, fields: DraftFieldsDto) -> Result<(), String> {
-    queue::save_draft(
+    let save = if fields.drop_quote {
+        queue::save_draft_dropping_quote
+    } else {
+        queue::save_draft
+    };
+    save(
         &app.store,
         &SystemClock,
         DraftId(draft_id),
@@ -2358,6 +2374,7 @@ pub fn move_draft(
     account_id: i64,
     fields: DraftFieldsDto,
 ) -> Result<DraftDto, String> {
+    drop_quote_if_asked(&app, draft_id, &fields)?;
     let id = queue::move_draft(
         &app.store,
         &OsRandom,
@@ -2378,6 +2395,7 @@ pub fn send_draft(
     fields: DraftFieldsDto,
     send_at: Option<i64>,
 ) -> Result<(), String> {
+    drop_quote_if_asked(&app, draft_id, &fields)?;
     queue::send_draft_at(
         &app.store,
         &SystemClock,
@@ -2387,6 +2405,20 @@ pub fn send_draft(
     )
     .map_err(|e| queue_error(&e))?;
     app.wake_queue();
+    Ok(())
+}
+
+/// "Edit original" moved the quote into the body (card ux-91, D89): a send
+/// or move that comes before the save that drops it must not carry it.
+fn drop_quote_if_asked(
+    app: &AppState<'_>,
+    draft_id: i64,
+    fields: &DraftFieldsDto,
+) -> Result<(), String> {
+    if fields.drop_quote {
+        nomailer_core::shell::Store::drop_draft_quote(&app.store, DraftId(draft_id))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
