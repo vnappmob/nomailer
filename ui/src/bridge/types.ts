@@ -651,6 +651,8 @@ export interface CoreBridge {
 
   /** The files attached to a draft. */
   listDraftAttachments(draftId: number): Promise<DraftAttachment[]>;
+  /** The bytes of one file attached to a draft, for the composer's preview and to place a picture in the body (card ux-96). */
+  draftAttachmentData(draftId: number, attachmentId: number): Promise<Uint8Array>;
   /**
    * Lets the user pick files in a native dialog and attaches them to the
    * draft. Resolves to the draft's attachments; a cancelled dialog changes
@@ -866,7 +868,7 @@ export interface CoreBridge {
   openDevtools(): Promise<void>;
   /**
    * Opens the system's emoji and symbol picker for the focused field (card
-   * ux-94, D9x): the Character Viewer on macOS. Resolves to false where the
+   * ux-94, D93): the Character Viewer on macOS. Resolves to false where the
    * shell has no way to open one (the web client, Windows and Linux).
    */
   showCharacterPalette(): Promise<boolean>;
@@ -1032,6 +1034,8 @@ export type SettingsPage =
   | "accounts"
   | "appearance"
   | "shortcuts"
+  /** Mail, Compose: the default font of new messages, replies and forwards (card ux-93). */
+  | "compose"
   | "signatures"
   | "templates"
   | "auto-replies"

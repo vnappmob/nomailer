@@ -40,7 +40,7 @@ test("a query with no match gives an empty list", () => {
 
 test("every entry names a page of the window", () => {
   const pages = new Set([
-    "accounts", "general", "appearance", "shortcuts", "calendar", "contacts", "signatures", "templates", "auto-replies", "rules", "categories",
+    "accounts", "general", "appearance", "shortcuts", "calendar", "contacts", "compose", "signatures", "templates", "auto-replies", "rules", "categories",
     "notifications", "privacy", "import", "diagnostics", "about", "outlook",
   ]);
   for (const entry of INDEX) assert.ok(pages.has(entry.page), entry.title);
@@ -53,4 +53,11 @@ test("the words people use for moving from Outlook find its page (card ux-27)", 
       `"${q}" should find Moving from Outlook`,
     );
   }
+});
+
+test("the words people use for the default font find Compose (card ux-93)", () => {
+  for (const q of ["compose", "font", "stationery", "default font", "reply font"]) {
+    assert.ok(searchSettings(q).some((h) => h.page === "compose"), q);
+  }
+  assert.equal(searchSettings("compose")[0].page, "compose");
 });

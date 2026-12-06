@@ -18,6 +18,7 @@
     load,
     onopen,
     onsave,
+    onremove,
     onprev,
     onnext,
     onclose,
@@ -29,6 +30,8 @@
     load: () => Promise<Uint8Array>;
     onopen?: () => void;
     onsave?: () => void;
+    /** Remove the file from what it belongs to (the composer's draft, card ux-96); the owner closes the viewer. */
+    onremove?: () => void;
     /** The previous or next previewable attachment, when there is one. */
     onprev?: () => void;
     onnext?: () => void;
@@ -207,6 +210,7 @@
         {#if onnext}<button class="quiet icon-only" aria-label="Next attachment" title="Next attachment" onclick={onnext}><Icon name="chevronRight" /></button>{/if}
         {#if onopen}<button class="quiet" onclick={onopen}>Open</button>{/if}
         {#if onsave}<button class="quiet" onclick={onsave}>Save…</button>{/if}
+        {#if onremove}<button class="quiet" onclick={onremove}>Remove</button>{/if}
         <button class="quiet icon-only" aria-label="Close preview" title="Close" bind:this={closeButton} onclick={onclose}><Icon name="close" /></button>
       </span>
     </header>

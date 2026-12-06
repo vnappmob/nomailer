@@ -47,6 +47,7 @@ declare module "nomailer-wasm" {
   export function draftForEmail(emailId: number): Json;
   export function listOutbox(accountId: number): Json;
   export function listDraftAttachments(draftId: number): Json;
+  export function draftAttachmentData(draftId: number, attachmentId: number): Uint8Array;
   export function addAttachment(draftId: number, name: string, data: Uint8Array): Json;
   export function attachmentRoom(draftId: number): number;
   export function fetchRaw(emailId: number): Promise<{ name: string; data: Uint8Array }>;

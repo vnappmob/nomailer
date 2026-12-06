@@ -1,4 +1,4 @@
-// Unit tests for the composer's font sizes in points and the picture size helpers (card ux-94, D9x).
+// Unit tests for the composer's font sizes in points and the picture size helpers (card ux-94, D93).
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -65,4 +65,12 @@ test("dragging a handle keeps the proportions", () => {
 
 test("the corner label gives the size and its share of the original", () => {
   assert.equal(pictureLabel({ width: 640, height: 360 }, natural), "640 × 360 · 50%");
+});
+
+test("size helpers follow the message's default size (ux-93)", () => {
+  assert.equal(sizeValue(null, 14), 14);
+  assert.equal(sizeValue("10pt", 14), 10);
+  assert.equal(sizeStyle(14, 14), null);
+  assert.equal(sizeStyle(11, 14), "11pt");
+  assert.ok(sizeOptions(null, 13).includes(13));
 });

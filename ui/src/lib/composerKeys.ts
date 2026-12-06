@@ -1,5 +1,5 @@
 /**
- * The composer's own editing commands and keys (card ux-94, D9x; "Composer
+ * The composer's own editing commands and keys (card ux-94, D93; "Composer
  * toolbar and editing at Outlook level" in docs/02-architecture.md):
  * Strikethrough on Shift+Mod+X, Clear formatting on Mod+\, the link dialog on
  * Mod+K, and the Format painter. None of the keys is bound in `shortcuts.ts`

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Insert link or Edit link (card ux-94, D9x; screen `cmp-link-dialog`):
+   * Insert link or Edit link (card ux-94, D93; screen `cmp-link-dialog`):
    * Display as and Web address (URL). The composer inserts the link.
    */
   import { onMount } from "svelte";

@@ -1,5 +1,5 @@
 /**
- * Card ux-94 (D9x), the composer's toolbar and editing at Outlook level,
+ * Card ux-94 (D93), the composer's toolbar and editing at Outlook level,
  * against the stub bridge: the toolbar stays one row and moves groups into
  * More at 820 and 560 px, the paste options after a paste from Word, picture
  * size and alt text, the link dialog with Mod+K, and the new shortcuts. All
@@ -72,8 +72,11 @@ test("820 px: every group is on the bar and More holds its own commands", async 
   for (const name of ["Styles", "Font", "Font size"]) {
     await expect(toolbar.getByRole("combobox", { name, exact: true })).toBeVisible();
   }
-  // The Signature menu is card ux-96: the button holds its place, disabled.
-  await expect(toolbar.getByRole("button", { name: "Signature" })).toBeDisabled();
+  // Signature ▾ opens the Signature menu of card ux-96.
+  await toolbar.getByRole("button", { name: "Signature", exact: true }).click();
+  await expect(page.getByRole("menu", { name: "Signature" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Signature" })).toHaveCount(0);
   await expect(toolbar.getByRole("combobox", { name: "Font size" })).toHaveValue("11");
   await expectOneRow(toolbar);
 
@@ -125,6 +128,10 @@ test("560 px: the insert group, the table and the styles move into More, in the 
   await expect(page.getByRole("menu", { name: "Font", exact: true })).toBeVisible();
   await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("menu", { name: "Font", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // More's Signature opens the same Signature menu.
+  await (await moreMenu(page, toolbar)).getByRole("menuitem", { name: "Signature" }).click();
+  await expect(page.getByRole("menu", { name: "Signature" })).toBeVisible();
   await page.keyboard.press("Escape");
 
   // Widening brings the groups back.

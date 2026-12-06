@@ -448,7 +448,7 @@ pub fn open_devtools<R: Runtime>(webview_window: tauri::WebviewWindow<R>) -> Res
 }
 
 /// Opens the system's emoji and symbol picker for the focused field (card
-/// ux-94, D9x): on macOS AppKit's Character Viewer, which inserts into the
+/// ux-94, D93): on macOS AppKit's Character Viewer, which inserts into the
 /// webview's first responder. False where the shell has no picker to open.
 #[tauri::command]
 pub fn show_character_palette<R: Runtime>(app: tauri::AppHandle<R>) -> bool {

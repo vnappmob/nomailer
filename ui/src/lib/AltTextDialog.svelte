@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Alt text of a picture in the composer (card ux-94, D9x; screen
+   * Alt text of a picture in the composer (card ux-94, D93; screen
    * `cmp-picture-alt`): a description, or "Mark as decorative" for an empty
    * `alt`. The composer writes the attribute.
    */

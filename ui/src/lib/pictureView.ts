@@ -1,5 +1,5 @@
 /**
- * The composer's picture with resize handles (card ux-94, D9x; screen
+ * The composer's picture with resize handles (card ux-94, D93; screen
  * `cmp-picture-size`). A node view over the shared `Picture` node: selecting
  * the picture shows eight handles and a size label; dragging a handle sets the
  * `width` and `height` attributes, keeping the proportions. The signature

@@ -1,4 +1,4 @@
-// Unit tests for the address check of the composer's link dialog (card ux-94, D9x).
+// Unit tests for the address check of the composer's link dialog (card ux-94, D93).
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";

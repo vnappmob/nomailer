@@ -1,4 +1,4 @@
-// Unit tests for the cleaning of pasted HTML and Keep text only (card ux-94, D9x).
+// Unit tests for the cleaning of pasted HTML and Keep text only (card ux-94, D93).
 // Run with `npm --prefix ui test`. All content is synthetic.
 import assert from "node:assert/strict";
 import { test } from "node:test";

@@ -313,6 +313,8 @@ export const nativeBridge: CoreBridge = {
   pinEmail: (emailId, mailboxId, pinned, conversation) =>
     invoke<void>("pin_email", { emailId, mailboxId, pinned, conversation }),
   contactPhotos: (addresses) => invoke<Record<string, string>>("contact_photos", { addresses }),
+  draftAttachmentData: async (draftId, attachmentId) =>
+    new Uint8Array(await invoke<ArrayBuffer>("draft_attachment_data", { draftId, attachmentId })),
   listDraftAttachments: (draftId) =>
     invoke<DraftAttachment[]>("list_draft_attachments", { draftId }),
   attachFiles: (draftId) => invoke<DraftAttachment[]>("attach_files", { draftId }),

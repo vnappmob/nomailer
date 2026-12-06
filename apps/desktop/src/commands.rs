@@ -3502,6 +3502,32 @@ pub fn list_draft_attachments(
     draft_attachments(&app, DraftId(draft_id))
 }
 
+/// The bytes of one file attached to a draft, for the composer's preview and
+/// for placing a picture in the body (card ux-96). Read only; the file must
+/// belong to the draft.
+#[tauri::command]
+pub async fn draft_attachment_data(
+    app: AppState<'_>,
+    draft_id: i64,
+    attachment_id: i64,
+) -> Result<tauri::ipc::Response, String> {
+    let app = Arc::clone(&app);
+    blocking(move || {
+        let listed =
+            queue::attachments(&app.store, DraftId(draft_id)).map_err(|e| queue_error(&e))?;
+        if !listed.iter().any(|a| a.id.0 == attachment_id) {
+            return Err("The attachment no longer exists.".to_string());
+        }
+        let data = app
+            .store
+            .draft_attachment_data(AttachmentId(attachment_id))
+            .map_err(|e| store_error(&e))?
+            .ok_or("The attachment no longer exists.")?;
+        Ok(tauri::ipc::Response::new(data))
+    })
+    .await
+}
+
 /// Lets the user pick files and attaches them to the draft. Returns the
 /// draft's attachments afterwards; a cancelled dialog changes nothing.
 #[tauri::command]

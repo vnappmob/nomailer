@@ -24,9 +24,9 @@ export function clampIndent(level: number): number {
   return Math.max(0, Math.min(MAX_INDENT, Math.trunc(level)));
 }
 
-/** Fonts of the toolbar; `null` (Automatic) removes the font. Each falls back to a generic family. */
+/** Fonts of the toolbar; `null` (System font) removes the font. Each falls back to a generic family. */
 export const FONT_FAMILIES: ReadonlyArray<{ label: string; value: string | null }> = [
-  { label: "Automatic", value: null },
+  { label: "System font", value: null },
   { label: "Arial", value: "Arial, Helvetica, sans-serif" },
   { label: "Calibri", value: "Calibri, Carlito, sans-serif" },
   { label: "Georgia", value: "Georgia, serif" },
@@ -88,21 +88,27 @@ export function sizeInPoints(value: string | null | undefined): number | null {
   return Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : null;
 }
 
-/** The size select's entries: Outlook's list, plus the size at the cursor when it is not in the list. */
-export function sizeOptions(current: string | null | undefined): number[] {
-  const pt = sizeInPoints(current);
-  if (pt === null || FONT_SIZES_PT.includes(pt)) return [...FONT_SIZES_PT];
+/**
+ * The size select's entries: Outlook's list, plus the size at the cursor (or
+ * the default size, for text with none) when it is not in the list.
+ */
+export function sizeOptions(current: string | null | undefined, fallback: number = DEFAULT_SIZE_PT): number[] {
+  const pt = sizeInPoints(current) ?? fallback;
+  if (FONT_SIZES_PT.includes(pt)) return [...FONT_SIZES_PT];
   return [...FONT_SIZES_PT, pt].sort((a, b) => a - b);
 }
 
-/** The size select's value for the text at the cursor: its size in points, or the default. */
-export function sizeValue(current: string | null | undefined): number {
-  return sizeInPoints(current) ?? DEFAULT_SIZE_PT;
+/**
+ * The size select's value for the text at the cursor: its size in points, or
+ * `fallback`, the message's default size (card ux-93), for text with none.
+ */
+export function sizeValue(current: string | null | undefined, fallback: number = DEFAULT_SIZE_PT): number {
+  return sizeInPoints(current) ?? fallback;
 }
 
-/** The style to set when a size is chosen: null (no size) for the default. */
-export function sizeStyle(pt: number): string | null {
-  return pt === DEFAULT_SIZE_PT ? null : `${pt}pt`;
+/** The style to set when a size is chosen: null (no size of its own) for the message's default size. */
+export function sizeStyle(pt: number, fallback: number = DEFAULT_SIZE_PT): string | null {
+  return pt === fallback ? null : `${pt}pt`;
 }
 
 // ---- picture size (card ux-94) ---------------------------------------------------

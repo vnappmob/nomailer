@@ -1,6 +1,6 @@
 /**
  * Which groups of the composer's formatting toolbar move into More when the
- * toolbar is too narrow, and what More's menu then holds (card ux-94, D9x;
+ * toolbar is too narrow, and what More's menu then holds (card ux-94, D93;
  * "Composer window" in docs/06-design-system.md). Pure: the widths are the
  * toolbar's fixed CSS widths, kept here and set on the toolbar as custom
  * properties, so the result does not depend on fonts or on measuring.

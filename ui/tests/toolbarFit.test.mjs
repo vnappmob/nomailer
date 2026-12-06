@@ -1,4 +1,4 @@
-// Unit tests for the composer toolbar's overflow into More (card ux-94, D9x).
+// Unit tests for the composer toolbar's overflow into More (card ux-94, D93).
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";

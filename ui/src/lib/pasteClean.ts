@@ -1,6 +1,6 @@
 /**
  * Cleaning of HTML pasted into the composer, and the plain-text form of the
- * paste options (card ux-94, D9x; "Composer toolbar and editing at Outlook
+ * paste options (card ux-94, D93; "Composer toolbar and editing at Outlook
  * level" in docs/02-architecture.md). Pure string work, so it runs under the
  * Node test runner. This is not a sanitizer: the editor's schema keeps what
  * it can represent and the core's `sanitize_composed` decides what is sent

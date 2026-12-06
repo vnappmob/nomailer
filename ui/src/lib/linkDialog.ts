@@ -1,5 +1,5 @@
 /**
- * The address check of the composer's link dialog (card ux-94, D9x; "Link
+ * The address check of the composer's link dialog (card ux-94, D93; "Link
  * dialog" under "Composer window" in docs/06-design-system.md). Pure, so it
  * runs under the Node test runner.
  */

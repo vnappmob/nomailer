@@ -39,6 +39,12 @@ test("stored values are read back, unknown values fall back", () => {
     followUpReminders: true,
     textZoom: 100,
     spellLanguage: "",
+    composeFont: { family: null, size: 11, colour: null },
+    replyOwn: false,
+    replyFont: { family: null, size: 11, colour: null },
+    commentMark: false,
+    commentName: "",
+    commentColour: "#0070c0",
   });
   s.setItem(KEYS.theme, "purple");
   assert.equal(loadPrefs(() => s).theme, "system");

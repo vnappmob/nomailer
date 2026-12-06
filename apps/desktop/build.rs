@@ -145,6 +145,7 @@ fn main() {
             "pin_email",
             "contact_photos",
             "list_draft_attachments",
+            "draft_attachment_data",
             "attach_files",
             "remove_attachment",
             "attach_image",
