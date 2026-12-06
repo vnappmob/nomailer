@@ -2659,6 +2659,14 @@ A **Preview** action on attachment chips (and on event attachments) opens a view
 - Everything else (HTML, Office files, archives) offers Open and Save only. The viewer is a dialog (`role="dialog"`, Esc closes, focus returns to the chip), with Open, Save and Close; arrows move between the message's previewable attachments.
 - The desktop's CSP gains `blob:` in `img-src` for picture previews; the worker is covered by `script-src 'self'`. The web deployment guide's policy gets the same change.
 
+### Attachments of a draft in the composer (card ux-96, D92)
+
+The composer previews and moves files that are already attachments of the draft. `draft_attachment_data(draftId, attachmentId)` (desktop command, listed in the capabilities of the composer window and the main window; `draftAttachmentData` in the browser core) returns the bytes of one attachment, after checking that it belongs to the draft; it only reads `Store::draft_attachment_data` and writes nothing. The viewer is the one of D47, so untrusted files stay in an `<img>`, in PDF.js canvases or in a `<pre>`. **Show in message** reads the bytes, checks the body's picture limits with the existing check, places them in the editor as a `data:` picture (the core turns it into an inline `cid:` part at send time, card p4-18) and then removes the attachment through the queue (invariant 2); if the removal fails the picture stays in the body and the chip stays too, and the error is shown. No storage changes.
+
+The Signature menu changes only the editor's content. The composer keeps the position of the signature block it inserted as a document range that it maps through every transaction, so a signature the user edited is still found and replaced; if the block was deleted or its tracking was lost (an edited signature when From changes), a pick inserts the signature where the default goes (above the original of a reply, else at the end) instead of leaving two. Which signatures are offered comes from the identities already loaded (`htmlSignature`, `replySignature`); nothing is stored by the menu.
+
+Discard compares the draft with a snapshot taken when the composer opens (recipients, subject, attachment count, body without the inserted signature and without empty lines) and asks only when they differ; a draft saved earlier asks whenever it holds anything.
+
 ### Spell-check language
 
 A per-device composer preference (`spellLanguage`: "" for the system's choice, or a language tag from a short list: English (US), English (UK), Vietnamese, French, German, Spanish) on Settings, General, beside Undo send. The composer's subject and editor get `spellcheck="true"` and `lang` set to the tag (or no `lang` for the system's choice). Whether WKWebView's spell checker follows `lang` is **unverified**; on macOS the system checker may detect the language itself. Browsers vary as well.

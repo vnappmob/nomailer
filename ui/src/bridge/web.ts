@@ -657,6 +657,14 @@ export const bridge: CoreBridge = {
   openMessageWindow: () => Promise.reject(new Error("The web client shows a message in the reading pane.")),
   closeMessageWindow: async () => {},
   listDraftAttachments: (draftId) => call(() => core.listDraftAttachments(draftId)),
+  draftAttachmentData: async (draftId, attachmentId) => {
+    await ready;
+    try {
+      return core.draftAttachmentData(draftId, attachmentId);
+    } catch (e) {
+      throw toBridgeError(e);
+    }
+  },
   attachFiles: async (draftId) => {
     // The picker must open before anything is awaited (see pickFiles).
     const files = await pickFiles();

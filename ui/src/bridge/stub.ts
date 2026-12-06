@@ -815,6 +815,7 @@ const answers: Record<string, Answer> = {
     failed: [],
   }),
   eventAttachmentData: () => new TextEncoder().encode("Synthetic event attachment."),
+  draftAttachmentData: () => new TextEncoder().encode("Synthetic draft attachment text."),
   saveEventAttachment: (_e: unknown, _k: unknown, name: unknown) => String(name),
   removeAttachment: [],
   "calendar.listCalendars": calendars,
