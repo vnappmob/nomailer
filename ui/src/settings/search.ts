@@ -10,6 +10,7 @@ export type SettingsPageId =
   | "general"
   | "appearance"
   | "shortcuts"
+  | "compose"
   | "signatures"
   | "templates"
   | "auto-replies"
@@ -39,6 +40,7 @@ const PAGE_TITLE: Record<SettingsPageId, string> = {
   general: "General",
   appearance: "Appearance",
   shortcuts: "Keyboard shortcuts",
+  compose: "Compose",
   signatures: "Signatures",
   templates: "Templates",
   "auto-replies": "Automatic replies",
@@ -80,6 +82,8 @@ export const INDEX: readonly SearchEntry[] = [
   setting("appearance", "Toolbar", "ribbon simplified classic command bar toolbar buttons"),
   setting("appearance", "Show messages as conversations", "threads group replies"),
   setting("appearance", "Show sender images in the message list", "avatar initials"),
+  page("compose", "new message reply forward font size colour default stationery text style"),
+  setting("compose", "Message font", "font family size colour color system font default stationery calibri arial new messages replies forwards"),
   page("signatures", "signature sign-off picture logo replies forwards import outlook"),
   page("templates", "template quick text snippet canned response boilerplate reuse insert trigger"),
   page("auto-replies", "out of office vacation away"),

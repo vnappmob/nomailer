@@ -8,6 +8,14 @@
  * the app closes, because these are conveniences, never mail data.
  */
 
+import { DEFAULT_COMMENT, parseCommentColour } from "./commentMark.ts";
+import {
+  DEFAULT_COMPOSE_FONT,
+  parseColour,
+  parseFamily,
+  parseSize,
+  type ComposeFont,
+} from "./composeDefaults.ts";
 import { DEFAULT_WHEN_OPENS, parseWhenOpens, type WhenOpens } from "./openFolder.ts";
 import { DEFAULT_ZOOM, parseZoom } from "./textZoom.ts";
 
@@ -53,6 +61,17 @@ export interface Prefs {
   textZoom: number;
   /** The composer's spell-check language tag; empty for the system's choice (card p4-22). */
   spellLanguage: string;
+  /** The font of new messages (card ux-93): the system font at 11 pt unless chosen. */
+  composeFont: ComposeFont;
+  /** Replies and forwards have a font of their own; off, they use `composeFont`. */
+  replyOwn: boolean;
+  replyFont: ComposeFont;
+  /** Mark the text typed inside the original of a reply with the author's name (card ux-93). */
+  commentMark: boolean;
+  /** The name for it; empty for the sending identity's display name. */
+  commentName: string;
+  /** The colour of that text; `null` is Automatic. */
+  commentColour: string | null;
 }
 
 /** The spell-check languages Settings offers (card p4-22); "" is the system's choice. */
@@ -82,6 +101,12 @@ export const KEYS: Readonly<Record<keyof Prefs, string>> = {
   followUpReminders: "followUpReminders",
   textZoom: "textZoom",
   spellLanguage: "spellLanguage",
+  composeFont: "composeFont",
+  replyOwn: "replyFontOwn",
+  replyFont: "replyFont",
+  commentMark: "commentMark",
+  commentName: "commentName",
+  commentColour: "commentColour",
 };
 
 export const DEFAULTS: Readonly<Prefs> = {
@@ -99,6 +124,12 @@ export const DEFAULTS: Readonly<Prefs> = {
   followUpReminders: true,
   textZoom: DEFAULT_ZOOM,
   spellLanguage: "",
+  composeFont: DEFAULT_COMPOSE_FONT,
+  replyOwn: false,
+  replyFont: DEFAULT_COMPOSE_FONT,
+  commentMark: DEFAULT_COMMENT.mark,
+  commentName: DEFAULT_COMMENT.name,
+  commentColour: DEFAULT_COMMENT.colour,
 };
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
@@ -123,6 +154,22 @@ export function parseUndoSend(raw: string | null): UndoSend {
   return UNDO_SEND_CHOICES.includes(n) ? n : DEFAULTS.undoSend;
 }
 
+/** A stored font: family, size in points and colour as one JSON value; anything unreadable is the default. */
+export function parseComposeFont(raw: string | null): ComposeFont {
+  try {
+    const v: unknown = raw === null ? null : JSON.parse(raw);
+    const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+    const text = (x: unknown) => (typeof x === "string" ? x : null);
+    return {
+      family: parseFamily(text(o.family)),
+      size: parseSize(o.size === undefined ? null : String(o.size)),
+      colour: parseColour(text(o.colour)),
+    };
+  } catch {
+    return DEFAULT_COMPOSE_FONT;
+  }
+}
+
 /** Reads every preference, falling back to the default for each one that is missing or unknown. */
 export function loadPrefs(storage: () => StorageLike): Prefs {
   const theme = read(storage, KEYS.theme);
@@ -145,13 +192,20 @@ export function loadPrefs(storage: () => StorageLike): Prefs {
     spellLanguage: SPELL_LANGUAGES.some((l) => l.tag === read(storage, KEYS.spellLanguage))
       ? (read(storage, KEYS.spellLanguage) ?? "")
       : "",
+    composeFont: parseComposeFont(read(storage, KEYS.composeFont)),
+    replyOwn: read(storage, KEYS.replyOwn) === "true",
+    replyFont: parseComposeFont(read(storage, KEYS.replyFont)),
+    commentMark: read(storage, KEYS.commentMark) === "true",
+    commentName: (read(storage, KEYS.commentName) ?? "").slice(0, 80),
+    commentColour: parseCommentColour(read(storage, KEYS.commentColour)),
   };
 }
 
 /** Stores one preference. */
 export function savePref<K extends keyof Prefs>(storage: () => StorageLike, key: K, value: Prefs[K]) {
   try {
-    storage().setItem(KEYS[key], String(value));
+    const text = typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+    storage().setItem(KEYS[key], text);
   } catch {
     // The choice then lasts until the app closes.
   }

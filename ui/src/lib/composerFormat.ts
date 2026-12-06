@@ -24,9 +24,9 @@ export function clampIndent(level: number): number {
   return Math.max(0, Math.min(MAX_INDENT, Math.trunc(level)));
 }
 
-/** Fonts of the toolbar; `null` (Automatic) removes the font. Each falls back to a generic family. */
+/** Fonts of the toolbar; `null` (System font) removes the font. Each falls back to a generic family. */
 export const FONT_FAMILIES: ReadonlyArray<{ label: string; value: string | null }> = [
-  { label: "Automatic", value: null },
+  { label: "System font", value: null },
   { label: "Arial", value: "Arial, Helvetica, sans-serif" },
   { label: "Calibri", value: "Calibri, Carlito, sans-serif" },
   { label: "Georgia", value: "Georgia, serif" },
