@@ -1086,6 +1086,74 @@ fn recipient_suggestions_come_from_contacts_groups_and_recent_senders() {
 }
 
 #[test]
+fn recent_suggestions_rank_by_frequency_include_recipients_and_honour_dismissals() {
+    use nomailer_core::backend::mail::{EmailAddress, EmailSummary, RemoteEmailId};
+    use std::collections::BTreeSet;
+
+    let e = env();
+    let who = |name: &str, address: &str| EmailAddress {
+        name: Some(name.into()),
+        email: address.into(),
+    };
+    let mail = |id: &str, from: EmailAddress, to: Vec<EmailAddress>, at: i64| EmailSummary {
+        importance: Default::default(),
+        cc: Vec::new(),
+        id: RemoteEmailId(id.into()),
+        mailboxes: Vec::new(),
+        message_id: None,
+        thread_id: None,
+        references: Vec::new(),
+        subject: None,
+        from: vec![from],
+        to,
+        received_at: Some(at),
+        keywords: BTreeSet::new(),
+        size: 1,
+        preview: None,
+        has_attachment: false,
+    };
+    let me = || who("Me", "alice@example.test");
+    e.store
+        .upsert_emails(
+            e.account,
+            &[
+                // Marta wrote once, newest; Manh was only written to, twice.
+                mail("1", who("Marta Ruiz", "marta@pilot.test"), vec![me()], 30),
+                mail("2", me(), vec![who("Manh Le", "manh@harbor.test")], 20),
+                mail("3", me(), vec![who("Manh Le", "manh@harbor.test")], 10),
+            ],
+        )
+        .unwrap();
+    let own = vec!["alice@example.test".to_owned()];
+    let ask = |q: &str| -> Vec<String> {
+        pim::suggest_recipients(&e.store, e.account, q, &own, 8)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.email)
+            .collect()
+    };
+    assert_eq!(ask("ma"), ["manh@harbor.test", "marta@pilot.test"]);
+    // Dismissing hides the address, also for a query that matches it by name.
+    e.store
+        .dismiss_suggestion(e.account, "Manh@Harbor.test", 100)
+        .unwrap();
+    assert_eq!(ask("ma"), ["marta@pilot.test"]);
+    // Mail naming it after the dismissal brings it back.
+    e.store
+        .upsert_emails(
+            e.account,
+            &[mail(
+                "4",
+                who("Manh Le", "manh@harbor.test"),
+                vec![me()],
+                200,
+            )],
+        )
+        .unwrap();
+    assert_eq!(ask("ma"), ["manh@harbor.test", "marta@pilot.test"]);
+}
+
+#[test]
 fn a_calendar_colour_shows_at_once_and_reaches_the_server() {
     let e = env();
     e.sync(PimKind::Calendar);

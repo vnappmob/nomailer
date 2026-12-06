@@ -275,6 +275,10 @@ Settings > Signatures > "Edit signatures…" (card p2-sig-01, mockup "settings-s
 
 - **Popover** (event details, contact card): `--surface-raised`, `--radius-lg`, `--shadow-2`, 16 px padding.
 - **Recipient chip:** full radius, `--surface-sunken`, sender initials, name, and a remove button; the autocomplete list uses the menu style with section labels.
+  - *States (card ux-95):* **selected** (a chip chosen with the arrow keys or a click: 2 px `--accent` outline), **editing** (the chip becomes text, `Name <address>`, in the field's input; Enter, Tab or blur reads it back, Esc cancels), **invalid** (existing red outline), **unresolved** (text that is not an address, a dashed red underline, until Check names), **external** (`--sun-line` outline and a globe icon; only when the external warning applies), **ghost** (the chip being dragged, 40% opacity) and **drag copy** (a chip following the pointer, `--shadow-2`). A field that can receive the dragged chip gets a `--accent-soft` background and a 2 px `--accent` insertion bar.
+  - *Context menu:* Edit, Copy, Remove, Move to Cc and Move to Bcc (the other two fields of the three), Add to contacts or Open contact, Check names; it uses the menu style and opens with the right mouse button, Shift+F10 or the Menu key.
+  - *Suggestion row:* in the Recent group a row shows a × (`Remove from suggestions`) while hovered or active; Shift+Backspace removes it from the keyboard.
+  - *External banner:* a `--sun-soft` bar (`--sun-line` border, `--sun-text` text) above the recipient fields, with a globe icon, the names (three, then "+n more"), "Remove them" and a close button.
 
 ### Buttons
 

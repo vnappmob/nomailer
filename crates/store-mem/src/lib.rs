@@ -32,8 +32,8 @@ use nomailer_core::model::{
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
-    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
-    ThreadingRow,
+    BodyCandidate, BodyPolicy, BodyQuery, Correspondent, Evicted, Eviction, StoreError,
+    ThreadingLookup, ThreadingRow,
 };
 use nomailer_core::templates::{Template, TemplateId};
 
@@ -158,6 +158,8 @@ struct State {
     /// Emails the reader chose "Show images" for.
     images_shown: HashSet<EmailId>,
     identities: BTreeMap<IdentityId, Identity>,
+    /// Suggestions the user removed, by account and lower-case address (card ux-95).
+    dismissed: BTreeMap<(AccountId, String), i64>,
     /// Server order of the identities, which local ids do not follow once
     /// the server adds one in front of another.
     identity_position: HashMap<IdentityId, usize>,
@@ -221,6 +223,7 @@ impl State {
             self.remove_email(id);
         }
         self.identities.retain(|_, i| i.account != account);
+        self.dismissed.retain(|(a, _), _| *a != account);
         self.templates.retain(|_, t| t.account != account);
         let drafts: Vec<DraftId> = self
             .drafts
@@ -3262,6 +3265,55 @@ impl Store for MemStore {
                 }
             }
             out
+        })
+    }
+
+    fn recent_correspondents(
+        &self,
+        account: AccountId,
+        scan: u32,
+    ) -> Result<Vec<Correspondent>, StoreError> {
+        self.with(|s| {
+            let mut rows: Vec<(&EmailId, &EmailRow)> = s
+                .emails
+                .iter()
+                .filter(|(_, e)| e.account == account)
+                .collect();
+            rows.sort_by(|a, b| {
+                b.1.received_at
+                    .cmp(&a.1.received_at)
+                    .then_with(|| b.0.cmp(a.0))
+            });
+            let mut tally = nomailer_core::shell::RecipientTally::default();
+            for (_, e) in rows.into_iter().take(scan as usize) {
+                let names: Vec<EmailAddress> = e.from.iter().chain(e.to.iter()).cloned().collect();
+                tally.add(&names, e.received_at.unwrap_or(0));
+            }
+            tally.finish()
+        })
+    }
+
+    fn dismiss_suggestion(
+        &self,
+        account: AccountId,
+        email: &str,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            if s.accounts.contains_key(&account) {
+                s.dismissed
+                    .insert((account, email.trim().to_lowercase()), at);
+            }
+        })
+    }
+
+    fn dismissed_suggestions(&self, account: AccountId) -> Result<Vec<(String, i64)>, StoreError> {
+        self.with(|s| {
+            s.dismissed
+                .iter()
+                .filter(|((a, _), _)| *a == account)
+                .map(|((_, e), at)| (e.clone(), *at))
+                .collect()
         })
     }
 

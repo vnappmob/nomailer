@@ -76,3 +76,88 @@ export function addRecipients(list: Recipient[], add: Recipient[]): Recipient[] 
   }
   return out;
 }
+
+/** The three recipient boxes of a message. */
+export type Box = "to" | "cc" | "bcc";
+export const BOXES: readonly Box[] = ["to", "cc", "bcc"];
+
+/** The domain of an address, lower case; null when there is none. */
+export function domainOf(email: string): string | null {
+  const at = email.lastIndexOf("@");
+  return at > 0 && at < email.length - 1 ? email.slice(at + 1).trim().toLowerCase() : null;
+}
+
+/**
+ * The recipients whose address is not at one of `ownDomains` (card ux-95,
+ * D89): the domain must match exactly, sub-domains differ. Text that is not
+ * an address is not external.
+ */
+export function externalRecipients(list: Recipient[], ownDomains: readonly string[]): Recipient[] {
+  const own = new Set(ownDomains.map((d) => d.toLowerCase()));
+  return list.filter((r) => {
+    if (!r.valid) return false;
+    const d = domainOf(r.email);
+    return d !== null && !own.has(d);
+  });
+}
+
+/** `Name <address>` for the clipboard and for editing a chip as text. */
+export function recipientText(r: Recipient): string {
+  const name = r.name?.replace(/"/g, "").trim() ?? "";
+  if (name === "" || !r.valid) return r.email;
+  return `${name} <${r.email}>`;
+}
+
+/** Text typed that is not an address and has no `@`: a name waiting for Check names. */
+export function isUnresolved(r: Recipient): boolean {
+  return !r.valid && !r.email.includes("@");
+}
+
+/** `list` without the entry at `index`. */
+export function withoutIndex(list: Recipient[], index: number): Recipient[] {
+  return list.filter((_, i) => i !== index);
+}
+
+/**
+ * `list` with `moved` inserted at `at` (clamped), skipping an address already
+ * present in the list (case-insensitive).
+ */
+export function insertRecipient(list: Recipient[], moved: Recipient, at: number): Recipient[] {
+  const dupe = list.some((o) => o.email.toLowerCase() === moved.email.toLowerCase());
+  if (dupe) return list;
+  const out = [...list];
+  out.splice(Math.max(0, Math.min(at, out.length)), 0, moved);
+  return out;
+}
+
+/** The three boxes' entries, as the fields keep them. */
+export type Boxes = Record<Box, Recipient[]>;
+
+/**
+ * Moves or copies the chip `index` of box `from` into box `to` at position
+ * `at`. Within a box it reorders (`at` is a position in the list as it was
+ * before the chip left). Moving an address that is already in the target
+ * only removes it from the source.
+ */
+export function moveRecipient(boxes: Boxes, from: Box, index: number, to: Box, at: number, copy: boolean): Boxes {
+  const moved = boxes[from][index];
+  if (!moved) return boxes;
+  const next: Boxes = { to: [...boxes.to], cc: [...boxes.cc], bcc: [...boxes.bcc] };
+  if (from === to) {
+    if (copy) return boxes;
+    const rest = withoutIndex(next[from], index);
+    const pos = at > index ? at - 1 : at;
+    rest.splice(Math.max(0, Math.min(pos, rest.length)), 0, moved);
+    next[from] = rest;
+    return next;
+  }
+  next[to] = insertRecipient(next[to], moved, at);
+  if (!copy) next[from] = withoutIndex(next[from], index);
+  return next;
+}
+
+/** The names of the first three recipients, then "+n more". */
+export function nameList(list: Recipient[]): string {
+  const names = list.map((r) => r.name ?? r.email);
+  return names.length <= 3 ? names.join(", ") : `${names.slice(0, 3).join(", ")} +${names.length - 3} more`;
+}

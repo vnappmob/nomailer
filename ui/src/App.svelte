@@ -5234,6 +5234,8 @@
                   from={fromGroups}
                   {signaturePlacement}
                   escapeCloses
+                  oncontact={(accountId, name, email, contactId) =>
+                    contactId === null ? addContact(accountId, name, email) : showContact(accountId, contactId)}
                   onclose={() => void composerClosed()}
                   onpopout={bridge.hasComposerWindow ? (id) => void popOut(id) : undefined}
                 />

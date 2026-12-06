@@ -18,7 +18,19 @@
   import Icon from "./Icon.svelte";
   import RecipientField from "./RecipientField.svelte";
   import AddressPicker from "./AddressPicker.svelte";
-  import { addRecipients, formatRecipients, parseRecipients, type Recipient } from "./recipients";
+  import {
+    addRecipients,
+    BOXES,
+    externalRecipients,
+    domainOf,
+    formatRecipients,
+    nameList,
+    parseRecipients,
+    type Boxes,
+    type Recipient,
+  } from "./recipients";
+  import { applyChoice, checkNames, hasUnresolved, type NameQuestion } from "./checkNames";
+  import CheckNamesDialog from "./CheckNamesDialog.svelte";
   import type { PickerBox } from "./addressPicker";
   import { bodyPictureProblem, FONT_FAMILIES, fontLabel, HIGHLIGHT_COLOURS, type Alignment } from "./composerFormat";
   import { IS_MAC, shortcutFor } from "./shortcuts";
@@ -71,6 +83,7 @@
     onsubject,
     zoom,
     escapeCloses = false,
+    oncontact,
   }: {
     /** Text zoom of the quoted original, in percent (card p4-22); read from the preferences when absent. */
     zoom?: number;
@@ -97,6 +110,8 @@
      * composer and the composer window. A floating panel minimises instead.
      */
     escapeCloses?: boolean;
+    /** Add to contacts or Open contact from a recipient's menu (card ux-95); left out in a window that cannot open Contacts. */
+    oncontact?: (accountId: number, name: string | null, email: string, contactId: number | null) => void;
   } = $props();
 
   $effect(() => onsubject?.(subject));
@@ -165,6 +180,88 @@
   })();
   const spellLanguage = composePrefs?.spellLanguage ?? "";
   const quoteZoom = $derived(zoom ?? composePrefs?.textZoom ?? 100);
+  // Recipients outside the organization (card ux-95, D89): identity domains stand in for the
+  // organization's, and only an account with a directory warns.
+  let orgDirectory = $state(false);
+  let externalDismissed = $state(false);
+  $effect(() => {
+    const id = accountId;
+    orgDirectory = false;
+    let live = true;
+    bridge
+      .directoryList(id)
+      .then((d) => {
+        if (live) orgDirectory = d.state === "listed";
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  });
+  const ownDomains = $derived(
+    (from.find((g) => g.accountId === accountId)?.identities ?? []).map((i) => domainOf(i.email)).filter((d): d is string => d !== null),
+  );
+  const outsiders = $derived(
+    orgDirectory && ownDomains.length > 0
+      ? externalRecipients([...parseRecipients(to), ...parseRecipients(cc), ...parseRecipients(bcc)], ownDomains)
+      : [],
+  );
+  const isExternal = (email: string) => outsiders.some((r) => r.email.toLowerCase() === email.toLowerCase());
+
+  function removeOutsiders() {
+    const gone = new Set(outsiders.map((r) => r.email.toLowerCase()));
+    const keep = (field: string) => formatRecipients(parseRecipients(field).filter((r) => !gone.has(r.email.toLowerCase())));
+    to = keep(to);
+    cc = keep(cc);
+    bcc = keep(bcc);
+    changed();
+  }
+
+  /** Check names (card ux-95, D89): names with several matches wait here for the user's choice. */
+  let nameCheck = $state<{ questions: NameQuestion[]; step: number; sending: { sendAt: number | undefined } | null } | null>(null);
+
+  const boxesNow = (): Boxes => ({ to: parseRecipients(to), cc: parseRecipients(cc), bcc: parseRecipients(bcc) });
+  function applyBoxes(b: Boxes) {
+    to = formatRecipients(b.to);
+    cc = formatRecipients(b.cc);
+    bcc = formatRecipients(b.bcc);
+    changed();
+  }
+
+  /**
+   * Looks up the names typed without a suggestion. Returns true when none is
+   * left to decide; otherwise the dialog is open (`sending` is the Send to
+   * continue) or an error says which name nothing matches.
+   */
+  async function runNameCheck(sending: { sendAt: number | undefined } | null): Promise<boolean> {
+    if (!hasUnresolved(boxesNow())) return true;
+    const found = await checkNames(bridge, accountId, boxesNow());
+    applyBoxes(found.boxes);
+    if (found.questions.length > 0) {
+      nameCheck = { questions: found.questions, step: 0, sending };
+      return false;
+    }
+    if (found.unresolved.length > 0) {
+      error = `No contact matches “${found.unresolved[0]}”. Type an email address, or remove it.`;
+      return false;
+    }
+    return true;
+  }
+
+  async function nameChosen(chosen: Parameters<typeof applyChoice>[3]) {
+    const check = nameCheck;
+    if (!check) return;
+    const q = check.questions[check.step];
+    if (!q) return;
+    applyBoxes(applyChoice(boxesNow(), q.box, q.text, chosen));
+    if (check.step + 1 < check.questions.length) {
+      nameCheck = { ...check, step: check.step + 1 };
+      return;
+    }
+    nameCheck = null;
+    if (check.sending) await send(check.sending.sendAt);
+  }
+
   /** Asking "Did you mean to attach a file?" (card p4-22): the send it holds back. */
   let attachQuestion = $state<{ sendAt: number | undefined } | null>(null);
   let attachQuestionAnchor: HTMLButtonElement | undefined = $state();
@@ -695,6 +792,14 @@
     };
   }
 
+  /** What the three recipient fields share (card ux-95). */
+  const fieldProps = $derived({
+    external: isExternal,
+    oncheck: () => void runNameCheck(null),
+    onwantcopies: () => (showCopies = true),
+    oncontact: oncontact ? (name: string | null, email: string, contactId: number | null) => oncontact(accountId, name, email, contactId) : undefined,
+  });
+
   function changed() {
     dirty = true;
     status = null;
@@ -744,6 +849,11 @@
    */
   async function send(sendAt?: number, checked = false) {
     if (busy) return;
+    if (!checked && !(await runNameCheck({ sendAt }))) {
+      sendMenu = false;
+      sendLater = false;
+      return;
+    }
     if (
       !checked &&
       shouldWarn({
@@ -1004,18 +1114,35 @@
       <span class="muted">No sending address yet; sync the account.</span>
     {/if}
 
+    {#if outsiders.length > 0 && !externalDismissed}
+      <div class="external-bar" role="status">
+        <Icon name="globe" />
+        <span class="external-text"
+          ><b>{outsiders.length === 1 ? "1 recipient is" : `${outsiders.length} recipients are`} outside your organization:</b> {nameList(outsiders)}.</span
+        >
+        <button type="button" class="link" onclick={removeOutsiders}>Remove them</button>
+        <button type="button" class="quiet close" aria-label="Dismiss" onclick={() => (externalDismissed = true)}><Icon name="close" /></button>
+      </div>
+    {/if}
     <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">To</button>
     <div class="with-toggle">
-      <RecipientField {bridge} {accountId} id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} />
+      <RecipientField {bridge} {accountId} group={idPrefix} box="to" id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} {...fieldProps} />
       {#if !showCopies}
         <button class="link" onclick={() => (showCopies = true)}>Cc/Bcc</button>
+      {:else}
+        <button
+          class="link"
+          disabled={cc.trim() !== "" || bcc.trim() !== ""}
+          title={cc.trim() !== "" || bcc.trim() !== "" ? "Remove the Cc and Bcc recipients first" : undefined}
+          onclick={() => (showCopies = false)}>Hide Cc/Bcc</button
+        >
       {/if}
     </div>
     {#if showCopies}
       <button type="button" class="field-label" onclick={() => openPicker("cc")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">Cc</button>
-      <RecipientField {bridge} {accountId} id="{idPrefix}-cc" label="Cc" bind:value={cc} onchange={changed} />
+      <RecipientField {bridge} {accountId} group={idPrefix} box="cc" id="{idPrefix}-cc" label="Cc" bind:value={cc} onchange={changed} {...fieldProps} />
       <button type="button" class="field-label" onclick={() => openPicker("bcc")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">Bcc</button>
-      <RecipientField {bridge} {accountId} id="{idPrefix}-bcc" label="Bcc" bind:value={bcc} onchange={changed} />
+      <RecipientField {bridge} {accountId} group={idPrefix} box="bcc" id="{idPrefix}-bcc" label="Bcc" bind:value={bcc} onchange={changed} {...fieldProps} />
     {/if}
     <label for="{idPrefix}-subject">Subject</label>
     <input id="{idPrefix}-subject" bind:value={subject} oninput={changed} spellcheck="true" lang={spellLanguage || undefined} />
@@ -1265,6 +1392,21 @@
   </div>
 </section>
 
+{#if nameCheck && nameCheck.questions[nameCheck.step]}
+  {@const q = nameCheck.questions[nameCheck.step]!}
+  {#key nameCheck.step}
+    <CheckNamesDialog
+      text={q.text}
+      options={q.options}
+      step={nameCheck.step + 1}
+      total={nameCheck.questions.length}
+      sending={nameCheck.sending !== null}
+      onchoose={(c) => void nameChosen(c)}
+      oncancel={() => (nameCheck = null)}
+    />
+  {/key}
+{/if}
+
 {#if picker}
   <AddressPicker {bridge} {accountId} initialBox={picker.box} onapply={applyPicker} oncancel={closePicker} />
 {/if}
@@ -1329,6 +1471,7 @@
     white-space: nowrap;
   }
   .composer {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -1467,6 +1610,33 @@
   .reason {
     color: var(--text-tertiary);
     font-size: var(--text-sm);
+  }
+  .external-bar {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    background: var(--sun-soft);
+    border: 1px solid var(--sun-line);
+    border-radius: var(--radius-md);
+    color: var(--sun-text);
+    font-size: var(--text-md);
+  }
+  .external-bar > :global(svg) {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+  }
+  .external-text {
+    flex: 1;
+    min-width: 0;
+  }
+  .external-bar .close {
+    min-height: 0;
+    width: 24px;
+    height: 24px;
+    padding: 4px;
   }
   .with-toggle {
     display: flex;

@@ -337,8 +337,9 @@ fn words_of(query: &str) -> Vec<String> {
         .collect()
 }
 
-/// The newest senders in the store who match every word of `query` and are
-/// not in `skip` (lower-case addresses). Works without calendars and
+/// The addresses in the store's From and To fields that match every word of
+/// `query`, are not in `skip` (lower-case addresses) and were not dismissed,
+/// most frequent first (card ux-95, D89). Works without calendars and
 /// contacts, so the web shell offers it alone.
 ///
 /// # Errors
@@ -355,19 +356,41 @@ pub fn suggest_recent<S: crate::shell::Store>(
     if words.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(store
-        .recent_senders(account, 2000)?
+    let dismissed: std::collections::HashMap<String, i64> =
+        store.dismissed_suggestions(account)?.into_iter().collect();
+    let mut found: Vec<_> = store
+        .recent_correspondents(account, 2000)?
         .into_iter()
-        .filter(|a| !skip.contains(&a.email.to_lowercase()))
-        .filter(|a| {
-            let hay = format!("{} {}", a.name.as_deref().unwrap_or(""), a.email).to_lowercase();
+        .filter(|c| !skip.contains(&c.address.email.to_lowercase()))
+        .filter(|c| {
+            dismissed
+                .get(&c.address.email.to_lowercase())
+                .is_none_or(|at| c.last_at > *at)
+        })
+        .filter(|c| {
+            let hay = format!(
+                "{} {}",
+                c.address.name.as_deref().unwrap_or(""),
+                c.address.email
+            )
+            .to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         })
+        .collect();
+    // Most written-to first, then newest; the sort is stable, so equal
+    // entries keep the store's newest-first order.
+    found.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| b.last_at.cmp(&a.last_at))
+    });
+    Ok(found
+        .into_iter()
         .take(limit)
-        .map(|a| Suggestion {
+        .map(|c| Suggestion {
             kind: SuggestionKind::Recent,
-            name: a.name,
-            email: a.email,
+            name: c.address.name,
+            email: c.address.email,
             detail: None,
             members: Vec::new(),
         })
