@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { attachmentDrops, fileDrops, pictureDrops, type WindowListen } from "./dropListeners";
 import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
-import { dropPoint, pictureType } from "../lib/pictureDrop";
 import type {
   AccountSettingsForm,
   OAuthFinish,
@@ -44,6 +45,7 @@ import type {
   ExportProgress,
   FileDropEvent,
   PictureDropEvent,
+  AttachmentDropEvent,
   EventHit,
   FailedChange,
   RefusedPimChange,
@@ -90,83 +92,26 @@ function invokeChecked<T>(command: string, args: Record<string, unknown>): Promi
 }
 
 /**
- * Files dropped on the window arrive as the shell's own drag-and-drop events
- * with their paths; the paths go straight to the shell's command and the UI
- * only ever receives the opened message or the reason it was not opened.
+ * Drag-and-drop events of THIS window only. The global `listen` has the target
+ * `Any`, which Tauri delivers events of every window to (checked in `tauri`
+ * 2.12.7: `match_any_or_filter` always matches an `Any` listener), so the main
+ * window's `.eml` handler also ran for a file dropped on a composer window.
+ * A webview-window listener receives only the events emitted to its label.
  */
-async function listenForFileDrops(handler: (event: FileDropEvent) => void): Promise<() => void> {
-  const stops = await Promise.all([
-    listen("tauri://drag-enter", () => handler({ type: "over" })),
-    listen("tauri://drag-leave", () => handler({ type: "leave" })),
-    listen<{ paths: string[] }>("tauri://drag-drop", async (event) => {
-      handler({ type: "leave" });
-      const paths = event.payload.paths ?? [];
-      // One file at a time; a message file is opened, the rest are named.
-      const path = paths.find((p) => /\.eml$/i.test(p));
-      if (!path) {
-        if (paths.length > 0) {
-          handler({ type: "error", message: "NoMailer opens message files with the extension .eml." });
-        }
-        return;
-      }
-      try {
-        handler({ type: "opened", file: await invokeChecked<EmlFile>("eml_open_path", { path }) });
-      } catch (e) {
-        handler({ type: "error", message: toBridgeError(e).message });
-      }
-    }),
-  ]);
-  return () => {
-    for (const stop of stops) stop();
-  };
-}
+const windowListen: WindowListen = (event, handler) => getCurrentWebviewWindow().listen(event, handler);
 
-/**
- * Dropped pictures, for the composer. Paths from the shell's drop event go to
- * `read_dropped_picture`, which reads only files that start like a picture;
- * the page receives `File` objects, never paths (invariant 4).
- */
-async function listenForPictureDrops(handler: (event: PictureDropEvent) => void): Promise<() => void> {
-  const point = (p: { x: number; y: number }) =>
-    dropPoint(p, /Mac/i.test(navigator.platform), window.devicePixelRatio);
-  // Only a drag that carries a picture is followed (the over event has no paths).
-  let carrying = false;
-  const stops = await Promise.all([
-    listen<{ paths?: string[]; position: { x: number; y: number } }>("tauri://drag-enter", (event) => {
-      carrying = (event.payload.paths ?? []).some((p) => pictureType(p) !== null);
-      if (carrying) handler({ type: "over", ...point(event.payload.position) });
-    }),
-    listen<{ position: { x: number; y: number } }>("tauri://drag-over", (event) => {
-      if (carrying) handler({ type: "over", ...point(event.payload.position) });
-    }),
-    listen("tauri://drag-leave", () => {
-      carrying = false;
-      handler({ type: "leave" });
-    }),
-    listen<{ paths?: string[]; position: { x: number; y: number } }>("tauri://drag-drop", async (event) => {
-      carrying = false;
-      const paths = (event.payload.paths ?? []).filter((p) => pictureType(p) !== null);
-      if (paths.length === 0) {
-        handler({ type: "leave" });
-        return;
-      }
-      const files: File[] = [];
-      for (const path of paths) {
-        try {
-          const bytes = await invoke<ArrayBuffer>("read_dropped_picture", { path });
-          const name = path.slice(path.lastIndexOf("/") + 1);
-          files.push(new File([bytes], name, { type: pictureType(path) ?? "" }));
-        } catch {
-          // A file that is not a picture after all is left out.
-        }
-      }
-      handler(files.length > 0 ? { type: "dropped", ...point(event.payload.position), files } : { type: "leave" });
-    }),
-  ]);
-  return () => {
-    for (const stop of stops) stop();
-  };
-}
+const dropDeps = {
+  listen: windowListen,
+  invoke: <T>(command: string, args: Record<string, unknown>) => invoke<T>(command, args),
+  invokeChecked: <T>(command: string, args: Record<string, unknown>) => invokeChecked<T>(command, args),
+  mac: () => /Mac/i.test(navigator.platform),
+  scale: () => window.devicePixelRatio,
+};
+
+const listenForFileDrops = (handler: (event: FileDropEvent) => void) => fileDrops(dropDeps, handler);
+const listenForPictureDrops = (handler: (event: PictureDropEvent) => void) => pictureDrops(dropDeps, handler);
+const listenForAttachmentDrops = (handler: (event: AttachmentDropEvent) => void, draftId: () => number) =>
+  attachmentDrops(dropDeps, handler, draftId);
 
 /** Bridge for the desktop shell. Each method calls an allow-listed command. */
 export const nativeBridge: CoreBridge = {
@@ -371,6 +316,11 @@ export const nativeBridge: CoreBridge = {
   listDraftAttachments: (draftId) =>
     invoke<DraftAttachment[]>("list_draft_attachments", { draftId }),
   attachFiles: (draftId) => invoke<DraftAttachment[]>("attach_files", { draftId }),
+  attachFileData: (draftId, name, data) =>
+    invoke<DraftAttachment[]>("attach_pasted_file", data, {
+      headers: { "x-draft-id": String(draftId), "x-file-name": encodeURIComponent(name) },
+    }),
+  onAttachmentDrop: (handler, draftId) => listenForAttachmentDrops(handler, draftId),
   attachImage: (draftId, name, data) =>
     invoke<DraftAttachment[]>("attach_image", data, {
       headers: { "x-draft-id": String(draftId), "x-file-name": encodeURIComponent(name) },

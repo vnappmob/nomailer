@@ -2,7 +2,7 @@
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
   import { Editor, type JSONContent } from "@tiptap/core";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, AttachmentDropEvent, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -296,6 +296,8 @@
   let thumbs = $state<Record<string, string>>({});
   let imageInput = $state<HTMLInputElement | null>(null);
   let dropping = $state(false);
+  /** Files that are not pictures are held over the composer (card ux-92). */
+  let droppingFiles = $state(false);
 
   /** Reads an image for its preview; a failure only means no preview. */
   function preview(file: File): Promise<string | null> {
@@ -356,11 +358,74 @@
     }
   }
 
+  /** Adds one file of any type as an attachment of the draft, with a chip (card ux-92). */
+  async function addFileAttachment(file: File) {
+    const name = file.name.trim() === "" ? "attachment" : file.name;
+    const key = ++pendingKey;
+    pending = startPending(pending, key, name, file.size);
+    try {
+      const bytes = await file.arrayBuffer();
+      attachments = await bridge.attachFileData(draftId, name, new Uint8Array(bytes));
+      pending = finishPending(pending, key);
+    } catch (e) {
+      pending = failPending(pending, key, e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** The files of a paste or drop that are not pictures for the body; they become attachments. */
+  function otherFiles(items: Iterable<{ kind: string; type: string; getAsFile(): File | null }>): File[] {
+    const found: File[] = [];
+    for (const item of items) {
+      if (item.kind !== "file" || isSupportedImage(item.type)) continue;
+      const file = item.getAsFile();
+      if (file) found.push(file);
+    }
+    return found;
+  }
+
+  async function addFileAttachments(files: File[]) {
+    error = null;
+    for (const file of files) await addFileAttachment(file);
+  }
+
   function pasted(event: ClipboardEvent) {
-    const files = imageFiles(Array.from(event.clipboardData?.items ?? []));
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const files = imageFiles(items);
+    const others = otherFiles(items);
+    if (files.length === 0 && others.length === 0) return;
+    event.preventDefault();
+    if (files.length > 0) void insertPictures(files);
+    if (others.length > 0) void addFileAttachments(others);
+  }
+
+  /** A browser's drop of files that are not pictures anywhere on the composer (the desktop shell reports its own, see `attachmentDrop`). */
+  function filesDragged(event: DragEvent) {
+    if (Array.from(event.dataTransfer?.items ?? []).some((i) => i.kind === "file" && !isSupportedImage(i.type))) {
+      event.preventDefault();
+      droppingFiles = true;
+    }
+  }
+
+  function filesDropped(event: DragEvent) {
+    droppingFiles = false;
+    const files = Array.from(event.dataTransfer?.files ?? []).filter((f) => !isSupportedImage(f.type));
     if (files.length === 0) return;
     event.preventDefault();
-    void insertPictures(files);
+    void addFileAttachments(files);
+  }
+
+  /** Files other than pictures the desktop shell attached after a drop (card ux-92). */
+  function attachmentDrop(event: AttachmentDropEvent) {
+    if (event.type === "over") {
+      droppingFiles = true;
+      return;
+    }
+    droppingFiles = false;
+    if (event.type === "attached") {
+      // A drop that attached nothing sends an empty list; the shown one stays.
+      if (event.attachments.length > 0) attachments = event.attachments;
+      error = event.failed.length > 0 ? event.failed.join(" ") : null;
+    }
   }
 
   function dropped(event: DragEvent) {
@@ -424,17 +489,26 @@
   function pictureDrop(event: PictureDropEvent) {
     if (event.type === "leave") {
       dropping = false;
+      droppingFiles = false;
     } else if (event.type === "over") {
+      // Over the body the body is outlined; anywhere else the whole composer is.
       dropping = overBody(event.x, event.y);
+      droppingFiles = !dropping;
     } else {
       dropping = false;
-      if (!overBody(event.x, event.y)) return;
+      droppingFiles = false;
+      if (!overBody(event.x, event.y)) {
+        // Dropped on the header or the attachments (card ux-92): attached.
+        for (const file of event.files) void addImageAttachment(file);
+        return;
+      }
       const at = editor?.view.posAtCoords({ left: event.x, top: event.y })?.pos;
       void insertPictures(event.files, at);
     }
   }
 
   let stopPictureDrop: (() => void) | undefined;
+  let stopAttachmentDrop: (() => void) | undefined;
   let unmounted = false;
 
   onMount(() => {
@@ -442,6 +516,12 @@
       .onPictureDrop(pictureDrop)
       .then((stop) => (unmounted ? stop() : (stopPictureDrop = stop)))
       .catch(() => {});
+    bridge
+      .onAttachmentDrop(attachmentDrop, () => draftId)
+      .then((stop) => (unmounted ? stop() : (stopAttachmentDrop = stop)))
+      .catch(() => {});
+    // A forward that could not take every attachment of the original says so.
+    if (draft.notice) error = draft.notice;
     bridge
       .listDraftAttachments(draftId)
       .then((list) => (attachments = list))
@@ -472,6 +552,7 @@
     clearTimeout(timer);
     unmounted = true;
     stopPictureDrop?.();
+    stopAttachmentDrop?.();
     // Leaving the composer any way (another message, Reply, New message)
     // keeps what was typed: the last changes are saved without waiting.
     if (dirty) {
@@ -849,7 +930,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="composer" aria-label="New message" onkeydown={keydown}>
+<section class="composer" class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
   {#if heading}
     <p class="heading">
       <Icon name={heading.verb === "Forwarding" ? "forward" : "reply"} />
@@ -1533,6 +1614,10 @@
   }
   .hidden {
     display: none;
+  }
+  .composer.dropping-files {
+    outline: 2px dashed var(--accent);
+    outline-offset: -4px;
   }
   .editor.dropping {
     outline: 2px dashed var(--accent);

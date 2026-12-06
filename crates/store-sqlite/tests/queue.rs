@@ -2427,3 +2427,111 @@ fn unsubscribing_by_mail_is_refused_in_deleted_items() {
         Err(QueueError::Invalid(_))
     ));
 }
+
+// ---- forward carries the original's attachments (card ux-92) -------------------
+
+/// An original with a picture shown in its body through `cid:` and two real
+/// attachments, stored as the message of the Inbox. Returns its id.
+fn stored_original_with_attachments(env: &Env) -> (nomailer_core::model::EmailId, Vec<u8>) {
+    // "first file" and "second file, a bit longer" in base64.
+    let raw = b"From: Carol <carol@example.org>\r\nTo: alice@example.test\r\n\
+Subject: Files\r\nMessage-ID: <fw1@example.org>\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=m\r\n\r\n\
+--m\r\nContent-Type: multipart/related; boundary=r\r\n\r\n\
+--r\r\nContent-Type: text/html\r\n\r\n<p>Hi <img src=\"cid:logo@x\"></p>\r\n\
+--r\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <logo@x>\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--r--\r\n\
+--m\r\nContent-Type: text/plain; name=\"a.txt\"\r\n\
+Content-Disposition: attachment; filename=\"a.txt\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nZmlyc3QgZmlsZQ==\r\n\
+--m\r\nContent-Type: application/pdf; name=\"b.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"b.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nc2Vjb25kIGZpbGUsIGEgYml0IGxvbmdlcg==\r\n--m--\r\n"
+        .to_vec();
+    let summary = EmailSummary {
+        importance: Default::default(),
+        cc: Vec::new(),
+        id: RemoteEmailId("orig-files".into()),
+        mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
+        message_id: Some("fw1@example.org".into()),
+        thread_id: None,
+        references: Vec::new(),
+        subject: Some("Files".into()),
+        from: Vec::new(),
+        to: Vec::new(),
+        received_at: Some(1),
+        keywords: Default::default(),
+        size: 1,
+        preview: None,
+        has_attachment: true,
+    };
+    env.store.upsert_emails(env.account, &[summary]).unwrap();
+    let inbox = env.store.mailboxes(env.account).unwrap()[0].id;
+    let id = env
+        .store
+        .emails_in_mailbox(inbox, nomailer_core::model::ListSort::default(), 0, 1)
+        .unwrap()[0]
+        .id;
+    (id, raw)
+}
+
+#[test]
+fn a_forward_starts_with_the_originals_attachments_but_not_its_body_pictures() {
+    let env = env();
+    let (original, raw) = stored_original_with_attachments(&env);
+    let draft = queue::create_reply(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        &raw,
+        ReplyMode::Forward,
+    )
+    .unwrap();
+    let chips = env.store.draft_attachments(draft).unwrap();
+    let names: Vec<&str> = chips.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["a.txt", "b.pdf"], "the cid: picture is not a chip");
+    assert_eq!(chips[1].content_type, "application/pdf");
+    let data = env
+        .store
+        .draft_attachment_data(chips[0].id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(data, b"first file");
+}
+
+#[test]
+fn a_reply_does_not_carry_the_originals_attachments() {
+    let env = env();
+    let (original, raw) = stored_original_with_attachments(&env);
+    for mode in [ReplyMode::Reply, ReplyMode::ReplyAll] {
+        let draft =
+            queue::create_reply(&env.store, &env.random, &env.clock, original, &raw, mode).unwrap();
+        assert!(env.store.draft_attachments(draft).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_forward_adds_what_fits_and_says_what_did_not() {
+    let env = env();
+    let (original, raw) = stored_original_with_attachments(&env);
+    // a.txt is 10 bytes and b.pdf 26; a limit of 20 holds only the first.
+    let made = queue::create_reply_within(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        &raw,
+        ReplyMode::Forward,
+        |_| 20,
+    )
+    .unwrap();
+    let chips = env.store.draft_attachments(made.draft).unwrap();
+    assert_eq!(chips.len(), 1);
+    assert_eq!(chips[0].name, "a.txt");
+    assert_eq!(
+        made.notice.as_deref(),
+        Some(queue::attachment_limit_message("b.pdf", 36, 20).as_str())
+    );
+}

@@ -411,10 +411,12 @@ pub async fn create_reply(email_id: f64, mode: String) -> Answer {
         "forwardAttachment" => ReplyMode::ForwardAttachment,
         _ => return Err(fail("Unknown reply mode.".into())),
     };
-    let draft = app::create_reply(&app(), EmailId(id(email_id)), mode)
+    let made = app::create_reply(&app(), EmailId(id(email_id)), mode)
         .await
         .map_err(fail)?;
-    json(&draft_dto(draft)?)
+    let mut dto = draft_dto(made.draft)?;
+    dto.notice = made.notice;
+    json(&dto)
 }
 
 #[wasm_bindgen(js_name = loadDraft)]

@@ -48,8 +48,18 @@ test("the body is outlined while a picture is held over it, and not outside it",
   await expect(editor).not.toHaveClass(/dropping/);
 });
 
-test("a drop outside the body places nothing", async ({ page }) => {
+test("a picture dropped outside the body is attached instead (card ux-92)", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__nomailerStubOverrides = {
+      ...(window.__nomailerStubOverrides ?? {}),
+      attachImage: (_d: unknown, name: unknown) => [{ id: 3, name, contentType: "image/png", size: 68 }],
+    };
+  });
   await page.goto("/?window=composer&draft=100");
+  await reportDrop(page, "over", false);
+  await expect(page.locator("section.composer")).toHaveClass(/dropping-files/);
   await reportDrop(page, "dropped", false);
   await expect(page.locator(".ProseMirror img")).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Attachments" }).getByText("dot.png")).toBeVisible();
+  await expect(page.locator("section.composer")).not.toHaveClass(/dropping-files/);
 });

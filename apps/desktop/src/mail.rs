@@ -1910,15 +1910,19 @@ pub fn remember_attachment_limit(app: &App, id: AccountId, limit: Option<u64>) {
 /// The most attachment bytes a draft's account allows: what its server
 /// stated, else the core's default.
 pub fn attachment_limit_of(app: &App, draft: DraftId) -> usize {
-    let account = app.store.draft(draft).ok().flatten().map(|d| d.account);
-    let stated = account.and_then(|a| {
-        app.settings
-            .get()
-            .attachment_limits
-            .get(&a.0.to_string())
-            .copied()
-    });
-    stated
+    match app.store.draft(draft).ok().flatten().map(|d| d.account) {
+        Some(account) => attachment_limit_for(app, account),
+        None => queue::MAX_ATTACHMENT_BYTES,
+    }
+}
+
+/// The attachment limit of drafts of `account`.
+pub fn attachment_limit_for(app: &App, account: AccountId) -> usize {
+    app.settings
+        .get()
+        .attachment_limits
+        .get(&account.0.to_string())
+        .copied()
         .and_then(|l| usize::try_from(l).ok())
         .unwrap_or(queue::MAX_ATTACHMENT_BYTES)
 }
@@ -2311,10 +2315,24 @@ pub async fn event_attachment(
 }
 
 /// Creates a reply or forward draft, fetching the original if needed.
-pub async fn create_reply(app: &App, email: EmailId, mode: ReplyMode) -> Result<DraftId, String> {
+pub async fn create_reply(
+    app: &App,
+    email: EmailId,
+    mode: ReplyMode,
+) -> Result<queue::ReplyCreated, String> {
+    // The body is fetched through the usual path when it is not stored, so a
+    // forward can carry the original's attachments for every kind of account.
     let raw = raw(app, email).await?;
-    queue::create_reply(&app.store, &OsRandom, &SystemClock, email, &raw, mode)
-        .map_err(|e| queue_error(&e))
+    queue::create_reply_within(
+        &app.store,
+        &OsRandom,
+        &SystemClock,
+        email,
+        &raw,
+        mode,
+        |account| attachment_limit_for(app, account),
+    )
+    .map_err(|e| queue_error(&e))
 }
 
 // See `sync` for why the guard is held across awaits.

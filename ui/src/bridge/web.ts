@@ -550,6 +550,7 @@ export const bridge: CoreBridge = {
   },
   // The page receives these drops itself (HTML5 drag and drop).
   onPictureDrop: () => Promise.resolve(() => undefined),
+  onAttachmentDrop: () => Promise.resolve(() => undefined),
   renderEml: async (token, showImages) => {
     const file = openedEml(token);
     return call<Message>(() => core.renderRaw(file.data, showImages));
@@ -669,6 +670,10 @@ export const bridge: CoreBridge = {
     return list;
   },
   attachImage: async (draftId, name, data) => {
+    await ready;
+    return call(() => core.addAttachment(draftId, name, data));
+  },
+  attachFileData: async (draftId, name, data) => {
     await ready;
     return call(() => core.addAttachment(draftId, name, data));
   },
