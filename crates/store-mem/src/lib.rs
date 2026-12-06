@@ -2188,6 +2188,16 @@ impl Store for MemStore {
         })
     }
 
+    fn drop_draft_quote(&self, draft: DraftId) -> Result<bool, StoreError> {
+        self.with(|s| match s.drafts.get_mut(&draft) {
+            Some(d) if d.status == DraftStatus::Editing => {
+                d.quote = None;
+                true
+            }
+            _ => false,
+        })
+    }
+
     fn queue_send(
         &self,
         draft: DraftId,

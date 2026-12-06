@@ -562,6 +562,11 @@ pub struct DraftDto {
     body_html: String,
     /// The quoted original as a sanitized document for a sandboxed frame.
     quote: Option<String>,
+    /// The quoted original made ready for the editor, for "Edit original"
+    /// (card ux-91, D89).
+    quote_editable: Option<String>,
+    /// A reply or forward: it has a quote or `References`.
+    is_reply: bool,
     /// Queued for sending; the content can no longer change.
     sending: bool,
     receipts: ReceiptsDto,
@@ -602,6 +607,11 @@ impl From<Draft> for DraftDto {
             bcc: format_addresses(&d.content.bcc),
             subject: d.content.subject,
             body_html: d.content.body_html,
+            is_reply: d.quote.is_some() || !d.references.is_empty(),
+            quote_editable: d
+                .quote
+                .as_ref()
+                .map(|q| nomailer_core::compose::sanitize_for_editor(&q.html)),
             quote: d.quote.map(|q| quote_document(&q.html)),
             sending: d.status == DraftStatus::Sending,
             receipts: ReceiptsDto {
@@ -632,6 +642,9 @@ pub struct DraftFieldsDto {
     /// Send on behalf of this address (card p4-16); absent for none.
     #[serde(default)]
     on_behalf_of: Option<AddressInputDto>,
+    /// "Edit original" moved the quote into the body (card ux-91, D89).
+    #[serde(default)]
+    pub drop_quote: bool,
 }
 
 /// An address the composer sends back.

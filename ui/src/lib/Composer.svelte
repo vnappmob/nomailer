@@ -66,6 +66,8 @@
   import { loadPrefs } from "./prefs";
   import { shouldWarn } from "./attachReminder";
   import { withZoom } from "./textZoom";
+  import AskDialog from "./AskDialog.svelte";
+  import { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "./quoteBlock";
 
   /** Saves this long after the last change. */
   const AUTOSAVE_MS = 5000;
@@ -118,7 +120,16 @@
 
   // Fixed when the composer opens: what the draft replies to or forwards.
   // svelte-ignore state_referenced_locally
-  const heading = windowed ? null : replyHeading(draft.subject, draft.quote !== null);
+  const heading = windowed ? null : replyHeading(draft.subject, draft.isReply ?? draft.quote !== null);
+  // svelte-ignore state_referenced_locally
+  const isReply = draft.isReply ?? draft.quote !== null;
+  /**
+   * "Edit original" moved the quote of a complex original into the editor
+   * (card ux-91, D89): the frame goes and every save asks the core to drop
+   * the quote.
+   */
+  let quoteMoved = $state(false);
+  let askEditOriginal = $state(false);
 
   // The composer edits its own copy of the draft's fields.
   // svelte-ignore state_referenced_locally
@@ -640,7 +651,7 @@
         editorVersion += 1;
       },
     });
-    placeSignature(draft.bodyHtml === "");
+    placeSignature(draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml));
     if (draft.to === "") (document.getElementById("compose-to") as HTMLInputElement | null)?.focus();
     else editor.commands.focus("start");
   });
@@ -674,7 +685,7 @@
    */
   function signatureOf(id: number | null): JSONContent[] {
     const identity = identities.find((i) => i.id === id);
-    return signatureNodes(signatureFor(identity, draft.quote !== null, signaturePlacement === "new"));
+    return signatureNodes(signatureFor(identity, isReply, signaturePlacement === "new"));
   }
 
   function setNodes(nodes: JSONContent[]) {
@@ -691,10 +702,11 @@
     if (!editor) return;
     const nodes = signatureOf(identityId);
     if (fresh) {
-      if (nodes.length > 0) {
-        setNodes([{ type: "paragraph" }, ...nodes]);
-        inserted = nodes;
-      }
+      // A reply or forward starts with the original's block (card ux-91):
+      // the empty line and the signature go above it.
+      const body = editor.getJSON().content ?? [];
+      if (nodes.length > 0 || !isBlank(body)) setNodes(freshNodes(nodes, body));
+      if (nodes.length > 0) inserted = nodes;
     } else if (findRun(editor.getJSON().content ?? [], nodes) >= 0) {
       inserted = nodes;
     }
@@ -789,6 +801,7 @@
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
       importance,
       onBehalfOf,
+      ...(quoteMoved ? { dropQuote: true } : {}),
     };
   }
 
@@ -799,6 +812,22 @@
     onwantcopies: () => (showCopies = true),
     oncontact: oncontact ? (name: string | null, email: string, contactId: number | null) => oncontact(accountId, name, email, contactId) : undefined,
   });
+
+  /**
+   * "Edit original" confirmed (card ux-91, D89): the original's body, made
+   * ready for the editor by the core, goes to the end of the message with
+   * the cursor at its start, and the draft is saved at once without its
+   * quote.
+   */
+  async function editOriginal() {
+    askEditOriginal = false;
+    if (!editor || draft.quoteEditable == null) return;
+    const at = editor.state.doc.content.size;
+    editor.chain().insertContentAt(at, draft.quoteEditable).focus(at + 1).scrollIntoView().run();
+    quoteMoved = true;
+    dirty = true;
+    await save();
+  }
 
   function changed() {
     dirty = true;
@@ -859,7 +888,7 @@
       shouldWarn({
         body: editor?.getText({ blockSeparator: "\n" }) ?? "",
         subject,
-        isReply: draft.quote != null,
+        isReply,
         attachments: attachments.length + pending.length,
       })
     ) {
@@ -1304,13 +1333,29 @@
     ondrop={dropped}
   ></div>
 
-  {#if draft.quote}
-    <p class="quote-label">
-      <span>Sent below your message</span>
-      <span class="read-only" title="The original can't be edited"><Icon name="lock" size={12} />Read-only</span>
-    </p>
-    <!-- Sanitized in the core and never put into the editor (invariant 7). -->
-    <iframe class="quote" title="Quoted message" sandbox="" referrerpolicy="no-referrer" srcdoc={withZoom(draft.quote, quoteZoom)}></iframe>
+  {#if draft.quote && !quoteMoved}
+    <!-- A complex original (card ux-91, D89): its body keeps its layout in
+         this frame, sanitized in the core and sent as it is (invariant 7). -->
+    <section class="original" aria-label="Original message">
+      <p class="original-head">
+        <Icon name="lock" size={12} />
+        <span>{FRAME_NOTE}</span>
+        <button class="quiet" onclick={() => (askEditOriginal = true)} disabled={busy || draft.sending || draft.quoteEditable == null}
+          ><Icon name="edit" />Edit original</button
+        >
+      </p>
+      <iframe class="quote" title="Original message" sandbox="" referrerpolicy="no-referrer" srcdoc={withZoom(draft.quote, quoteZoom)}></iframe>
+    </section>
+  {/if}
+  {#if askEditOriginal}
+    <AskDialog
+      title={EDIT_ORIGINAL.title}
+      text={EDIT_ORIGINAL.text}
+      action={EDIT_ORIGINAL.action}
+      focusCancel
+      onconfirm={() => void editOriginal()}
+      oncancel={() => (askEditOriginal = false)}
+    />
   {/if}
 
   {#if attachments.length > 0 || pending.length > 0}
@@ -1888,36 +1933,45 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .quote-label {
+  /* The original in the body (card ux-91): the rule above its header block. */
+  .editor :global(.ProseMirror hr) {
+    border: 0;
+    border-top: 1px solid var(--line-strong);
+    margin: 14px 0 8px;
+  }
+  .editor :global(.ProseMirror hr.ProseMirror-selectednode) {
+    outline: 2px solid var(--accent);
+  }
+  .original {
+    flex: 0 0 16rem;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin: 0 var(--space-5) var(--space-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .original-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-3);
     margin: 0;
-    padding: var(--space-3) var(--space-5) var(--space-2);
+    padding: 7px 8px 7px 12px;
+    background: var(--surface-sunken);
+    border-bottom: 1px solid var(--line);
     font-size: var(--text-sm);
-    color: var(--text-tertiary);
-    border-top: 1px solid var(--line);
-  }
-  .read-only {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0 var(--space-3);
-    height: 20px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-full);
     color: var(--text-secondary);
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
+  }
+  .original-head button {
+    margin-left: auto;
+    flex: none;
   }
   .quote {
-    flex: 0 0 13rem;
-    margin: 0 var(--space-5) var(--space-5);
-    width: auto;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
     border: 0;
-    border-radius: var(--radius-md);
-    box-shadow: var(--paper-edge);
     background: #ffffff;
   }
   .muted {

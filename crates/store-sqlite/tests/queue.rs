@@ -934,7 +934,17 @@ fn a_reply_threads_and_is_matched_to_its_draft_folder_copy() {
     assert_eq!(stored.in_reply_to, ["m2@example.org"]);
     assert!(stored.content.identity.is_some());
     assert!(stored.message_id.ends_with("@example.test"));
-    assert!(stored.quote.unwrap().text.contains("> Hi"));
+    // The original is in the body, Outlook's way (card ux-91, D89).
+    assert!(stored.quote.is_none());
+    assert!(
+        stored
+            .content
+            .body_html
+            .starts_with("<hr><p><strong>From:</strong> Carol &lt;carol@example.org&gt;<br>"),
+        "{}",
+        stored.content.body_html
+    );
+    assert!(stored.content.body_html.ends_with("<p>Hi</p>"));
 
     // The server's copy of the draft, once synced, leads back to it.
     let copy = EmailSummary {
@@ -2534,4 +2544,125 @@ fn a_forward_adds_what_fits_and_says_what_did_not() {
         made.notice.as_deref(),
         Some(queue::attachment_limit_message("b.pdf", 36, 20).as_str())
     );
+}
+
+// ---- the original in the body (card ux-91, D89) --------------------------------
+
+fn bob() -> Vec<EmailAddress> {
+    vec![EmailAddress {
+        name: None,
+        email: "bob@example.net".into(),
+    }]
+}
+
+#[test]
+fn a_forward_sends_the_originals_body_picture_as_an_inline_part() {
+    let env = env();
+    let (original, raw) = stored_original_with_attachments(&env);
+    let draft = queue::create_reply(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        &raw,
+        ReplyMode::Forward,
+    )
+    .unwrap();
+    let stored = env.store.draft(draft).unwrap().unwrap();
+    assert!(
+        stored
+            .content
+            .body_html
+            .contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\">"),
+        "{}",
+        stored.content.body_html
+    );
+    let mut content = stored.content;
+    content.to = bob();
+    queue::send_draft(&env.store, &env.clock, draft, content).unwrap();
+    let fake = Fake::default();
+    env.run(&fake);
+    let inline = fake.inline.borrow();
+    let (html, ids) = inline.last().unwrap();
+    assert!(html.contains("src=\"cid:image1."), "{html}");
+    assert!(!html.contains("data:"), "{html}");
+    let pictures: Vec<&String> = ids.iter().flatten().collect();
+    assert_eq!(pictures.len(), 1);
+    assert!(pictures[0].starts_with("image1."));
+}
+
+#[test]
+fn edit_original_moves_a_complex_original_into_the_body() {
+    let env = env();
+    let raw = b"From: News <news@example.org>\r\nTo: alice@example.test\r\n\
+Subject: Offers\r\nMessage-ID: <nl@example.org>\r\nMIME-Version: 1.0\r\n\
+Content-Type: text/html\r\n\r\n\
+<table><tr><td><table bgcolor=\"#1e3a5f\"><tr><td>Pallets</td></tr></table></td></tr></table>\r\n";
+    let summary = EmailSummary {
+        importance: Default::default(),
+        cc: Vec::new(),
+        id: RemoteEmailId("nl".into()),
+        mailboxes: vec![RemoteMailboxId("mb-inbox".into())],
+        message_id: Some("nl@example.org".into()),
+        thread_id: None,
+        references: Vec::new(),
+        subject: Some("Offers".into()),
+        from: Vec::new(),
+        to: Vec::new(),
+        received_at: Some(1),
+        keywords: Default::default(),
+        size: 1,
+        preview: None,
+        has_attachment: false,
+    };
+    env.store.upsert_emails(env.account, &[summary]).unwrap();
+    let inbox = env.store.mailboxes(env.account).unwrap()[0].id;
+    let original = env
+        .store
+        .emails_in_mailbox(inbox, nomailer_core::model::ListSort::default(), 0, 1)
+        .unwrap()[0]
+        .id;
+    let draft = queue::create_reply(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        raw,
+        ReplyMode::Reply,
+    )
+    .unwrap();
+    let stored = env.store.draft(draft).unwrap().unwrap();
+    // Complex: the header block in the body, the newsletter as the quote.
+    assert!(
+        stored
+            .content
+            .body_html
+            .starts_with("<hr><p><strong>From:</strong>")
+    );
+    assert!(!stored.content.body_html.contains("Pallets"));
+    let quote = stored.quote.clone().unwrap();
+    assert!(quote.html.contains("Pallets"));
+
+    // Edit original: the body now holds it and the quote is gone.
+    let mut content = stored.content;
+    content.body_html.push_str("<p>Pallets</p>");
+    queue::save_draft_dropping_quote(&env.store, &env.clock, draft, content.clone()).unwrap();
+    let edited = env.store.draft(draft).unwrap().unwrap();
+    assert!(edited.quote.is_none());
+    assert!(edited.content.body_html.ends_with("<p>Pallets</p>"));
+
+    // Sent once, not twice.
+    content.to = bob();
+    queue::send_draft(&env.store, &env.clock, draft, content).unwrap();
+    let fake = Fake::default();
+    env.run(&fake);
+    let inline = fake.inline.borrow();
+    let (html, _) = inline.last().unwrap();
+    assert_eq!(html.matches("Pallets").count(), 1, "{html}");
+
+    // A draft being sent keeps its content.
+    assert!(matches!(
+        queue::save_draft_dropping_quote(&env.store, &env.clock, DraftId(9999), edited.content),
+        Err(QueueError::NotFound)
+    ));
 }

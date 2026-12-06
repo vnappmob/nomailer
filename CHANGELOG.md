@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Replies and forwards include the original message in the body, as in Outlook.** Below your signature comes a line, a block with From, Sent, To, Cc and Subject of the original, and the original itself. You can type anywhere in it to answer between its paragraphs, or change it before forwarding. Pictures inside the original are sent with it; pictures from the web are still left out. A newsletter or other message whose layout the editor can't keep stays in a read-only frame below the block and is sent as it is; "Edit original" moves it into the editor after warning that its layout may change. Plain-text messages are included as text.
+
 ### Added
 
 - **Recipient chips work like Outlook's.** Double-click a recipient (or press Return on it, or choose Edit) to turn it back into text and change it. Drag a recipient between To, Cc and Bcc, or within a field to reorder; hold Option to copy instead of move. Right-click a recipient for Edit, Copy, Remove, Move to Cc or Bcc, and Add to contacts or Open contact. With a recipient chosen, the arrow keys move between them, Delete removes, and Cmd+C and Cmd+X copy and cut it.

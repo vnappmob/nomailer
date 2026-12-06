@@ -119,6 +119,7 @@ macro_rules! conformance {
             quota_is_stored_per_account,
             discarding_queues_removal_only_when_copies_may_exist,
             moving_a_draft_copies_it_and_discards_the_old_one,
+            a_drafts_quote_can_be_dropped,
             draft_attachments_follow_the_draft,
             a_draft_is_matched_to_its_copy_by_message_id,
             deleting_an_account_deletes_its_drafts,
@@ -3695,6 +3696,32 @@ pub fn discarding_queues_removal_only_when_copies_may_exist<S: Store>(store: &S)
         .queue_discard_copies(account, "gone@example.test", Some(&rid("e9")), None, 8)
         .unwrap();
     assert_eq!(kinds(store, account), ["discard", "discard"]);
+}
+
+/// "Edit original" (card ux-91, D89): the quote goes, the content stays,
+/// and a draft being sent is not touched.
+pub fn a_drafts_quote_can_be_dropped<S: Store>(store: &S) {
+    let account = account(store);
+    let mut seed = new_draft(account, "q1@example.test");
+    seed.quote = Some(Quote {
+        html: "<p>q</p>".into(),
+        text: "q".into(),
+    });
+    let draft = store.create_draft(&seed).unwrap();
+    store.save_draft(draft, &content("body"), 1).unwrap();
+    assert!(store.drop_draft_quote(draft).unwrap());
+    let stored = store.draft(draft).unwrap().unwrap();
+    assert_eq!(stored.quote, None);
+    assert_eq!(stored.content.subject, "body");
+
+    seed.message_id = "q2@example.test".into();
+    let sending = store.create_draft(&seed).unwrap();
+    store
+        .queue_send(sending, &content("send"), 2, None)
+        .unwrap();
+    assert!(!store.drop_draft_quote(sending).unwrap());
+    assert_eq!(store.draft(sending).unwrap().unwrap().quote, seed.quote);
+    assert!(!store.drop_draft_quote(DraftId(999_999)).unwrap());
 }
 
 pub fn moving_a_draft_copies_it_and_discards_the_old_one<S: Store>(store: &S) {

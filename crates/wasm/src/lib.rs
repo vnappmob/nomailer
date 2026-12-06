@@ -442,11 +442,15 @@ pub fn load_draft(draft_id: f64) -> Answer {
 
 #[wasm_bindgen(js_name = saveDraft)]
 pub fn save_draft(draft_id: f64, fields: String) -> Answer {
-    let content = DraftFieldsDto::parse(&fields)
-        .and_then(DraftFieldsDto::content)
-        .map_err(fail)?;
+    let fields = DraftFieldsDto::parse(&fields).map_err(fail)?;
+    let save = if fields.drop_quote {
+        queue::save_draft_dropping_quote
+    } else {
+        queue::save_draft
+    };
+    let content = fields.content().map_err(fail)?;
     let app = app();
-    queued(queue::save_draft(
+    queued(save(
         &app.store,
         &BrowserClock,
         DraftId(id(draft_id)),
@@ -458,10 +462,14 @@ pub fn save_draft(draft_id: f64, fields: String) -> Answer {
 /// ux-10) and returns it with its new id.
 #[wasm_bindgen(js_name = moveDraft)]
 pub fn move_draft(draft_id: f64, account_id: f64, fields: String) -> Answer {
-    let content = DraftFieldsDto::parse(&fields)
-        .and_then(DraftFieldsDto::content)
-        .map_err(fail)?;
+    let fields = DraftFieldsDto::parse(&fields).map_err(fail)?;
     let app = app();
+    // "Edit original" moved the quote into the body (card ux-91, D89).
+    if fields.drop_quote {
+        nomailer_core::shell::Store::drop_draft_quote(&app.store, DraftId(id(draft_id)))
+            .map_err(|e| fail(e.to_string()))?;
+    }
+    let content = fields.content().map_err(fail)?;
     let moved = queue::move_draft(
         &app.store,
         &BrowserRandom,
@@ -477,10 +485,14 @@ pub fn move_draft(draft_id: f64, account_id: f64, fields: String) -> Answer {
 
 #[wasm_bindgen(js_name = sendDraft)]
 pub fn send_draft(draft_id: f64, fields: String, send_at: Option<f64>) -> Answer {
-    let content = DraftFieldsDto::parse(&fields)
-        .and_then(DraftFieldsDto::content)
-        .map_err(fail)?;
+    let fields = DraftFieldsDto::parse(&fields).map_err(fail)?;
     let app = app();
+    // "Edit original" moved the quote into the body (card ux-91, D89).
+    if fields.drop_quote {
+        nomailer_core::shell::Store::drop_draft_quote(&app.store, DraftId(id(draft_id)))
+            .map_err(|e| fail(e.to_string()))?;
+    }
+    let content = fields.content().map_err(fail)?;
     #[allow(clippy::cast_possible_truncation)]
     let send_at = send_at.map(|t| t as i64);
     queued(queue::send_draft_at(

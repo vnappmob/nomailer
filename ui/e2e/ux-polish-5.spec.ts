@@ -246,10 +246,33 @@ test("G7: the mail server found step shows Server, Found through and Connection"
 });
 
 test("G8: the composer's quote frame has the smaller margin", async ({ page }) => {
+  // Since ux-91 (D89) only a complex original keeps the frame: the reply is one the core judged
+  // complex, its quote wrapped by the stub's mirror of the core's `quote_document`.
   await page.goto("/");
+  await page.evaluate(async () => {
+    const stubPath = "/src/bridge/stub.ts";
+    const { quoteDocument } = (await import(/* @vite-ignore */ stubPath)) as { quoteDocument: (body: string) => string };
+    window.__nomailerStubOverrides = {
+      ...(window.__nomailerStubOverrides ?? {}),
+      createReply: {
+        id: 300,
+        accountId: 1,
+        identityId: 1,
+        to: "news@example.test",
+        cc: "",
+        bcc: "",
+        subject: "Re: December offers",
+        bodyHtml: "<hr><p><strong>From:</strong> News &lt;news@example.test&gt;<br><strong>Subject:</strong> December offers</p>",
+        quote: quoteDocument('<table><tr><td bgcolor="#1e3a5f">Winter pallet sizes</td></tr></table>'),
+        quoteEditable: "<table><tbody><tr><td>Winter pallet sizes</td></tr></tbody></table>",
+        isReply: true,
+        sending: false,
+      },
+    };
+  });
   await page.locator("button.row").first().click();
   await page.getByRole("button", { name: /^Reply$/ }).first().click();
-  const frame = page.frameLocator('iframe[title="Quoted message"]');
+  const frame = page.frameLocator('iframe[title="Original message"]');
   const margin = await frame.locator("body").evaluate((el) => getComputedStyle(el).margin);
   expect(margin).toBe("12px 16px");
   const overscroll = await frame

@@ -462,6 +462,20 @@ pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
     (clean.html, clean.blocked)
 }
 
+/// The HTML body of a parsed message sanitized for the composer (card
+/// ux-91, D89): the reading pane's rules without remote content, its
+/// `cid:` pictures as `data:` URLs within the body's limits, as
+/// [`render`] shows them. The output is a fragment.
+#[must_use]
+pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> String {
+    let parts = if contains_ignore_case(html, "cid:") {
+        inline_parts(message)
+    } else {
+        Vec::new()
+    };
+    sanitize_message(html, false, parts).html
+}
+
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
 /// ux-60, D64).
 #[must_use]
