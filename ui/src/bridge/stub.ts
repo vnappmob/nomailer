@@ -805,6 +805,8 @@ const answers: Record<string, Answer> = {
   attachImage: [],
   attachFiles: [],
   attachFileData: [],
+  // Card ux-94: no system emoji picker in the browser; the composer names the key.
+  showCharacterPalette: false,
   // Card p4-22: no contact photos unless a test says otherwise; attachment
   // bytes are a short text file.
   contactPhotos: {},

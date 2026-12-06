@@ -409,6 +409,7 @@ export const nativeBridge: CoreBridge = {
   openLicences: () => invoke<void>("open_licences"),
   openLink: (url) => invoke<void>("open_link", { url }),
   openDevtools: () => invoke<void>("open_devtools"),
+  showCharacterPalette: () => invoke<boolean>("show_character_palette"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
   setUpdateChannel: (channel) => invoke<void>("set_update_channel", { channel }),
   checkForUpdate: () => invoke<UpdateOffer | null>("check_for_update"),

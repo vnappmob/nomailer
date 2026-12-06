@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-show-character-palette"
+description = "Enables the show_character_palette command without any pre-configured scope."
+commands.allow = ["show_character_palette"]
+
+[[permission]]
+identifier = "deny-show-character-palette"
+description = "Denies the show_character_palette command without any pre-configured scope."
+commands.deny = ["show_character_palette"]

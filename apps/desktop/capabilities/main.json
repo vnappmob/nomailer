@@ -114,6 +114,7 @@
     "allow-count-rule-matches",
     "allow-run-rule-now",
     "allow-open-devtools",
+    "allow-show-character-palette",
     "allow-set-menu-state",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

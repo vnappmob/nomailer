@@ -551,6 +551,7 @@ fn main() {
             drag_out::drag_attachment,
             notices::open_licences,
             native::open_devtools,
+            native::show_character_palette,
             menu::set_menu_state,
             receipts::receipt_state,
             receipts::answer_receipt,

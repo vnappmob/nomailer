@@ -738,6 +738,8 @@ export const bridge: CoreBridge = {
     return Promise.resolve();
   },
   openDevtools: notYet("Opening the developer tools"),
+  // A page cannot open the system's emoji picker; the composer names its key.
+  showCharacterPalette: async () => false,
   getUpdateState: () =>
     Promise.resolve({ version: "web", channel: "stable", channels: ["stable"], configured: false }),
   setUpdateChannel: notYet("Updates"),

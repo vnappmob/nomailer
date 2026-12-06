@@ -72,3 +72,113 @@ export function bodyPictureProblem(html: string, type: string, bytes: number): s
   }
   return null;
 }
+
+// ---- font size in points (card ux-94) --------------------------------------------
+
+/** Outlook's font sizes, in points. */
+export const FONT_SIZES_PT: ReadonlyArray<number> = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36];
+/** The size text without a size has; choosing it removes the size. */
+export const DEFAULT_SIZE_PT = 11;
+
+/** A CSS size (`14pt`, `18.67px`) in points, rounded to half a point; null for anything else. */
+export function sizeInPoints(value: string | null | undefined): number | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(pt|px)\s*$/i.exec(value ?? "");
+  if (!m) return null;
+  const n = Number(m[1]) * (m[2]!.toLowerCase() === "px" ? 0.75 : 1);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : null;
+}
+
+/** The size select's entries: Outlook's list, plus the size at the cursor when it is not in the list. */
+export function sizeOptions(current: string | null | undefined): number[] {
+  const pt = sizeInPoints(current);
+  if (pt === null || FONT_SIZES_PT.includes(pt)) return [...FONT_SIZES_PT];
+  return [...FONT_SIZES_PT, pt].sort((a, b) => a - b);
+}
+
+/** The size select's value for the text at the cursor: its size in points, or the default. */
+export function sizeValue(current: string | null | undefined): number {
+  return sizeInPoints(current) ?? DEFAULT_SIZE_PT;
+}
+
+/** The style to set when a size is chosen: null (no size) for the default. */
+export function sizeStyle(pt: number): string | null {
+  return pt === DEFAULT_SIZE_PT ? null : `${pt}pt`;
+}
+
+// ---- picture size (card ux-94) ---------------------------------------------------
+
+/** Width and height in pixels. */
+export interface PictureSize {
+  width: number;
+  height: number;
+}
+
+/** The editor and the core keep picture sizes from 1 to 2000 px. */
+const MAX_PICTURE_PX = 2000;
+
+export type PicturePreset = "small" | "medium" | "large" | "fit" | "original";
+
+export const PICTURE_PRESETS: ReadonlyArray<{ id: PicturePreset; label: string; share?: number }> = [
+  { id: "small", label: "Small", share: 0.25 },
+  { id: "medium", label: "Medium", share: 0.5 },
+  { id: "large", label: "Large", share: 0.75 },
+  { id: "fit", label: "Fit to message width" },
+  { id: "original", label: "Original size" },
+];
+
+/** `width` scaled from the natural size with its proportions, both within 1–2000 px. */
+export function scaledTo(natural: PictureSize, width: number): PictureSize {
+  if (natural.width <= 0 || natural.height <= 0) return { width: 1, height: 1 };
+  const ratio = natural.height / natural.width;
+  // The longer side limits the scale, so neither goes past the maximum.
+  let w = Math.max(1, Math.min(MAX_PICTURE_PX, Math.round(width)));
+  if (Math.round(w * ratio) > MAX_PICTURE_PX) w = Math.floor(MAX_PICTURE_PX / ratio);
+  w = Math.max(1, w);
+  return { width: w, height: Math.max(1, Math.min(MAX_PICTURE_PX, Math.round(w * ratio))) };
+}
+
+/** The size a preset gives a picture of `natural` size in an editor `fitWidth` pixels wide. */
+export function presetSize(preset: PicturePreset, natural: PictureSize, fitWidth: number): PictureSize {
+  const share = PICTURE_PRESETS.find((p) => p.id === preset)?.share;
+  if (share !== undefined) return scaledTo(natural, natural.width * share);
+  if (preset === "fit") return scaledTo(natural, Math.min(natural.width, Math.max(1, fitWidth)));
+  return scaledTo(natural, natural.width);
+}
+
+/** The preset a shown size matches, if any (for the check mark in Size's menu). */
+export function matchingPreset(shown: PictureSize, natural: PictureSize, fitWidth: number): PicturePreset | null {
+  // Original first: a picture narrower than the editor is also "fit".
+  for (const p of [...PICTURE_PRESETS].sort((a, b) => Number(b.id === "original") - Number(a.id === "original"))) {
+    const s = presetSize(p.id, natural, fitWidth);
+    if (Math.abs(s.width - shown.width) <= 1 && Math.abs(s.height - shown.height) <= 1) return p.id;
+  }
+  return null;
+}
+
+/** The eight handles: corners and edges, named by compass direction. */
+export type Handle = "nw" | "n" | "ne" | "w" | "e" | "sw" | "s" | "se";
+export const HANDLES: ReadonlyArray<Handle> = ["nw", "n", "ne", "w", "e", "sw", "s", "se"];
+
+/**
+ * The size after dragging `handle` by (dx, dy) pixels from `start`, keeping
+ * the proportions of `natural`: a corner follows the larger of the two moves,
+ * an edge its own axis. Dragging away from the picture makes it larger.
+ */
+export function dragSize(handle: Handle, start: PictureSize, natural: PictureSize, dx: number, dy: number): PictureSize {
+  const sx = handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0;
+  const sy = handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0;
+  const ratio = natural.width > 0 ? natural.height / natural.width : 1;
+  const byX = start.width + sx * dx;
+  const byY = (start.height + sy * dy) / (ratio || 1);
+  let width: number;
+  if (sx !== 0 && sy !== 0) width = Math.abs(byX - start.width) >= Math.abs(byY - start.width) ? byX : byY;
+  else if (sx !== 0) width = byX;
+  else width = byY;
+  return scaledTo(natural, width);
+}
+
+/** The label in the picture's corner: "640 × 360 · 50%". */
+export function pictureLabel(shown: PictureSize, natural: PictureSize): string {
+  const share = natural.width > 0 ? Math.round((shown.width / natural.width) * 100) : 100;
+  return `${shown.width} × ${shown.height} · ${share}%`;
+}
