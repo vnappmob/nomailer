@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-06
+
 ### Changed
 
 - **Replies and forwards include the original message in the body, as in Outlook.** Below your signature comes a line, a block with From, Sent, To, Cc and Subject of the original, and the original itself. You can type anywhere in it to answer between its paragraphs, or change it before forwarding. Pictures inside the original are sent with it; pictures from the web are still left out. A newsletter or other message whose layout the editor can't keep stays in a read-only frame below the block and is sent as it is; "Edit original" moves it into the editor after warning that its layout may change. Plain-text messages are included as text.
@@ -304,7 +306,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.22...HEAD
+[0.1.22]: https://github.com/vnappmob/nomailer/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/vnappmob/nomailer/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/vnappmob/nomailer/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/vnappmob/nomailer/compare/v0.1.18...v0.1.19
