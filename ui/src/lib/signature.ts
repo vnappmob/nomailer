@@ -9,7 +9,7 @@ export type SignaturePlacement = "new" | "all";
 
 const PLACEMENT_KEY = "signaturePlacement";
 
-const DATA_PICTURE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
+export const DATA_PICTURE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 
 /**
  * A picture held as a `data:` URL (card p2-sig-01). Any other source is not

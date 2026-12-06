@@ -81,6 +81,16 @@
     outdent: "<path d='M2 3h12M7 6.5h7M7 10h7M2 13.5h12M4.5 6 2 8.25l2.5 2.25'/>",
     table: "<rect x='1.75' y='2.75' width='12.5' height='10.5' rx='1.25'/><path d='M1.75 6.25h12.5M1.75 9.75h12.5M6 2.75v10.5M10 2.75v10.5'/>",
     highlight: "<path d='m9.5 2.5 4 4-5.5 5.5H4v-4z'/><path d='M2 14.5h12'/>",
+    undo: "<path d='M5.5 3.5 2.5 6.5l3 3'/><path d='M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7'/>",
+    redo: "<path d='M10.5 3.5l3 3-3 3'/><path d='M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H9'/>",
+    strike: "<path d='M11 4.5C10.4 3.3 9.3 2.75 8 2.75c-1.8 0-3 1-3 2.4 0 .9.5 1.5 1.3 1.9M2.5 8h11M10.4 9.6c.4.4.6.9.6 1.5 0 1.4-1.3 2.4-3.1 2.4-1.5 0-2.7-.6-3.3-1.8'/>",
+    clearFormat: "<path d='M3.5 3h8M7.5 3 5.5 12'/><path d='M9.5 9.5l4 4M13.5 9.5l-4 4'/>",
+    painter: "<rect x='2.5' y='2' width='9' height='4' rx='1'/><path d='M11.5 4h2v3.5H8v2'/><rect x='7' y='9.5' width='2' height='4.5' rx='.6'/>",
+    horizontalLine: "<path d='M2 8h12'/><path d='M4 4.5h8M4 11.5h8' stroke-dasharray='1.2 2'/>",
+    emoji: "<circle cx='8' cy='8' r='6'/><path d='M5.5 9.5a3 3 0 0 0 5 0'/><path d='M6 6.4h.01M10 6.4h.01' stroke-width='2'/>",
+    paste: "<rect x='3' y='3' width='10' height='11' rx='1.5'/><path d='M6 1.75h4v2.5H6z'/>",
+    altText: "<rect x='2' y='3' width='12' height='10' rx='1.5'/><path d='M4.6 10.5l1.6-5 1.6 5M5.2 9h2.2M9.8 5.5v5h2'/>",
+    resize: "<path d='M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9'/>",
   } as const;
 
   export type IconName = keyof typeof ICONS;

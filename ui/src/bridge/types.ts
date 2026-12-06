@@ -866,6 +866,12 @@ export interface CoreBridge {
   openLink(url: string): Promise<void>;
   /** Opens the developer tools of the calling window; refused outside debug builds of the desktop shell. */
   openDevtools(): Promise<void>;
+  /**
+   * Opens the system's emoji and symbol picker for the focused field (card
+   * ux-94, D93): the Character Viewer on macOS. Resolves to false where the
+   * shell has no way to open one (the web client, Windows and Linux).
+   */
+  showCharacterPalette(): Promise<boolean>;
   /** Version, update channel and whether this build can update itself (P2). */
   getUpdateState(): Promise<UpdateState>;
   setUpdateChannel(channel: UpdateChannel): Promise<void>;

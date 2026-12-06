@@ -210,6 +210,7 @@ fn main() {
             "close_composer",
             "open_licences",
             "open_devtools",
+            "show_character_palette",
             "set_menu_state",
             "list_reminders",
             "dismiss_reminders",

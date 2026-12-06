@@ -133,8 +133,7 @@ test("composer: font, size, colours, alignment and indent reach the saved body",
   const toolbar = page.getByRole("toolbar", { name: "Formatting" });
   for (const name of [
     "Bold", "Italic", "Underline", "Text colour", "Highlight", "Bulleted list", "Numbered list",
-    "Decrease indent", "Increase indent", "Align left", "Center", "Align right", "Justify",
-    "Link", "Insert a picture", "Insert a table",
+    "Align", "Insert link", "Insert a picture", "Insert a table",
   ]) {
     await expect(toolbar.getByRole("button", { name, exact: true })).toBeVisible();
   }
@@ -142,15 +141,22 @@ test("composer: font, size, colours, alignment and indent reach the saved body",
   await editor.fill("Formatted text");
   await editor.press(process.platform === "darwin" ? "Meta+a" : "Control+a");
   await toolbar.getByRole("combobox", { name: "Font", exact: true }).selectOption({ label: "Georgia" });
-  await toolbar.getByRole("combobox", { name: "Font size" }).selectOption({ label: "Large" });
+  // Sizes are points since card ux-94.
+  await toolbar.getByRole("combobox", { name: "Font size" }).selectOption({ label: "14" });
   await toolbar.getByRole("button", { name: "Highlight" }).click();
   await toolbar.getByRole("button", { name: "Yellow", exact: true }).click();
   await toolbar.getByRole("button", { name: "Text colour" }).click();
   await toolbar.getByRole("button", { name: "Dark red", exact: true }).click();
-  await toolbar.getByRole("button", { name: "Center" }).click();
-  await expect(toolbar.getByRole("button", { name: "Center" })).toHaveAttribute("aria-pressed", "true");
-  await toolbar.getByRole("button", { name: "Increase indent" }).click();
-  await toolbar.getByRole("button", { name: "Increase indent" }).click();
+  // Alignment is in Align's menu and indent in More since card ux-94.
+  await toolbar.getByRole("button", { name: "Align" }).click();
+  await page.getByRole("menuitemradio", { name: "Center" }).click();
+  await toolbar.getByRole("button", { name: "Align" }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Center" })).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  for (let i = 0; i < 2; i++) {
+    await toolbar.getByRole("button", { name: "More formatting" }).click();
+    await page.getByRole("menuitem", { name: "Increase indent" }).click();
+  }
   await expect.poll(() => savedBody(page), { timeout: 10_000 }).toContain("margin-left: 80px");
   const body = await savedBody(page);
   expect(body).toContain("text-align: center");
@@ -159,7 +165,8 @@ test("composer: font, size, colours, alignment and indent reach the saved body",
   // The browser writes colours as rgb(), which the core also keeps.
   expect(body).toContain("color: rgb(192, 0, 0)");
   expect(body).toContain("background-color: rgb(255, 255, 0)");
-  await toolbar.getByRole("button", { name: "Decrease indent" }).click();
+  await toolbar.getByRole("button", { name: "More formatting" }).click();
+  await page.getByRole("menuitem", { name: "Decrease indent" }).click();
   await expect.poll(() => savedBody(page), { timeout: 10_000 }).toContain("margin-left: 40px");
 });
 
@@ -172,9 +179,12 @@ test("composer: a table is inserted, grown and saved with borders", async ({ pag
   await expect(editor.locator("table th")).toHaveCount(3);
   await expect(editor.locator("table tr")).toHaveCount(3);
   await page.keyboard.type("Time");
-  await toolbar.getByRole("button", { name: "Add row" }).click();
+  // The table commands are in the Table menu since card ux-94.
+  await toolbar.getByRole("button", { name: "Table", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Add row" }).click();
   await expect(editor.locator("table tr")).toHaveCount(4);
-  await toolbar.getByRole("button", { name: "Add column" }).click();
+  await toolbar.getByRole("button", { name: "Table", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Add column" }).click();
   await expect(editor.locator("table th")).toHaveCount(4);
   await expect.poll(() => savedBody(page), { timeout: 10_000 }).toContain("<table");
   const body = await savedBody(page);
@@ -182,6 +192,7 @@ test("composer: a table is inserted, grown and saved with borders", async ({ pag
   expect(body).toMatch(/<table[^>]*cellpadding="6"/);
   expect(body).toContain("border-collapse: collapse");
   expect(body).toContain("Time");
-  await toolbar.getByRole("button", { name: "Delete table" }).click();
+  await toolbar.getByRole("button", { name: "Table", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Delete table" }).click();
   await expect(editor.locator("table")).toHaveCount(0);
 });

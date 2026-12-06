@@ -34,8 +34,31 @@
   import type { PickerBox } from "./addressPicker";
   import { commentLabel, commentStart, marksComments, type CommentPrefs } from "./commentMark";
   import { editorVars, fontFor, isDefaultFont, SYSTEM_FONT_STACK, withDefaultFont } from "./composeDefaults";
-  import { bodyPictureProblem, FONT_FAMILIES, fontLabel, HIGHLIGHT_COLOURS, type Alignment } from "./composerFormat";
-  import { IS_MAC, shortcutFor } from "./shortcuts";
+  import {
+    bodyPictureProblem,
+    DEFAULT_SIZE_PT,
+    FONT_FAMILIES,
+    fontLabel,
+    HIGHLIGHT_COLOURS,
+    matchingPreset,
+    PICTURE_PRESETS,
+    presetSize,
+    sizeOptions,
+    sizeStyle,
+    sizeValue,
+    type Alignment,
+    type PicturePreset,
+  } from "./composerFormat";
+  import { bindingLabel, IS_MAC, shortcutFor } from "./shortcuts";
+  import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+  import { closeHistory } from "@tiptap/pm/history";
+  import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import LinkDialog from "./LinkDialog.svelte";
+  import AltTextDialog from "./AltTextDialog.svelte";
+  import { naturalSize, ResizablePicture } from "./pictureView";
+  import { clearFormatting, ComposerKeys, copyFormat, pasteFormat, type CopiedFormat } from "./composerKeys";
+  import { cleanPastedHtml, textParagraphs } from "./pasteClean";
+  import { foldedGroups, moreSections, TOOLBAR, type MoreItem } from "./toolbarFit";
   import { rovingToolbar } from "./roving";
   import {
     applyTextStyle,
@@ -45,7 +68,7 @@
     signatureNodes,
     type SignaturePlacement,
   } from "./signature";
-  import { dataUrl, FONT_SIZES, signatureFor, TEXT_COLOURS } from "./signatureContent";
+  import { dataUrl, signatureFor, TEXT_COLOURS } from "./signatureContent";
   import {
     accountOf,
     allIdentities,
@@ -207,6 +230,8 @@
   // The default font of this message (card ux-93): read once, when the composer opens.
   const defaultFont = composePrefs ? fontFor(composePrefs, isReply) : null;
   const defaultVars = defaultFont ? editorVars(defaultFont) : "";
+  /** The size, in points, of text with no size of its own (card ux-93). */
+  const defaultSize = defaultFont?.size ?? DEFAULT_SIZE_PT;
   const comment: CommentPrefs | null = composePrefs
     ? { mark: composePrefs.commentMark, name: composePrefs.commentName, colour: composePrefs.commentColour }
     : null;
@@ -299,7 +324,6 @@
   let editor: Editor | null = null;
   /** Bumped on every editor transaction, so toolbar states re-render. */
   let editorVersion = $state(0);
-  let linkInput = $state<string | null>(null);
 
   // ---- templates and quick text (card ux-57, D62) --------------------------------
 
@@ -692,17 +716,30 @@
       element: editorElement,
       // The application's CSP allows no inline <style>; the styles are below.
       injectCSS: false,
-      extensions: editorExtensions(),
+      // The composer's picture has resize handles; the signature editor keeps the plain one (card ux-94).
+      extensions: [...editorExtensions().filter((e) => e.name !== "image"), ResizablePicture, ComposerKeys.configure({ onLink: openLinkDialog })],
       content: draft.bodyHtml,
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
         handleTextInput: (_view, from, to, text) => commentInput(from, to, text) || expandTrigger(from, text),
+        // Word and Outlook markup goes before the editor parses a paste (card ux-94, D93).
+        transformPastedHTML: (html) => cleanPastedHtml(html),
+        handlePaste: (view, event) => notePaste(view.state.selection.from, event),
+        handleDOMEvents: {
+          mouseup: () => {
+            paintSoon();
+            return false;
+          },
+        },
       },
       onUpdate: () => changed(),
       onTransaction: ({ transaction }) => {
         editorVersion += 1;
         followSignature(transaction.mapping);
+        trackPaste(transaction);
+        // A selection the editor reads after the pointer was released (a double click).
+        if (painter && transaction.selectionSet && !transaction.docChanged && pointerUpAt > 0) setTimeout(paintSelection, 0);
       },
     });
     freshDraft = draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml);
@@ -1193,6 +1230,16 @@
 
   function keydown(event: KeyboardEvent) {
     const action = shortcutFor(event, IS_MAC);
+    if (event.code === "KeyV" && (event.metaKey || event.ctrlKey) && event.altKey && event.shiftKey && inEditor(event.target)) {
+      // Keep text only for the paste this key starts (card ux-94); the paste itself is the webview's.
+      plainNext = true;
+      setTimeout(() => (plainNext = false), 1000);
+    }
+    if (action === "closeComposer" && painter !== null) {
+      event.preventDefault();
+      stopPainter();
+      return;
+    }
     if (action === "addressBook") {
       event.preventDefault();
       openPicker("to");
@@ -1221,27 +1268,6 @@
   function active(name: string): boolean {
     void editorVersion;
     return editor?.isActive(name) ?? false;
-  }
-
-  function startLink() {
-    const current = editor?.getAttributes("link")["href"];
-    linkInput = typeof current === "string" ? current : "https://";
-  }
-
-  function applyLink() {
-    if (!editor || linkInput === null) return;
-    const href = linkInput.trim();
-    const chain = editor.chain().focus().extendMarkRange("link");
-    if (href === "" || href === "https://") {
-      chain.unsetLink().run();
-    } else if (/^(https?:|mailto:)/i.test(href)) {
-      chain.setLink({ href }).run();
-    } else {
-      error = "A link must start with https://, http:// or mailto:.";
-      return;
-    }
-    error = null;
-    linkInput = null;
   }
 
   /** A style of the text at the cursor. */
@@ -1274,9 +1300,389 @@
     return current === align || (align === "left" && current === null);
   }
 
+  function canHistory(which: "undo" | "redo"): boolean {
+    void editorVersion;
+    return editor?.can()[which]() ?? false;
+  }
+
   function inTable(): boolean {
     void editorVersion;
     return editor?.isActive("table") ?? false;
+  }
+
+  // ---- toolbar fit and menus (card ux-94, D93) ------------------------------------------
+
+  let toolbarElement: HTMLDivElement | undefined = $state();
+  /** The toolbar's width, padding included; very wide until it is measured. */
+  let toolbarWidth = $state(10_000);
+  /** Groups moved into More because the toolbar is too narrow. */
+  const folded = $derived(foldedGroups(toolbarWidth, inTable()));
+  const TOOLBAR_VARS = `--tb-pad: ${TOOLBAR.padding}px; --tb-gap: ${TOOLBAR.gap}px; --tb-btn: ${TOOLBAR.button}px; --tb-wide: ${TOOLBAR.wide}px; --tb-sep: ${TOOLBAR.sep}px; --tb-styles: ${TOOLBAR.styles}px; --tb-font: ${TOOLBAR.font}px; --tb-size: ${TOOLBAR.size}px`;
+
+  $effect(() => {
+    const el = toolbarElement;
+    if (!el) return;
+    const measure = () => (toolbarWidth = el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  /** The one open menu of the toolbar, the picture bar or the paste options. */
+  let menu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
+
+  function openMenu(anchor: HTMLElement, label: string, items: MenuItem[]) {
+    const r = anchor.getBoundingClientRect();
+    menu = { x: r.left, y: r.bottom + 2, label, items };
+  }
+
+  /** Runs a menu's command after closing the menu, with the editor focused again. */
+  function pick(run: () => void): () => void {
+    return () => {
+      menu = null;
+      run();
+    };
+  }
+
+  const key = (k: string, extra: { shift?: boolean; ctrl?: boolean } = {}) => bindingLabel({ key: k, mod: true, ...extra }, IS_MAC);
+
+  type ParagraphStyle = "normal" | "h1" | "h2" | "h3" | "quote";
+  const STYLES: ReadonlyArray<{ id: ParagraphStyle; label: string }> = [
+    { id: "normal", label: "Normal" },
+    { id: "h1", label: "Heading 1" },
+    { id: "h2", label: "Heading 2" },
+    { id: "h3", label: "Heading 3" },
+    { id: "quote", label: "Quote" },
+  ];
+
+  function paragraphStyle(): ParagraphStyle {
+    void editorVersion;
+    if (!editor) return "normal";
+    for (const level of [1, 2, 3] as const) if (editor.isActive("heading", { level })) return `h${level}`;
+    return editor.isActive("blockquote") ? "quote" : "normal";
+  }
+
+  function setParagraphStyle(id: ParagraphStyle) {
+    if (!editor) return;
+    const inQuote = editor.isActive("blockquote");
+    const chain = editor.chain().focus();
+    if (inQuote && id !== "quote") chain.lift("blockquote");
+    if (id === "h1" || id === "h2" || id === "h3") chain.setHeading({ level: Number(id[1]) as 1 | 2 | 3 });
+    else chain.setParagraph();
+    if (id === "quote" && !inQuote) chain.wrapIn("blockquote");
+    chain.run();
+  }
+
+  function currentAlignment(): Alignment {
+    return ALIGNMENTS.find((a) => aligned(a.value))?.value ?? "left";
+  }
+
+  function alignItems(): MenuItem[] {
+    return ALIGNMENTS.map((a) => ({
+      label: a.label,
+      icon: a.icon,
+      hint: key(a.key.toLowerCase(), { shift: true }),
+      checked: aligned(a.value),
+      radio: true,
+      onselect: pick(() => editor?.chain().focus().setAlignment(a.value === "left" ? null : a.value).run()),
+    }));
+  }
+
+  function tableItems(): MenuItem[] {
+    const run = (f: (c: ReturnType<Editor["chain"]>) => ReturnType<Editor["chain"]>) => pick(() => editor && f(editor.chain().focus()).run());
+    return [
+      { label: "Add row", onselect: run((c) => c.addRowAfter()) },
+      { label: "Add column", onselect: run((c) => c.addColumnAfter()) },
+      { label: "Delete row", separator: true, onselect: run((c) => c.deleteRow()) },
+      { label: "Delete column", onselect: run((c) => c.deleteColumn()) },
+      { label: "Delete table", danger: true, onselect: run((c) => c.deleteTable()) },
+    ];
+  }
+
+  function insertTable() {
+    editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+  }
+
+  /** More's menu: its own items and the groups that did not fit, in the order of the bar. */
+  function moreItems(): MenuItem[] {
+    const font = fontSelectValue();
+    const size = sizeValue(styleValue("fontSize"), defaultSize);
+    const style = paragraphStyle();
+    const item = (id: MoreItem): MenuItem => {
+      switch (id) {
+        case "styles":
+          return {
+            label: "Styles",
+            onselect: () => {},
+            submenu: STYLES.map((s) => ({ label: s.label, preview: s.id, checked: s.id === style, radio: true, onselect: pick(() => setParagraphStyle(s.id)) })),
+          };
+        case "font":
+          return {
+            label: "Font",
+            onselect: () => {},
+            submenu: FONT_FAMILIES.map((f) => ({ label: f.label, checked: (f.value ?? "") === font, radio: true, onselect: pick(() => setStyle({ fontFamily: f.value ?? systemFontChoice() })) })),
+          };
+        case "size":
+          return {
+            label: "Font size",
+            onselect: () => {},
+            submenu: sizeOptions(styleValue("fontSize"), defaultSize).map((n) => ({ label: String(n), checked: n === size, radio: true, onselect: pick(() => setStyle({ fontSize: sizeStyle(n, defaultSize) })) })),
+          };
+        case "strike":
+          return { label: "Strikethrough", icon: "strike", hint: key("x", { shift: true }), onselect: pick(() => editor?.chain().focus().toggleStrike().run()) };
+        case "clear":
+          return { label: "Clear formatting", icon: "clearFormat", hint: key("\\"), onselect: pick(() => editor && clearFormatting(editor)) };
+        case "painter":
+          return { label: painter ? "Format painter (keep on)" : "Format painter", icon: "painter", onselect: pick(startPainter) };
+        case "outdent":
+          return { label: "Decrease indent", icon: "outdent", hint: key("["), onselect: pick(() => editor?.chain().focus().outdent().run()) };
+        case "indent":
+          return { label: "Increase indent", icon: "indent", hint: key("]"), onselect: pick(() => editor?.chain().focus().indent().run()) };
+        case "insertTable":
+          return { label: "Insert a table", icon: "table", disabled: inTable(), onselect: pick(insertTable) };
+        case "tableMenu":
+          return { label: "Table", icon: "table", onselect: () => {}, submenu: tableItems() };
+        case "hr":
+          return { label: "Horizontal line", icon: "horizontalLine", onselect: pick(() => editor?.chain().focus().setHorizontalRule().run()) };
+        case "emoji":
+          return { label: "Emoji", icon: "emoji", hint: IS_MAC ? key("Space", { ctrl: true }) : undefined, onselect: pick(() => void openEmoji()) };
+        case "template":
+          return { label: "Insert template", icon: "template", disabled: busy || draft.sending, onselect: pick(() => void openTemplateMenu("template")) };
+        case "quickText":
+          return { label: "Quick text", icon: "quickText", hint: key("j"), disabled: busy || draft.sending, onselect: pick(() => void openTemplateMenu("quick-text")) };
+        case "signature":
+          return { label: "Signature", icon: "signature", disabled: busy || draft.sending, onselect: () => (sigMenu = true) };
+      }
+    };
+    return moreSections(folded, inTable()).flatMap((section, i) => section.map((id, k) => ({ ...item(id), separator: i > 0 && k === 0 })));
+  }
+
+  // ---- format painter --------------------------------------------------------------
+
+  /** The copied formatting while the painter is on; `sticky` keeps it on until Escape. */
+  let painter = $state<{ format: CopiedFormat; sticky: boolean } | null>(null);
+  const PAINTER_NOTE = "Select text to apply the formatting. Press Escape to stop.";
+
+  function startPainter() {
+    if (!editor) return;
+    if (painter) painter = { ...painter, sticky: true };
+    else painter = { format: copyFormat(editor), sticky: false };
+    status = PAINTER_NOTE;
+    editor.commands.focus();
+  }
+
+  function stopPainter() {
+    painter = null;
+    if (status === PAINTER_NOTE) status = null;
+  }
+
+  /** When the pointer was last released in the editor; a selection made just after is the painter's target. */
+  let pointerUpAt = 0;
+
+  /** The pointer was released in the editor: the selection it made, now or as the editor reads it, gets the formatting. */
+  function paintSoon() {
+    if (!painter) return;
+    pointerUpAt = Date.now();
+    setTimeout(paintSelection, 0);
+  }
+
+  function paintSelection() {
+    if (!editor || !painter || editor.state.selection.empty || Date.now() - pointerUpAt > 600) return;
+    pointerUpAt = 0;
+    if (pasteFormat(editor, painter.format) && !painter.sticky) stopPainter();
+  }
+
+  // ---- link dialog --------------------------------------------------------------------
+
+  let linkDialog = $state<{ text: string; href: string; editing: boolean } | null>(null);
+
+  function openLinkDialog() {
+    if (!editor) return;
+    const href = editor.getAttributes("link")["href"];
+    const editing = typeof href === "string";
+    // The whole link is what the dialog changes.
+    if (editing) editor.chain().extendMarkRange("link").run();
+    const { from, to } = editor.state.selection;
+    linkDialog = { text: editor.state.doc.textBetween(from, to, " "), href: editing ? href : "", editing };
+  }
+
+  function saveLink(text: string, href: string) {
+    linkDialog = null;
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const current = editor.state.doc.textBetween(from, to, " ");
+    const shown = text.trim() === "" ? href : text;
+    const chain = editor.chain().focus();
+    if (from !== to && shown === current) chain.setLink({ href });
+    else chain.insertContentAt({ from, to }, { type: "text", text: shown, marks: [{ type: "link", attrs: { href } }] });
+    chain.run();
+  }
+
+  function removeLink() {
+    linkDialog = null;
+    editor?.chain().focus().extendMarkRange("link").unsetLink().run();
+  }
+
+  // ---- paste options -------------------------------------------------------------------
+
+  type PasteChoice = "source" | "match" | "text";
+  /** The clipboard of a paste the editor is about to make. */
+  let pendingPaste: { start: number; html: string; text: string } | null = null;
+  /** The last paste of formatted content, while its options are offered. */
+  let pasteInfo = $state<{ from: number; to: number; html: string; text: string; choice: PasteChoice } | null>(null);
+  /** Option+Shift+Cmd+V was pressed: the next paste keeps text only. */
+  let plainNext = false;
+
+  function notePaste(start: number, event: ClipboardEvent): boolean {
+    const html = event.clipboardData?.getData("text/html") ?? "";
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (plainNext && text !== "" && editor) {
+      plainNext = false;
+      pendingPaste = null;
+      editor.chain().focus().insertContent(textParagraphs(text)).run();
+      return true;
+    }
+    pendingPaste = html.trim() === "" ? null : { start, html, text };
+    return false;
+  }
+
+  function trackPaste(tr: Editor["state"]["tr"]) {
+    if (tr.getMeta("paste") && pendingPaste) {
+      const from = tr.mapping.map(pendingPaste.start, -1);
+      pasteInfo = { from, to: tr.selection.to, html: pendingPaste.html, text: pendingPaste.text, choice: "source" };
+      pendingPaste = null;
+    } else if (pasteInfo && !tr.getMeta("pasteOption") && (tr.docChanged || (tr.selectionSet && tr.selection.to !== pasteInfo.to))) {
+      pasteInfo = null;
+    }
+  }
+
+  function applyPaste(choice: PasteChoice) {
+    const info = pasteInfo;
+    if (!editor || !info) return;
+    const before = editor.state.doc.content.size;
+    const content = choice === "text" ? textParagraphs(info.text) : cleanPastedHtml(info.html);
+    let end = info.to;
+    editor
+      .chain()
+      .focus()
+      // Each choice is an Undo step of its own, even right after the paste.
+      .command(({ tr }) => {
+        closeHistory(tr);
+        return true;
+      })
+      .insertContentAt({ from: info.from, to: info.to }, content)
+      .command(({ tr, state }) => {
+        end = info.to + tr.doc.content.size - before;
+        const textStyle = state.schema.marks["textStyle"];
+        if (choice === "match" && textStyle) tr.removeMark(info.from, end, textStyle);
+        tr.setSelection(TextSelection.create(tr.doc, end));
+        tr.setMeta("pasteOption", true);
+        return true;
+      })
+      .run();
+    pasteInfo = { ...info, to: end, choice };
+  }
+
+  /** Where the Paste options button sits: after the end of the pasted content, in window coordinates. */
+  function pasteButtonAt(): { left: number; top: number } | null {
+    void editorVersion;
+    void scrollTick;
+    if (!editor || !pasteInfo) return null;
+    try {
+      const c = editor.view.coordsAtPos(pasteInfo.to);
+      return { left: c.right + 4, top: c.top - 3 };
+    } catch {
+      return null;
+    }
+  }
+
+  function pasteItems(): MenuItem[] {
+    const choice = pasteInfo?.choice;
+    const item = (id: PasteChoice, label: string, hint?: string): MenuItem => ({ label, hint, checked: choice === id, radio: true, onselect: pick(() => applyPaste(id)) });
+    return [
+      item("source", "Keep source formatting"),
+      item("match", "Match destination formatting"),
+      item("text", "Keep text only", bindingLabel({ key: "v", mod: true, alt: true, shift: true }, IS_MAC)),
+    ];
+  }
+
+  // ---- pictures ------------------------------------------------------------------------
+
+  /** Bumped when the editor scrolls, so the floating picture bar and paste button follow. */
+  let scrollTick = $state(0);
+
+  function selectedPicture(): { pos: number; img: HTMLImageElement; alt: string | null } | null {
+    void editorVersion;
+    const sel = editor?.state.selection;
+    if (!editor || !(sel instanceof NodeSelection) || sel.node.type.name !== "image") return null;
+    const img = (editor.view.nodeDOM(sel.from) as HTMLElement | null)?.querySelector("img");
+    if (!img) return null;
+    const alt = sel.node.attrs["alt"];
+    return { pos: sel.from, img, alt: typeof alt === "string" ? alt : null };
+  }
+
+  /** The picture bar's place: above the picture, or below it when there is no room above; never over it. */
+  function pictureBarAt(img: HTMLImageElement): { left: number; top: number } {
+    void scrollTick;
+    const r = img.getBoundingClientRect();
+    const top = editorElement?.getBoundingClientRect().top ?? 0;
+    return { left: r.left, top: r.top - 40 >= top ? r.top - 40 : r.bottom + 8 };
+  }
+
+  /** The width a picture may take in the editor: its content box. */
+  function fitWidth(): number {
+    const pm = editorElement?.querySelector<HTMLElement>(".ProseMirror");
+    if (!pm) return 600;
+    const cs = getComputedStyle(pm);
+    return Math.floor(pm.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+  }
+
+  function setPictureAttrs(pos: number, change: Record<string, unknown>) {
+    editor
+      ?.chain()
+      .focus()
+      .command(({ tr }) => {
+        const node = tr.doc.nodeAt(pos);
+        if (!node) return false;
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...change });
+        tr.setSelection(NodeSelection.create(tr.doc, pos));
+        return true;
+      })
+      .run();
+  }
+
+  function sizeItems(pic: { pos: number; img: HTMLImageElement }): MenuItem[] {
+    const natural = naturalSize(pic.img);
+    const shown = { width: Math.round(pic.img.clientWidth), height: Math.round(pic.img.clientHeight) };
+    const fit = fitWidth();
+    const current = matchingPreset(shown, natural, fit);
+    return PICTURE_PRESETS.map((p) => ({
+      label: p.label,
+      hint: p.share !== undefined ? `${p.share * 100}%` : p.id === "original" ? `${natural.width} × ${natural.height}` : undefined,
+      checked: current === p.id,
+      radio: true,
+      onselect: pick(() => {
+        const size = presetSize(p.id as PicturePreset, natural, fit);
+        setPictureAttrs(pic.pos, { width: size.width, height: size.height });
+      }),
+    }));
+  }
+
+  let altDialog = $state<{ pos: number; alt: string | null } | null>(null);
+
+  // ---- emoji -----------------------------------------------------------------------------
+
+  /** Opens the system's emoji picker (D93); where the shell has none, says which key opens it. */
+  async function openEmoji() {
+    editor?.commands.focus();
+    const shown = await bridge.showCharacterPalette().catch(() => false);
+    if (shown) return;
+    status = IS_MAC
+      ? "Press Control-Command-Space to open Emoji & Symbols."
+      : /Win/.test(navigator.platform)
+        ? "Press the Windows logo key and period (.) to open the emoji panel."
+        : "Use your system's emoji picker to insert emoji.";
   }
 
   const MOD = IS_MAC ? "Cmd" : "Ctrl";
@@ -1287,6 +1693,19 @@
     { value: "justify", label: "Justify", icon: "alignJustify", key: "J" },
   ];
 </script>
+
+{#snippet signatureMenuView()}
+  <SignatureMenu
+    model={sigModel}
+    current={signatureNow()}
+    onpick={pickSignature}
+    onmanage={() => {
+      sigMenu = false;
+      void bridge.openSettings("signatures");
+    }}
+    onclose={() => (sigMenu = false)}
+  />
+{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="composer" class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
@@ -1449,27 +1868,39 @@
     </div>
   </details>
 
-  <!-- Buttons keep the editor's focus and selection; the link field may take it. -->
+  <!-- Buttons keep the editor's focus and selection. One row; groups that do not fit move into More (card ux-94, D93). -->
   <div
     class="toolbar"
     role="toolbar"
     aria-label="Formatting"
     tabindex="-1"
+    style={TOOLBAR_VARS}
+    bind:this={toolbarElement}
     use:rovingToolbar
     onmousedown={(e) => {
       if (e.target instanceof HTMLElement && e.target.closest("button")) e.preventDefault();
     }}
   >
-    <select class="font" aria-label="Font" title="Font" value={fontSelectValue()} onchange={(e) => setStyle({ fontFamily: e.currentTarget.value === "" ? systemFontChoice() : e.currentTarget.value })}>
-      {#each FONT_FAMILIES as font (font.label)}
-        <option value={font.value ?? ""}>{font.label}</option>
-      {/each}
-    </select>
-    <select class="size" aria-label="Font size" title="Font size" value={styleValue("fontSize") ?? ""} onchange={(e) => setStyle({ fontSize: e.currentTarget.value === "" ? null : e.currentTarget.value })}>
-      {#each FONT_SIZES as size (size.label)}
-        <option value={size.value ?? ""}>{size.label}</option>
-      {/each}
-    </select>
+    <button title="Undo ({MOD}+Z)" aria-label="Undo" onclick={() => editor?.chain().focus().undo().run()} disabled={!canHistory("undo")}><Icon name="undo" /></button>
+    <button title="Redo (Shift+{MOD}+Z)" aria-label="Redo" onclick={() => editor?.chain().focus().redo().run()} disabled={!canHistory("redo")}><Icon name="redo" /></button>
+    {#if !folded.has("styles")}
+      <span class="tool-sep" aria-hidden="true"></span>
+      <select class="styles" aria-label="Styles" title="Styles" value={paragraphStyle()} onchange={(e) => setParagraphStyle(e.currentTarget.value as ParagraphStyle)}>
+        {#each STYLES as s (s.id)}
+          <option value={s.id}>{s.label}</option>
+        {/each}
+      </select>
+      <select class="font" aria-label="Font" title="Font" value={fontSelectValue()} onchange={(e) => setStyle({ fontFamily: e.currentTarget.value === "" ? systemFontChoice() : e.currentTarget.value })}>
+        {#each FONT_FAMILIES as font (font.label)}
+          <option value={font.value ?? ""}>{font.label}</option>
+        {/each}
+      </select>
+      <select class="size" aria-label="Font size" title="Font size" value={String(sizeValue(styleValue("fontSize"), defaultSize))} onchange={(e) => setStyle({ fontSize: sizeStyle(Number(e.currentTarget.value), defaultSize) })}>
+        {#each sizeOptions(styleValue("fontSize"), defaultSize) as size (size)}
+          <option value={String(size)}>{size}</option>
+        {/each}
+      </select>
+    {/if}
     <span class="tool-sep" aria-hidden="true"></span>
     <button class:on={active("bold")} aria-pressed={active("bold")} title="Bold ({MOD}+B)" aria-label="Bold" onclick={() => editor?.chain().focus().toggleBold().run()}><b>B</b></button>
     <button class:on={active("italic")} aria-pressed={active("italic")} title="Italic ({MOD}+I)" aria-label="Italic" onclick={() => editor?.chain().focus().toggleItalic().run()}><i>I</i></button>
@@ -1479,31 +1910,11 @@
     <span class="tool-sep" aria-hidden="true"></span>
     <button class:on={active("bulletList")} aria-pressed={active("bulletList")} title="Bulleted list" aria-label="Bulleted list" onclick={() => editor?.chain().focus().toggleBulletList().run()}><Icon name="bulletList" /></button>
     <button class:on={active("orderedList")} aria-pressed={active("orderedList")} title="Numbered list" aria-label="Numbered list" onclick={() => editor?.chain().focus().toggleOrderedList().run()}><Icon name="numberedList" /></button>
-    <button title="Decrease indent ({MOD}+[)" aria-label="Decrease indent" onclick={() => editor?.chain().focus().outdent().run()}><Icon name="outdent" /></button>
-    <button title="Increase indent ({MOD}+])" aria-label="Increase indent" onclick={() => editor?.chain().focus().indent().run()}><Icon name="indent" /></button>
+    <button class="wide" aria-haspopup="menu" title="Align" aria-label="Align" onclick={(e) => openMenu(e.currentTarget, "Align", alignItems())}
+      ><Icon name={ALIGNMENTS.find((a) => a.value === currentAlignment())?.icon ?? "alignLeft"} /><Icon name="chevronDown" size={10} /></button
+    >
     <span class="tool-sep" aria-hidden="true"></span>
-    {#each ALIGNMENTS as a (a.value)}
-      <button class:on={aligned(a.value)} aria-pressed={aligned(a.value)} title="{a.label} ({MOD}+Shift+{a.key})" aria-label={a.label} onclick={() => editor?.chain().focus().setAlignment(a.value === "left" ? null : a.value).run()}><Icon name={a.icon} /></button>
-    {/each}
-    <span class="tool-sep" aria-hidden="true"></span>
-    <button class:on={active("link")} aria-pressed={active("link")} title="Link" aria-label="Link" onclick={startLink}><Icon name="link" /></button>
-    {#if linkInput !== null}
-      <input
-        class="link-input"
-        aria-label="Link address"
-        bind:value={linkInput}
-        onkeydown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            applyLink();
-          } else if (e.key === "Escape") {
-            e.stopPropagation();
-            linkInput = null;
-          }
-        }}
-      />
-      <button onclick={applyLink}>Apply</button>
-    {/if}
+    <button class:on={active("link")} aria-pressed={active("link")} title="Insert link ({MOD}+K)" aria-label="Insert link" onclick={openLinkDialog}><Icon name="link" /></button>
     <button title="Insert a picture" aria-label="Insert a picture" onclick={() => imageInput?.click()} disabled={busy || draft.sending}><Icon name="image" /></button>
     <input
       bind:this={imageInput}
@@ -1519,52 +1930,127 @@
         void insertPictures(files);
       }}
     />
-    <button title="Insert a table" aria-label="Insert a table" onclick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} disabled={inTable()}><Icon name="table" /></button>
-    <span class="tool-sep" aria-hidden="true"></span>
-    <span class="menu-wrap">
-      <button class:on={templateMenu === "template"} aria-haspopup="dialog" aria-expanded={templateMenu === "template"} title="Insert template" aria-label="Insert template" onclick={() => void openTemplateMenu("template")} disabled={busy || draft.sending}><Icon name="template" />Template</button>
-      {#if templateMenu === "template"}
-        <TemplateMenu items={templateItems} kind="template" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+    {#if !folded.has("table")}
+      <button title="Insert a table" aria-label="Insert a table" onclick={insertTable} disabled={inTable()}><Icon name="table" /></button>
+      {#if inTable()}
+        <button class="wide" aria-haspopup="menu" title="Table" aria-label="Table" onclick={(e) => openMenu(e.currentTarget, "Table", tableItems())}
+          ><Icon name="table" /><Icon name="chevronDown" size={10} /></button
+        >
       {/if}
-    </span>
-    <span class="menu-wrap">
-      <button class:on={templateMenu === "quick-text"} aria-haspopup="dialog" aria-expanded={templateMenu === "quick-text"} title="Quick text ({MOD}+J)" aria-label="Quick text" onclick={() => void openTemplateMenu("quick-text")} disabled={busy || draft.sending}><Icon name="quickText" />Quick text</button>
-      {#if templateMenu === "quick-text"}
-        <TemplateMenu items={templateItems} kind="quick-text" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
-      {/if}
-    </span>
-    <span class="menu-wrap">
-      <button class:on={sigMenu} aria-haspopup="menu" aria-expanded={sigMenu} title="Signature" aria-label="Signature" onclick={toggleSignatureMenu} disabled={busy || draft.sending}><Icon name="signature" />Signature<Icon name="chevronDown" size={12} /></button>
-      {#if sigMenu}
-        <SignatureMenu
-          model={sigModel}
-          current={signatureNow()}
-          onpick={pickSignature}
-          onmanage={() => { sigMenu = false; void bridge.openSettings("signatures"); }}
-          onclose={() => (sigMenu = false)}
-        />
-      {/if}
-    </span>
-    {#if inTable()}
-      <span class="tool-sep" aria-hidden="true"></span>
-      <button title="Add a row below" aria-label="Add row" onclick={() => editor?.chain().focus().addRowAfter().run()}>Add row</button>
-      <button title="Add a column to the right" aria-label="Add column" onclick={() => editor?.chain().focus().addColumnAfter().run()}>Add column</button>
-      <button title="Delete this row" aria-label="Delete row" onclick={() => editor?.chain().focus().deleteRow().run()}>Delete row</button>
-      <button title="Delete this column" aria-label="Delete column" onclick={() => editor?.chain().focus().deleteColumn().run()}>Delete column</button>
-      <button title="Delete the table" aria-label="Delete table" onclick={() => editor?.chain().focus().deleteTable().run()}>Delete table</button>
     {/if}
+    {#if !folded.has("insert")}
+      <span class="tool-sep" aria-hidden="true"></span>
+      <span class="menu-wrap">
+        <button class:on={templateMenu === "template"} aria-haspopup="dialog" aria-expanded={templateMenu === "template"} title="Insert template" aria-label="Insert template" onclick={() => void openTemplateMenu("template")} disabled={busy || draft.sending}><Icon name="template" /></button>
+        {#if templateMenu === "template"}
+          <TemplateMenu items={templateItems} kind="template" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+        {/if}
+      </span>
+      <span class="menu-wrap">
+        <button class:on={templateMenu === "quick-text"} aria-haspopup="dialog" aria-expanded={templateMenu === "quick-text"} title="Quick text ({MOD}+J)" aria-label="Quick text" onclick={() => void openTemplateMenu("quick-text")} disabled={busy || draft.sending}><Icon name="quickText" /></button>
+        {#if templateMenu === "quick-text"}
+          <TemplateMenu items={templateItems} kind="quick-text" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+        {/if}
+      </span>
+      <span class="menu-wrap">
+        <button class="wide" class:on={sigMenu} aria-haspopup="menu" aria-expanded={sigMenu} title="Signature" aria-label="Signature" onclick={toggleSignatureMenu} disabled={busy || draft.sending}><Icon name="signature" /><Icon name="chevronDown" size={10} /></button>
+        {#if sigMenu}
+          {@render signatureMenuView()}
+        {/if}
+      </span>
+    {/if}
+    <span class="tool-fill" aria-hidden="true"></span>
+    <span class="menu-wrap end">
+      <button class:on={menu?.label === "More formatting"} aria-haspopup="menu" title="More formatting" aria-label="More formatting" onclick={(e) => openMenu(e.currentTarget, "More formatting", moreItems())}><Icon name="more" /></button>
+      {#if templateMenu && folded.has("insert")}
+        <TemplateMenu items={templateItems} kind={templateMenu} onpick={insertTemplate} onclose={() => (templateMenu = null)} />
+      {/if}
+      {#if sigMenu && folded.has("insert")}
+        {@render signatureMenuView()}
+      {/if}
+    </span>
   </div>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="editor"
     class:dropping
+    class:painting={painter !== null}
     style={defaultVars || undefined}
     bind:this={editorElement}
+    onscroll={() => (scrollTick += 1)}
     onpastecapture={pasted}
     ondragover={dragged}
     ondragleave={() => (dropping = false)}
     ondrop={dropped}
   ></div>
+
+  {#if selectedPicture() && !menu}
+    {@const pic = selectedPicture()!}
+    {@const at = pictureBarAt(pic.img)}
+    <!-- The selected picture's commands (card ux-94); the buttons keep the editor's selection. -->
+    <div
+      class="picture-bar"
+      role="toolbar"
+      aria-label="Picture"
+      tabindex="-1"
+      style:left="{at.left}px"
+      style:top="{at.top}px"
+      onmousedown={(e) => e.preventDefault()}
+    >
+      <button class="quiet" aria-haspopup="menu" onclick={(e) => openMenu(e.currentTarget, "Size", sizeItems(pic))}><Icon name="resize" />Size<Icon name="chevronDown" size={10} /></button>
+      <button class="quiet" onclick={() => (altDialog = { pos: pic.pos, alt: pic.alt })}><Icon name="altText" />Alt text…</button>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <button class="quiet" onclick={() => editor?.chain().focus().deleteSelection().run()}><Icon name="trash" />Remove</button>
+    </div>
+  {/if}
+  {#if pasteInfo}
+    {@const at = pasteButtonAt()}
+    {#if at}
+      <button
+        class="paste-options"
+        class:on={menu?.label === "Paste options"}
+        style:left="{at.left}px"
+        style:top="{at.top}px"
+        title="Paste options"
+        aria-label="Paste options"
+        aria-haspopup="menu"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={(e) => openMenu(e.currentTarget, "Paste options", pasteItems())}><Icon name="paste" /><Icon name="chevronDown" size={10} /></button
+      >
+    {/if}
+  {/if}
+  {#if menu}
+    <ContextMenu x={menu.x} y={menu.y} label={menu.label} items={menu.items} onclose={() => (menu = null)} />
+  {/if}
+  {#if linkDialog}
+    <LinkDialog
+      text={linkDialog.text}
+      href={linkDialog.href}
+      editing={linkDialog.editing}
+      onsave={saveLink}
+      onremove={removeLink}
+      oncancel={() => {
+        linkDialog = null;
+        editor?.commands.focus();
+      }}
+    />
+  {/if}
+  {#if altDialog}
+    {@const target = altDialog}
+    <AltTextDialog
+      alt={target.alt}
+      onsave={(alt) => {
+        // Read before closing: `target` follows the dialog's state.
+        const pos = target.pos;
+        altDialog = null;
+        setPictureAttrs(pos, { alt });
+      }}
+      oncancel={() => {
+        altDialog = null;
+        editor?.commands.focus();
+      }}
+    />
+  {/if}
 
   {#if draft.quote && !quoteMoved}
     <!-- A complex original (card ux-91, D89): its body keeps its layout in
@@ -1898,19 +2384,30 @@
     flex: 1;
     min-width: 0;
   }
+  /* One row that never wraps or scrolls (card ux-94, D93): every part has a
+     fixed width from `toolbarFit.ts` (the --tb-* properties), and groups that
+     do not fit move into More. */
   .toolbar {
     display: flex;
     align-items: center;
-    gap: var(--space-1);
-    padding: var(--space-2) var(--space-4);
+    gap: var(--tb-gap);
+    padding: var(--space-2) var(--tb-pad);
     border-bottom: 1px solid var(--line);
     background: var(--surface-sunken);
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
+    /* Its row of fixed widths must not widen the composer; what does not fit goes into More. */
+    contain: inline-size;
   }
   .toolbar button {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--tb-btn);
     min-height: 28px;
-    min-width: 28px;
-    padding: 0 var(--space-3);
+    min-width: 0;
+    padding: 0;
     border-color: transparent;
     background: transparent;
     box-shadow: none;
@@ -1927,11 +2424,133 @@
   .toolbar button:active:not(:disabled) {
     background: var(--surface-pressed);
   }
+  .toolbar button.wide {
+    width: var(--tb-wide);
+    gap: 1px;
+  }
+  .toolbar :global(.colour-wrap > button) {
+    position: relative;
+    width: var(--tb-btn);
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+  }
+  /* Highlight shows its colour as a bar under the marker, as in the screens. */
+  .toolbar :global(.colour-wrap .swatch.current.under) {
+    position: absolute;
+    left: 6px;
+    bottom: 3px;
+    width: 14px;
+    height: 3px;
+    border: 0;
+    border-radius: 1px;
+  }
   .tool-sep {
+    flex: none;
     width: 1px;
     height: 16px;
-    margin: 0 var(--space-2);
+    margin: 0 calc((var(--tb-sep) - 1px) / 2);
     background: var(--line-strong);
+  }
+  .tool-fill {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .menu-wrap.end :global(.template-menu) {
+    left: auto;
+    right: 0;
+  }
+  .editor.painting :global(.ProseMirror) {
+    cursor: copy;
+  }
+  /* The selected picture (card ux-94): outline, eight handles and the size label. */
+  .editor :global(.nm-picture) {
+    position: relative;
+    display: inline-block;
+    line-height: 0;
+    max-width: 100%;
+  }
+  .editor :global(.nm-picture.selected img) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .editor :global(.nm-picture-handle),
+  .editor :global(.nm-picture-size) {
+    display: none;
+    position: absolute;
+  }
+  .editor :global(.nm-picture.selected .nm-picture-handle) {
+    display: block;
+    width: 9px;
+    height: 9px;
+    box-sizing: border-box;
+    background: var(--surface);
+    border: 1.5px solid var(--accent);
+    border-radius: 2px;
+    touch-action: none;
+  }
+  .editor :global(.nm-picture.selected .nm-picture-size) {
+    display: block;
+    right: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--text);
+    color: var(--canvas);
+    font: var(--weight-strong) 11px/1.4 var(--font-ui);
+    pointer-events: none;
+  }
+  .editor :global(.nm-picture-handle[data-handle="nw"]) { left: -5px; top: -5px; cursor: nwse-resize; }
+  .editor :global(.nm-picture-handle[data-handle="n"]) { left: calc(50% - 5px); top: -5px; cursor: ns-resize; }
+  .editor :global(.nm-picture-handle[data-handle="ne"]) { right: -5px; top: -5px; cursor: nesw-resize; }
+  .editor :global(.nm-picture-handle[data-handle="w"]) { left: -5px; top: calc(50% - 5px); cursor: ew-resize; }
+  .editor :global(.nm-picture-handle[data-handle="e"]) { right: -5px; top: calc(50% - 5px); cursor: ew-resize; }
+  .editor :global(.nm-picture-handle[data-handle="sw"]) { left: -5px; bottom: -5px; cursor: nesw-resize; }
+  .editor :global(.nm-picture-handle[data-handle="s"]) { left: calc(50% - 5px); bottom: -5px; cursor: ns-resize; }
+  .editor :global(.nm-picture-handle[data-handle="se"]) { right: -5px; bottom: -5px; cursor: nwse-resize; }
+  .picture-bar {
+    position: fixed;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-2);
+    font-size: var(--text-sm);
+  }
+  .picture-bar button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 0 var(--space-3);
+  }
+  .bar-sep {
+    width: 1px;
+    align-self: stretch;
+    margin: 4px 2px;
+    background: var(--line);
+  }
+  .paste-options {
+    position: fixed;
+    z-index: 11;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0 5px 0 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-1);
+    color: var(--text-secondary);
+  }
+  .paste-options.on {
+    border-color: var(--accent);
   }
   .hidden {
     display: none;
@@ -1943,10 +2562,6 @@
   .editor.dropping {
     outline: 2px dashed var(--accent);
     outline-offset: -4px;
-  }
-  .link-input {
-    min-width: 14rem;
-    min-height: 28px;
   }
   .editor {
     flex: 1 0 10rem;
@@ -1993,8 +2608,9 @@
     max-width: 100%;
     height: auto;
   }
-  .editor :global(.ProseMirror img.ProseMirror-selectednode) {
-    outline: 2px solid var(--accent);
+  .editor :global(.ProseMirror img.ProseMirror-selectednode),
+  .editor :global(.ProseMirror .nm-picture.ProseMirror-selectednode) {
+    outline: none;
   }
   .editor :global(.ProseMirror table) {
     border-collapse: collapse;
@@ -2019,15 +2635,20 @@
     background: var(--accent-soft);
   }
   .toolbar select {
+    flex: none;
     min-height: 28px;
+    min-width: 0;
     font: inherit;
     font-size: var(--text-sm);
   }
+  .toolbar .styles {
+    width: var(--tb-styles);
+  }
   .toolbar .font {
-    width: 9rem;
+    width: var(--tb-font);
   }
   .toolbar .size {
-    width: 6.5rem;
+    width: var(--tb-size);
   }
   .editor :global(.ProseMirror-hideselection *::selection) {
     background: transparent;

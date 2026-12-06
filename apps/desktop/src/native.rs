@@ -447,6 +447,49 @@ pub fn open_devtools<R: Runtime>(webview_window: tauri::WebviewWindow<R>) -> Res
     }
 }
 
+/// Opens the system's emoji and symbol picker for the focused field (card
+/// ux-94, D93): on macOS AppKit's Character Viewer, which inserts into the
+/// webview's first responder. False where the shell has no picker to open.
+#[tauri::command]
+pub fn show_character_palette<R: Runtime>(app: tauri::AppHandle<R>) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        app.run_on_main_thread(order_front_character_palette)
+            .is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// `-[NSApplication orderFrontCharacterPalette:]` on the shared application.
+/// The workspace denies `unsafe_code`; it is allowed here for the two
+/// Objective-C messages, each with its safety argument.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn order_front_character_palette() {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
+    // SAFETY: `+[NSApplication sharedApplication]` takes no arguments and
+    // returns the process's application object (never released while the
+    // app runs); this runs on the main thread, where AppKit must be used.
+    let app: *mut AnyObject = unsafe { msg_send![class, sharedApplication] };
+    if app.is_null() {
+        return;
+    }
+    // SAFETY: `app` is the live shared application checked above;
+    // `orderFrontCharacterPalette:` takes an optional sender (nil here) and
+    // returns nothing. Main thread, as above.
+    unsafe {
+        let _: () = msg_send![app, orderFrontCharacterPalette: std::ptr::null_mut::<AnyObject>()];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

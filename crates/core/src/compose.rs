@@ -2055,6 +2055,60 @@ mod tests {
         assert_eq!(inline_images(&body, "m1@example.test").0, html);
     }
 
+    /// Card ux-94 (D93): a picture's size and alt text, set in the composer,
+    /// survive the save and the send.
+    #[test]
+    fn picture_size_and_alt_text_survive_saving_and_sending() {
+        let body = sanitize_composed(&format!(
+            "<p><img src=\"{0}\" width=\"640\" height=\"360\" alt=\"The north wall\">\
+             <img src=\"{0}\" width=\"320\" height=\"180\" alt=\"\"></p>",
+            pixel_url()
+        ));
+        assert!(
+            body.contains("width=\"640\"") && body.contains("height=\"360\""),
+            "{body}"
+        );
+        assert!(body.contains("alt=\"The north wall\""), "{body}");
+        // A decorative picture keeps its empty alt text.
+        assert!(body.contains("alt=\"\""), "{body}");
+        let (html, parts) = inline_images(&body, "m1@example.test");
+        assert_eq!(parts.len(), 1);
+        for kept in [
+            "width=\"640\"",
+            "height=\"360\"",
+            "alt=\"The north wall\"",
+            "width=\"320\"",
+            "height=\"180\"",
+            "alt=\"\"",
+        ] {
+            assert!(html.contains(kept), "lost {kept}: {html}");
+        }
+        assert_eq!(
+            html.matches("src=\"cid:image1.m1@example.test\"").count(),
+            2
+        );
+        // Saving again changes nothing.
+        assert_eq!(sanitize_composed(&body), body);
+    }
+
+    #[test]
+    fn picture_sizes_outside_what_the_editor_keeps_are_dropped() {
+        let body = sanitize_composed(&format!(
+            "<img src=\"{0}\" width=\"0\" height=\"2001\" alt=\"x\">\
+             <img src=\"{0}\" width=\"50%\" height=\"-3\">\
+             <img src=\"{0}\" width=\" 2000 \" height=\"1\">",
+            pixel_url()
+        ));
+        assert!(!body.contains("width=\"0\""), "{body}");
+        assert!(!body.contains("2001"), "{body}");
+        assert!(!body.contains("50%") && !body.contains("-3"), "{body}");
+        assert!(
+            body.contains("width=\"2000\"") && body.contains("height=\"1\""),
+            "{body}"
+        );
+        assert_eq!(body.matches("<img").count(), 3, "{body}");
+    }
+
     #[test]
     fn a_body_without_pictures_is_unchanged() {
         let body = "<p>Hello <b>there</b></p>";

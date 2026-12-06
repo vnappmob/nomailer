@@ -22,6 +22,10 @@
     separator?: boolean;
     /** An item that deletes or removes something, in the danger colour (Remove… of an account). */
     danger?: boolean;
+    /** Items of a submenu (card ux-94): the item opens it beside the menu instead of running `onselect`. */
+    submenu?: MenuItem[];
+    /** Text shown in the item's own style, for a menu of paragraph styles (card ux-94); a fixed class name. */
+    preview?: string;
     onselect: () => void;
   }
 
@@ -49,8 +53,39 @@
   let left = $state(0);
   let top = $state(0);
 
+  /** The index of the item whose submenu is open. */
+  let openSub = $state<number | null>(null);
+  let sub = $state<HTMLUListElement | null>(null);
+  let subLeft = $state(0);
+  let subTop = $state(0);
+
   function buttons(): HTMLButtonElement[] {
-    return menu ? [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")] : [];
+    return menu ? [...menu.querySelectorAll<HTMLButtonElement>(":scope > li > button:not(:disabled)")] : [];
+  }
+
+  function subButtons(): HTMLButtonElement[] {
+    return sub ? [...sub.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")] : [];
+  }
+
+  /** Opens the submenu of item `i` beside it: to the right when it fits, else to the left. */
+  async function openSubmenu(i: number, from: HTMLElement, focusFirst: boolean) {
+    if (openSub !== i) {
+      openSub = i;
+      await tick();
+    }
+    if (!sub || !menu) return;
+    const row = from.getBoundingClientRect();
+    const box = menu.getBoundingClientRect();
+    const width = sub.offsetWidth;
+    subLeft = box.right + width + 4 <= window.innerWidth ? box.right - 2 : Math.max(0, box.left - width + 2);
+    subTop = Math.max(0, Math.min(row.top - 5, window.innerHeight - sub.offsetHeight - 4));
+    if (focusFirst) subButtons()[0]?.focus();
+  }
+
+  function closeSubmenu() {
+    const i = openSub;
+    openSub = null;
+    if (i !== null) menu?.querySelectorAll<HTMLButtonElement>(":scope > li > button")[i]?.focus();
   }
 
   /** Keeps the menu inside the window, then focuses its first item. Runs again
@@ -74,8 +109,24 @@
   });
 
   function keydown(e: KeyboardEvent) {
-    const list = buttons();
+    const inSub = sub !== null && sub.contains(document.activeElement);
+    if (inSub && (e.key === "Escape" || e.key === "ArrowLeft")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSubmenu();
+      return;
+    }
+    const list = inSub ? subButtons() : buttons();
     const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (!inSub && e.key === "ArrowRight") {
+      const active = document.activeElement as HTMLButtonElement | null;
+      const index = active ? [...(menu?.querySelectorAll(":scope > li > button") ?? [])].indexOf(active) : -1;
+      if (index >= 0 && items[index]?.submenu) {
+        e.preventDefault();
+        void openSubmenu(index, active as HTMLElement, true);
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       onclose();
@@ -136,10 +187,15 @@
         disabled={item.disabled}
         class:danger={item.danger}
         style:padding-left="{0.8 + (item.depth ?? 0) * 0.9}rem"
-        onclick={item.onselect}
+        aria-haspopup={item.submenu ? "menu" : undefined}
+        aria-expanded={item.submenu ? openSub === i : undefined}
+        class:open={item.submenu !== undefined && openSub === i}
+        onclick={(e) => (item.submenu ? void openSubmenu(i, e.currentTarget, true) : item.onselect())}
         onmouseenter={(e) => {
           // The keys go on from the item under the pointer, and only one row is lit.
           if (!item.disabled) e.currentTarget.focus();
+          if (item.submenu && !item.disabled) void openSubmenu(i, e.currentTarget, false);
+          else if (openSub !== null) openSub = null;
         }}
       >
         <span class="text"
@@ -150,7 +206,33 @@
             ></span>{/if}{item.label}</span
         >
         {#if item.hint}<span class="hint">{item.hint}</span>{/if}
+        {#if item.submenu}<span class="more" aria-hidden="true"><Icon name="chevronRight" size={12} /></span>{/if}
       </button>
+      {#if item.submenu && openSub === i}
+        <ul bind:this={sub} class="menu sub" role="menu" aria-label={item.label} style:left="{subLeft}px" style:top="{subTop}px">
+          {#each item.submenu as child, k (k)}
+            {#if child.separator}<li role="separator" class="sep"></li>{/if}
+            <li role="none">
+              <button
+                role={child.checked === undefined ? "menuitem" : child.radio ? "menuitemradio" : "menuitemcheckbox"}
+                aria-checked={child.checked}
+                disabled={child.disabled}
+                onclick={child.onselect}
+                onmouseenter={(e) => {
+                  if (!child.disabled) e.currentTarget.focus();
+                }}
+              >
+                <span class="text"
+                  >{#if child.checked !== undefined}<span class="check" aria-hidden="true">{child.checked ? "✓" : ""}</span>{/if}{#if child.preview}<span
+                      class="preview {child.preview}">{child.label}</span
+                    >{:else}{child.label}{/if}</span
+                >
+                {#if child.hint}<span class="hint">{child.hint}</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </li>
   {/each}
 </ul>
@@ -238,6 +320,35 @@
     border-radius: var(--radius-full);
     background: var(--c);
     flex-shrink: 0;
+  }
+  .more {
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--text-tertiary);
+  }
+  button.open:not(:focus-visible):not(:hover) {
+    background: var(--surface-selected);
+  }
+  .sub {
+    min-width: 11rem;
+  }
+  /* Paragraph styles shown in their own style (Styles ›, card ux-94). */
+  .preview.h1 {
+    font-size: 19px;
+    font-weight: 700;
+  }
+  .preview.h2 {
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .preview.h3 {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .preview.quote {
+    border-left: 3px solid var(--line-strong);
+    padding-left: var(--space-3);
+    font-style: italic;
   }
   .sep {
     height: 1px;
