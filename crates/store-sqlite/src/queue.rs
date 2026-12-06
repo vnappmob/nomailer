@@ -342,6 +342,17 @@ pub fn save_draft(
     Ok(true)
 }
 
+pub fn drop_draft_quote(conn: &Connection, draft: DraftId) -> Result<bool, StoreError> {
+    let changed = conn
+        .execute(
+            "UPDATE drafts SET quote_html = NULL, quote_text = NULL
+             WHERE id = ?1 AND status = ?2",
+            params![draft.0, EDITING],
+        )
+        .map_err(err)?;
+    Ok(changed > 0)
+}
+
 pub fn queue_send(
     conn: &mut Connection,
     draft: DraftId,

@@ -641,6 +641,10 @@ pub trait Store {
         now: i64,
     ) -> Result<bool, StoreError>;
 
+    /// Removes an editable draft's quote (card ux-91, D89). Returns false,
+    /// changing nothing, if the draft is gone or no longer editable.
+    fn drop_draft_quote(&self, draft: DraftId) -> Result<bool, StoreError>;
+
     /// Replaces an editable draft's content, freezes it, drops its queued
     /// saves and queues the send, due at `now`. `send_at` is the release
     /// time in seconds, kept on the draft; the send operation does not send

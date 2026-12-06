@@ -25,7 +25,7 @@
 
   const placement = loadPlacement();
   // A reply keeps the title of the message it answers, whatever the subject becomes (G5).
-  const title = $derived(draft?.quote != null ? windowTitle(draft.subject, true) : windowTitle(subject));
+  const title = $derived((draft?.isReply ?? draft?.quote != null) ? windowTitle(draft!.subject, true) : windowTitle(subject));
 
   $effect(() => {
     document.title = title;

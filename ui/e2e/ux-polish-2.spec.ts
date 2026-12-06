@@ -31,15 +31,17 @@ test("F21: mail without fonts of its own reads in sans-serif with a margin", asy
   expect(style.top).toBe("24px");
 });
 
-test("F22: an inline reply names the message and shows a read-only quote", async ({ page }) => {
+test("F22: an inline reply names the message and puts the original in the body", async ({ page }) => {
   await openInbox(page);
   await page.locator("button.row").first().click();
   await page.getByRole("button", { name: /^Reply$/ }).first().click();
   const composer = page.locator("section.composer");
   await expect(composer.locator(".heading")).toHaveText(/Replying to\s*Quarterly planning notes/);
-  await expect(composer.getByText("Read-only")).toBeVisible();
+  // ux-91 (D89): a simple original sits in the editor after a From / Sent block, with no frame.
   await expect(composer.getByText("Sent below your message:")).toHaveCount(0);
-  await expect(page.frameLocator("iframe.quote").locator("body")).toContainText("wrote:");
+  await expect(composer.locator(".ProseMirror hr")).toHaveCount(1);
+  await expect(composer.locator(".ProseMirror")).toContainText("Sent:");
+  await expect(composer.locator("iframe.quote")).toHaveCount(0);
 });
 
 test("F23: at the weekend Work week opens on the coming week", async ({ page }) => {

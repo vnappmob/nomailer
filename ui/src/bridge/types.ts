@@ -1277,6 +1277,13 @@ export interface Draft {
    * in a sandboxed frame. It is sent below the new text and never edited.
    */
   quote: string | null;
+  /**
+   * The same original made ready for the editor by the core, for "Edit
+   * original" (card ux-91, D89); null without a quote.
+   */
+  quoteEditable?: string | null;
+  /** A reply or forward (it has a quote or `References`); missing means as `quote`. */
+  isReply?: boolean;
   /** Queued for sending; the content can no longer change. */
   sending: boolean;
   /** The receipts the message asks for (card p4-14); missing means none. */
@@ -1314,6 +1321,8 @@ export interface DraftFields {
   importance?: Importance;
   /** Send on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
+  /** "Edit original" moved the quote into the body: the save drops it (card ux-91, D89). */
+  dropQuote?: boolean;
 }
 
 /** Settings, Mail, "Read receipts" (card p4-14). */

@@ -2270,6 +2270,10 @@ impl Store for SqliteStore {
         queue::save_draft(&mut *self.conn()?, draft, content, now)
     }
 
+    fn drop_draft_quote(&self, draft: DraftId) -> Result<bool, StoreError> {
+        queue::drop_draft_quote(&*self.conn()?, draft)
+    }
+
     fn add_draft_attachment(
         &self,
         draft: DraftId,

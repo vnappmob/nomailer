@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Replies and forwards include the original message in the body, as in Outlook.** Below your signature comes a line, a block with From, Sent, To, Cc and Subject of the original, and the original itself. You can type anywhere in it to answer between its paragraphs, or change it before forwarding. Pictures inside the original are sent with it; pictures from the web are still left out. A newsletter or other message whose layout the editor can't keep stays in a read-only frame below the block and is sent as it is; "Edit original" moves it into the editor after warning that its layout may change. Plain-text messages are included as text.
+
 ### Fixed
 
 - **Forward now carries the original's attachments.** A forward starts with the attachments of the message as attachment chips, each with an × to remove it, as in Outlook. Pictures shown inside the message are not listed. If together they are over the limit, as many as fit are added and the composer says which one did not. Reply and Reply all carry none. Before, a forward dropped them and only Forward as attachment kept them.
