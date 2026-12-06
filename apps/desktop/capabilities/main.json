@@ -150,6 +150,7 @@
     "allow-event-attachment-data",
     "allow-save-event-attachment",
     "allow-list-draft-attachments",
+    "allow-draft-attachment-data",
     "allow-attach-files",
     "allow-remove-attachment",
     "allow-list-address-books",

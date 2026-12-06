@@ -468,6 +468,7 @@ fn main() {
             commands::pin_email,
             contacts::contact_photos,
             commands::list_draft_attachments,
+            commands::draft_attachment_data,
             commands::attach_files,
             commands::remove_attachment,
             commands::attach_image,

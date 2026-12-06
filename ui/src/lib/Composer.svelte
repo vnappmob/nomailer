@@ -68,6 +68,18 @@
   import { withZoom } from "./textZoom";
   import AskDialog from "./AskDialog.svelte";
   import { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "./quoteBlock";
+  import ComposerAttachments from "./ComposerAttachments.svelte";
+  import SignatureMenu from "./SignatureMenu.svelte";
+  import {
+    currentChoice,
+    DISCARD,
+    needsDiscardConfirm,
+    pictureTypeOf,
+    runRange,
+    signatureMenu,
+    type DraftSnapshot,
+    type SignatureChoice,
+  } from "./composerExtras";
 
   /** Saves this long after the last change. */
   const AUTOSAVE_MS = 5000;
@@ -647,11 +659,16 @@
         handleTextInput: (_view, from, _to, text) => expandTrigger(from, text),
       },
       onUpdate: () => changed(),
-      onTransaction: () => {
+      onTransaction: ({ transaction }) => {
         editorVersion += 1;
+        followSignature(transaction.mapping);
       },
     });
-    placeSignature(draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml));
+    freshDraft = draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml);
+    placeSignature(freshDraft);
+    opened = snapshot();
+    openedSignature = inserted;
+    editor.view.dispatch(editor.state.tr);
     if (draft.to === "") (document.getElementById("compose-to") as HTMLInputElement | null)?.focus();
     else editor.commands.focus("start");
   });
@@ -669,6 +686,126 @@
     }
     editor?.destroy();
   });
+
+  // ---- discard, signature menu, attachments (card ux-96) ----------------
+
+  let askDiscard = $state(false);
+  let freshDraft = false;
+  /** The fields as the composer opened, to tell whether Discard has anything to lose. */
+  let opened: DraftSnapshot | null = null;
+  let openedSignature: JSONContent[] | null = null;
+
+  function snapshot(): DraftSnapshot {
+    return { to, cc, bcc, subject, attachments: attachments.length + pending.length, body: editor?.getJSON().content ?? [] };
+  }
+
+  /**
+   * Where the signature sits in the document, as positions that follow the
+   * user's edits, so the Signature menu replaces the block even after its
+   * text was changed. Found again whenever the composer inserts a signature.
+   */
+  let sigRange: { from: number; to: number } | null = null;
+  let sigRangeFor: JSONContent[] | null = null;
+
+  function followSignature(mapping: { map: (pos: number, assoc?: number) => number }) {
+    if (!editor) return;
+    if (sigRangeFor !== inserted) {
+      sigRangeFor = inserted;
+      sigRange = null;
+      if (inserted) {
+        const content = editor.getJSON().content ?? [];
+        const at = findRun(content, inserted);
+        if (at >= 0) {
+          const sizes: number[] = [];
+          editor.state.doc.forEach((node) => sizes.push(node.nodeSize));
+          sigRange = runRange(sizes, at, inserted.length);
+        }
+      }
+      return;
+    }
+    if (sigRange) sigRange = { from: mapping.map(sigRange.from, -1), to: mapping.map(sigRange.to, 1) };
+  }
+
+  /** Which choice is in the message, for the check mark of the Signature menu. */
+  let pickedSignature = $state<string | null>(null);
+  let sigMenu = $state(false);
+  const sigModel = $derived(signatureMenu(from, identityId, signaturePlacement === "new"));
+
+  /** The key of the choice in the message now; read when the menu opens. */
+  const signatureNow = () => currentChoice(pickedSignature, isReply, inserted !== null || sigRange !== null);
+
+  /** The entry point of the Signature menu; the toolbar's Signature button calls it. */
+  export function toggleSignatureMenu() {
+    sigMenu = !sigMenu;
+  }
+
+  /**
+   * Replaces the signature in the body with another, or removes it; a message
+   * with none gets the signature where the default one goes: below the typed
+   * text and above the original of a reply. Never adds a second one. One
+   * editor step, so Undo brings the old one back.
+   */
+  function pickSignature(choice: SignatureChoice) {
+    sigMenu = false;
+    if (!editor) return;
+    const nodes = signatureNodes(choice.html);
+    followSignature({ map: (pos) => pos });
+    const range = sigRange;
+    const chain = editor.chain();
+    if (range) {
+      if (nodes.length > 0) chain.insertContentAt(range, nodes).run();
+      else chain.deleteRange(range).run();
+    } else if (nodes.length > 0) {
+      const content = editor.getJSON().content ?? [];
+      const original = isReply ? content.findIndex((n) => n.type === "horizontalRule") : -1;
+      let at = editor.state.doc.content.size;
+      if (original >= 0) {
+        let pos = 0;
+        editor.state.doc.forEach((node, _o, index) => {
+          if (index < original) pos += node.nodeSize;
+        });
+        at = pos;
+      }
+      chain.insertContentAt(at, nodes).run();
+    }
+    inserted = nodes.length > 0 ? signatureNodes(choice.html) : null;
+    sigRange = null;
+    sigRangeFor = null;
+    pickedSignature = choice.key === "none" ? null : choice.key;
+    // Find the new block now, so the next pick replaces it.
+    editor.view.dispatch(editor.state.tr);
+    editor.commands.focus();
+    changed();
+  }
+
+  /**
+   * Show in message (screen `cmp-attach-picture`): the picture goes into the
+   * body at the cursor, or at the end when the cursor is not in the body, as
+   * a `data:` picture that the core sends as an inline `cid:` part, and the
+   * file is no longer attached. A picture over the body's limits stays an
+   * attachment.
+   */
+  async function showInMessage(file: DraftAttachment) {
+    error = null;
+    const type = pictureTypeOf(file.contentType, file.name);
+    const problem = bodyPictureProblem(editor?.getHTML() ?? "", type, file.size);
+    if (problem !== null) {
+      error = "This picture is too large to show in the message. It stays attached.";
+      return;
+    }
+    try {
+      const bytes = await bridge.draftAttachmentData(draftId, file.id);
+      if (!editor) return;
+      const node = { type: "image", attrs: { src: dataUrl(type, bytes), alt: null } };
+      const chain = editor.chain();
+      if (editor.isFocused) chain.focus().insertContent(node).run();
+      else chain.insertContentAt(editor.state.doc.content.size, node).run();
+      await detach(file.id);
+      changed();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
 
   // ---- signature --------------------------------------------------------
 
@@ -932,7 +1069,18 @@
     else error = "The draft could not be saved. Fix the fields above, or discard the draft.";
   }
 
-  async function discard() {
+  /** Discard asks first when the draft holds something the user added (card ux-96, screen `cmp-discard-confirm`). */
+  function discard() {
+    if (busy) return;
+    if (opened !== null && needsDiscardConfirm({ fresh: freshDraft, initial: opened, now: snapshot(), initialSignature: openedSignature, signature: inserted })) {
+      askDiscard = true;
+      return;
+    }
+    void discardNow();
+  }
+
+  async function discardNow() {
+    askDiscard = false;
     if (busy) return;
     busy = true;
     clearTimeout(timer);
@@ -1313,6 +1461,18 @@
         <TemplateMenu items={templateItems} kind="quick-text" onpick={insertTemplate} onclose={() => (templateMenu = null)} />
       {/if}
     </span>
+    <span class="menu-wrap">
+      <button class:on={sigMenu} aria-haspopup="menu" aria-expanded={sigMenu} title="Signature" aria-label="Signature" onclick={toggleSignatureMenu} disabled={busy || draft.sending}><Icon name="signature" />Signature<Icon name="chevronDown" size={12} /></button>
+      {#if sigMenu}
+        <SignatureMenu
+          model={sigModel}
+          current={signatureNow()}
+          onpick={pickSignature}
+          onmanage={() => { sigMenu = false; void bridge.openSettings("signatures"); }}
+          onclose={() => (sigMenu = false)}
+        />
+      {/if}
+    </span>
     {#if inTable()}
       <span class="tool-sep" aria-hidden="true"></span>
       <button title="Add a row below" aria-label="Add row" onclick={() => editor?.chain().focus().addRowAfter().run()}>Add row</button>
@@ -1358,41 +1518,11 @@
     />
   {/if}
 
-  {#if attachments.length > 0 || pending.length > 0}
-    <ul class="attached" aria-label="Attachments">
-      {#each attachments as file (file.id)}
-        <li>
-          {#if thumbs[file.name]}
-            <img class="thumb" src={safeImageSrc(thumbs[file.name])} alt="" />
-          {:else}
-            <span class="badge" aria-hidden="true">{(file.name.split(".").pop() ?? "").slice(0, 4).toUpperCase()}</span>
-          {/if}
-          <span class="meta">
-            <span class="file-name">{file.name}</span>
-            <span class="muted">{fileSize(file.size)} · sent with the message</span>
-          </span>
-          <button class="icon" aria-label="Remove {file.name}" title="Remove" onclick={() => void detach(file.id)} disabled={busy}><Icon name="close" /></button>
-        </li>
-      {/each}
-      {#each pending as file (file.key)}
-        <li class:failed={file.state === "failed"}>
-          <span class="badge" aria-hidden="true">{(file.name.split(".").pop() ?? "").slice(0, 4).toUpperCase()}</span>
-          <span class="meta">
-            <span class="file-name">{file.name}</span>
-            {#if file.state === "adding"}
-              <span class="muted">Adding · {fileSize(file.size)}</span>
-              <span class="bar" role="progressbar" aria-label="Adding {file.name}"><span class="fill"></span></span>
-            {:else}
-              <span class="error-text">{file.error}</span>
-            {/if}
-          </span>
-          {#if file.state === "failed"}
-            <button class="icon" aria-label="Dismiss" title="Dismiss" onclick={() => (pending = finishPending(pending, file.key))}><Icon name="close" /></button>
-          {/if}
-        </li>
-      {/each}
-    </ul>
+  {#if askDiscard}
+    <AskDialog title={DISCARD.title} text={DISCARD.text} action={DISCARD.action} danger onconfirm={() => void discardNow()} oncancel={() => (askDiscard = false)} />
   {/if}
+
+  <ComposerAttachments {bridge} {draftId} {attachments} bind:pending {thumbs} {busy} onremove={(id) => void detach(id)} onshow={(file) => void showInMessage(file)} />
 
   <div class="actions">
     <span class="split">
@@ -1730,103 +1860,6 @@
     margin: 0 var(--space-2);
     background: var(--line-strong);
   }
-  .attached {
-    list-style: none;
-    margin: 0;
-    padding: var(--space-3) var(--space-5);
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    font-size: var(--text-md);
-    border-top: 1px solid var(--line);
-  }
-  .attached li {
-    display: flex;
-    gap: var(--space-3);
-    align-items: center;
-    min-width: 12rem;
-    max-width: 20rem;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    background: var(--surface);
-  }
-  .attached li.failed {
-    border-color: var(--danger);
-  }
-  .badge,
-  .thumb {
-    flex: none;
-    width: 32px;
-    height: 32px;
-    border-radius: var(--radius-sm);
-  }
-  .badge {
-    display: grid;
-    place-items: center;
-    background: var(--accent-soft);
-    color: var(--accent-soft-text);
-    font-size: 10px;
-    font-weight: var(--weight-strong);
-  }
-  .thumb {
-    object-fit: cover;
-    background: var(--surface-sunken);
-  }
-  .meta {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-width: 0;
-  }
-  .meta .file-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .attached .icon {
-    min-height: 24px;
-    min-width: 24px;
-    padding: 0;
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
-    color: var(--text-secondary);
-  }
-  /* Indeterminate: the shell stores the image in one step, so there is no fraction to show. */
-  .bar {
-    display: block;
-    height: 4px;
-    margin-top: var(--space-1);
-    overflow: hidden;
-    border-radius: 2px;
-    background: var(--surface-sunken);
-  }
-  .fill {
-    display: block;
-    width: 40%;
-    height: 100%;
-    background: var(--accent);
-    animation: slide 1.1s ease-in-out infinite;
-  }
-  @keyframes slide {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(250%);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .fill {
-      animation: none;
-      width: 100%;
-    }
-  }
-  .error-text {
-    color: var(--danger);
-    font-size: var(--text-sm);
-  }
   .hidden {
     display: none;
   }
@@ -1837,9 +1870,6 @@
   .editor.dropping {
     outline: 2px dashed var(--accent);
     outline-offset: -4px;
-  }
-  .file-name {
-    font-weight: var(--weight-medium);
   }
   .link-input {
     min-width: 14rem;

@@ -253,6 +253,15 @@ The composer in a window of its own (card p2-21). A New message, or a message wr
 - **Attachment progress.** A chip shows a bar while its file is being added to the draft. This is not a byte count of the upload to the server: the server upload happens when the message is sent, as one request with no progress callback (`HttpClient` has none), so a fraction would be invented.
 - **Tokens:** none added.
 
+### Discard, Signature menu and attachment chips in the composer (card ux-96, D9x)
+
+Screens `cmp-discard-confirm`, `cmp-signature-menu`, `cmp-attach-preview`, `cmp-attach-picture`.
+
+- **Discard asks (`AskDialog`, danger).** The dialog is titled "Discard this draft?" with the line "The message is deleted from Drafts. You can't undo this." and two buttons, Cancel and a red Discard. Cancel has the focus, so Return presses Cancel and Esc cancels; Discard is reached with Tab or the pointer. It appears in the composer window and the inline reply alike, over the composer. A draft nobody changed (a new message, or a reply as it opened with its recipients, subject, original and signature) is discarded without asking. Closing the window keeps the draft and never asks.
+- **Signature menu.** A toolbar button "Signature ▾" in the insert group opens a menu 15 rem wide: a small-caps heading with the sending address, "For new messages" and "For replies and forwards"; the heading "Other addresses" with the new-message signature of each other address that has one, named by the identity's name or its address; a line; "No signature"; "Signatures…" (opens Settings, Signatures). A check mark stands before the choice that is in the message; a choice with no signature is disabled. Arrow keys move, Return chooses, Esc closes. Choosing replaces the signature in the body in one editor step (Undo brings the old one back), or removes it for No signature.
+- **Attachment chip.** The chip is two buttons: the file (badge or picture, name, size) previews it, and an arrow opens a menu. A picture attachment reads "<size> · attached as a file". The menu has, for PNG, JPEG, GIF and WebP, "Show in message" and a checked "Attach as file", then Preview (pictures, PDF and text) and Remove; other files have Remove only. The viewer is the one of the reading pane (see "Smaller items") with an added Remove button.
+- **Tokens:** none added.
+
 ### Signature editor
 
 Settings > Signatures > "Edit signatures…" (card p2-sig-01, mockup "settings-signatures"). The dialog keeps its OK and Cancel.
@@ -323,7 +332,7 @@ A sender's mark is shown in three places and never for Normal mail.
 
 ### Attachment chip
 
-A bordered card (`--surface`, `--line`, `--radius-md`, `--shadow-1`) with a 32 px type badge (PDF, XLS, DOC, PPT, IMG, ZIP or the extension, tinted with a calendar `-soft` / `-text` pair), the file name and size. Clicking the chip opens the file; the arrow beside it opens a menu with Open and Save.
+A bordered card (`--surface`, `--line`, `--radius-md`, `--shadow-1`) with a 32 px type badge (PDF, XLS, DOC, PPT, IMG, ZIP or the extension, tinted with a calendar `-soft` / `-text` pair), the file name and size. Clicking the chip opens the file; the arrow beside it opens a menu with Open and Save. In the composer the chip previews the file instead; see "Discard, Signature menu and attachment chips in the composer".
 
 ### Switch and segmented control
 

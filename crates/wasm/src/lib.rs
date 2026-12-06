@@ -583,6 +583,29 @@ pub fn list_draft_attachments(draft_id: f64) -> Answer {
     draft_attachments(DraftId(id(draft_id)))
 }
 
+/// The bytes of one file attached to a draft, for the composer's preview and
+/// for placing a picture in the body (card ux-96).
+#[wasm_bindgen(js_name = draftAttachmentData)]
+pub fn draft_attachment_data(
+    draft_id: f64,
+    attachment_id: f64,
+) -> Result<js_sys::Uint8Array, JsValue> {
+    let app = app();
+    let listed =
+        queue::attachments(&app.store, DraftId(id(draft_id))).map_err(|e| fail(queue_error(&e)))?;
+    let wanted = id(attachment_id);
+    let gone = || fail("The attachment no longer exists.".into());
+    if !listed.iter().any(|a| a.id.0 == wanted) {
+        return Err(gone());
+    }
+    let data = app
+        .store
+        .draft_attachment_data(AttachmentId(wanted))
+        .map_err(|e| fail(store_error(&e)))?
+        .ok_or_else(gone)?;
+    Ok(js_sys::Uint8Array::from(data.as_slice()))
+}
+
 /// Attaches one file the page read from a file picker.
 #[wasm_bindgen(js_name = addAttachment)]
 pub fn add_attachment(draft_id: f64, name: String, data: Vec<u8>) -> Answer {

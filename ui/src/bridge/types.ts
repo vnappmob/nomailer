@@ -651,6 +651,8 @@ export interface CoreBridge {
 
   /** The files attached to a draft. */
   listDraftAttachments(draftId: number): Promise<DraftAttachment[]>;
+  /** The bytes of one file attached to a draft, for the composer's preview and to place a picture in the body (card ux-96). */
+  draftAttachmentData(draftId: number, attachmentId: number): Promise<Uint8Array>;
   /**
    * Lets the user pick files in a native dialog and attaches them to the
    * draft. Resolves to the draft's attachments; a cancelled dialog changes

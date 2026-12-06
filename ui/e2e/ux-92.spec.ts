@@ -80,7 +80,8 @@ test("a forward shows the original's attachments as chips that can be removed", 
   const list = page.getByRole("list", { name: "Attachments" });
   await expect(list.getByText("budget.xlsx")).toBeVisible();
   await expect(list.getByText("scan.pdf")).toBeVisible();
-  await page.getByRole("button", { name: "Remove budget.xlsx" }).click();
+  await page.getByRole("button", { name: "More actions for budget.xlsx" }).click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
   await expect(list.getByText("budget.xlsx")).toHaveCount(0);
   await expect(list.getByText("scan.pdf")).toBeVisible();
   expect(await argsOf(page, "removeAttachment")).toEqual([[100, 1]]);
