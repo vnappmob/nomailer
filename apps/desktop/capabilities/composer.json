@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "composer",
-  "description": "Commands a composer window may invoke: load, save, send, discard and move its draft, the accounts and their sending addresses (to send from another account), attachments (picked files and pasted, dropped or inserted images; dropped pictures are read through `read_dropped_picture`), recipient suggestions, the account's templates and quick text (to insert them and to save the message as a template) and closing itself; listening to events; dragging the window by its title bar. It lists and reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands a composer window may invoke: load, save, send, discard and move its draft, the accounts and their sending addresses (to send from another account), attachments (picked files and pasted, dropped or inserted images; dropped pictures are read through `read_dropped_picture`; any other dropped file is attached through `attach_dropped_file`, which reads only a path of this window's own drop), recipient suggestions, the account's templates and quick text (to insert them and to save the message as a template) and closing itself; listening to events; dragging the window by its title bar. It lists and reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "composer-*"
   ],
@@ -20,7 +20,9 @@
     "allow-list-draft-attachments",
     "allow-attach-files",
     "allow-attach-image",
+    "allow-attach-pasted-file",
     "allow-read-dropped-picture",
+    "allow-attach-dropped-file",
     "allow-remove-attachment",
     "allow-suggest-recipients",
     "allow-close-composer",

@@ -206,6 +206,40 @@ pub fn create_reply<S: Store, R: Random, C: Clock>(
     raw: &[u8],
     mode: ReplyMode,
 ) -> Result<DraftId, QueueError> {
+    create_reply_within(store, random, clock, email, raw, mode, |_| {
+        MAX_ATTACHMENT_BYTES
+    })
+    .map(|made| made.draft)
+}
+
+/// A reply or forward draft just created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyCreated {
+    pub draft: DraftId,
+    /// For a forward that could not take all the original's attachments, the
+    /// message for the user (the existing limit message, card ux-92).
+    pub notice: Option<String>,
+}
+
+/// [`create_reply`] with the attachment limit in bytes of the account the draft
+/// is for, as `limit_of` gives it. A plain
+/// forward starts with the original's attachments (card ux-92), those shown
+/// in its body through `cid:` excepted, added in order while they fit within
+/// the limit; each one that does not is left out and the first of them is named
+/// in the notice with the limit message.
+///
+/// # Errors
+///
+/// As [`create_reply`].
+pub fn create_reply_within<S: Store, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    email: EmailId,
+    raw: &[u8],
+    mode: ReplyMode,
+    limit_of: impl Fn(AccountId) -> usize,
+) -> Result<ReplyCreated, QueueError> {
     let locator = store.email_locator(email)?.ok_or(QueueError::NotFound)?;
     let (account, on_behalf_of) = sending_account(store, locator.account)?;
     let identities = store.identities(account)?;
@@ -285,7 +319,61 @@ pub fn create_reply<S: Store, R: Random, C: Clock>(
             clock.now_unix_millis(),
         )?;
     }
-    Ok(draft)
+    let mut notice = None;
+    if mode == ReplyMode::Forward {
+        notice = forward_attachments(
+            store,
+            clock,
+            draft,
+            raw,
+            &addressed.attachments,
+            limit_of(account),
+        )?;
+    }
+    Ok(ReplyCreated { draft, notice })
+}
+
+/// Adds the original's attachments to a forward draft (card ux-92); returns
+/// the notice for those that did not fit.
+fn forward_attachments<S: Store, C: Clock>(
+    store: &S,
+    clock: &C,
+    draft: DraftId,
+    raw: &[u8],
+    listed: &[crate::attachment::AttachmentInfo],
+    limit: usize,
+) -> Result<Option<String>, QueueError> {
+    let mut used = 0_usize;
+    let mut first_left_out: Option<String> = None;
+    let mut left_out = 0_usize;
+    for info in listed.iter().filter(|a| !a.shown_in_body) {
+        let would_be = used.saturating_add(info.size);
+        if info.size == 0 {
+            continue;
+        }
+        if would_be > limit {
+            left_out += 1;
+            if first_left_out.is_none() {
+                first_left_out = Some(attachment_limit_message(&info.name, would_be, limit));
+            }
+            continue;
+        }
+        let Some((_, data)) = crate::attachment::extract(raw, info.index) else {
+            continue;
+        };
+        add_attachment_within(store, clock, draft, &info.name, &data, limit)?;
+        used = used.saturating_add(data.len());
+    }
+    Ok(first_left_out.map(|message| {
+        if left_out > 1 {
+            format!(
+                "{message}. {} more attachments of the original were not added either.",
+                left_out - 1
+            )
+        } else {
+            message
+        }
+    }))
 }
 
 /// `raw` with every `Bcc` field of its top-level header removed, folded

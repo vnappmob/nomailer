@@ -2058,6 +2058,9 @@ pub struct DraftDto {
     importance: &'static str,
     /// Sent on behalf of this address (card p4-16).
     on_behalf_of: Option<AddressDto>,
+    /// Set only when a forward is created: the original's attachments that
+    /// did not fit the account's limit (card ux-92).
+    notice: Option<String>,
 }
 
 /// The receipts a draft asks for (card p4-14).
@@ -2095,6 +2098,7 @@ impl From<Draft> for DraftDto {
                 delivery: d.content.receipts.delivery,
             },
             importance: d.content.importance.as_str(),
+            notice: None,
         }
     }
 }
@@ -2319,8 +2323,10 @@ pub async fn create_reply(
     };
     let app = Arc::clone(&app);
     blocking(move || {
-        let id = block_on(mail::create_reply(&app, EmailId(email_id), mode))?;
-        draft_dto(&app, id)
+        let made = block_on(mail::create_reply(&app, EmailId(email_id), mode))?;
+        let mut dto = draft_dto(&app, made.draft)?;
+        dto.notice = made.notice;
+        Ok(dto)
     })
     .await
 }
@@ -3440,7 +3446,10 @@ pub struct DraftAttachmentDto {
     size: usize,
 }
 
-fn draft_attachments(app: &App, draft: DraftId) -> Result<Vec<DraftAttachmentDto>, String> {
+pub(crate) fn draft_attachments(
+    app: &App,
+    draft: DraftId,
+) -> Result<Vec<DraftAttachmentDto>, String> {
     Ok(queue::attachments(&app.store, draft)
         .map_err(|e| queue_error(&e))?
         .into_iter()
@@ -3529,8 +3538,28 @@ pub async fn attach_image(
     app: AppState<'_>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<DraftAttachmentDto>, String> {
+    attach_raw(app, request, true).await
+}
+
+/// Attaches a file of any type that the page already holds as bytes (a file
+/// pasted from the Finder, card ux-92); otherwise as [`attach_image`]. Files
+/// dropped on the window do not come this way: their paths are read by the
+/// shell (`drop_in::attach_dropped_file`).
+#[tauri::command]
+pub async fn attach_pasted_file(
+    app: AppState<'_>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Vec<DraftAttachmentDto>, String> {
+    attach_raw(app, request, false).await
+}
+
+async fn attach_raw(
+    app: AppState<'_>,
+    request: tauri::ipc::Request<'_>,
+    images_only: bool,
+) -> Result<Vec<DraftAttachmentDto>, String> {
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("The image could not be read.".into());
+        return Err("The file could not be read.".into());
     };
     let header = |name: &str| {
         request
@@ -3545,7 +3574,7 @@ pub async fn attach_image(
             .ok_or("The draft is missing.")?,
     );
     let name = percent_decode(&header("x-file-name").unwrap_or_default());
-    if !crate::files::is_image_name(&name) {
+    if images_only && !crate::files::is_image_name(&name) {
         return Err("Only PNG, JPEG, GIF and WebP images can be added this way. Use Attach for other files.".into());
     }
     let data = data.clone();

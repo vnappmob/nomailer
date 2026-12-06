@@ -525,3 +525,107 @@ fn dev_server_send_is_exactly_once() {
     });
     let _ = std::fs::remove_file(&path);
 }
+
+/// Card ux-92: a message with a file is sent to the test account itself, then
+/// forwarded; the forward draft starts with the file as an attachment and the
+/// delivered forward carries its exact bytes. Mail only to the account itself;
+/// everything is deleted at the end.
+#[test]
+#[ignore = "needs a JMAP test server"]
+fn dev_server_forward_attachments() {
+    tauri::async_runtime::block_on(async {
+        let mut env = setup(SqliteStore::open_in_memory().unwrap()).await;
+        let file: Vec<u8> = (0..4000_u32).map(|n| (n % 251) as u8).collect();
+
+        let draft = queue::create_draft(&env.store, &OsRandom, &SystemClock, env.account).unwrap();
+        let mid = env.draft_message_id(draft);
+        queue::save_draft(
+            &env.store,
+            &SystemClock,
+            draft,
+            env.content("fwdatt", "<p>with a file</p>"),
+        )
+        .unwrap();
+        queue::add_attachment(&env.store, &SystemClock, draft, "data.bin", &file).unwrap();
+        queue::send_draft(
+            &env.store,
+            &SystemClock,
+            draft,
+            env.content("fwdatt", "<p>with a file</p>"),
+        )
+        .unwrap();
+        env.run().await;
+        env.wait_until(|c| count(c, &mid, MailboxRole::Inbox) == 1)
+            .await;
+        sync_account(&mut env.backend, &env.store, env.account)
+            .await
+            .unwrap();
+        let inbox = env
+            .store
+            .mailboxes(env.account)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.role == Some(MailboxRole::Inbox))
+            .unwrap();
+        let received = env
+            .store
+            .emails_in_mailbox(inbox.id, nomailer_core::model::ListSort::default(), 0, 50)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&env.tag)))
+            .unwrap();
+        let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
+            .await
+            .unwrap();
+
+        let made = queue::create_reply_within(
+            &env.store,
+            &OsRandom,
+            &SystemClock,
+            received.id,
+            &raw,
+            ReplyMode::Forward,
+            |_| queue::MAX_ATTACHMENT_BYTES,
+        )
+        .unwrap();
+        assert!(made.notice.is_none());
+        let chips = env.store.draft_attachments(made.draft).unwrap();
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].name, "data.bin");
+        let stored = env.store.draft(made.draft).unwrap().unwrap();
+        let fwd_mid = stored.message_id.clone();
+        let mut content = stored.content.clone();
+        content.body_html = "<p>Forwarded</p>".into();
+        content.to = env.content("", "").to;
+        queue::send_draft(&env.store, &SystemClock, made.draft, content).unwrap();
+        env.run().await;
+        env.wait_until(|c| count(c, &fwd_mid, MailboxRole::Inbox) == 1)
+            .await;
+        sync_account(&mut env.backend, &env.store, env.account)
+            .await
+            .unwrap();
+        let delivered = env
+            .store
+            .emails_in_mailbox(inbox.id, nomailer_core::model::ListSort::default(), 0, 50)
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.subject
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Fwd:") && s.contains(&env.tag))
+            })
+            .unwrap();
+        let raw = raw_message(&mut env.backend, &env.store, delivered.id, 0)
+            .await
+            .unwrap();
+        let (info, bytes) = nomailer_core::attachment::extract(&raw, 0).unwrap();
+        println!(
+            "forward delivered with attachment, bytes equal: {}",
+            bytes == file
+        );
+        assert_eq!(info.name, "data.bin");
+        assert_eq!(bytes, file);
+
+        env.cleanup().await;
+    });
+}

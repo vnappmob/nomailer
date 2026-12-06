@@ -666,6 +666,22 @@ export interface CoreBridge {
    * draft's attachments.
    */
   attachImage(draftId: number, name: string, data: Uint8Array): Promise<DraftAttachment[]>;
+  /**
+   * Attaches a file of any type that the page holds as bytes (a file pasted
+   * from the Finder or dropped in a browser, card ux-92), through the same
+   * draft-attachment path. Resolves to the draft's attachments; rejects with
+   * the limit message when it does not fit.
+   */
+  attachFileData(draftId: number, name: string, data: Uint8Array): Promise<DraftAttachment[]>;
+  /**
+   * Calls `handler` while files other than pictures are dragged over the
+   * window and when they are dropped (card ux-92). Only the desktop shell
+   * needs it, for the reason given at `onPictureDrop`: the shell attaches each
+   * dropped file to the draft `draftId()` names itself, reading only paths of
+   * the window's own drop, and the page receives the draft's attachments, never
+   * a path. The web client delivers those drops to the page and never calls it.
+   */
+  onAttachmentDrop(handler: (event: AttachmentDropEvent) => void, draftId: () => number): Promise<() => void>;
   // ---- files in and out (card p4-20) -------------------------------------------
 
   /**
@@ -1269,6 +1285,11 @@ export interface Draft {
   importance?: Importance;
   /** Sent on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
+  /**
+   * Set by `createReply` for a forward that could not take all the original's
+   * attachments (card ux-92): what the composer tells the user when it opens.
+   */
+  notice?: string | null;
 }
 
 /** The importance a message is composed with (card ux-21, D67). */
@@ -2061,6 +2082,13 @@ export type PictureDropEvent =
   | { type: "over"; x: number; y: number }
   | { type: "leave" }
   | { type: "dropped"; x: number; y: number; files: File[] };
+
+/** Files other than pictures dragged from outside the app over a composer (see `onAttachmentDrop`). */
+export type AttachmentDropEvent =
+  | { type: "over" }
+  | { type: "leave" }
+  /** `attachments` is the draft's list afterwards; `failed` holds the reason for each file not attached. */
+  | { type: "attached"; attachments: DraftAttachment[]; failed: string[] };
 
 /** What importing an opened message file did. */
 export interface EmlImportResult {

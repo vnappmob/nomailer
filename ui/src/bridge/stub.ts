@@ -794,6 +794,7 @@ const answers: Record<string, Answer> = {
   searchPim: { events: [], eventTotal: 0, contacts: [], contactTotal: 0 },
   attachImage: [],
   attachFiles: [],
+  attachFileData: [],
   // Card p4-22: no contact photos unless a test says otherwise; attachment
   // bytes are a short text file.
   contactPhotos: {},

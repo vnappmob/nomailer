@@ -4,6 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Forward now carries the original's attachments.** A forward starts with the attachments of the message as attachment chips, each with an × to remove it, as in Outlook. Pictures shown inside the message are not listed. If together they are over the limit, as many as fit are added and the composer says which one did not. Reply and Reply all carry none. Before, a forward dropped them and only Forward as attachment kept them.
+- **Files other than pictures dropped on the composer, or pasted into it, are attached.** Drop a file anywhere on the message window, header or body, and it becomes an attachment; a file pasted from the Finder does too. A file over the size limit is refused with the usual message. Pictures dropped on the body still go into the message.
+- **A file dropped on a message window no longer reaches the main window.** Dropping a file on a New Message window used to make the main window say it only opens .eml files. Each window now handles only its own drops. A picture dropped on the header or the attachment area is attached; on the body it is still placed in the message.
+- **Cmd+Shift+B (Ctrl+Shift+B) in the message window only opens Select recipients.** With the cursor in the body it also turned the line into a quote.
+
 ## [0.1.21] - 2026-12-05
 
 ### Added

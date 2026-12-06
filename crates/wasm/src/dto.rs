@@ -569,6 +569,9 @@ pub struct DraftDto {
     importance: &'static str,
     /// Sent on behalf of this address (card p4-16).
     on_behalf_of: Option<AddressDto>,
+    /// Set only when a forward is created: the original's attachments that
+    /// did not fit the limit (card ux-92).
+    pub notice: Option<String>,
 }
 
 /// The receipts a draft asks for (card p4-14).
@@ -606,6 +609,7 @@ impl From<Draft> for DraftDto {
                 delivery: d.content.receipts.delivery,
             },
             importance: d.content.importance.as_str(),
+            notice: None,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Pictures dropped on a window from the Finder (card ux-30).
+//! Files dropped on a window from the Finder (cards ux-30 and ux-92).
 //!
 //! The window's own drag-and-drop handler takes every drag that enters it, so
 //! the page never sees an HTML5 `drop` for a file. The UI listens to the
@@ -8,7 +8,10 @@
 //! each window's own drop events ([`Dropped`]) and reads only a recorded
 //! path, once, within 30 seconds of the drop. A page that is made to ask for
 //! any other path gets a refusal. Only files that start like a PNG, JPEG, GIF
-//! or WebP picture are read, up to a size limit.
+//! or WebP picture are read, up to a size limit. Any other file dropped on a
+//! composer becomes an attachment of its draft through the same record: the
+//! shell reads it itself and the page receives only the draft's attachment
+//! list, with the same size limit as for attached files.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -18,7 +21,15 @@ use std::time::{Duration, Instant};
 
 use tauri::Manager;
 
-use crate::commands::blocking;
+use std::sync::Arc;
+
+use crate::commands::{DraftAttachmentDto, blocking, draft_attachments};
+use crate::mail::{self, App, queue_error};
+use crate::platform::SystemClock;
+use nomailer_core::model::DraftId;
+use nomailer_core::queue;
+
+type AppState<'a> = tauri::State<'a, Arc<App>>;
 
 /// How long after a drop its paths may be read.
 const DROP_TTL: Duration = Duration::from_secs(30);
@@ -118,6 +129,87 @@ pub async fn read_dropped_picture(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// The most a dropped file may be, whatever limit the server states.
+const HARD_CAP: usize = 256 * 1024 * 1024;
+
+/// What reading a dropped file for a draft gives: its name and content.
+type DroppedFile = (String, Vec<u8>);
+
+/// Reads one dropped file to attach it. `used` is what the draft already
+/// carries and `limit` what it may carry; a file that does not fit is refused
+/// before it is read, with the message of the other ways to attach.
+fn read_attachment(path: &Path, used: usize, limit: usize) -> Result<DroppedFile, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).map_or_else(
+        || "attachment".to_owned(),
+        nomailer_core::attachment::safe_file_name,
+    );
+    let unreadable = || format!("{name} could not be read.");
+    // Checked before opening: opening a named pipe would wait for a writer.
+    let not_a_file = || format!("{name} is not a file, so it cannot be attached.");
+    if !std::fs::metadata(path).map_err(|_| unreadable())?.is_file() {
+        return Err(not_a_file());
+    }
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let meta = file.metadata().map_err(|_| unreadable())?;
+    if !meta.is_file() {
+        return Err(not_a_file());
+    }
+    // A server may state any limit; never prepare to read more than this.
+    let limit = limit.min(HARD_CAP);
+    let left = limit.saturating_sub(used);
+    let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    if size > left {
+        return Err(format!(
+            "{}.",
+            queue::attachment_limit_message(&name, used.saturating_add(size), limit)
+        ));
+    }
+    let mut bytes = Vec::with_capacity(size.min(1 << 20));
+    // One byte more than allowed, so a file that grew after the check is caught.
+    file.take((left as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| unreadable())?;
+    if bytes.len() > left {
+        return Err(format!(
+            "{}.",
+            queue::attachment_limit_message(&name, used.saturating_add(bytes.len()), limit)
+        ));
+    }
+    Ok((name, bytes))
+}
+
+/// Attaches a file the user dropped on this composer window to its draft: only
+/// a path of the window's latest drop, once, within 30 seconds (see the module
+/// comment). Resolves to the draft's attachments.
+#[tauri::command]
+pub async fn attach_dropped_file(
+    window: tauri::Window,
+    app: AppState<'_>,
+    dropped: tauri::State<'_, Dropped>,
+    draft_id: i64,
+    path: String,
+) -> Result<Vec<DraftAttachmentDto>, String> {
+    if !dropped.take(window.label(), Path::new(&path), Instant::now()) {
+        return Err("That file was not dropped on this window.".to_owned());
+    }
+    let app = Arc::clone(&app);
+    blocking(move || {
+        let draft = DraftId(draft_id);
+        let used: usize = queue::attachments(&app.store, draft)
+            .map_err(|e| queue_error(&e))?
+            .iter()
+            .map(|a| a.size)
+            .sum();
+        let limit = mail::attachment_limit_of(&app, draft);
+        let (name, data) = read_attachment(Path::new(&path), used, limit)?;
+        queue::add_attachment_within(&app.store, &SystemClock, draft, &name, &data, limit)
+            .map_err(|e| queue_error(&e))?;
+        app.wake_queue();
+        draft_attachments(&app, draft)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +280,54 @@ mod tests {
         assert!(read_picture(&path).is_err());
         assert!(read_picture(&std::env::temp_dir()).is_err());
         assert!(read_picture(Path::new("/nonexistent/nomailer/x.png")).is_err());
+    }
+
+    #[test]
+    fn any_file_is_read_for_an_attachment_within_the_limit() {
+        let path = temp("report.pdf", b"%PDF-1.4 not a picture");
+        let (name, bytes) = read_attachment(&path, 0, 1000).unwrap();
+        assert_eq!(name, "report.pdf");
+        assert_eq!(bytes, b"%PDF-1.4 not a picture");
+    }
+
+    #[test]
+    fn an_attachment_over_the_limit_is_refused_unread_with_the_limit_message() {
+        let path = temp("big.bin", &[7_u8; 600]);
+        let error = read_attachment(&path, 500, 1000).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "{}.",
+                queue::attachment_limit_message("big.bin", 1100, 1000)
+            )
+        );
+        assert!(
+            read_attachment(&path, 400, 1000).is_ok(),
+            "exactly at the limit"
+        );
+    }
+
+    #[test]
+    fn a_folder_or_a_missing_file_is_not_attached() {
+        assert!(read_attachment(&std::env::temp_dir(), 0, 1000).is_err());
+        assert!(read_attachment(Path::new("/nonexistent/nomailer/x.pdf"), 0, 1000).is_err());
+    }
+
+    #[test]
+    fn devices_and_pipes_are_refused_and_a_huge_limit_is_safe() {
+        assert!(read_attachment(Path::new("/dev/zero"), 0, 100).is_err());
+        let p = temp("s.bin", b"abc");
+        assert!(read_attachment(&p, 0, usize::MAX).is_ok());
+    }
+
+    #[test]
+    fn a_path_must_match_the_dropped_one_exactly() {
+        let d = Dropped::default();
+        let t0 = Instant::now();
+        d.record("composer-1", &[PathBuf::from("/x/a.pdf")], t0);
+        for p in ["/x/../x/a.pdf", "x/a.pdf", "/X/a.pdf", "/y/a.pdf"] {
+            assert!(!d.take("composer-1", Path::new(p), t0), "{p}");
+        }
+        assert!(d.take("composer-1", Path::new("/x/a.pdf"), t0));
     }
 }

@@ -21,8 +21,7 @@ use nomailer_core::backend::submit::MailSubmission as _;
 use nomailer_core::compose::ReplyMode;
 use nomailer_core::message::{RenderedMessage, render, render_with};
 use nomailer_core::model::{
-    Account, AccountId, DraftId, EmailId, EmailListItem, MailboxId, NewAccount, SearchFilters,
-    secret_key,
+    Account, AccountId, EmailId, EmailListItem, MailboxId, NewAccount, SearchFilters, secret_key,
 };
 use nomailer_core::pim::ops as pim_ops;
 use nomailer_core::queue::{self, QueueError};
@@ -693,10 +692,19 @@ pub async fn create_reply(
     app: &Rc<App>,
     email: EmailId,
     mode: ReplyMode,
-) -> Result<DraftId, String> {
+) -> Result<queue::ReplyCreated, String> {
     let raw = raw(app, email).await?;
-    queue::create_reply(&app.store, &BrowserRandom, &BrowserClock, email, &raw, mode)
-        .map_err(|e| queue_error(&e))
+    // The web client states no per-account limit; the default applies.
+    queue::create_reply_within(
+        &app.store,
+        &BrowserRandom,
+        &BrowserClock,
+        email,
+        &raw,
+        mode,
+        |_| queue::MAX_ATTACHMENT_BYTES,
+    )
+    .map_err(|e| queue_error(&e))
 }
 
 pub async fn search_server(

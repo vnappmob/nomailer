@@ -1,5 +1,6 @@
 import { Editor, Extension, Mark, Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { Blockquote } from "@tiptap/extension-blockquote";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { clampIndent, INDENT_STEP_PX, type Alignment } from "./composerFormat";
 
@@ -200,12 +201,25 @@ export const BlockFormat = Extension.create({
 });
 
 /** The editor's extensions, shared by the composer and the signature dialog. */
+/**
+ * The quote block without its key binding: Mod+Shift+B is "Select recipients"
+ * in the composer (card ux-25) and must not also make a quote (card ux-92).
+ * Typing `> ` at the start of a line still starts one.
+ */
+const QuoteBlock = Blockquote.extend({
+  addKeyboardShortcuts() {
+    return {};
+  },
+});
+
 export function editorExtensions() {
   return [
     StarterKit.configure({
+      blockquote: false,
       heading: { levels: [1, 2, 3] },
       link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
     }),
+    QuoteBlock,
     Picture,
     TextStyle,
     BlockFormat,
