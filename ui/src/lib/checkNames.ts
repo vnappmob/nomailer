@@ -42,7 +42,7 @@ export function hasUnresolved(boxes: Boxes): boolean {
 }
 
 /**
- * Looks up every name in the boxes (card ux-95, D89): one match replaces the
+ * Looks up every name in the boxes (card ux-95, D90): one match replaces the
  * name, several become questions, none stay unresolved. Reads the local store
  * only, through the autocomplete's query.
  */

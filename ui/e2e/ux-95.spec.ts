@@ -1,5 +1,5 @@
 /**
- * Card ux-95 (D89): recipient chips at Outlook level, in the composer window
+ * Card ux-95 (D90): recipient chips at Outlook level, in the composer window
  * against the stub bridge: edit by double-click, drag between To, Cc and Bcc,
  * the chip menu, Check names when Send is pressed, removing a Recent
  * suggestion, and the warning for recipients outside the organization.

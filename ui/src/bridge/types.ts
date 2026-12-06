@@ -945,7 +945,7 @@ export interface CoreBridge {
   suggestRecipients(accountId: number, query: string): Promise<Suggestion[]>;
   /**
    * Stops suggesting a Recent address until mail naming it arrives again
-   * (card ux-95, D89). Kept on this device; nothing is sent to a server.
+   * (card ux-95, D90). Kept on this device; nothing is sent to a server.
    */
   dismissSuggestion(accountId: number, email: string): Promise<void>;
   /**

@@ -609,7 +609,7 @@ END;
     r"
 ALTER TABLE accounts ADD COLUMN in_pane INTEGER NOT NULL DEFAULT 1;
 ",
-    // Version 31: recipient suggestions the user removed (card ux-95, D89), a
+    // Version 31: recipient suggestions the user removed (card ux-95, D90), a
     // preference of this device. The primary key starts with the foreign key.
     r"
 CREATE TABLE suggestion_dismissals (

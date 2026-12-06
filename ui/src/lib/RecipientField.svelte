@@ -26,7 +26,7 @@
    * suggestions are read from the local store, so the field works offline.
    * The value stays the text the draft stores ("Name <address>, ...").
    *
-   * Card ux-95 (D89): a chip is edited by double-click, dragged between the
+   * Card ux-95 (D90): a chip is edited by double-click, dragged between the
    * fields of the composer, chosen with the arrow keys, and has a menu; a
    * suggestion of the Recent group can be removed.
    */
@@ -159,7 +159,7 @@
     input?.focus();
   }
 
-  /** Removes a Recent suggestion until mail naming it arrives again (card ux-95, D89). */
+  /** Removes a Recent suggestion until mail naming it arrives again (card ux-95, D90). */
   async function dismiss(s: Suggestion) {
     if (s.kind !== "recent") return;
     try {

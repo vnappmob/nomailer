@@ -180,7 +180,7 @@
   })();
   const spellLanguage = composePrefs?.spellLanguage ?? "";
   const quoteZoom = $derived(zoom ?? composePrefs?.textZoom ?? 100);
-  // Recipients outside the organization (card ux-95, D89): identity domains stand in for the
+  // Recipients outside the organization (card ux-95, D90): identity domains stand in for the
   // organization's, and only an account with a directory warns.
   let orgDirectory = $state(false);
   let externalDismissed = $state(false);
@@ -217,7 +217,7 @@
     changed();
   }
 
-  /** Check names (card ux-95, D89): names with several matches wait here for the user's choice. */
+  /** Check names (card ux-95, D90): names with several matches wait here for the user's choice. */
   let nameCheck = $state<{ questions: NameQuestion[]; step: number; sending: { sendAt: number | undefined } | null } | null>(null);
 
   const boxesNow = (): Boxes => ({ to: parseRecipients(to), cc: parseRecipients(cc), bcc: parseRecipients(bcc) });

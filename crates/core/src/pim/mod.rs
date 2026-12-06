@@ -339,7 +339,7 @@ fn words_of(query: &str) -> Vec<String> {
 
 /// The addresses in the store's From and To fields that match every word of
 /// `query`, are not in `skip` (lower-case addresses) and were not dismissed,
-/// most frequent first (card ux-95, D89). Works without calendars and
+/// most frequent first (card ux-95, D90). Works without calendars and
 /// contacts, so the web shell offers it alone.
 ///
 /// # Errors

@@ -89,7 +89,7 @@ export function domainOf(email: string): string | null {
 
 /**
  * The recipients whose address is not at one of `ownDomains` (card ux-95,
- * D89): the domain must match exactly, sub-domains differ. Text that is not
+ * D90): the domain must match exactly, sub-domains differ. Text that is not
  * an address is not external.
  */
 export function externalRecipients(list: Recipient[], ownDomains: readonly string[]): Recipient[] {

@@ -582,7 +582,7 @@ pub fn suggest_recipients(
 }
 
 /// Stops suggesting a recent address in the recipient autocomplete until mail
-/// naming it arrives again (card ux-95, D89). A preference of this device:
+/// naming it arrives again (card ux-95, D90). A preference of this device:
 /// kept in the local store, never sent to a server, so it does not go through
 /// the queue.
 #[tauri::command]

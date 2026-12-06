@@ -1077,7 +1077,7 @@ pub trait Store {
     /// newest stored emails, each once (compared without regard to case),
     /// with the name last seen, the date of the newest email naming it and
     /// the number of emails naming it, newest address first. For recipient
-    /// suggestions (card ux-95, D89); reads only the store.
+    /// suggestions (card ux-95, D90); reads only the store.
     fn recent_correspondents(
         &self,
         account: AccountId,
@@ -1086,7 +1086,7 @@ pub trait Store {
 
     /// Stops suggesting `email` for `account` until an email naming it newer
     /// than `at` (seconds since the epoch) is stored. A local preference of
-    /// the device: never sent to a server, not queued (card ux-95, D89).
+    /// the device: never sent to a server, not queued (card ux-95, D90).
     fn dismiss_suggestion(
         &self,
         account: AccountId,

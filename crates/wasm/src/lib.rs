@@ -331,7 +331,7 @@ struct SuggestionDto {
 }
 
 /// Stops suggesting a recent address until mail naming it arrives again
-/// (card ux-95, D89); a local preference, never sent to a server.
+/// (card ux-95, D90); a local preference, never sent to a server.
 #[wasm_bindgen(js_name = dismissSuggestion)]
 pub fn dismiss_suggestion(account_id: f64, email: String) -> Answer {
     use nomailer_core::shell::Clock;
