@@ -92,6 +92,8 @@ macro_rules! conformance {
             operations_move_through_their_states,
             emails_by_remote_keep_the_order_given,
             recent_senders_are_newest_first_and_unique,
+            recent_correspondents_count_senders_and_recipients,
+            dismissed_suggestions_are_kept_per_account,
             emails_are_found_by_sender_or_recipient_address,
             a_contacts_mail_and_events_are_found_by_address,
             rules_run_on_stored_mail_through_the_queue,
@@ -5632,6 +5634,97 @@ pub fn recent_senders_are_newest_first_and_unique<S: Store>(store: &S) {
     assert_eq!(senders[0].name.as_deref(), Some("Dan"));
     assert_eq!(store.recent_senders(account, 1).unwrap().len(), 1);
     assert!(store.recent_senders(other, 10).unwrap().is_empty());
+}
+
+pub fn recent_correspondents_count_senders_and_recipients<S: Store>(store: &S) {
+    let account = with_mailboxes(store);
+    let other = with_mailboxes(store);
+    let who = |name: &str, address: &str| EmailAddress {
+        name: Some(name.into()),
+        email: address.into(),
+    };
+    let mail = |mut e: EmailSummary, from: EmailAddress, to: Vec<EmailAddress>| {
+        e.from = vec![from];
+        e.to = to;
+        e
+    };
+    store
+        .upsert_emails(
+            account,
+            &[
+                mail(
+                    email("e1", &["a"], Some(1), true),
+                    who("Old", "Dan@example.org"),
+                    vec![who("Me", "me@example.test")],
+                ),
+                mail(
+                    email("e2", &["a"], Some(3), true),
+                    who("Me", "me@example.test"),
+                    vec![
+                        who("Eve", "eve@example.org"),
+                        who("Eve again", "EVE@example.org"),
+                    ],
+                ),
+                mail(
+                    email("e3", &["a"], Some(2), true),
+                    who("Me", "me@example.test"),
+                    vec![who("Eve", "eve@example.org")],
+                ),
+            ],
+        )
+        .unwrap();
+    let got = store.recent_correspondents(account, 10).unwrap();
+    let rows: Vec<(String, u32, i64)> = got
+        .iter()
+        .map(|c| (c.address.email.to_lowercase(), c.count, c.last_at))
+        .collect();
+    // Newest address first; an address named twice in one email counts once.
+    assert_eq!(
+        rows,
+        [
+            ("me@example.test".to_owned(), 3, 3),
+            ("eve@example.org".to_owned(), 2, 3),
+            ("dan@example.org".to_owned(), 1, 1),
+        ]
+    );
+    assert_eq!(got[1].address.name.as_deref(), Some("Eve"));
+    assert_eq!(store.recent_correspondents(account, 1).unwrap().len(), 2);
+    assert!(store.recent_correspondents(other, 10).unwrap().is_empty());
+}
+
+pub fn dismissed_suggestions_are_kept_per_account<S: Store>(store: &S) {
+    let account = with_mailboxes(store);
+    let other = with_mailboxes(store);
+    assert!(store.dismissed_suggestions(account).unwrap().is_empty());
+    store
+        .dismiss_suggestion(account, " Dan@Example.org ", 10)
+        .unwrap();
+    store
+        .dismiss_suggestion(account, "dan@example.org", 20)
+        .unwrap();
+    store
+        .dismiss_suggestion(account, "eve@example.org", 5)
+        .unwrap();
+    let mut got = store.dismissed_suggestions(account).unwrap();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("dan@example.org".to_owned(), 20),
+            ("eve@example.org".to_owned(), 5)
+        ]
+    );
+    assert!(store.dismissed_suggestions(other).unwrap().is_empty());
+    // An account that does not exist keeps nothing.
+    store
+        .dismiss_suggestion(AccountId(9999), "x@example.org", 1)
+        .unwrap();
+    assert!(
+        store
+            .dismissed_suggestions(AccountId(9999))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 pub fn emails_are_found_by_sender_or_recipient_address<S: Store>(store: &S) {

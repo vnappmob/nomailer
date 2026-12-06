@@ -837,6 +837,7 @@ export const bridge: CoreBridge = {
   createGroup: (accountId, bookId, name) => call(() => core.createGroup(accountId, bookId, name)),
   renameGroup: (groupId, name) => call(() => core.renameGroup(groupId, name)),
   setGroupMembers: (groupId, memberIds) => call(() => core.setGroupMembers(groupId, new Float64Array(memberIds))),
+  dismissSuggestion: (accountId, email) => call(() => core.dismissSuggestion(accountId, email)),
   suggestRecipients: (accountId, query) => call(() => core.suggestRecipients(accountId, query)),
   contactRecentMail: (contactId, limit) => call(() => core.contactRecentMail(contactId, limit)),
   contactUpcomingEvents: (contactId, zone, limit) => call(() => core.contactUpcomingEvents(contactId, zone, limit)),

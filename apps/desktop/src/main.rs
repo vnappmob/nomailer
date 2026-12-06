@@ -512,6 +512,7 @@ fn main() {
             contacts::rename_group,
             contacts::set_group_members,
             contacts::suggest_recipients,
+            contacts::dismiss_suggestion,
             search::search_pim,
             contacts::contact_recent_mail,
             contacts::contact_upcoming_events,

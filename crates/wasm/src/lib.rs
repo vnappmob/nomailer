@@ -330,6 +330,22 @@ struct SuggestionDto {
     members: Vec<AddressDto>,
 }
 
+/// Stops suggesting a recent address until mail naming it arrives again
+/// (card ux-95, D90); a local preference, never sent to a server.
+#[wasm_bindgen(js_name = dismissSuggestion)]
+pub fn dismiss_suggestion(account_id: f64, email: String) -> Answer {
+    use nomailer_core::shell::Clock;
+    app()
+        .store
+        .dismiss_suggestion(
+            AccountId(id(account_id)),
+            &email,
+            BrowserClock.now_unix_millis() / 1000,
+        )
+        .map_err(|e| fail(store_error(&e)))?;
+    json(&())
+}
+
 #[wasm_bindgen(js_name = suggestRecipients)]
 pub fn suggest_recipients(account_id: f64, query: String) -> Answer {
     let app = app();

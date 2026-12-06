@@ -189,6 +189,7 @@ fn main() {
             "rename_group",
             "set_group_members",
             "suggest_recipients",
+            "dismiss_suggestion",
             "search_pim",
             "contact_recent_mail",
             "contact_upcoming_events",

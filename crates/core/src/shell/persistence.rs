@@ -1077,6 +1077,31 @@ pub trait Store {
         scan: u32,
     ) -> Result<Vec<EmailAddress>, StoreError>;
 
+    /// The addresses of the From and To fields of the account's `scan`
+    /// newest stored emails, each once (compared without regard to case),
+    /// with the name last seen, the date of the newest email naming it and
+    /// the number of emails naming it, newest address first. For recipient
+    /// suggestions (card ux-95, D90); reads only the store.
+    fn recent_correspondents(
+        &self,
+        account: AccountId,
+        scan: u32,
+    ) -> Result<Vec<Correspondent>, StoreError>;
+
+    /// Stops suggesting `email` for `account` until an email naming it newer
+    /// than `at` (seconds since the epoch) is stored. A local preference of
+    /// the device: never sent to a server, not queued (card ux-95, D90).
+    fn dismiss_suggestion(
+        &self,
+        account: AccountId,
+        email: &str,
+        at: i64,
+    ) -> Result<(), StoreError>;
+
+    /// The dismissed suggestions of the account: lower-case address and the
+    /// time it was dismissed.
+    fn dismissed_suggestions(&self, account: AccountId) -> Result<Vec<(String, i64)>, StoreError>;
+
     /// The account's emails sent from or to any of `addresses` (lower
     /// case), newest first, at most `limit`. Answered from an index on the
     /// address, not by scanning the mailbox. Only the From and To fields are
@@ -1204,4 +1229,59 @@ pub trait Store {
         state: Option<&str>,
         connection: Option<&crate::account_change::NewConnection>,
     ) -> Result<(), StoreError>;
+}
+
+/// An address seen in the From or To field of stored emails (card ux-95).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Correspondent {
+    pub address: EmailAddress,
+    /// Date of the newest email that names the address; 0 when unknown.
+    pub last_at: i64,
+    /// Emails in the scan that name the address.
+    pub count: u32,
+}
+
+/// Counts the addresses of emails read newest first, for
+/// [`Store::recent_correspondents`]; shared by the stores so both answer the
+/// same way.
+#[derive(Default)]
+pub struct RecipientTally {
+    order: Vec<String>,
+    seen: std::collections::HashMap<String, Correspondent>,
+}
+
+impl RecipientTally {
+    /// Records one email: its addresses (an address named twice in one
+    /// email counts once) and its date. Emails must be added newest first,
+    /// so the first name and date seen for an address are the newest.
+    pub fn add(&mut self, addresses: &[EmailAddress], at: i64) {
+        let mut here = std::collections::HashSet::new();
+        for a in addresses {
+            let key = a.email.trim().to_lowercase();
+            if key.is_empty() || !here.insert(key.clone()) {
+                continue;
+            }
+            match self.seen.get_mut(&key) {
+                Some(c) => c.count += 1,
+                None => {
+                    self.order.push(key.clone());
+                    self.seen.insert(
+                        key,
+                        Correspondent {
+                            address: a.clone(),
+                            last_at: at,
+                            count: 1,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// The addresses, newest first.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<Correspondent> {
+        let seen = &mut self.seen;
+        self.order.iter().filter_map(|k| seen.remove(k)).collect()
+    }
 }

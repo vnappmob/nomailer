@@ -23,7 +23,7 @@ pub use conditions::{BackgroundConditions, UnknownConditions};
 pub use dns::Dns;
 pub use http::HttpClient;
 pub use log::{Level, Log, NoLog};
-pub use persistence::Store;
+pub use persistence::{Correspondent, RecipientTally, Store};
 pub use random::Random;
 pub use secrets::SecretStore;
 pub use time::Clock;

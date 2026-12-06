@@ -169,6 +169,7 @@
     "allow-rename-group",
     "allow-set-group-members",
     "allow-suggest-recipients",
+    "allow-dismiss-suggestion",
     "allow-directory-list",
     "allow-refresh-directory",
     "allow-search-pim",

@@ -25,6 +25,8 @@
     "allow-attach-dropped-file",
     "allow-remove-attachment",
     "allow-suggest-recipients",
+    "allow-dismiss-suggestion",
+    "allow-directory-list",
     "allow-close-composer",
     "allow-open-devtools",
     "core:event:allow-listen",

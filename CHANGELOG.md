@@ -8,6 +8,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Replies and forwards include the original message in the body, as in Outlook.** Below your signature comes a line, a block with From, Sent, To, Cc and Subject of the original, and the original itself. You can type anywhere in it to answer between its paragraphs, or change it before forwarding. Pictures inside the original are sent with it; pictures from the web are still left out. A newsletter or other message whose layout the editor can't keep stays in a read-only frame below the block and is sent as it is; "Edit original" moves it into the editor after warning that its layout may change. Plain-text messages are included as text.
 
+### Added
+
+- **Recipient chips work like Outlook's.** Double-click a recipient (or press Return on it, or choose Edit) to turn it back into text and change it. Drag a recipient between To, Cc and Bcc, or within a field to reorder; hold Option to copy instead of move. Right-click a recipient for Edit, Copy, Remove, Move to Cc or Bcc, and Add to contacts or Open contact. With a recipient chosen, the arrow keys move between them, Delete removes, and Cmd+C and Cmd+X copy and cut it.
+- **Check names when you send.** A name you typed without choosing a suggestion is looked up when you press Send: one match becomes the recipient, several open a Check names box to choose from. The shortcut Cmd+K stays Insert link.
+- **Remove a suggestion.** Hover a row in the Recent group of the recipient suggestions and click × (or press Shift+Delete) to stop suggesting that address until you write to it or it writes to you again. The Recent group now also offers people you only wrote to, and lists the people you write to most first.
+- **Warning for recipients outside your organization.** For an account with an organization directory, a bar above the recipients names the recipients whose address is not at one of your own addresses' domains, and offers Remove them. It never blocks Send. A Hide Cc/Bcc link hides the two fields again when they are empty.
+
 ### Fixed
 
 - **Forward now carries the original's attachments.** A forward starts with the attachments of the message as attachment chips, each with an × to remove it, as in Outlook. Pictures shown inside the message are not listed. If together they are over the limit, as many as fit are added and the composer says which one did not. Reply and Reply all carry none. Before, a forward dropped them and only Forward as attachment kept them.

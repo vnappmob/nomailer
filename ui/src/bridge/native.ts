@@ -444,6 +444,7 @@ export const nativeBridge: CoreBridge = {
   renameGroup: (groupId, name) => invoke<void>("rename_group", { groupId, name }),
   setGroupMembers: (groupId, memberIds) =>
     invoke<void>("set_group_members", { groupId, memberIds }),
+  dismissSuggestion: (accountId, email) => invoke<void>("dismiss_suggestion", { accountId, email }),
   suggestRecipients: (accountId, query) =>
     invoke<Suggestion[]>("suggest_recipients", { accountId, query }),
   contactRecentMail: (contactId, limit) =>

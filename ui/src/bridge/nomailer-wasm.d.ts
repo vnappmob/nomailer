@@ -24,6 +24,7 @@ declare module "nomailer-wasm" {
   export function loadMessage(emailId: number, showImages?: boolean): Promise<Json>;
   export function listIdentities(accountId: number): Json;
   export function suggestRecipients(accountId: number, query: string): Json;
+  export function dismissSuggestion(accountId: number, email: string): Json;
   export function createDraft(accountId: number): Json;
   export function createReply(emailId: number, mode: string): Promise<Json>;
   export function loadDraft(draftId: number): Json;

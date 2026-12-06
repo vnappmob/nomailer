@@ -944,6 +944,11 @@ export interface CoreBridge {
    */
   suggestRecipients(accountId: number, query: string): Promise<Suggestion[]>;
   /**
+   * Stops suggesting a Recent address until mail naming it arrives again
+   * (card ux-95, D90). Kept on this device; nothing is sent to a server.
+   */
+  dismissSuggestion(accountId: number, email: string): Promise<void>;
+  /**
    * Events and contacts that match every word of `query`, for the shared
    * search. Reads the local store only; `zone` is the viewer's IANA zone.
    */

@@ -28,8 +28,8 @@ use nomailer_core::model::{
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
-    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError, ThreadingLookup,
-    ThreadingRow,
+    BodyCandidate, BodyPolicy, BodyQuery, Correspondent, Evicted, Eviction, StoreError,
+    ThreadingLookup, ThreadingRow,
 };
 use nomailer_core::templates::{Template, TemplateId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -608,6 +608,16 @@ END;
     // ux-42, slice 7, D88), a preference of this device.
     r"
 ALTER TABLE accounts ADD COLUMN in_pane INTEGER NOT NULL DEFAULT 1;
+",
+    // Version 31: recipient suggestions the user removed (card ux-95, D90), a
+    // preference of this device. The primary key starts with the foreign key.
+    r"
+CREATE TABLE suggestion_dismissals (
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email         TEXT NOT NULL,
+    dismissed_at  INTEGER NOT NULL,
+    PRIMARY KEY (account_id, email)
+);
 ",
 ];
 
@@ -2873,6 +2883,65 @@ impl Store for SqliteStore {
             }
         }
         Ok(out)
+    }
+
+    fn recent_correspondents(
+        &self,
+        account: AccountId,
+        scan: u32,
+    ) -> Result<Vec<Correspondent>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT from_json, to_json, received_at FROM emails WHERE account_id = ?1
+                 ORDER BY received_at DESC, id DESC LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![account.0, i64::from(scan)], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .map_err(err)?;
+        let mut tally = nomailer_core::shell::RecipientTally::default();
+        for row in rows {
+            let (from, to, at) = row.map_err(err)?;
+            let mut names = addresses_from_json(&from);
+            names.extend(addresses_from_json(&to));
+            tally.add(&names, at.unwrap_or(0));
+        }
+        Ok(tally.finish())
+    }
+
+    fn dismiss_suggestion(
+        &self,
+        account: AccountId,
+        email: &str,
+        at: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO suggestion_dismissals (account_id, email, dismissed_at)
+             SELECT id, ?2, ?3 FROM accounts WHERE id = ?1
+             ON CONFLICT (account_id, email) DO UPDATE SET dismissed_at = excluded.dismissed_at",
+            params![account.0, email.trim().to_lowercase(), at],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    fn dismissed_suggestions(&self, account: AccountId) -> Result<Vec<(String, i64)>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT email, dismissed_at FROM suggestion_dismissals WHERE account_id = ?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
     }
 
     fn emails_with_addresses(

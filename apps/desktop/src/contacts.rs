@@ -581,6 +581,22 @@ pub fn suggest_recipients(
     )
 }
 
+/// Stops suggesting a recent address in the recipient autocomplete until mail
+/// naming it arrives again (card ux-95, D90). A preference of this device:
+/// kept in the local store, never sent to a server, so it does not go through
+/// the queue.
+#[tauri::command]
+pub fn dismiss_suggestion(app: AppState<'_>, account_id: i64, email: String) -> Result<(), String> {
+    use nomailer_core::shell::Clock;
+    app.store
+        .dismiss_suggestion(
+            AccountId(account_id),
+            &email,
+            crate::platform::SystemClock.now_unix_millis() / 1000,
+        )
+        .map_err(|e| store_error(&e))
+}
+
 /// The newest messages to or from the card's addresses, from the local
 /// store.
 #[tauri::command]
