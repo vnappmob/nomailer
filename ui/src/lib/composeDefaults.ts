@@ -1,6 +1,6 @@
 /**
  * The default font of new messages, replies and forwards (card ux-93,
- * D9x). Pure helpers: the choices Settings offers, reading them from the
+ * D91). Pure helpers: the choices Settings offers, reading them from the
  * preferences, and writing the default into the body that is sent. See
  * "Default compose font" in docs/02-architecture.md.
  *

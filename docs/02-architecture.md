@@ -3998,7 +3998,7 @@ Designs: `cmp-rcpt-edit`, `cmp-rcpt-drag`, `cmp-rcpt-menu`, `cmp-rcpt-check-name
 - **Drag and drop of chips** uses pointer events, not the HTML5 drag API (WKWebView differs from Playwright WebKit): a field registers with a small registry keyed by the composer; on pointer move past 4 px a floating copy follows the pointer and the field under it (found with `elementsFromPoint`) is highlighted; dropping moves the chip, with Alt copies it, within a field reorders it. Dragging out of the window is not supported (the design note offered it; not built).
 - **Tests.** `crates/store-tests`: `recent_correspondents_count_senders_and_recipients`, `dismissed_suggestions_are_kept_per_account` (both stores); `crates/store-sqlite/tests/pim.rs`: ranking and dismissal through `pim::suggest_recipients`; UI Node tests for the recipient helpers; Playwright specs `ux-95.spec.ts`.
 
-## Default compose font (card ux-93, D9x)
+## Default compose font (card ux-93, D91)
 
 Designs: `cmp-settings-compose` and `cmp-compose-default-font` of the Design Reference, approved by the maintainers on 2026-12-06.
 
