@@ -36,6 +36,7 @@
     ondismissrefused,
     reloadToken = 0,
     onloaded,
+    compact = false,
   }: {
     calendar: CalendarBridge;
     emailId: number;
@@ -47,6 +48,8 @@
     reloadToken?: number;
     /** Called with the invitation each time it is read (null when the message has none). */
     onloaded?: (invitation: Invitation | null) => void;
+    /** A cancelled meeting as two rows instead of the full card (message window, card ux-90). */
+    compact?: boolean;
   } = $props();
 
   const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -191,6 +194,35 @@
   {@const start = i.start === null ? null : new Date(i.start)}
   {@const tag = tagOf(i, kind)}
   {@const pill = applied && i.eventId !== null ? { text: `In your calendar${mine ? ` · ${STATUS[mine] ?? mine}` : ""}`, tone: "ok" } : pillOf(i, kind)}
+  {#if compact && (kind === "cancelled" || kind === "cancelled-absent")}
+    {@const who = i.organizer || "the organiser"}
+    <section class="cx" aria-label="Meeting cancelled">
+      <div class="cx-row">
+        {#if start}
+          <span class="cx-date" aria-hidden="true"
+            ><span class="dow">{start.toLocaleDateString(undefined, { weekday: "short" })}</span><span class="cx-num">{start.getDate()}</span></span
+          >
+        {/if}
+        <div class="cx-main">
+          <h3>{i.title || "(No title)"}<span class="tag x">Cancelled</span></h3>
+          <p class="cx-when" title={`${when(i)}${i.location ? ` · ${i.location}` : ""}`}><s>{when(i)}{i.recurring ? " · repeats" : ""}</s>{i.location ? ` · ${i.location}` : ""}</p>
+        </div>
+        {#if kind === "cancelled"}
+          <button class="primary" disabled={busy} onclick={() => void respond("remove")}>{removeLabel(i)}</button>
+        {/if}
+      </div>
+      <p class="cx-status" role="status">
+        {#if removed}
+          <span class="cx-ok"><Icon name="check" size={12} /></span>Removed from your calendar.
+        {:else}
+          <span class="cx-x"><Icon name="close" size={12} /></span><span
+            ><b>Cancelled by {who}</b>{#if kind === "cancelled"} · still in your calendar. Removing it sends nothing to {who}.{:else} · this meeting is not in your calendar.{/if}</span
+          >
+        {/if}
+      </p>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+    </section>
+  {:else}
   <section class="invite" aria-label={applied ? "Meeting invitation" : cardLabel(kind)}>
     {#if start}
       <span class="date" aria-hidden="true"
@@ -316,9 +348,101 @@
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   </section>
+  {/if}
 {/if}
 
 <style>
+  .cx {
+    margin: var(--space-4) 0 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+  .cx-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    flex-wrap: wrap;
+  }
+  .cx-date {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 42px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+  }
+  .cx-num {
+    font-size: 18px;
+    font-weight: var(--weight-strong);
+    line-height: 1.1;
+  }
+  .cx-main {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 1px;
+  }
+  .cx-main h3 {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--text-base);
+  }
+  .cx-main .tag {
+    margin-left: 8px;
+    vertical-align: 0;
+  }
+  .cx-when {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cx-when s {
+    text-decoration-thickness: 1px;
+  }
+  .cx-row button {
+    flex: none;
+  }
+  .cx-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 6px 12px;
+    border-top: 1px solid var(--line);
+    background: var(--surface-sunken);
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+  }
+  .cx-x,
+  .cx-ok {
+    display: inline-flex;
+    flex: none;
+  }
+  .cx-x {
+    color: var(--danger);
+  }
+  .cx-ok {
+    color: var(--success);
+  }
+  .cx-status b {
+    color: var(--danger);
+    font-weight: 650;
+  }
+  .cx .error {
+    padding: 6px 12px;
+  }
   .refused-line {
     margin-top: var(--space-3);
   }

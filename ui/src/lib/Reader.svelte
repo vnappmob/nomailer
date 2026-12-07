@@ -46,6 +46,7 @@
     invitationCard = true,
     invitationToken = 0,
     oninvitation,
+    compactInvitation = false,
     ondragattachment,
     onsaveall,
     onprint,
@@ -106,6 +107,8 @@
     invitationToken?: number;
     /** The invitation the card read, or null (card ux-90). */
     oninvitation?: (invitation: Invitation | null) => void;
+    /** Shows a cancelled meeting as two compact rows (the message window, card ux-90). */
+    compactInvitation?: boolean;
     /** Saves the attachments with these indexes into one folder (card ux-26); no "Save all…" without it. */
     onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
@@ -270,7 +273,7 @@
           {/key}
         {/if}
         {#if message && bridge.calendar.available && !readOnly && invitationCard}
-          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} reloadToken={invitationToken} onloaded={oninvitation} />
+          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} reloadToken={invitationToken} onloaded={oninvitation} compact={compactInvitation} />
         {/if}
       </div>
       {#if error && notDownloaded}
