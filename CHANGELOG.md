@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- Links in received mail open in the system browser again in builds that apply the application's Content Security Policy (card ux-100).
+
 ## [0.1.23] - 2026-12-07
 
 ### Added
