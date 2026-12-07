@@ -1,0 +1,205 @@
+/**
+ * Card ux-97 (D96), the composer's advanced features, against the stub
+ * bridge: tables (the Table menu, merge, split, shading, borders, column
+ * widths and Table properties). All data is synthetic.
+ */
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+interface Recorded {
+  method: string;
+  args: unknown[];
+}
+
+const MOD = process.platform === "darwin" ? "Meta" : "Control";
+
+const argsOf = (page: Page, method: string) =>
+  page.evaluate(
+    (m) => (window.__nomailerStub?.calls as Recorded[]).filter((c) => c.method === m).map((c) => c.args),
+    method,
+  );
+
+/** The last body the composer saved. */
+async function savedBody(page: Page): Promise<string> {
+  const saves = await argsOf(page, "saveDraft");
+  const last = saves[saves.length - 1]?.[1] as { bodyHtml?: string } | undefined;
+  return last?.bodyHtml ?? "";
+}
+
+async function openComposer(page: Page, width = 820): Promise<{ toolbar: Locator; editor: Locator }> {
+  await page.setViewportSize({ width, height: 760 });
+  await page.goto("/?window=composer&draft=100");
+  const toolbar = page.getByRole("toolbar", { name: "Formatting" });
+  await expect(toolbar).toBeVisible();
+  return { toolbar, editor: page.locator(".ProseMirror") };
+}
+
+/** A 3 by 3 table with a header row, the cursor in its first cell. */
+async function insertTable(page: Page, toolbar: Locator, editor: Locator) {
+  await editor.click();
+  await page.keyboard.press(`${MOD}+End`);
+  await toolbar.getByRole("button", { name: "Insert a table" }).click();
+  await expect(editor.locator("table tr")).toHaveCount(3);
+}
+
+async function tableMenu(page: Page, toolbar: Locator): Promise<Locator> {
+  await toolbar.getByRole("button", { name: "Table", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Table" });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+test.describe("tables", () => {
+  test("the Table menu has Outlook on the web's commands, also on a right click", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    const menu = await tableMenu(page, toolbar);
+    const labels = (await menu.locator(":scope > li > button").allInnerTexts()).map((l) => l.split("\n")[0]?.trim());
+    expect(labels).toEqual([
+      "Insert row above", "Insert row below", "Insert column left", "Insert column right", "Merge cells", "Split cell…",
+      "Cell shading", "Borders", "Distribute columns evenly", "Delete row", "Delete column", "Delete table", "Table properties…",
+    ]);
+    // One cell: nothing to merge.
+    await expect(menu.getByRole("menuitem", { name: "Merge cells" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    await editor.locator("table td").first().click({ button: "right" });
+    const context = page.getByRole("menu", { name: "Table" });
+    await expect(context).toBeVisible();
+    await context.getByRole("menuitem", { name: "Insert row above" }).click();
+    await expect(editor.locator("table tr")).toHaveCount(4);
+    await editor.locator("table td").first().click({ button: "right" });
+    await page.getByRole("menu", { name: "Table" }).getByRole("menuitem", { name: "Insert column left" }).click();
+    await expect(editor.locator("table tr").first().locator("th")).toHaveCount(4);
+  });
+
+  test("merge joins the text, split asks for columns and rows", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    await page.keyboard.type("2026");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("2027 quote");
+    // A drag from the first cell into the second selects both cells.
+    const heads = editor.locator("table tr").first().locator("th");
+    const a = (await heads.nth(0).boundingBox())!;
+    const b = (await heads.nth(1).boundingBox())!;
+    await page.mouse.move(a.x + 8, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 20, b.y + b.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(editor.locator(".selectedCell")).toHaveCount(2);
+    let menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Merge cells" }).click();
+    const merged = editor.locator("table tr").first().locator("th").first();
+    await expect(merged).toHaveAttribute("colspan", "2");
+    await expect(merged).toHaveText("2026 2027 quote");
+    await expect(merged.locator("p")).toHaveCount(1);
+
+    menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Split cell…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Split cell" });
+    // A merged cell splits back into its own cells by default.
+    await expect(dialog.getByLabel("Number of columns")).toHaveValue("2");
+    await expect(dialog.getByLabel("Number of rows")).toHaveValue("1");
+    await dialog.getByLabel("Number of columns").fill("3");
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await expect(dialog).toHaveCount(0);
+    const first = editor.locator("table tr").first().locator("th");
+    await expect(first).toHaveCount(4);
+    await expect(first.first()).toHaveText("2026 2027 quote");
+    // One Undo takes the split back.
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editor.locator("table tr").first().locator("th").first()).toHaveAttribute("colspan", "2");
+  });
+
+  test("cell shading is a palette and the colour is saved on the cell", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    const menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Cell shading" }).click();
+    const palette = page.getByRole("menu", { name: "Cell shading" });
+    await expect(palette.getByRole("menuitemradio")).toHaveCount(30);
+    await palette.getByRole("menuitemradio", { name: "Light blue, lighter 80%" }).click();
+    await expect(editor.locator("table th").first()).toHaveCSS("background-color", "rgb(222, 235, 247)");
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).toMatch(/background-color: (#deebf7|rgb\(222, 235, 247\))/);
+
+    const again = await tableMenu(page, toolbar);
+    await again.getByRole("menuitem", { name: "Cell shading" }).click();
+    await page.getByRole("menu", { name: "Cell shading" }).getByRole("menuitem", { name: "No colour" }).click();
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).not.toMatch(/background-color: (#deebf7|rgb\(222, 235, 247\))/);
+  });
+
+  test("borders: outside only, then none", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    let menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Borders" }).click();
+    await page.getByRole("menu", { name: "Borders" }).getByRole("menuitemradio", { name: "Outside borders" }).click();
+    await expect(editor.locator("table")).toHaveAttribute("border", "0");
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).toMatch(/<table[^>]*border: 1px solid (#a5a5a5|rgb\(165, 165, 165\))/);
+    menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Borders" }).click();
+    const borders = page.getByRole("menu", { name: "Borders" });
+    await expect(borders.getByRole("menuitemradio", { name: "Outside borders" })).toHaveAttribute("aria-checked", "true");
+    await borders.getByRole("menuitemradio", { name: "No borders" }).click();
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).not.toMatch(/<table[^>]*border: 1px/);
+    expect(await savedBody(page)).toMatch(/<table border="0"/);
+  });
+
+  test("dragging a column border keeps the table's width and is one Undo", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    await page.keyboard.type("Item");
+    const cells = editor.locator("table tr").first().locator("th");
+    const before = await editor.locator("table").evaluate((t) => t.getBoundingClientRect().width);
+    const box = (await cells.first().boundingBox())!;
+    // Near the right edge of the first column the guide and its handle appear.
+    await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+    const handle = page.locator(".nm-col-handle");
+    await expect(handle).toBeVisible();
+    const h = (await handle.boundingBox())!;
+    await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(h.x + h.width / 2 + 40, h.y + h.height / 2, { steps: 4 });
+    await expect(page.getByRole("status").filter({ hasText: /^Item \d+ px · Column 2 \d+ px$/ })).toBeVisible();
+    await page.mouse.up();
+    // The first column grew by the drag and the second gave the same width up.
+    const cols = await editor.locator("table col").evaluateAll((els) => els.map((e) => parseInt((e as HTMLElement).style.width, 10)));
+    // 40 px is more than the second column has: it stops at the 24 px minimum.
+    expect(cols[1]).toBe(24);
+    expect(cols[0]!).toBeGreaterThan(box.width + 10);
+    const after = await editor.locator("table").evaluate((t) => t.getBoundingClientRect().width);
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).toMatch(/<col style="width: \d+px;?">/);
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editor.locator("table col").first()).not.toHaveAttribute("style", /width/);
+  });
+
+  test("Table properties: fixed width, centred, wide padding and the header row", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await insertTable(page, toolbar, editor);
+    const menu = await tableMenu(page, toolbar);
+    await menu.getByRole("menuitem", { name: "Table properties…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Table properties" });
+    await expect(dialog.getByRole("tab", { name: "Table" })).toHaveAttribute("aria-selected", "true");
+    await dialog.getByRole("radio", { name: "Fixed" }).click();
+    await dialog.getByLabel("Table width in pixels").fill("400");
+    await dialog.getByRole("radio", { name: "Center" }).click();
+    await dialog.getByRole("tab", { name: "Column and cell" }).click();
+    await dialog.getByRole("radio", { name: "Wide" }).click();
+    await dialog.getByRole("radio", { name: "Middle" }).click();
+    await dialog.getByLabel("Repeat the first row's style (bold, shaded)").uncheck();
+    await dialog.getByRole("button", { name: "OK" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(editor.locator("table")).toHaveAttribute("align", "center");
+    await expect(editor.locator("table")).toHaveAttribute("cellpadding", "10");
+    await expect(editor.locator("table th")).toHaveCount(0);
+    await expect.poll(() => savedBody(page), { timeout: 10_000 }).toMatch(/<table[^>]*width: 400px/);
+    const body = await savedBody(page);
+    expect(body).toContain("margin-left: auto");
+    expect(body).toContain("vertical-align: middle");
+    // All of it is one step of Undo.
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editor.locator("table th")).toHaveCount(3);
+    await expect(editor.locator("table")).not.toHaveAttribute("align", "center");
+  });
+});

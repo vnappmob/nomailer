@@ -13,9 +13,13 @@ export { cleanPastedHtml, textParagraphs } from "./src/pasteClean.ts";
 export { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "./src/quoteBlock.ts";
 export * from "./src/composerFormat.ts";
 export { linkAddress } from "./src/linkDialog.ts";
+export * from "./src/tableGrid.ts";
+export { applyTableSettings, setCellShading, setTableBorders, splitCurrentCell, tableSettings, type TableSettings } from "./src/tables.ts";
 export { default as Toolbar } from "./src/Toolbar.svelte";
 export { default as LinkDialog } from "./src/LinkDialog.svelte";
 export { default as AltTextDialog } from "./src/AltTextDialog.svelte";
+export { default as SplitCellDialog } from "./src/SplitCellDialog.svelte";
+export { default as TablePropertiesDialog } from "./src/TablePropertiesDialog.svelte";
 export type { ColourPickerComponent, EditorMenuItem, IconComponent, ToolbarHost } from "./src/types.ts";
 
 export type { Editor, JSONContent } from "@tiptap/core";

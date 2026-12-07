@@ -26,6 +26,8 @@
     submenu?: MenuItem[];
     /** Text shown in the item's own style, for a menu of paragraph styles (card ux-94); a fixed class name. */
     preview?: string;
+    /** A colour shown as a swatch; a submenu of swatches is drawn as a palette (Cell shading, card ux-97). */
+    swatch?: string;
     onselect: () => void;
   }
 
@@ -209,10 +211,25 @@
         {#if item.submenu}<span class="more" aria-hidden="true"><Icon name="chevronRight" size={12} /></span>{/if}
       </button>
       {#if item.submenu && openSub === i}
-        <ul bind:this={sub} class="menu sub" role="menu" aria-label={item.label} style:left="{subLeft}px" style:top="{subTop}px">
+        {@const palette = item.submenu.some((c) => c.swatch !== undefined)}
+        <ul bind:this={sub} class="menu sub" class:palette role="menu" aria-label={item.label} style:left="{subLeft}px" style:top="{subTop}px">
+          {#if palette}<li role="none" class="palette-head"><span aria-hidden="true">Theme colours</span></li>{/if}
           {#each item.submenu as child, k (k)}
             {#if child.separator}<li role="separator" class="sep"></li>{/if}
-            <li role="none">
+            <li role="none" class:swatch-cell={child.swatch !== undefined}>
+              {#if child.swatch !== undefined}
+                <button
+                  class="swatch"
+                  class:current={child.checked}
+                  role="menuitemradio"
+                  aria-checked={child.checked ?? false}
+                  aria-label={child.label}
+                  title={child.label}
+                  style:--c={child.swatch}
+                  onclick={child.onselect}
+                  onmouseenter={(e) => e.currentTarget.focus()}
+                ></button>
+              {:else}
               <button
                 role={child.checked === undefined ? "menuitem" : child.radio ? "menuitemradio" : "menuitemcheckbox"}
                 aria-checked={child.checked}
@@ -229,6 +246,7 @@
                 >
                 {#if child.hint}<span class="hint">{child.hint}</span>{/if}
               </button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -349,6 +367,41 @@
     border-left: 3px solid var(--line-strong);
     padding-left: var(--space-3);
     font-style: italic;
+  }
+  /* Cell shading (card ux-97): ten swatches a row, then No colour. */
+  .palette {
+    display: grid;
+    grid-template-columns: repeat(10, 18px);
+    gap: 3px;
+    width: auto;
+    min-width: 0;
+  }
+  .palette > li:not(.swatch-cell) {
+    grid-column: 1 / -1;
+  }
+  .palette-head {
+    padding: var(--space-1) 2px var(--space-2);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+  }
+  button.swatch {
+    width: 18px;
+    min-height: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 3px;
+    border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+    background: var(--c);
+  }
+  button.swatch:focus-visible,
+  button.swatch:hover,
+  button.swatch.current {
+    background: var(--c);
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .sep {
     height: 1px;

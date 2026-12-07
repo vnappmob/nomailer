@@ -726,6 +726,8 @@
             paintSoon();
             return false;
           },
+          // A right click in a table opens the Table menu there (card ux-97, screen `cmpx-table-menu`).
+          contextmenu: (_view, event) => tableContextMenu(event),
         },
       },
       onUpdate: () => changed(),
@@ -1264,6 +1266,20 @@
     menu = { x: r.left, y: r.bottom + 2, label, items: items as MenuItem[] };
   }
 
+  let toolbar: { tableItems: () => EditorMenuItem[] } | undefined = $state();
+
+  /** The Table menu at the pointer, for a right click in a table; the editor keeps its cell selection. */
+  function tableContextMenu(event: MouseEvent): boolean {
+    if (!editor || !toolbar || !(event.target instanceof Element) || !event.target.closest("td, th")) return false;
+    event.preventDefault();
+    // A right click outside a selection of cells puts the cursor in the clicked cell first.
+    const at = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+    if (at && !editor.isActive("table")) editor.commands.setTextSelection(at.pos);
+    else if (at && editor.state.selection.empty) editor.commands.setTextSelection(at.pos);
+    menu = { x: event.clientX, y: event.clientY, label: "Table", items: toolbar.tableItems() as MenuItem[] };
+    return true;
+  }
+
   /** Runs a menu's command after closing the menu, with the editor focused again. */
   function pick(run: () => void): () => void {
     return () => {
@@ -1701,6 +1717,7 @@
   </details>
 
   <Toolbar
+    bind:this={toolbar}
     {editor}
     version={editorVersion}
     host={toolbarHost}
@@ -2292,7 +2309,9 @@
   .editor :global(.ProseMirror td) {
     border: 1px solid var(--line-strong);
     padding: var(--space-2) var(--space-3);
-    min-width: 3rem;
+    /* A column dragged to its narrowest (24 px, card ux-97) is that wide on screen. */
+    box-sizing: border-box;
+    min-width: 24px;
     vertical-align: top;
   }
   .editor :global(.ProseMirror th) {
@@ -2305,6 +2324,26 @@
   }
   .editor :global(.ProseMirror .selectedCell) {
     background: var(--accent-soft);
+  }
+  /* What Table properties sets (card ux-97): padding from `cellpadding`, and
+     dashed guides for a table sent without inner borders, shown only here. */
+  .editor :global(.ProseMirror table[cellpadding="2"] :is(td, th)) {
+    padding: 2px;
+  }
+  .editor :global(.ProseMirror table[cellpadding="10"] :is(td, th)) {
+    padding: var(--space-3) 14px;
+  }
+  .editor :global(.ProseMirror table[border="0"] :is(td, th)) {
+    border: none;
+    outline: 1px dashed var(--line);
+    outline-offset: -1px;
+  }
+  .editor :global(.ProseMirror table:not([style*="width"]) :is(td, th)) {
+    min-width: 3rem;
+  }
+  /* Widths set by a drag or Table properties are the columns' own. */
+  .editor :global(.ProseMirror table[style*="width"]) {
+    table-layout: fixed;
   }
   .editor :global(.ProseMirror-hideselection *::selection) {
     background: transparent;

@@ -139,7 +139,10 @@ fn composer_builder(max_picture: usize, extra: &[&'static str]) -> ammonia::Buil
         .add_tag_attributes("h2", ["style"])
         .add_tag_attributes("h3", ["style"])
         .add_tag_attributes("li", ["style"])
-        .add_tag_attributes("table", ["style", "border", "cellpadding", "cellspacing"])
+        .add_tag_attributes(
+            "table",
+            ["style", "border", "cellpadding", "cellspacing", "align"],
+        )
         .add_tag_attributes("col", ["style"])
         .add_tag_attributes("td", ["style", "colspan", "rowspan"])
         .add_tag_attributes("th", ["style", "colspan", "rowspan"])
@@ -160,6 +163,11 @@ fn composer_builder(max_picture: usize, extra: &[&'static str]) -> ammonia::Buil
                 }
                 ("td" | "th", "colspan" | "rowspan") => {
                     bounded_number(value, 1, 100).map(Into::into)
+                }
+                // Table properties' alignment (card ux-97, D96).
+                ("table", "align") => {
+                    let v = value.trim().to_ascii_lowercase();
+                    matches!(v.as_str(), "left" | "center").then(|| v.into())
                 }
                 (element, "style") => filter_style(element, value).map(Into::into),
                 (_, "href") if has_scheme(value, "data") => None,
@@ -269,6 +277,14 @@ fn filter_style(element: &str, style: &str) -> Option<String> {
             ("p" | "h1" | "h2" | "h3" | "li", "margin-left") => is_pixels(&lower, 0, 400),
             ("table", "border-collapse") => lower == "collapse",
             ("table" | "col" | "td" | "th", "width" | "min-width") => is_pixels(&lower, 1, 2000),
+            // What tables carry since card ux-97 (D96): borders in one colour,
+            // a centred table, cell shading and vertical alignment.
+            ("table" | "td" | "th", "border") => is_plain_border(&lower),
+            ("table", "margin-left" | "margin-right") => lower == "auto",
+            ("td" | "th", "background-color") => is_plain_colour(&lower),
+            ("td" | "th", "vertical-align") => {
+                matches!(lower.as_str(), "top" | "middle" | "bottom")
+            }
             _ => false,
         };
         if ok && !kept.iter().any(|(n, _): &(String, String)| *n == name) {
@@ -299,6 +315,16 @@ fn is_font_list(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || " -,'\"".contains(c))
         && value.matches('"').count().is_multiple_of(2)
         && value.matches('\'').count().is_multiple_of(2)
+}
+
+/// `none`, or a solid border of one to three pixels in a plain colour, such as
+/// `1px solid #a5a5a5` (card ux-97).
+fn is_plain_border(value: &str) -> bool {
+    if value == "none" {
+        return true;
+    }
+    let parts: Vec<&str> = value.splitn(3, ' ').collect();
+    matches!(parts.as_slice(), [width, "solid", colour] if is_pixels(width, 1, 3) && is_plain_colour(colour.trim()))
 }
 
 /// A whole number of pixels within the bounds, such as `40px`.
@@ -1961,6 +1987,44 @@ mod tests {
              <tr><th colspan=\"2\" style=\"min-width: 25px\">Head</th></tr>\
              <tr><td>a</td><td>b</td></tr></tbody></table>"
         );
+    }
+
+    #[test]
+    fn table_properties_survive_the_allow_list() {
+        // What the composer writes for a table since card ux-97 (D96).
+        let html = "<table border=\"0\" cellpadding=\"10\" align=\"center\" \
+            style=\"border-collapse: collapse; width: 470px; border: 1px solid #a5a5a5; margin-left: auto; margin-right: auto\">\
+            <colgroup><col style=\"width: 210px\"><col style=\"width: 260px\"></colgroup><tbody>\
+            <tr><th colspan=\"2\" style=\"width: 470px; background-color: #deebf7; border: none\"><p>Head</p></th></tr>\
+            <tr><td rowspan=\"2\" style=\"width: 210px; vertical-align: middle\"><p>a</p></td>\
+            <td style=\"width: 260px; border: 1px solid #44546a\"><p>b</p></td></tr>\
+            <tr><td><p>c</p></td></tr></tbody></table>";
+        assert_eq!(sanitize_composed(html), html);
+    }
+
+    #[test]
+    fn table_styles_outside_the_allow_list_are_removed() {
+        assert_eq!(
+            sanitize_composed(
+                "<table align=\"right\" style=\"margin-left: 40px; border: 5px dashed red\"><tbody><tr>\
+                 <td style=\"background-color: url(x); background: #fff; vertical-align: baseline; border: 2px solid rgb(1,2,3); padding: 9px\">x</td>\
+                 <td data-colwidth=\"80\" style=\"background-color: rgb(255, 242, 204); border: 1px dotted #000\">y</td>\
+                 </tr></tbody></table>"
+            ),
+            "<table><tbody><tr><td style=\"border: 2px solid rgb(1,2,3)\">x</td>\
+             <td style=\"background-color: rgb(255, 242, 204)\">y</td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn plain_borders_only() {
+        assert!(is_plain_border("none"));
+        assert!(is_plain_border("1px solid #a5a5a5"));
+        assert!(is_plain_border("3px solid rgb(1, 2, 3)"));
+        assert!(!is_plain_border("4px solid #000"));
+        assert!(!is_plain_border("1px dashed #000"));
+        assert!(!is_plain_border("1px solid red"));
+        assert!(!is_plain_border("1px solid #000 inset"));
     }
 
     #[test]
