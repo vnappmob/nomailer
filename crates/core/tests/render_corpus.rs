@@ -20,38 +20,7 @@ use std::path::{Path, PathBuf};
 /// fixed yet: (file, invariant id, reason). A listed failure is tolerated;
 /// the test fails when a listed pair stops failing, so the list cannot go
 /// stale. Fix the bug, then delete the line.
-const KNOWN_FAILURES: &[(&str, &str, &str)] = &[
-    (
-        "syn-center-font.eml",
-        "new-words",
-        "removing the unknown elements marquee and blink glues the text on either side into one word",
-    ),
-    (
-        "syn-center-font.eml",
-        "kept-words",
-        "same cause: the glued word is not the original's",
-    ),
-    (
-        "syn-forms.eml",
-        "new-words",
-        "removing select, option and textarea leaves their text glued together",
-    ),
-    (
-        "syn-forms.eml",
-        "kept-words",
-        "same cause: the glued words are not the original's",
-    ),
-    (
-        "syn-hidden-preheader.eml",
-        "new-words",
-        "the hidden attribute is dropped, so content the message hides becomes visible",
-    ),
-    (
-        "syn-noscript-template.eml",
-        "new-words",
-        "the content of noscript is shown as escaped markup (the parser reads it as text), so a tracking pixel inside noscript appears as source code",
-    ),
-];
+const KNOWN_FAILURES: &[(&str, &str, &str)] = &[];
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/render-corpus")
@@ -191,16 +160,8 @@ fn legacy_charsets_are_decoded() {
         ),
         ("syn-charset-gb18030.eml", "\u{4f60}\u{597d}", None),
         ("syn-charset-missing.eml", "caf\u{e9}", None),
-        (
-            "syn-charset-wrong.eml",
-            "caf\u{e9}",
-            Some("UTF-8 bytes under a declared us-ascii charset are not decoded as UTF-8"),
-        ),
-        (
-            "syn-charset-meta-only.eml",
-            "caf\u{e9}",
-            Some("a charset declared only in a <meta> element is not used"),
-        ),
+        ("syn-charset-wrong.eml", "caf\u{e9}", None),
+        ("syn-charset-meta-only.eml", "caf\u{e9}", None),
         ("syn-base64-body.eml", "gr\u{f6}\u{df}er", None),
         ("syn-alternative-both.eml", "caf\u{e9}", None),
         ("syn-bidi.eml", "\u{5e9}\u{5dc}\u{5d5}\u{5dd}", None),

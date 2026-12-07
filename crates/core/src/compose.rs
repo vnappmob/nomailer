@@ -1251,7 +1251,9 @@ fn header_block(
 /// its layout (card ux-91, D89): a table in a table, a centred table, more
 /// than four tables, a background colour or picture, floating or
 /// positioned boxes, flex or grid layout, or `@media` rules. A heuristic;
-/// ordinary mail from mail clients is simple.
+/// ordinary mail from mail clients is simple. Content the sender hid with
+/// `hidden` also makes it complex (card ux-105): the editor does not keep
+/// the attribute, so the read-only frame keeps that content hidden.
 ///
 /// The input must be the reading pane's sanitizer output, in which `<` in
 /// text is escaped.
@@ -1272,6 +1274,9 @@ pub fn is_complex_original(html: &str) -> bool {
             .split(|c: char| c.is_ascii_whitespace() || c == '/')
             .next()
             .unwrap_or_default();
+        if !closing && attribute(tag, "hidden").is_some() {
+            return true;
+        }
         match (name, closing) {
             ("table", true) => depth = depth.saturating_sub(1),
             ("style", false) => {
@@ -1406,11 +1411,10 @@ pub fn reply_seed(raw: &[u8], mode: ReplyMode, own: &[String]) -> Option<ReplySe
 
     // The original body, sanitized like the reading pane, never raw, with
     // its own pictures resolved (card ux-91, D89).
-    let original_text = message
-        .body_text(0)
+    let original_text = crate::charset::text_body(&message)
         .map(|t| t.replace("\r\n", "\n").trim_end().to_owned())
         .unwrap_or_default();
-    let (body_html, complex) = match message.body_html(0) {
+    let (body_html, complex) = match crate::charset::html_body(&message) {
         Some(html) if is_html_part(&message) => {
             let clean = crate::message::sanitize_original(&message, &html);
             let complex = is_complex_original(&clean);
@@ -1867,6 +1871,7 @@ mod tests {
             "<div style=\"position:absolute\">x</div>",
             "<style>@media (max-width: 600px) { .a { width: 100% } }</style><p>x</p>",
             "<table></table><table></table><table></table><table></table><table></table>",
+            "<p>shown</p><p hidden=\"\">hidden</p>",
         ] {
             assert!(is_complex_original(html), "{html}");
         }

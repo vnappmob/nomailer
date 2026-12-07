@@ -387,10 +387,12 @@ pub fn parse_message(raw: &[u8], foreign: bool) -> Option<Parsed> {
     let uid = text_header(&message, HEADER_UID)
         .or_else(|| message.message_id().map(str::to_owned))
         .unwrap_or_default();
-    let mut html = match message.body_html(0) {
+    let mut html = match crate::charset::html_body(&message) {
         Some(html) => html.into_owned(),
-        None => crate::compose::escape_html(&message.body_text(0).unwrap_or_default())
-            .replace('\n', "<br>"),
+        None => {
+            crate::compose::escape_html(&crate::charset::text_body(&message).unwrap_or_default())
+                .replace('\n', "<br>")
+        }
     };
     for part in message.attachments() {
         let Some(id) = part.content_id() else {

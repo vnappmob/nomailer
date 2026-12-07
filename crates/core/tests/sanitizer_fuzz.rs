@@ -652,16 +652,11 @@ fn the_checker_catches_what_it_should() {
     assert!(check_document("<html></html>", false).is_err());
 }
 
-/// Finding of card ux-104, layer 3 (low severity, not fixed in this
-/// change): `cite` of `blockquote`, `q`, `del` and `ins` is not filtered
-/// for URL schemes, so `javascript:` and entity-encoded variants stay in the
-/// output. No browser follows `cite`, so this is not a way to run code; the
-/// attribute should still go through the same scheme filter as `href`.
-/// Remove `#[ignore]` when it is fixed, and drop the `cite` exception in
-/// `support/invariants.rs`.
+/// Finding of card ux-104, layer 3, fixed in card ux-105: `cite` of
+/// `blockquote`, `q`, `del` and `ins` goes through the same URL filter as
+/// `href`, so `javascript:` and entity-encoded variants do not survive.
 #[test]
-#[ignore = "known: cite keeps javascript: URLs (card ux-104 finding)"]
-fn cite_attribute_keeps_script_urls() {
+fn cite_attribute_drops_script_urls() {
     let input = include_str!("../../../fuzz/regressions/cite-script-url.html");
     let (out, _) = sanitize_html_with(input, false);
     assert!(!out.to_ascii_lowercase().contains("javascript:"), "{out}");

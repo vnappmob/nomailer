@@ -16,6 +16,7 @@ pub mod attachment;
 pub mod autoconfig;
 pub mod backend;
 pub mod category;
+pub mod charset;
 pub mod compose;
 pub mod copy;
 pub mod css;
