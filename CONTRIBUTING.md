@@ -81,7 +81,8 @@ The organization does not let the workflow's token create releases, so the draft
 1. **Actions > Release** builds on macOS (one universal build; the app and the disk image are signed, notarized and stapled), Windows and Linux. Notarization is the slow part.
 2. The draft "NoMailer v0.2.0" holds `NoMailer_0.2.0_universal.dmg`, the Windows installers (`NoMailer_0.2.0_x64-setup.exe`, `NoMailer_0.2.0_x64_en-US.msi`), the Linux packages (`nomailer_0.2.0_amd64.AppImage`, `.deb`, `.rpm`; lowercase, see D75), the update archives with their `.sig` files, and `latest.json`.
 3. Open the disk image on a Mac: it must open without a Gatekeeper warning. Check that `latest.json` is among the assets. Paste the CHANGELOG section into the release notes, say that the Windows and Linux builds are previews, and publish.
-4. Installed apps see the release as soon as it is published: they ask for `releases/latest/download/latest.json`, which ignores drafts.
+4. Check the checksums and provenance (D99): `SHA256SUMS.txt` must be among the assets (the `checksums and provenance` job uploads it), and `gh attestation verify NoMailer_X.Y.Z_universal.dmg --repo vnappmob/nomailer` must pass on the downloaded disk image, as must `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`. If the job failed, the release is still usable, but do not publish before it is re-run (re-running is safe: it replaces `SHA256SUMS.txt`).
+5. Installed apps see the release as soon as it is published: they ask for `releases/latest/download/latest.json`, which ignores drafts.
 
 If a build fails, delete the draft, fix the problem on `main`, move the tag (`git tag -f v0.2.0 && git push -f origin v0.2.0`) and create the draft again.
 
