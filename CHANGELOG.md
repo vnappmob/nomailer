@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.23] - 2026-12-07
+
 ### Added
 
 - **Answer a meeting invitation in the message's own window.** A message you open in its own window now shows the invitation card above the text, with Accept, Tentative, Decline, Propose new time, and Remove from calendar for a cancelled meeting. If the server refuses your answer, the card says so, as in the main window. The window stays open after you answer.
@@ -319,7 +321,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.22...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.23...HEAD
+[0.1.23]: https://github.com/vnappmob/nomailer/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/vnappmob/nomailer/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/vnappmob/nomailer/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/vnappmob/nomailer/compare/v0.1.19...v0.1.20
