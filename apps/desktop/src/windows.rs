@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use crate::window_state::{Scope, restore, track};
+use crate::window_state::{Rect, Scope, restore, size_for, track};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -113,6 +113,92 @@ pub fn notify(handle: &AppHandle, topic: &'static str) {
     let _ = handle.emit(SETTINGS_CHANGED, topic);
 }
 
+// ---- cascading new windows (card ux-103) ------------------------------------------
+
+/// How far, in points, a new composer or message window sits right of and
+/// below the one opened before it.
+const CASCADE_STEP: f64 = 24.0;
+
+/// Labels of the composer and message windows in the order they were opened.
+fn opened() -> &'static Mutex<Vec<String>> {
+    static LIST: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    LIST.get_or_init(Mutex::default)
+}
+
+/// Where a new window of `size` goes: `step` right of and below `anchor` (the
+/// outer position of the window it follows), or the top left of the work
+/// `area` when that would not fit inside it. `None` without an anchor leaves
+/// the position to the system.
+fn cascade(
+    anchor: Option<(f64, f64)>,
+    size: (f64, f64),
+    area: Rect,
+    step: f64,
+) -> Option<(f64, f64)> {
+    let (ax, ay) = anchor?;
+    let (x, y) = (ax + step, ay + step);
+    let inside = x >= area.x
+        && y >= area.y
+        && x + size.0 <= area.x + area.w
+        && y + size.1 <= area.y + area.h;
+    Some(if inside { (x, y) } else { (area.x, area.y) })
+}
+
+/// Applies the cascade to a builder: it follows the window of the same kind
+/// opened last that is still open, or the main window when there is none.
+fn cascaded<'a>(
+    handle: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+    prefix: &str,
+    key: &str,
+    min: (f64, f64),
+    default: (f64, f64),
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let previous = opened().lock().ok().and_then(|list| {
+        list.iter()
+            .rev()
+            .filter(|l| l.starts_with(prefix))
+            .find_map(|l| handle.get_webview_window(l))
+    });
+    let Some(anchor) = previous.or_else(|| handle.get_webview_window("main")) else {
+        return builder;
+    };
+    let scale = anchor.scale_factor().unwrap_or(1.0);
+    let Ok(origin) = anchor.outer_position() else {
+        return builder;
+    };
+    let monitor = anchor
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| handle.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return builder;
+    };
+    let s = monitor.scale_factor();
+    let work = monitor.work_area();
+    let area = Rect {
+        x: f64::from(work.position.x) / s,
+        y: f64::from(work.position.y) / s,
+        w: f64::from(work.size.width) / s,
+        h: f64::from(work.size.height) / s,
+    };
+    let size = size_for(handle, key, min, default);
+    let anchor = (f64::from(origin.x) / scale, f64::from(origin.y) / scale);
+    match cascade(Some(anchor), size, area, CASCADE_STEP) {
+        Some((x, y)) => builder.position(x, y),
+        None => builder,
+    }
+}
+
+/// Remembers a new window for the cascade and forgets those that are gone.
+fn remember_opened(handle: &AppHandle, label: &str) {
+    if let Ok(mut list) = opened().lock() {
+        list.retain(|l| handle.get_webview_window(l).is_some());
+        list.push(label.to_owned());
+    }
+}
+
 // ---- the composer window (card p2-21) ---------------------------------------------
 
 /// Prefix of the label of a composer window; one window per draft.
@@ -167,9 +253,18 @@ pub async fn open_composer(handle: AppHandle, draft_id: i64) -> Result<(), Strin
         (560.0, 420.0),
         Scope::SizeOnly,
     );
+    let builder = cascaded(
+        &handle,
+        builder,
+        COMPOSER_PREFIX,
+        "composer",
+        (560.0, 420.0),
+        (820.0, 680.0),
+    );
     let window = crate::chrome::overlay(builder)
         .build()
         .map_err(|e| e.to_string())?;
+    remember_opened(&handle, &label);
     track(&window, "composer", Scope::SizeOnly);
     let closer = handle.clone();
     window.on_window_event(move |event| {
@@ -222,9 +317,18 @@ pub async fn open_message(handle: AppHandle, email_id: i64) -> Result<(), String
         .min_inner_size(480.0, 480.0)
         .on_download(crate::native::on_download);
     let builder = restore(&handle, builder, "message", (520.0, 360.0), Scope::SizeOnly);
+    let builder = cascaded(
+        &handle,
+        builder,
+        MESSAGE_PREFIX,
+        "message",
+        (480.0, 480.0),
+        (860.0, 720.0),
+    );
     let window = crate::chrome::overlay(builder)
         .build()
         .map_err(|e| e.to_string())?;
+    remember_opened(&handle, &label);
     track(&window, "message", Scope::SizeOnly);
     Ok(())
 }
@@ -284,6 +388,56 @@ pub fn close_composer(handle: AppHandle, window: WebviewWindow) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AREA: Rect = Rect {
+        x: 0.0,
+        y: 25.0,
+        w: 1440.0,
+        h: 875.0,
+    };
+
+    #[test]
+    fn cascade_offsets_from_the_anchor() {
+        assert_eq!(
+            cascade(Some((100.0, 100.0)), (820.0, 680.0), AREA, 24.0),
+            Some((124.0, 124.0))
+        );
+    }
+
+    #[test]
+    fn cascade_without_an_anchor_leaves_the_position_to_the_system() {
+        assert_eq!(cascade(None, (820.0, 680.0), AREA, 24.0), None);
+    }
+
+    #[test]
+    fn cascade_wraps_to_the_top_left_when_it_does_not_fit() {
+        // Too far right.
+        assert_eq!(
+            cascade(Some((600.0, 100.0)), (820.0, 680.0), AREA, 24.0),
+            Some((0.0, 25.0))
+        );
+        // Too far down.
+        assert_eq!(
+            cascade(Some((100.0, 230.0)), (820.0, 680.0), AREA, 24.0),
+            Some((0.0, 25.0))
+        );
+    }
+
+    #[test]
+    fn cascade_keeps_a_window_that_fits_exactly() {
+        assert_eq!(
+            cascade(Some((596.0, 196.0)), (820.0, 680.0), AREA, 24.0),
+            Some((620.0, 220.0))
+        );
+    }
+
+    #[test]
+    fn cascade_wraps_an_anchor_outside_the_work_area() {
+        assert_eq!(
+            cascade(Some((-900.0, 100.0)), (820.0, 680.0), AREA, 24.0),
+            Some((0.0, 25.0))
+        );
+    }
 
     #[test]
     fn only_known_pages_reach_the_url() {

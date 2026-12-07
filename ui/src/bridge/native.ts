@@ -290,7 +290,7 @@ export const nativeBridge: CoreBridge = {
   onRulesProgress: (handler) => listen<RulesProgress>("rules-progress", (event) => handler(event.payload)),
   onMailChanged: (handler) => listen<number>("mail-changed", (event) => handler(event.payload)),
   onPimChanged: (handler) => listen<PimChangedEvent>("pim-changed", (event) => handler(event.payload)),
-  onMenuCommand: (handler) => listen<string>("menu-command", (event) => handler(event.payload)),
+  onMenuCommand: (handler) => windowListen<string>("menu-command", (event) => handler(event.payload)),
   setMenuState: (enabled) => invoke<void>("set_menu_state", { enabled }),
   onSyncError: (handler) => listen<SyncErrorEvent>("sync-error", (event) => handler(event.payload)),
   saveAttachment: (emailId, index, open) =>
@@ -364,7 +364,7 @@ export const nativeBridge: CoreBridge = {
   hasComposerWindow: true,
   openComposer: (draftId) => invoke<void>("open_composer", { draftId }),
   closeComposer: () => invoke<void>("close_composer"),
-  onComposerCloseRequested: (handler) => listen("composer-close-requested", () => handler()),
+  onComposerCloseRequested: (handler) => windowListen<null>("composer-close-requested", () => handler()),
   onComposerClosed: (handler) => listen("composer-closed", () => handler()),
   removeAttachment: (draftId, attachmentId) =>
     invoke<DraftAttachment[]>("remove_attachment", { draftId, attachmentId }),
@@ -404,7 +404,7 @@ export const nativeBridge: CoreBridge = {
   settings: { window: true, hiddenPages: [], hidden: [], passwordsKept: "keychain" },
   openSettings: (page) => invoke<void>("open_settings", { page: page ?? null }),
   onSettingsPage: (handler) =>
-    listen<SettingsPage>("settings-page", (event) => handler(event.payload)),
+    windowListen<SettingsPage>("settings-page", (event) => handler(event.payload)),
   settingsChanged: (topic) => invoke<void>("settings_changed", { topic }),
   onSettingsChanged: (handler) =>
     listen<SettingsTopic>("settings-changed", (event) => handler(event.payload)),
@@ -435,7 +435,7 @@ export const nativeBridge: CoreBridge = {
   sharedWithMe: (accountId) => invoke<LinkedSummary[]>("shared_with_me", { accountId }),
   onAccountsChanged: (handler) => listen("accounts-changed", () => handler()),
   onQueueChanged: (handler) => listen("queue-changed", () => handler()),
-  onOpenMessage: (handler) => listen<OpenTarget>("open-message", (event) => handler(event.payload)),
+  onOpenMessage: (handler) => windowListen<OpenTarget>("open-message", (event) => handler(event.payload)),
   listAddressBooks: (accountId) => invoke<AddressBook[]>("list_address_books", { accountId }),
   listContacts: (accountId, bookId, query) =>
     invoke<ContactRow[]>("list_contacts", { accountId, bookId, query }),
