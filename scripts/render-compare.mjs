@@ -129,6 +129,24 @@ function difference(a, b) {
   return { score: bad / (w * h), heightA: a.height, heightB: b.height };
 }
 
+// ---- pictures treated alike ----
+// With images blocked the original shows broken-image boxes and NoMailer empty
+// ones, so the score would measure missing pictures. Instead the core is
+// rendered with images allowed and, in BOTH documents, every picture (remote,
+// cid: or data:) becomes the same grey placeholder, keeping width and height
+// attributes so sizes match. Network stays blocked as a guard.
+const PLACEHOLDER = "data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%2760%27%20height%3D%2740%27%20viewBox%3D%270%200%2060%2040%27%20preserveAspectRatio%3D%27none%27%3E%3Crect%20width%3D%2760%27%20height%3D%2740%27%20fill%3D%27%23cccccc%27%2F%3E%3C%2Fsvg%3E";
+const PICTURE = /^\s*(?:https?:|\/\/|cid:|data:image)/i;
+function neutralise(html) {
+  const attr = (tag, name) =>
+    tag.replace(new RegExp(`(\\s${name}\\s*=\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "gi"), (m, pre, a, b, c) =>
+      PICTURE.test(a ?? b ?? c ?? "") ? `${pre}"${PLACEHOLDER}"` : m);
+  return html
+    .replace(/<img\b[^>]*>/gi, (tag) => attr(tag, "src").replace(/\ssrcset\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ""))
+    .replace(/<(table|td|th|tr|body|v:fill)\b[^>]*>/gi, (tag) => attr(tag, "background"))
+    .replace(/url\(\s*(["']?)\s*(?:https?:|\/\/|cid:|data:image)[^)]*\)/gi, `url("${PLACEHOLDER}")`);
+}
+
 // ---- screenshots ----
 const browser = await webkit.launch();
 const htmlResults = results.filter((r) => r.html);
@@ -150,8 +168,8 @@ for (const scheme of SCHEMES) {
       core: await context.newPage(),
     };
     try {
-      await sides.orig.setContent(fs.readFileSync(path.join(out, `${r.index}-original.html`), "utf8"), { timeout: 15000 });
-      await sides.core.setContent(fs.readFileSync(path.join(out, `${r.index}-rendered.html`), "utf8"), { timeout: 15000 });
+      await sides.orig.setContent(neutralise(fs.readFileSync(path.join(out, `${r.index}-original.html`), "utf8")), { timeout: 15000 });
+      await sides.core.setContent(neutralise(fs.readFileSync(path.join(out, `${r.index}-rendered.html`), "utf8")), { timeout: 15000 });
       r.shots ??= {};
       for (const width of WIDTHS) {
         const shot = {};
@@ -201,7 +219,7 @@ const rows = htmlResults.map((r, rank) => {
 const textOnly = results.filter((r) => !r.html).length;
 fs.writeFileSync(path.join(out, "report.html"), `<!doctype html><html><head><meta charset="utf-8"><title>Rendering comparison</title>
 <style>body{font:14px system-ui;margin:20px;background:#fafafa;color:#222}.pair{display:flex;gap:12px;align-items:flex-start}figure{margin:0;flex:1;min-width:0;overflow:auto;border:1px solid #ccc;background:#fff}figcaption{font-weight:600;padding:4px 8px;background:#eee}img{max-width:100%}.bad{color:#b00020}.ok{color:#2e7d32}details{margin:8px 0;padding:8px;border:1px solid #ddd;background:#fff}summary{cursor:pointer}</style></head><body>
-<h1>Rendering comparison</h1><p>${results.length} messages, ${htmlResults.length} with HTML (${textOnly} without), ${htmlResults.length - failedIndexes.size} captured, ${failedIndexes.size} not captured. Both sides without network or scripts; images blocked. Sorted by the worst pixel difference across widths ${WIDTHS.join(", ")} and light and dark. A <code>cid:</code> picture shows on the NoMailer side only.</p>
+<h1>Rendering comparison</h1><p>${results.length} messages, ${htmlResults.length} with HTML (${textOnly} without), ${htmlResults.length - failedIndexes.size} captured, ${failedIndexes.size} not captured. Both sides without network or scripts; every picture is the same grey placeholder on both sides (the core is rendered with images allowed). Sorted by the worst pixel difference across widths ${WIDTHS.join(", ")} and light and dark.</p>
 ${rows}</body></html>`);
 fs.writeFileSync(path.join(out, "results.json"), JSON.stringify(results, null, 2));
 

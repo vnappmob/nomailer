@@ -121,7 +121,7 @@ fn a_documents_title_words_do_not_appear_in_the_result() {
 }
 
 /// Layer 2, step one: for each `.eml` in `NOMAILER_RENDER_DIR`, writes the
-/// original HTML part, the rendered document (images blocked) and the
+/// original HTML part, the rendered document (images allowed, so the comparison can treat pictures alike) and the
 /// results of the invariants into `NOMAILER_RENDER_OUT`, named by index.
 /// Prints counts only. Run through `scripts/render-compare.sh`.
 #[test]
@@ -141,7 +141,7 @@ fn render_folder_dump() {
         let outcome = checks::check(&std::fs::read(file).unwrap());
         let index = format!("{i:04}");
         let mut files = serde_json::Map::new();
-        if let (Some(o), Some(r)) = (&outcome.original_html, &outcome.rendered_html) {
+        if let (Some(o), Some(r)) = (&outcome.original_html, &outcome.rendered_images_html) {
             html += 1;
             std::fs::write(out.join(format!("{index}-original.html")), o).unwrap();
             std::fs::write(out.join(format!("{index}-rendered.html")), r).unwrap();

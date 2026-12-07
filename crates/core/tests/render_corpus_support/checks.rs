@@ -30,6 +30,9 @@ pub struct Outcome {
     pub original_html: Option<String>,
     /// The document rendered with images blocked.
     pub rendered_html: Option<String>,
+    /// The document rendered with images allowed, for the visual comparison
+    /// of layer 2 (which swaps every picture for one placeholder).
+    pub rendered_images_html: Option<String>,
     /// (invariant id, what was seen); never message text beyond counts and
     /// a few words that the invariant is about.
     pub failures: Vec<(&'static str, String)>,
@@ -59,6 +62,7 @@ pub fn check(raw: &[u8]) -> Outcome {
     let mut out = Outcome {
         original_html: original_html(raw),
         rendered_html: None,
+        rendered_images_html: None,
         failures: Vec::new(),
         kept: 1.0,
         original_words: 0,
@@ -87,7 +91,9 @@ pub fn check(raw: &[u8]) -> Outcome {
             }
             continue;
         };
-        if !allow {
+        if allow {
+            out.rendered_images_html = Some(doc.clone());
+        } else {
             out.rendered_html = Some(doc.clone());
         }
         let Some(original) = out.original_html.clone() else {
