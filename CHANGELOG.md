@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-07
+
 ### Added
 
 - **A warning before a suspicious link in a message opens.** NoMailer asks "This link looks suspicious" when a link's text shows one site but the link opens another, when the link opens a numeric address, when the address imitates letters from another alphabet, when it hides a user name before an @, or when the message is in Junk Email. The warning shows where the link really goes and why it asks; Don't open is the default, Open anyway opens it in your browser, and Copy link copies the address. Other links still open straight away. Desktop app on macOS.
@@ -330,7 +332,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.23...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.24...HEAD
+[0.1.24]: https://github.com/vnappmob/nomailer/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/vnappmob/nomailer/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/vnappmob/nomailer/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/vnappmob/nomailer/compare/v0.1.20...v0.1.21
