@@ -77,6 +77,9 @@ pub struct RenderedMessage {
     /// The sensitivity the sender marked the message with (card ux-97,
     /// D96); a label only, nothing is enforced.
     pub sensitivity: crate::sensitivity::Sensitivity,
+    /// The web links of the HTML body, each once (card ux-101, D97); the
+    /// `href` of a suspicious one is a stand-in address in [`Self::html`].
+    pub links: Vec<crate::links::MessageLink>,
 }
 
 /// Parses and sanitizes a raw RFC 5322 message. A message that cannot be
@@ -111,6 +114,18 @@ pub fn identity(raw: &[u8]) -> (Option<String>, Option<i64>) {
 /// decision of the user passes `false`.
 #[must_use]
 pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
+    render_in(raw, allow_images, crate::links::Placement::default())
+}
+
+/// Like [`render_with`], for a message at `place`: in Junk every web link
+/// asks before it opens, and in Sent or Drafts a differing link text does
+/// not (card ux-101, D97).
+#[must_use]
+pub fn render_in(
+    raw: &[u8],
+    allow_images: bool,
+    place: crate::links::Placement,
+) -> RenderedMessage {
     let Some(message) = MessageParser::default().parse(raw) else {
         return RenderedMessage {
             subject: None,
@@ -126,6 +141,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
             unsubscribe: None,
             importance: crate::importance::Importance::Normal,
             sensitivity: crate::sensitivity::Sensitivity::Normal,
+            links: Vec::new(),
         };
     };
     let has_html = message
@@ -134,6 +150,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         .is_some_and(|part| matches!(part.kind(), PartKind::Html));
     let mut shown = Vec::new();
     let mut trackers = crate::trackers::TrackerReport::default();
+    let mut links = Vec::new();
     let (html, blocked_remote) = if has_html {
         match message.body_html(0) {
             Some(html) => {
@@ -142,9 +159,10 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
                 } else {
                     Vec::new()
                 };
-                let clean = sanitize_message(&html, allow_images, parts);
+                let clean = sanitize_message(&html, allow_images, parts, Some(place));
                 shown = clean.shown_parts;
                 trackers = clean.trackers;
+                links = clean.links;
                 (
                     Some(html_document_with(&clean.html, allow_images)),
                     clean.blocked,
@@ -173,6 +191,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         unsubscribe: crate::unsubscribe::of(raw),
         importance: crate::importance::Importance::of(raw),
         sensitivity: crate::sensitivity::Sensitivity::of(raw),
+        links,
     }
 }
 
@@ -424,10 +443,13 @@ pub fn html_document_with(body: &str, allow_images: bool) -> String {
 }
 
 /// Like [`html_document`], with [`QUOTE_FRAME_STYLE`]: the document of the
-/// composer's quote frame. Remote images are never admitted there.
+/// composer's quote frame. Remote images are never admitted there, and its
+/// links lead nowhere: the frame cannot show the warning before a
+/// suspicious link (card ux-101), and the original is there to be read and
+/// sent, not followed. What is sent keeps the addresses.
 #[must_use]
 pub fn quote_document(body: &str) -> String {
-    framed(body, MESSAGE_CSP, QUOTE_FRAME_STYLE)
+    framed(&crate::links::inert(body), MESSAGE_CSP, QUOTE_FRAME_STYLE)
 }
 
 /// The frame's document. DNS prefetching is turned off so that the host
@@ -463,7 +485,7 @@ pub fn sanitize_html(html: &str) -> (String, usize) {
 /// pictures are removed: only [`render_with`] knows the message's parts.
 #[must_use]
 pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
-    let clean = sanitize_message(html, allow_images, Vec::new());
+    let clean = sanitize_message(html, allow_images, Vec::new(), None);
     (clean.html, clean.blocked)
 }
 
@@ -478,7 +500,7 @@ pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> Stri
     } else {
         Vec::new()
     };
-    sanitize_message(html, false, parts).html
+    sanitize_message(html, false, parts, None).html
 }
 
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
@@ -488,7 +510,7 @@ pub fn sanitize_html_reporting(
     html: &str,
     allow_images: bool,
 ) -> (String, usize, crate::trackers::TrackerReport) {
-    let clean = sanitize_message(html, allow_images, Vec::new());
+    let clean = sanitize_message(html, allow_images, Vec::new(), None);
     (clean.html, clean.blocked, clean.trackers)
 }
 
@@ -559,6 +581,8 @@ struct Sanitized {
     trackers: crate::trackers::TrackerReport,
     /// Attachment positions of the parts shown through `cid:` pictures.
     shown_parts: Vec<usize>,
+    /// The web links, when they were classified.
+    links: Vec<crate::links::MessageLink>,
 }
 
 /// Which `cid:` pictures have been resolved, and how many bytes all their
@@ -569,7 +593,16 @@ struct Resolved {
     bytes: usize,
 }
 
-fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> Sanitized {
+/// Sanitizes a body. With `links`, its web links are classified for a
+/// message at that place and suspicious ones get a stand-in address (card
+/// ux-101); without, as for the composer's copy of an original, the
+/// addresses stay real.
+fn sanitize_message(
+    html: &str,
+    allow_images: bool,
+    parts: Vec<InlinePart>,
+    links: Option<crate::links::Placement>,
+) -> Sanitized {
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&blocked);
     // Trackers are removed in every mode and counted apart (card ux-60,
@@ -639,11 +672,14 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
                 }
                 (_, "href") => {
                     let lower = value.trim_start().to_ascii_lowercase();
-                    (lower.starts_with("http:")
-                        || lower.starts_with("https:")
-                        || lower.starts_with("mailto:")
-                        || lower.starts_with('#'))
-                    .then(|| value.into())
+                    if lower.starts_with("http:") || lower.starts_with("https:") {
+                        // Serialized as the browser will read it, so the
+                        // check of card ux-101 sees what opens (D97).
+                        crate::links::canonical_web_href(value).map(Into::into)
+                    } else {
+                        (lower.starts_with("mailto:") || lower.starts_with('#'))
+                            .then(|| value.into())
+                    }
                 }
                 (_, "style") => {
                     let (kept, removed, found) =
@@ -659,6 +695,10 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
             },
         );
     let body = builder.clean(html).to_string();
+    let (body, links) = match links {
+        Some(place) if contains_ignore_case(&body, "href") => crate::links::rewrite(&body, place),
+        _ => (body, Vec::new()),
+    };
     let (styles, removed, sheet_trackers) = if contains_ignore_case(html, "<style") {
         style_blocks(html, allow_images)
     } else {
@@ -690,6 +730,7 @@ fn sanitize_message(html: &str, allow_images: bool, parts: Vec<InlinePart>) -> S
         blocked: blocked.load(Ordering::Relaxed) + removed,
         trackers: found,
         shown_parts,
+        links,
     }
 }
 
@@ -823,6 +864,49 @@ mod tests {
                 assert_eq!(blocked, 2);
             }
         }
+    }
+
+    #[test]
+    fn suspicious_links_get_a_stand_in_address_where_the_message_is() {
+        use crate::links::{LinkReason, Placement};
+        let raw = raw("Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <p><a href=\"HTTPS://Login.Example.NET/s\">billing.example.com</a> \
+             <a href=\"https://example.com/news\">News</a> \
+             <a href=\"https://nomailer-link.invalid/0123456789abcdef\">forged</a></p>\r\n");
+        let inbox = render(&raw);
+        let html = inbox.html.unwrap_or_default();
+        assert!(!html.contains("login.example.net"), "{html}");
+        assert!(!html.contains("0123456789abcdef"), "{html}");
+        assert!(html.contains("href=\"https://example.com/news\""), "{html}");
+        assert_eq!(inbox.links.len(), 2);
+        assert_eq!(inbox.links[0].url, "https://login.example.net/s");
+        assert_eq!(inbox.links[0].reasons, [LinkReason::TextMismatch]);
+        assert!(html.contains(&inbox.links[0].href));
+        let junk = render_in(
+            &raw,
+            false,
+            Placement {
+                junk: true,
+                own: false,
+            },
+        );
+        let html = junk.html.unwrap_or_default();
+        assert!(!html.contains("https://example.com/news"), "{html}");
+        assert_eq!(junk.links[1].reasons, [LinkReason::Junk]);
+        let sent = render_in(
+            &raw,
+            false,
+            Placement {
+                junk: false,
+                own: true,
+            },
+        );
+        assert!(sent.links.iter().all(|l| !l.suspicious()));
+        assert!(
+            sent.html
+                .unwrap_or_default()
+                .contains("href=\"https://login.example.net/s\"")
+        );
     }
 
     #[test]
@@ -1148,6 +1232,24 @@ mod tests {
     }
 
     #[test]
+    fn links_of_the_quote_frame_lead_nowhere() {
+        // The composer's read-only original cannot show the warning of card
+        // ux-101, so its links do not navigate at all.
+        let body = sanitize_html(
+            "<p><a href=\"https://login.example.net/\">billing.example.com</a> \
+             <a href=\"https://example.com/\">News</a></p>",
+        )
+        .0;
+        assert!(
+            body.contains("href=\"https://login.example.net/\""),
+            "{body}"
+        );
+        let html = quote_document(&body);
+        assert!(!html.contains("href"), "{html}");
+        assert!(html.contains("billing.example.com") && html.contains("News"));
+    }
+
+    #[test]
     fn quote_document_uses_the_quote_style_and_the_strict_policy() {
         let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>");
         assert!(html.contains(&format!("<style>{QUOTE_FRAME_STYLE}</style>")));
@@ -1419,7 +1521,7 @@ mod tests {
         // Every reference counts: the output holds a copy each time, so a
         // repeated picture uses up the total too (qa review of p4-18).
         let html = format!("{html}<img src=\"cid:p0@example.test\">");
-        let clean = sanitize_message(&html, false, parts);
+        let clean = sanitize_message(&html, false, parts, None);
         assert_eq!(clean.shown_parts, vec![0, 1, 2, 3]);
         assert_eq!(clean.html.matches("data:image/png").count(), 4);
     }
@@ -1434,7 +1536,7 @@ mod tests {
             size,
         }];
         let html = "<img src=\"cid:x@example.test\">".repeat(200);
-        let clean = sanitize_message(&html, false, parts);
+        let clean = sanitize_message(&html, false, parts, None);
         let shown = clean.html.matches("data:image/png").count();
         assert_eq!(shown, MAX_BODY_PICTURES_TOTAL / size);
         assert!(clean.html.len() < MAX_BODY_PICTURES_TOTAL / 3 * 4 + 64 * 1024);

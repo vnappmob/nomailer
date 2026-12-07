@@ -358,6 +358,7 @@ fn main() {
             commands::list_accounts,
             commands::discover_server,
             commands::open_link,
+            commands::open_mail_link,
             commands::add_account,
             subscription::preview_subscription,
             subscription::add_subscription,

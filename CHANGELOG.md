@@ -4,6 +4,11 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **A warning before a suspicious link in a message opens.** NoMailer asks "This link looks suspicious" when a link's text shows one site but the link opens another, when the link opens a numeric address, when the address imitates letters from another alphabet, when it hides a user name before an @, or when the message is in Junk Email. The warning shows where the link really goes and why it asks; Don't open is the default, Open anyway opens it in your browser, and Copy link copies the address. Other links still open straight away. Desktop app on macOS.
+- **See where a link goes before you click it.** Pointing at a link in a message, or moving to it with Tab, shows its full address at the bottom left of the reading pane, the conversation or the message window, with the site's name in bold. A suspicious link adds "Check before opening".
+
 ### Fixed
 
 - Links in received mail open in the system browser again on macOS, in builds that apply the application's Content Security Policy (card ux-100); Windows and Linux are unchanged.

@@ -18,7 +18,7 @@ use nomailer_core::backend::mail::MailboxRole;
 use nomailer_core::backend::mail::{ErrorKind, MailError};
 use nomailer_core::backend::submit::MailSubmission as _;
 use nomailer_core::compose::ReplyMode;
-use nomailer_core::message::{RenderedMessage, render, render_with};
+use nomailer_core::message::{RenderedMessage, render_in};
 use nomailer_core::model::{Account, AccountId, DraftId, EmailId, NewAccount, secret_key};
 use nomailer_core::model::{EmailListItem, MailboxId, SearchFilters};
 use nomailer_core::queue::{self, QueueError};
@@ -2251,12 +2251,18 @@ pub(crate) fn render_under(
     show_now: bool,
 ) -> Shown {
     use crate::config::ImageDecision;
-    let blocked = render(raw);
+    // Links ask first in Junk, and a differing link text does not in Sent
+    // or Drafts (card ux-101, D97).
+    let links = nomailer_core::links::Placement {
+        junk: place.junk,
+        own: place.own,
+    };
+    let blocked = render_in(raw, false, links);
     let sender = blocked.from.first().map(|a| a.email.clone());
     let images = crate::config::decide_images(settings, sender.as_deref(), place, show_now);
     // A message without remote references needs no second pass.
     let message = if images == ImageDecision::Allowed && blocked.blocked_remote > 0 {
-        render_with(raw, true)
+        render_in(raw, true, links)
     } else {
         blocked
     };

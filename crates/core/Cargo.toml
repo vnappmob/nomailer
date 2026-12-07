@@ -28,6 +28,12 @@ quick-xml = { version = "0.42.0", default-features = false }
 # SHA-256 for the PKCE challenge of the OAuth sign-in (card ux-62, D84);
 # already in the tree through backend-ics. Pure Rust, builds for wasm32.
 sha2 = "0.10.9"
+# Registrable domains for the suspicious-link check (card ux-101, D97): the
+# Public Suffix List compiled into Rust; no_std, no unsafe, builds for wasm32.
+psl = "2.1.273"
+# Shows punycode hosts as people read them (card ux-101); already in the
+# tree through `url`. Pure Rust, builds for wasm32.
+idna = "1.1.0"
 
 [lints]
 workspace = true

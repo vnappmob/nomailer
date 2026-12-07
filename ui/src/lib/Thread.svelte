@@ -9,6 +9,9 @@
   import { withZoom } from "./textZoom";
   import { addressLabel, longDate, shortDate } from "./format";
   import Icon from "./Icon.svelte";
+  import LinkChip from "./LinkChip.svelte";
+  import { linkHover, type HoveredLink } from "./linkHover";
+  import { showLinks } from "./mailLinks";
   import MessageHeader from "./MessageHeader.svelte";
   import { IS_MAC, shortcutFor, shortcutLabel } from "./shortcuts";
   import { CLICK_SLOP, conversationKey, expandedSet, headClickToggles, openingMessage, recall, remember, setAll } from "./threadView";
@@ -120,6 +123,23 @@
   let scroller = $state<HTMLDivElement | null>(null);
   let near = $state<Set<number>>(new Set());
   let loaded = $state<Record<number, Message | string>>({});
+  // The hover chip and the links of the loaded messages (card ux-101).
+  let hovered = $state<HoveredLink | null>(null);
+  let hoveredIn: number | null = null;
+  /** A frame's report: a link replaces the chip, and only the frame that showed it clears it. */
+  function hover(id: number, link: HoveredLink | null) {
+    if (link) {
+      hovered = link;
+      hoveredIn = id;
+    } else if (hoveredIn === id) {
+      hovered = null;
+      hoveredIn = null;
+    }
+  }
+  $effect(() => {
+    const stops = Object.values(loaded).map((m) => (typeof m === "object" ? showLinks(m.links) : () => {}));
+    return () => stops.forEach((stop) => stop());
+  });
   let watcher: IntersectionObserver | null = null;
 
   function watch(card: HTMLElement, id: number) {
@@ -336,6 +356,7 @@
               srcdoc={withZoom(m.html, zoom)}
               use:autoHeight={align}
               use:watchImages={(n) => (failed[row.id] = n)}
+              use:linkHover={(h) => hover(row.id, h)}
             ></iframe>
           {:else}
             <pre class="body text selectable">{m.text ?? ""}</pre>
@@ -346,6 +367,7 @@
       {/if}
     </section>
   {/each}
+  <LinkChip {hovered} anchor={scroller} />
 </div>
 
 <style>

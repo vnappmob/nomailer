@@ -11,6 +11,7 @@
   import { messagePrintDocument } from "../lib/printDoc";
   import PrintView from "../lib/PrintView.svelte";
   import Reader from "../lib/Reader.svelte";
+  import LinkWarningHost from "../lib/LinkWarningHost.svelte";
   import { emailIdFromSearch, messageWindowTitle } from "../lib/messageWindow";
   import { loadPrefs, refreshAppearance, savePref } from "../lib/prefs";
   import { zoomKey, zoomStep } from "../lib/textZoom";
@@ -310,6 +311,10 @@
   <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreItems} label="More actions" onclose={() => (moreMenu = null)} />
 {/if}
 <PrintView />
+{#if bridge}
+  <!-- Asks before a suspicious link of this message opens (card ux-101). -->
+  <LinkWarningHost {bridge} />
+{/if}
 
 <style>
   .window {

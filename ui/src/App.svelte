@@ -121,6 +121,7 @@
   import { loadQuotaLine, saveQuotaLine } from "./lib/quotaPref";
   import { describeWhen, isScheduled } from "./lib/sendLater";
   import Reader from "./lib/Reader.svelte";
+  import LinkWarningHost from "./lib/LinkWarningHost.svelte";
   import SelectionSummary from "./lib/SelectionSummary.svelte";
   import Toast from "./lib/Toast.svelte";
   import SkeletonRows from "./lib/SkeletonRows.svelte";
@@ -5402,6 +5403,10 @@
   {/key}
 {/if}
 
+{#if bridge}
+  <!-- Asks before a suspicious link of a message opens (card ux-101). -->
+  <LinkWarningHost {bridge} />
+{/if}
 {#if toast}
   {#key toast}
     <Toast text={toast.text} action={toast.undo ? (toast.actionLabel ?? "Undo") : undefined} onaction={toast.undo} seconds={toast.seconds} onclose={() => (toast = null)} />

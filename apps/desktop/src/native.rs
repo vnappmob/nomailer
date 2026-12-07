@@ -42,6 +42,9 @@ pub enum Navigation {
     OpenOutside,
     /// Anything else (files, other schemes): refused.
     Block,
+    /// A suspicious link of a message body (card ux-101, D97): the window
+    /// is told the link's id and asks the user; nothing opens here.
+    Warn(String),
 }
 
 /// The dev server the debug shell loads when built without `custom-protocol`.
@@ -65,6 +68,9 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
                 dev_server && plain && host == DEV_ORIGIN.0 && url.port() == Some(DEV_ORIGIN.1);
             if bundled || dev {
                 Navigation::Allow
+            } else if host.trim_end_matches('.') == nomailer_core::links::WARN_HOST {
+                nomailer_core::links::warning_id(url.as_str())
+                    .map_or(Navigation::Block, |id| Navigation::Warn(id.to_owned()))
             } else if host.is_empty() {
                 Navigation::Block
             } else {
@@ -76,10 +82,23 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
     }
 }
 
+/// The event that tells a window to ask about a suspicious link; its
+/// payload is the link's id.
+pub const MAIL_LINK_EVENT: &str = "mail-link";
+
 /// Applies [`navigation`]: true lets the webview navigate.
-fn on_navigation(url: &Url) -> bool {
+fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
     match navigation(url, cfg!(debug_assertions)) {
         Navigation::Allow => true,
+        Navigation::Warn(id) => {
+            use tauri::Emitter;
+            // To this window only: the UI listens on its own window, so
+            // another window showing the same message does not ask too.
+            if let Err(error) = webview.emit_to(webview.label(), MAIL_LINK_EVENT, id) {
+                logging::warn("app", &format!("cannot ask about a link: {error}"));
+            }
+            false
+        }
         Navigation::OpenOutside => {
             // The address is not logged: it may hold personal data.
             if let Err(error) = open_outside(url) {
@@ -155,6 +174,18 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A web address the user chose to open after the warning of a suspicious
+/// link (card ux-101): `http:` or `https:` with a host, under the same rule
+/// as a click in a message ([`navigation`] opens it outside), so never the
+/// app's own pages or the stand-in host.
+#[must_use]
+pub fn mail_link(address: &str) -> Option<Url> {
+    let url = Url::parse(address.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && navigation(&url, cfg!(debug_assertions)) == Navigation::OpenOutside)
+        .then_some(url)
+}
+
 /// Opens a web or mail address with the system's handler.
 pub fn open_outside(url: &Url) -> std::io::Result<()> {
     let url = &outside_url(url);
@@ -174,7 +205,7 @@ pub fn open_outside(url: &Url) -> std::io::Result<()> {
 /// to every webview of the app, including windows opened later.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("native-window")
-        .on_navigation(|_, url| on_navigation(url))
+        .on_navigation(on_navigation)
         .on_webview_ready(|webview| configure(&webview))
         .build()
 }
@@ -548,6 +579,47 @@ mod tests {
             "https://tauri.localhost/", // only plain http is the bundled UI
         ] {
             assert_eq!(navigation(&url(s), false), Navigation::OpenOutside, "{s}");
+        }
+    }
+
+    #[test]
+    fn suspicious_links_of_mail_ask_first() {
+        let id = "0123456789abcdef";
+        assert_eq!(
+            navigation(&url(&format!("https://nomailer-link.invalid/{id}")), false),
+            Navigation::Warn(id.to_owned())
+        );
+        // Anything else on the reserved host is neither a warning nor opened.
+        for s in [
+            "https://nomailer-link.invalid/0123456789ABCDEF",
+            "https://nomailer-link.invalid/x",
+            "https://nomailer-link.invalid/0123456789abcdef?x=1",
+            "https://user@nomailer-link.invalid/0123456789abcdef",
+            "https://nomailer-link.invalid:8443/0123456789abcdef",
+            "http://nomailer-link.invalid/0123456789abcdef",
+            "https://NOMAILER-LINK.INVALID./0123456789abcdef",
+        ] {
+            assert_eq!(navigation(&url(s), false), Navigation::Block, "{s}");
+        }
+    }
+
+    #[test]
+    fn confirmed_mail_links_open_only_web_addresses() {
+        assert_eq!(
+            mail_link("https://203.0.113.7/a").map(|u| u.to_string()),
+            Some("https://203.0.113.7/a".into())
+        );
+        assert!(mail_link(" http://user@example.test/ ").is_some());
+        for s in [
+            "mailto:a@example.test",
+            "file:///etc/hosts",
+            "javascript:alert(1)",
+            "https://nomailer-link.invalid/0123456789abcdef",
+            "http://tauri.localhost/index.html",
+            "tauri://localhost/",
+            "not a url",
+        ] {
+            assert!(mail_link(s).is_none(), "{s}");
         }
     }
 

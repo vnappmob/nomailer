@@ -15,7 +15,10 @@
 //!   view object, not to the screen, and AppKit's methods that would show a
 //!   menu are replaced in this process so that nothing is ever shown;
 //! - the navigation policy: links open outside (through a fake `open` on
-//!   `PATH`, so no browser starts), everything else is refused;
+//!   `PATH`, so no browser starts), a suspicious link of mail (card ux-101)
+//!   opens nothing and tells the window, everything else is refused;
+//! - that the page can read which link of a sandboxed message frame is
+//!   under the pointer or focused (the hover chip of card ux-101);
 //! - keys a browser uses for reload, zoom, history and the inspector;
 //! - with the built UI (`ui/dist`), its styles and its context-menu handling.
 //!
@@ -139,6 +142,8 @@ mod mac {
   srcdoc="<body style='margin:0'><a href='https://example.test/frame2' style='display:block;height:40px;font:16px sans-serif'>Same origin frame</a></body>"></iframe>
 <iframe id="frame3" class="at" style="left:650px;top:300px;height:80px;border:0;width:140px" sandbox="allow-same-origin" referrerpolicy="no-referrer"
   srcdoc="<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='x-dns-prefetch-control' content='off'><meta name='referrer' content='no-referrer'><meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'&quot;></head><body style='margin:0'><a href='https://example.test/frame3' rel='noopener noreferrer' style='display:block;height:40px;font:16px sans-serif'>App frame</a></body></html>"></iframe>
+<iframe id="frame4" class="at" style="top:400px;height:80px;border:0" sandbox="allow-same-origin" referrerpolicy="no-referrer"
+  srcdoc="<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'&quot;></head><body style='margin:0'><a href='https://nomailer-link.invalid/0123456789abcdef' rel='noopener noreferrer' style='display:block;height:40px;font:16px sans-serif'>billing.example.com</a></body></html>"></iframe>
 <script>window.marker = String(Math.random());</script>
 </body></html>"#;
 
@@ -888,7 +893,8 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             calibrate(check, (400.0, 500.0));
             webkit_menus(check);
         }
-        navigation(check, opens, &marker);
+        navigation(handle, check, opens, &marker);
+        frame_hover(check);
         keys(handle, check, &marker);
         thread_frames(thread);
         wide_frames(thread);
@@ -1588,7 +1594,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
     }
 
     /// The navigation policy, in the real webview.
-    fn navigation(check: &WebviewWindow, opens: &FakeOpen, marker: &Value) {
+    fn navigation(handle: &AppHandle, check: &WebviewWindow, opens: &FakeOpen, marker: &Value) {
         verify(
             "navigation: the fake `open` is the one the shell runs",
             opens.works,
@@ -1640,6 +1646,31 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                 || format!("opened {:?}", opens.lines()),
             );
         }
+        // A suspicious link of a message (card ux-101): its stand-in address
+        // opens nothing and the window is told the id.
+        let (tx, rx) = mpsc::channel();
+        let listener = handle.listen_any(native::MAIL_LINK_EVENT, move |event| {
+            let _ = tx.send(event.payload().to_owned());
+        });
+        let before = opens.lines().len();
+        let v = eval(
+            check,
+            "(() => { const r = document.getElementById('frame4').getBoundingClientRect(); return [r.x + 20, r.y + 20]; })()",
+        );
+        click(
+            check,
+            (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)),
+            false,
+        );
+        let told = rx.recv_timeout(Duration::from_secs(3)).ok();
+        handle.unlisten(listener);
+        verify(
+            "navigation: a suspicious link of mail tells the window and opens nothing",
+            told.as_deref() == Some("\"0123456789abcdef\"")
+                && stays(check, marker)
+                && opens.lines().len() == before,
+            || format!("told {told:?}, opened {:?}", &opens.lines()[before..]),
+        );
         let before = opens.lines().len();
         for (name, script) in [
             ("a file address", "location.href = 'file:///etc/hosts'"),
@@ -1666,6 +1697,86 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             after.len() == before,
             || format!("{:?}", &after[before..]),
         );
+    }
+
+    /// The page reads which link of a sandboxed frame without script is
+    /// under the pointer, after a real mouse move (card ux-101: listeners
+    /// in the frame do not run, so the hover chip reads the frame's state).
+    fn frame_hover(check: &WebviewWindow) {
+        let v = eval(
+            check,
+            "(() => { const r = document.getElementById('frame2').getBoundingClientRect(); return [r.x + 20, r.y + 20]; })()",
+        );
+        let point = (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0));
+        let shift = SHIFT
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(label, _)| label == check.label())
+            .map_or((0.0, 0.0), |(_, s)| *s);
+        let at = (point.0 + shift.0, point.1 + shift.1);
+        // A synthetic mouse move does not update hover in a hidden window
+        // (seen 2026-12-07: not even for a link of the page itself), so the
+        // button goes down on the link, which does, and comes up outside
+        // the frame, so that no click happens.
+        with_view(check, move |view| send_button(view, at, true));
+        let read = "(() => { const f = document.getElementById('frame2'); const a = f.contentDocument.querySelector('a:hover'); return [f.matches(':hover'), a ? a.getAttribute('href') : null]; })()";
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut seen = eval(check, read);
+        while seen[1].is_null() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            seen = eval(check, read);
+        }
+        let outside = (10.0 + shift.0, 20.0 + shift.1);
+        with_view(check, move |view| send_button(view, outside, false));
+        verify(
+            "hover: the page reads the link under the pointer in a sandboxed frame",
+            seen[0] == Value::Bool(true) && seen[1] == "https://example.test/frame2",
+            || format!("read {seen}"),
+        );
+        let focused = eval(
+            check,
+            "(() => { const d = document.getElementById('frame4').contentDocument; d.querySelector('a').focus(); return d.activeElement ? d.activeElement.getAttribute('href') : null; })()",
+        );
+        verify(
+            "hover: the page reads the focused link of a sandboxed frame",
+            focused == "https://nomailer-link.invalid/0123456789abcdef",
+            || format!("read {focused}"),
+        );
+    }
+
+    /// Sends a synthetic left button press (`down`) or release to the view
+    /// object.
+    fn send_button(view: &AnyObject, css: (f64, f64), down: bool) {
+        let (kind, selector) = if down {
+            (1usize, sel!(mouseDown:))
+        } else {
+            (2, sel!(mouseUp:))
+        };
+        // SAFETY: public AppKit API on the main thread, as in `send_mouse`.
+        unsafe {
+            let window: *mut AnyObject = msg_send![view, window];
+            let number: isize = match window.as_ref() {
+                Some(w) => msg_send![w, windowNumber],
+                None => 0,
+            };
+            let location: Point = msg_send![view, convertPoint: Point { x: css.0, y: css.1 }, toView: std::ptr::null_mut::<AnyObject>()];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                mouseEventWithType: kind,
+                location: location,
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: number,
+                context: std::ptr::null_mut::<AnyObject>(),
+                eventNumber: 0isize,
+                clickCount: 1isize,
+                pressure: 1.0f32
+            ];
+            if let Some(event) = event.as_ref() {
+                let _: () = msg_send![view, performSelector: selector, withObject: event];
+            }
+        }
     }
 
     /// Keys a browser binds: none reloads, zooms, goes back or opens the

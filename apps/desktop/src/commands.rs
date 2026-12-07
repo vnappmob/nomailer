@@ -444,6 +444,44 @@ pub(crate) struct MessageDto {
     /// message so (card ux-97, D96); absent for normal.
     #[serde(skip_serializing_if = "Option::is_none")]
     sensitivity: Option<&'static str>,
+    /// The web links of the body (card ux-101, D97).
+    links: Vec<LinkDto>,
+}
+
+/// A web link of a message body (card ux-101, D97): what the hover chip
+/// and the warning before a suspicious link show.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkDto {
+    /// The `href` as the document carries it (a stand-in address for a
+    /// suspicious link).
+    href: String,
+    url: String,
+    host: String,
+    ascii_host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registrable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shown_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    userinfo: Option<String>,
+    /// `userinfo`, `mismatch`, `numeric`, `punycode`, `junk`, in that order.
+    reasons: Vec<&'static str>,
+}
+
+impl From<nomailer_core::links::MessageLink> for LinkDto {
+    fn from(l: nomailer_core::links::MessageLink) -> Self {
+        Self {
+            href: l.href,
+            url: l.url,
+            host: l.host,
+            ascii_host: l.ascii_host,
+            registrable: l.registrable,
+            shown_host: l.shown_host,
+            userinfo: l.userinfo,
+            reasons: l.reasons.iter().map(|r| r.as_str()).collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -917,6 +955,15 @@ pub struct FoundServerDto {
 #[tauri::command]
 pub fn open_link(url: String) -> Result<(), String> {
     let url = https_link(&url).ok_or("Only secure web addresses (https) can be opened.")?;
+    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+}
+
+/// Opens a link of a message body after the user confirmed the warning of
+/// a suspicious link (card ux-101, D97): any web address a click in the
+/// message would open, `http:` included.
+#[tauri::command]
+pub fn open_mail_link(url: String) -> Result<(), String> {
+    let url = crate::native::mail_link(&url).ok_or("Only web addresses can be opened.")?;
     crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
 }
 
@@ -1880,6 +1927,7 @@ pub(crate) fn message_dto(
         importance: importance_name(m.importance),
         sensitivity: (m.sensitivity != nomailer_core::sensitivity::Sensitivity::Normal)
             .then(|| m.sensitivity.as_str()),
+        links: m.links.into_iter().map(Into::into).collect(),
         unsubscribe: m
             .unsubscribe
             .and_then(|u| u.action(true))
