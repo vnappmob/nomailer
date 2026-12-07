@@ -7,6 +7,11 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Added
 
 - **Answer a meeting invitation in the message's own window.** A message you open in its own window now shows the invitation card above the text, with Accept, Tentative, Decline, Propose new time, and Remove from calendar for a cancelled meeting. If the server refuses your answer, the card says so, as in the main window. The window stays open after you answer.
+- **More table commands in the composer.** The Table menu, also on a right click in a table, can merge and split cells, shade cells, set borders, make the columns even, and open Table properties for the table's width, alignment, borders, cell padding and a header row. Drag a column's border to change its width, or double-click it to fit the text.
+- **Find and replace in the message you're writing.** Cmd+F finds text in the message and the original you're replying to, with Match case and Whole words; Option+Cmd+F also replaces, keeping the formatting. Word count in the More menu counts words, characters and paragraphs, with or without the original.
+- **Write a message in plain text.** "Switch to plain text" in the More menu removes the formatting after asking, keeps tables, lists and links as lines of text, and moves pictures to attachments. The message is sent as plain text only. "Switch to HTML" goes back, without the formatting that was removed.
+- **@mention people.** Type @ and a few letters in the message to pick someone from your contacts or directory; their name becomes a link to their address and they are added to To, with Undo.
+- **Mark a message Personal, Private or Confidential.** Options in the composer has Sensitivity under Importance. Recipients see "Please treat this as Confidential" (or the level you chose), and a reply or forward keeps the level of the original. When you receive such a message, a bar above it says so. It is a label only: NoMailer does not stop anyone forwarding or printing the message.
 
 ### Changed
 
