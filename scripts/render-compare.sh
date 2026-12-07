@@ -7,14 +7,14 @@
 # never copied into the repository, and the output goes outside it.
 #
 # Usage: scripts/render-compare.sh <dir-of-eml> [out-dir]
-#   out-dir defaults to ~/PILITI/nomailer-notes/ux-104/report and is refused
+#   out-dir defaults to ${TMPDIR:-/tmp}/nomailer-render-report and is refused
 #   when it lies inside a checkout of the repository.
 # Needs `npm --prefix ui ci` once and `npx --prefix ui playwright install webkit`
 # once (a download of about 86 MB). No server and no port are used.
 set -eu
 cd "$(dirname "$0")/.."
 in="${1:?usage: scripts/render-compare.sh <dir-of-eml> [out-dir]}"
-out="${2:-$HOME/PILITI/nomailer-notes/ux-104/report}"
+out="${2:-${TMPDIR:-/tmp}/nomailer-render-report}"
 [ -d "$in" ] || { echo "not a directory: $in" >&2; exit 2; }
 mkdir -p "$out"
 in="$(cd "$in" && pwd -P)"
