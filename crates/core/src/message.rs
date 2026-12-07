@@ -621,6 +621,10 @@ fn sanitize_message(
     let mut builder = ammonia::Builder::default();
     builder
         .add_tags(["font", "center"])
+        // A full document's `<title>` names the page, not the message: its
+        // text would otherwise show above the body (ammonia drops only the
+        // tag).
+        .add_clean_content_tags(["title"])
         .add_generic_attributes([
             "style",
             "class",
@@ -786,6 +790,16 @@ fn style_blocks(html: &str, allow_images: bool) -> (String, usize, crate::tracke
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_title_of_a_full_document_is_not_shown() {
+        let (clean, _) = sanitize_html(
+            "<html><head><title>Newsletter title</title></head>\
+             <body><p>Body text</p></body></html>",
+        );
+        assert!(!clean.contains("Newsletter title"), "{clean}");
+        assert!(clean.contains("Body text"), "{clean}");
+    }
+
     #[test]
     fn identity_reads_the_message_id_and_date() {
         let raw = b"Message-ID: <abc@example.test>\r\nDate: Tue, 22 Nov 2026 09:05:00 +0000\r\nSubject: x\r\n\r\nbody";
