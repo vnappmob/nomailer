@@ -5,6 +5,12 @@ CLAUDE.local.md
 # Per-checkout Cargo settings (local build directory, runner)
 /.cargo/
 
+# Fuzzing (card ux-104): the run-time corpus, crashes and build output; the
+# seeds, regression inputs and the lock file under fuzz/ are kept
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/target/
+
 # OS
 .DS_Store
 Thumbs.db
