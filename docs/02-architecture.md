@@ -341,6 +341,15 @@ D93. The toolbar, menus and dialogs are described in `docs/06-design-system.md`,
 - **Not built.** "Attach as file" on the picture bar; turning Word's list paragraphs into lists; scaling a picture's file down; an emoji panel of NoMailer's own.
 - **Tests.** Core: `crates/core/src/compose.rs` (`width`, `height` and `alt`, also empty, survive `sanitize_composed` and `inline_images`; out-of-range sizes are dropped). UI: `ui/tests/pasteClean.test.mjs`, `ui/tests/toolbarFit.test.mjs` and the picture helpers in `ui/tests/composerFormat.test.mjs`; `ui/e2e/ux-94.spec.ts` (overflow at 820 and 560 px, paste options, picture resize and alt text, the link dialog with Mod+K, the new shortcuts).
 
+### Editor package (card ux-99)
+
+D94. The message editor is the package `@nomailer/editor` in `ui/packages/editor`, an npm workspace of `ui/` (`"workspaces": ["packages/*"]` in `ui/package.json`), so `npm --prefix ui ci` installs it and the UI imports it by name.
+
+- **Contents.** The TipTap editor factory with the extension sets of the composer, the signature editor and the template editor; NoMailer's extensions and helpers now in `ui/src/lib` (`composerKeys.ts`, `pictureView.ts`, `quoteBlock.ts`, `pasteClean.ts`, `composerFormat.ts`, `toolbarFit.ts`, `linkDialog.ts`); the formatting toolbar, `LinkDialog.svelte` and `AltTextDialog.svelte`; their unit tests.
+- **Boundary.** The package imports nothing from `ui/src`. The app passes in what the editor shows or calls (the default font, the signature and template lists, the paste and drop handlers for files, the emoji command, the strings it shows) as options and callbacks, and reads back HTML and events. A check in `scripts/ci.sh` fails if a file under `ui/packages/editor` imports from `ui/src` or `@tauri-apps/`.
+- **What stays in the app.** The composer window (recipients, subject, attachments, send, drafts), signatures and templates as data, and the bridge. The core keeps the allow-list of what is sent (`sanitize_composed`, invariant 7).
+- **Later.** Moving the package to a repository of its own means moving the directory, giving it its own CI and publishing it; the decision to do so is a new decision-log entry.
+
 ### Compose
 
 The composer opens in place of the reading pane; a separate window is deferred. It has From (an identity), To, Cc, Bcc, Subject and a TipTap editor (StarterKit with links) with bold, italic, bulleted and numbered lists and links. The draft is saved locally and queued for the server five seconds after the last change, and when the composer closes. Opening a message in the Drafts mailbox whose `Message-ID` matches a local draft reopens it in the composer; drafts made by other clients open read-only. Whether TipTap's output renders well in Outlook and Gmail is checked by hand after slice 2 (see open questions).
