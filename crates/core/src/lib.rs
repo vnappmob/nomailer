@@ -25,6 +25,7 @@ pub mod followup;
 pub mod housekeeping;
 pub mod import;
 pub mod importance;
+pub mod links;
 pub mod message;
 pub mod mime;
 pub mod model;

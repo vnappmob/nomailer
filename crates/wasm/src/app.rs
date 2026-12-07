@@ -19,7 +19,7 @@ use nomailer_core::backend::mail::{ErrorKind, MailBackend, MailError, MailboxRol
 use nomailer_core::backend::pim::{Availability, PimBackend, PimKind};
 use nomailer_core::backend::submit::MailSubmission as _;
 use nomailer_core::compose::ReplyMode;
-use nomailer_core::message::{RenderedMessage, render, render_with};
+use nomailer_core::message::{RenderedMessage, render_in};
 use nomailer_core::model::{
     Account, AccountId, EmailId, EmailListItem, MailboxId, NewAccount, SearchFilters, secret_key,
 };
@@ -636,11 +636,10 @@ pub async fn load_message(
 ) -> Result<(RenderedMessage, bool), String> {
     let raw = raw(app, email).await?;
     let junk = in_junk(app, email).map_err(|e| store_error(&e))?;
-    let mut message = if show_images && !junk {
-        render_with(&raw, true)
-    } else {
-        render(&raw)
-    };
+    // In Junk every web link asks first (card ux-101); the web client has
+    // no navigation policy, so such a link opens nothing there.
+    let links = nomailer_core::links::Placement { junk, own: false };
+    let mut message = render_in(&raw, show_images && !junk, links);
     if message.unsubscribe.is_some() && !may_unsubscribe(app, email).map_err(|e| store_error(&e))? {
         message.unsubscribe = None;
     }

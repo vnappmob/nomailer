@@ -27,6 +27,7 @@ fn main() {
             "list_accounts",
             "discover_server",
             "open_link",
+            "open_mail_link",
             "add_account",
             "add_imap_account",
             "start_oauth_sign_in",
