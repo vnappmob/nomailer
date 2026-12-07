@@ -6,12 +6,12 @@
 //! and so on) and what the message hides in its own `style` or `hidden`
 //! attribute (`display:none`, `visibility:hidden`, `mso-hide:all`,
 //! `max-height:0` with `overflow:hidden`). Hiding done by a class in a style
-//! block is not seen. It treats `noscript` as visible, as a frame without
-//! scripts does. The sanitized document and the original are read by the same
+//! block is not seen. It skips `noscript`, which the sanitizer drops with its
+//! content as mail clients do (card ux-105). The sanitized document and the original are read by the same
 //! code, so a difference between them is the sanitizer's.
 
 const SKIPPED: &[&str] = &[
-    "head", "title", "script", "style", "template", "meta", "link", "base",
+    "head", "title", "script", "style", "template", "meta", "link", "base", "noscript",
     // The sanitizer removes `svg` and `math` and their text on purpose
     // (invariant 7).
     "svg", "math",

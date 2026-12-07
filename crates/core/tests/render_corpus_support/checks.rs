@@ -41,13 +41,16 @@ pub struct Outcome {
     pub new_words: Vec<String>,
 }
 
+/// The original HTML part, decoded by the core's charset rules (card
+/// ux-105), so the invariants compare words, not decodings; the corpus
+/// test `legacy_charsets_are_decoded` checks the decoding itself.
 fn original_html(raw: &[u8]) -> Option<String> {
     let message = MessageParser::default().parse(raw)?;
     let html = message.html_body().next()?;
     if !matches!(html.kind(), PartKind::Html) {
         return None;
     }
-    message.body_html(0).map(|h| h.into_owned())
+    nomailer_core::charset::html_body(&message).map(|h| h.into_owned())
 }
 
 fn counts(words: &[String]) -> BTreeMap<&str, usize> {

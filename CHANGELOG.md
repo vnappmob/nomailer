@@ -4,6 +4,12 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Text in some messages no longer shows wrong characters.** Messages that claim to be plain ASCII but contain accented or non-Latin letters, and messages whose character set is named only inside the message's HTML, now show their letters correctly.
+- **Hidden parts of a message stay hidden.** Content a sender marked as hidden, and fallback content meant for browsers without scripts, no longer appears in the message, so the code of tracking pictures no longer shows as text.
+- **Words no longer run together** where a message contained form fields, scrolling text or other elements NoMailer removes.
+
 ## [0.1.25] - 2026-12-07
 
 ### Added

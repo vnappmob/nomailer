@@ -422,11 +422,7 @@ pub fn check_fragment(html: &str, allow_images: bool) -> Result<Scan, String> {
             if URL_ATTRIBUTES.contains(&name.as_str()) {
                 let url = normalized_url(value);
                 for scheme in ["javascript:", "vbscript:", "livescript:", "mocha:"] {
-                    // Known finding, skipped here and kept as an ignored
-                    // regression test: `cite` keeps a script URL
-                    // (`cite_attribute_keeps_script_urls` in
-                    // `tests/sanitizer_fuzz.rs`). No browser follows `cite`.
-                    if url.starts_with(scheme) && name != "cite" {
+                    if url.starts_with(scheme) {
                         return Err(format!("{scheme} in {name} of <{}>", tag.name));
                     }
                 }

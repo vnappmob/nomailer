@@ -1406,11 +1406,10 @@ pub fn reply_seed(raw: &[u8], mode: ReplyMode, own: &[String]) -> Option<ReplySe
 
     // The original body, sanitized like the reading pane, never raw, with
     // its own pictures resolved (card ux-91, D89).
-    let original_text = message
-        .body_text(0)
+    let original_text = crate::charset::text_body(&message)
         .map(|t| t.replace("\r\n", "\n").trim_end().to_owned())
         .unwrap_or_default();
-    let (body_html, complex) = match message.body_html(0) {
+    let (body_html, complex) = match crate::charset::html_body(&message) {
         Some(html) if is_html_part(&message) => {
             let clean = crate::message::sanitize_original(&message, &html);
             let complex = is_complex_original(&clean);

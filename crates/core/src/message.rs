@@ -152,7 +152,7 @@ pub fn render_in(
     let mut trackers = crate::trackers::TrackerReport::default();
     let mut links = Vec::new();
     let (html, blocked_remote) = if has_html {
-        match message.body_html(0) {
+        match crate::charset::html_body(&message) {
             Some(html) => {
                 let parts = if contains_ignore_case(&html, "cid:") {
                     inline_parts(&message)
@@ -183,7 +183,7 @@ pub fn render_in(
         to: addresses(message.to()),
         cc: addresses(message.cc()),
         date: message.date().map(|d| d.to_timestamp()),
-        text: message.body_text(0).map(|t| t.into_owned()),
+        text: crate::charset::text_body(&message).map(|t| t.into_owned()),
         html,
         blocked_remote,
         trackers,
@@ -625,6 +625,11 @@ fn sanitize_message(
         // text would otherwise show above the body (ammonia drops only the
         // tag).
         .add_clean_content_tags(["title"])
+        // `noscript` is dropped with its content (card ux-105): the frame
+        // runs no scripts, but the parser reads the content as text, so its
+        // markup would show as source; it holds nothing a reader needs, and
+        // in mail it mostly holds tracking pixels. Mail clients drop it too.
+        .add_clean_content_tags(["noscript"])
         .add_generic_attributes([
             "style",
             "class",
@@ -639,6 +644,8 @@ fn sanitize_message(
             "cellspacing",
             "face",
             "size",
+            // Content the sender hid stays hidden (card ux-105).
+            "hidden",
         ])
         // `data` is needed for inline images and `cid` for pictures of the
         // message itself; the filter below limits both to images and keeps
@@ -674,7 +681,9 @@ fn sanitize_message(
                         None
                     }
                 }
-                (_, "href") => {
+                // `cite` is a URL too: the same filter, so no script URL
+                // survives in it (card ux-105).
+                (_, "href" | "cite") => {
                     let lower = value.trim_start().to_ascii_lowercase();
                     if lower.starts_with("http:") || lower.starts_with("https:") {
                         // Serialized as the browser will read it, so the
@@ -698,7 +707,7 @@ fn sanitize_message(
                 _ => Some(value.into()),
             },
         );
-    let body = builder.clean(html).to_string();
+    let body = builder.clean(&separate_removed_elements(html)).to_string();
     let (body, links) = match links {
         Some(place) if contains_ignore_case(&body, "href") => crate::links::rewrite(&body, place),
         _ => (body, Vec::new()),
@@ -735,6 +744,66 @@ fn sanitize_message(
         trackers: found,
         shown_parts,
         links,
+    }
+}
+
+/// Elements the sanitizer removes, keeping their text, that a browser lays
+/// out as blocks or boxes of their own, so the text on either side of them
+/// reads as separate words: form controls, `marquee` and the block
+/// elements outside the allow-list. Removing such a tag must not glue
+/// `One</option><option>Two` into one word (card ux-105).
+const SEPARATING_ELEMENTS: &[&str] = &[
+    "address", "button", "datalist", "dialog", "dir", "fieldset", "form", "input", "legend",
+    "main", "marquee", "menu", "meter", "optgroup", "option", "output", "progress", "search",
+    "section", "select", "textarea",
+];
+
+/// `html` with a space before every start or end tag of a
+/// [`SEPARATING_ELEMENTS`] element that follows other text, so the words
+/// on either side stay apart once the tag is removed. A space is never
+/// markup, and the result is sanitized like any other input, so this
+/// changes what text is shown, never what is allowed.
+fn separate_removed_elements(html: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = html.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(lt) = bytes[i..].iter().position(|&b| b == b'<') {
+        let at = i + lt;
+        i = at + 1;
+        let name_start = if bytes.get(at + 1) == Some(&b'/') {
+            at + 2
+        } else {
+            at + 1
+        };
+        let name_len = bytes[name_start.min(bytes.len())..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphabetic())
+            .count();
+        let name = &html[name_start.min(html.len())..(name_start + name_len).min(html.len())];
+        let ends = bytes
+            .get(name_start + name_len)
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'));
+        let after_text = at > 0 && !bytes[at - 1].is_ascii_whitespace();
+        if name_len > 0
+            && ends
+            && after_text
+            && SEPARATING_ELEMENTS
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(name))
+        {
+            let out = out.get_or_insert_with(|| String::with_capacity(html.len() + 64));
+            out.push_str(&html[copied..at]);
+            out.push(' ');
+            copied = at;
+        }
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(&html[copied..]);
+            std::borrow::Cow::Owned(out)
+        }
+        None => std::borrow::Cow::Borrowed(html),
     }
 }
 
@@ -1575,6 +1644,71 @@ mod tests {
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
         assert_eq!(base64_encode(&[0xff, 0xfe]), "//4=");
+    }
+
+    #[test]
+    fn noscript_is_dropped_with_its_content() {
+        let (out, _) = sanitize_html(
+            "<p>a</p><noscript><p>words</p><img src=\"https://t.example.test/p.gif\"></noscript><p>b</p>",
+        );
+        assert_eq!(out, "<p>a</p><p>b</p>");
+    }
+
+    #[test]
+    fn the_hidden_attribute_is_kept() {
+        let (out, _) = sanitize_html("<p hidden>x</p><div hidden=\"until-found\">y</div>");
+        assert!(out.contains("<p hidden=\"\">x</p>"), "{out}");
+        assert!(out.contains("<div hidden=\"until-found\">y</div>"), "{out}");
+    }
+
+    #[test]
+    fn cite_goes_through_the_link_filter() {
+        for bad in [
+            "javascript:alert(1)",
+            "&Tab;javascript:alert(1)",
+            "jav&#x09;ascript:alert(1)",
+            "data:text/html,x",
+            "vbscript:x",
+        ] {
+            let (out, _) = sanitize_html(&format!(
+                "<blockquote cite=\"{bad}\">x</blockquote><q cite=\"{bad}\">y</q>"
+            ));
+            assert!(!out.contains("cite="), "{bad}: {out}");
+        }
+        let (out, _) =
+            sanitize_html("<blockquote cite=\"https://www.example.test/a\">x</blockquote>");
+        assert!(out.contains("cite=\"https://www.example.test/a\""), "{out}");
+    }
+
+    #[test]
+    fn removed_elements_keep_the_words_around_them_apart() {
+        let (out, _) = sanitize_html(
+            "<p>Pick<select><option>One<option>Two</select>or<textarea>Area</textarea>end</p>\
+             <marquee>Moving</marquee><blink>Blinking</blink><section>A</section><section>B</section>",
+        );
+        // Runs of spaces collapse in the frame, as in any HTML.
+        let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        for word in [
+            "Pick One",
+            "One Two",
+            "Two or",
+            "or Area",
+            "Area end",
+            "Moving Blinking",
+            "A B",
+        ] {
+            assert!(out.contains(word), "{word:?} missing: {out}");
+        }
+        for tag in ["<select", "<option", "<textarea", "<marquee", "<section"] {
+            assert!(!out.contains(tag), "{tag} kept: {out}");
+        }
+        // Inline elements and existing spaces are left alone.
+        assert_eq!(
+            separate_removed_elements("caf<b>e</b> <select>"),
+            "caf<b>e</b> <select>"
+        );
+        assert_eq!(separate_removed_elements("a<selection>b"), "a<selection>b");
+        assert_eq!(separate_removed_elements("a</OPTION>"), "a </OPTION>");
     }
 
     #[test]
