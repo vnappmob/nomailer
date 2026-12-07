@@ -219,7 +219,7 @@ pub async fn open_message(handle: AppHandle, email_id: i64) -> Result<(), String
     let builder = WebviewWindowBuilder::new(&handle, &label, WebviewUrl::App(url.into()))
         .title("Message")
         .inner_size(860.0, 720.0)
-        .min_inner_size(520.0, 360.0)
+        .min_inner_size(480.0, 480.0)
         .on_download(crate::native::on_download);
     let builder = restore(&handle, builder, "message", (520.0, 360.0), Scope::SizeOnly);
     let window = crate::chrome::overlay(builder)
@@ -239,6 +239,16 @@ pub(crate) fn own_message(caller: &str, email_id: i64) -> Result<(), String> {
         }
         _ => Ok(()),
     }
+}
+
+/// The message a message window shows, read from its label: `None` for any
+/// other window, an error for a message label without a valid id.
+pub(crate) fn message_window_email(label: &str) -> Option<Result<i64, String>> {
+    let id = label.strip_prefix(MESSAGE_PREFIX)?;
+    Some(
+        id.parse::<i64>()
+            .map_err(|_| "This window was not opened for a message.".to_string()),
+    )
 }
 
 /// Closes the calling message window.
@@ -323,6 +333,15 @@ mod tests {
         assert!(own_message("message-", 0).is_err());
         assert!(own_message("main", 8).is_ok());
         assert!(own_message("composer-3", 8).is_ok());
+    }
+
+    #[test]
+    fn the_message_of_a_message_window_is_read_from_its_label() {
+        assert_eq!(message_window_email("message-7"), Some(Ok(7)));
+        assert!(matches!(message_window_email("message-x"), Some(Err(_))));
+        assert!(matches!(message_window_email("message-"), Some(Err(_))));
+        assert_eq!(message_window_email("main"), None);
+        assert_eq!(message_window_email("composer-3"), None);
     }
 
     #[test]

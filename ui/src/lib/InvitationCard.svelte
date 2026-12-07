@@ -34,6 +34,8 @@
     emailId,
     onopenevent,
     ondismissrefused,
+    reloadToken = 0,
+    onloaded,
   }: {
     calendar: CalendarBridge;
     emailId: number;
@@ -41,6 +43,10 @@
     onopenevent?: (eventId: number, recurrenceId: string | null) => void;
     /** Dismisses the refused answer shown above the answer buttons (card ux-87); no Dismiss without it. */
     ondismissrefused?: (refused: RefusedPimChange) => void;
+    /** Changes when the calendar changed elsewhere: the card reads the invitation again, keeping what it shows (card ux-90). */
+    reloadToken?: number;
+    /** Called with the invitation each time it is read (null when the message has none). */
+    onloaded?: (invitation: Invitation | null) => void;
   } = $props();
 
   const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -72,7 +78,18 @@
       // A message without a readable invitation is shown as a plain message.
       invitation = null;
     }
+    onloaded?.(invitation);
   }
+
+  let firstToken = true;
+  $effect(() => {
+    void reloadToken;
+    if (firstToken) {
+      firstToken = false;
+      return;
+    }
+    void load();
+  });
 
   $effect(() => {
     void emailId;
@@ -241,7 +258,7 @@
             >
             <button disabled={busy} onclick={() => void respond("declined")}><Icon name="close" size={14} />Decline</button>
             {#if calendar.scheduling && i.organizer && i.start !== null && !i.allDay}
-              <button disabled={busy} onclick={() => openProposal(i)}>Propose new time</button>
+              <button class="propose-btn" disabled={busy} onclick={() => openProposal(i)}>Propose new time</button>
             {/if}
           </div>
           {#if proposing}

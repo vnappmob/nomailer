@@ -4,6 +4,14 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Answer a meeting invitation in the message's own window.** A message you open in its own window now shows the invitation card above the text, with Accept, Tentative, Decline, Propose new time, and Remove from calendar for a cancelled meeting. If the server refuses your answer, the card says so, as in the main window. The window stays open after you answer.
+
+### Changed
+
+- **The message window's toolbar fits narrow windows.** Below 640 px wide it shows icons for Reply, Reply all, Forward, Flag and Delete, and a More menu with Mark as unread, Print and Save as…. The window can no longer be made smaller than 480 × 480.
+
 ## [0.1.22] - 2026-12-06
 
 ### Changed

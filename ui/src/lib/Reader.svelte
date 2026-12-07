@@ -1,6 +1,6 @@
 <script lang="ts">
   import { refusedPim } from "./refusedStore.svelte";
-  import type { CategoryDef, CoreBridge, EmailRow, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
+  import type { CategoryDef, CoreBridge, EmailRow, Invitation, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
   import { NOT_DOWNLOADED } from "./offlineMail";
   import { shownAll } from "./categories";
   import { loadPrefs } from "./prefs";
@@ -44,6 +44,8 @@
     onfollowup,
     readOnly = false,
     invitationCard = true,
+    invitationToken = 0,
+    oninvitation,
     ondragattachment,
     onsaveall,
     onprint,
@@ -100,6 +102,10 @@
     readOnly?: boolean;
     /** False in the message window, whose capability grants no calendar commands (card ux-88): no invitation card; answer from the main window. */
     invitationCard?: boolean;
+    /** Changes when the calendar changed elsewhere, so the invitation card reads again (card ux-90). */
+    invitationToken?: number;
+    /** The invitation the card read, or null (card ux-90). */
+    oninvitation?: (invitation: Invitation | null) => void;
     /** Saves the attachments with these indexes into one folder (card ux-26); no "Save all…" without it. */
     onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
@@ -264,7 +270,7 @@
           {/key}
         {/if}
         {#if message && bridge.calendar.available && !readOnly && invitationCard}
-          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} />
+          <InvitationCard calendar={bridge.calendar} emailId={row.id} {onopenevent} ondismissrefused={(r) => void refusedPim.dismiss(bridge, r).catch(() => {})} reloadToken={invitationToken} onloaded={oninvitation} />
         {/if}
       </div>
       {#if error && notDownloaded}

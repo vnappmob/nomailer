@@ -1394,6 +1394,9 @@ pub struct InvitationDto {
     sequence: u64,
     /// The meeting's `uid`, to find a refused answer to it (card ux-87).
     uid: Option<String>,
+    /// The account whose calendar holds the meeting (the mail account, or a
+    /// paired calendar account): where a refused answer is listed.
+    account_id: i64,
 }
 
 /// A version of a meeting as the invitation card shows it.
@@ -1525,10 +1528,12 @@ fn received(app: &App, email_id: i64) -> Result<Option<Received>, String> {
 /// is written (invariant 7).
 #[tauri::command]
 pub fn load_invitation(
+    webview: tauri::Webview,
     app: AppState<'_>,
     email_id: i64,
     zone: String,
 ) -> Result<Option<InvitationDto>, String> {
+    crate::windows::own_message(webview.label(), email_id)?;
     invitation_of(&app, email_id, &zone)
 }
 
@@ -1591,6 +1596,7 @@ pub(crate) fn invitation_of(
             .and_then(Value::as_u64)
             .unwrap_or(0),
         uid: view.uid.clone(),
+        account_id: r.calendar.0,
     }))
 }
 
@@ -1761,10 +1767,12 @@ fn apply_update(
 /// calendar already holds send nothing (card ux-84).
 #[tauri::command]
 pub fn respond_invitation(
+    webview: tauri::Webview,
     app: AppState<'_>,
     email_id: i64,
     response: String,
 ) -> Result<RespondDto, String> {
+    crate::windows::own_message(webview.label(), email_id)?;
     respond(&app, email_id, &response)
 }
 
@@ -1953,7 +1961,14 @@ pub(crate) fn respond(app: &App, email_id: i64, response: &str) -> Result<Respon
 /// instants in milliseconds since the Unix epoch. Sent to the organizer
 /// through the mail queue; nothing in the calendar changes.
 #[tauri::command]
-pub fn propose_time(app: AppState<'_>, email_id: i64, start: i64, end: i64) -> Result<(), String> {
+pub fn propose_time(
+    webview: tauri::Webview,
+    app: AppState<'_>,
+    email_id: i64,
+    start: i64,
+    end: i64,
+) -> Result<(), String> {
+    crate::windows::own_message(webview.label(), email_id)?;
     let r = received(&app, email_id)?
         .ok_or("This message has no invitation, or it is not downloaded yet.")?;
     if r.invitation.method != "REQUEST" {
@@ -2182,21 +2197,69 @@ pub(crate) fn refused_changes(app: &App, account: AccountId) -> Result<Vec<Refus
 
 /// The account's calendar and contacts changes the server refused, newest
 /// first (card ux-87).
+///
+/// A message window sees only the refused changes of the meeting its
+/// message invites to, in the account that holds the meeting (card ux-90).
 #[tauri::command]
 pub fn list_refused_pim_changes(
+    webview: tauri::Webview,
     app: AppState<'_>,
     account_id: i64,
 ) -> Result<Vec<RefusedPimDto>, String> {
-    refused_changes(&app, AccountId(account_id))
+    let all = refused_changes(&app, AccountId(account_id))?;
+    match message_window_meeting(&app, webview.label())? {
+        None => Ok(all),
+        Some((calendar, uid)) => Ok(narrowed_to_meeting(
+            all,
+            calendar,
+            account_id,
+            uid.as_deref(),
+        )),
+    }
+}
+
+/// For a message window, the account holding its message's meeting and the
+/// meeting's `uid`; `None` for any other window, which is not limited.
+fn message_window_meeting(app: &App, label: &str) -> Result<Option<(i64, Option<String>)>, String> {
+    let Some(email) = crate::windows::message_window_email(label) else {
+        return Ok(None);
+    };
+    let r = received(app, email?)?
+        .ok_or("This message has no invitation, or it is not downloaded yet.")?;
+    Ok(Some((r.calendar.0, r.invitation.view.uid.clone())))
+}
+
+/// The refused changes a message window may see: none unless `account_id`
+/// is the meeting's account, then only those about the meeting itself.
+fn narrowed_to_meeting(
+    all: Vec<RefusedPimDto>,
+    calendar: i64,
+    account_id: i64,
+    uid: Option<&str>,
+) -> Vec<RefusedPimDto> {
+    let Some(uid) = uid.filter(|_| account_id == calendar) else {
+        return Vec::new();
+    };
+    all.into_iter()
+        .filter(|r| r.uid.as_deref() == Some(uid))
+        .collect()
 }
 
 /// Dismisses one refused change, wherever it is shown.
 #[tauri::command]
 pub fn dismiss_refused_pim_change(
+    webview: tauri::Webview,
     app: AppState<'_>,
     account_id: i64,
     id: i64,
 ) -> Result<(), String> {
+    if let Some((calendar, uid)) = message_window_meeting(&app, webview.label())? {
+        let all = refused_changes(&app, AccountId(account_id))?;
+        let mine = narrowed_to_meeting(all, calendar, account_id, uid.as_deref());
+        if !mine.iter().any(|r| r.id == id) {
+            return Err("This window can only dismiss the answers to its own meeting.".into());
+        }
+    }
     nomailer_core::pim::refused::dismiss(
         &app.store,
         AccountId(account_id),
@@ -3664,5 +3727,36 @@ mod invitation_update_tests {
         reply_after_write(&env.app, env.mail, gone, body, &me, &declined, true).unwrap();
         assert_eq!(env.sends(), 1);
         assert_eq!(crate::held_invitations::count(&env.app), 0);
+    }
+
+    fn refused(id: i64, uid: &str) -> RefusedPimDto {
+        RefusedPimDto {
+            id,
+            account_id: 3,
+            at: 0,
+            item: "event",
+            action: "accept",
+            object_id: None,
+            collection_id: None,
+            uid: Some(uid.into()),
+            title: String::new(),
+            start: None,
+            organizer: None,
+            reason: "permission",
+            open: false,
+        }
+    }
+
+    #[test]
+    fn a_message_window_sees_only_the_refused_answers_of_its_meeting() {
+        let all = || vec![refused(1, "a@x"), refused(2, "b@x"), refused(3, "a@x")];
+        let ids = |v: Vec<RefusedPimDto>| v.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(narrowed_to_meeting(all(), 3, 3, Some("a@x"))),
+            vec![1, 3]
+        );
+        // Another account than the meeting's, or a meeting without a uid: nothing.
+        assert!(narrowed_to_meeting(all(), 3, 4, Some("a@x")).is_empty());
+        assert!(narrowed_to_meeting(all(), 3, 3, None).is_empty());
     }
 }
