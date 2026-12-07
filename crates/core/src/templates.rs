@@ -276,6 +276,7 @@ pub fn build_message(template: &Template, from: &str) -> Vec<u8> {
     };
     let outgoing = OutgoingMessage {
         importance: Default::default(),
+        sensitivity: Default::default(),
         message_id,
         identity: None,
         from: EmailAddress {

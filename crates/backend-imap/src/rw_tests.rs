@@ -294,6 +294,7 @@ fn outgoing() -> OutgoingMessage {
     };
     OutgoingMessage {
         importance: Default::default(),
+        sensitivity: Default::default(),
         sender: None,
         message_id: "m1@example.test".into(),
         identity: Some(RemoteIdentityId("primary".into())),

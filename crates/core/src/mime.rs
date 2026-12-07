@@ -74,6 +74,11 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
         header(&mut out, "Importance", message.importance.as_str());
         header(&mut out, "X-Priority", x_priority);
     }
+    // Sensitivity (card ux-97, D96, RFC 2156 section 5.3.4); nothing for
+    // Normal.
+    if let Some(value) = message.sensitivity.header_value() {
+        header(&mut out, "Sensitivity", value);
+    }
     header(&mut out, "MIME-Version", "1.0");
 
     let (inline, rest): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) = message
@@ -82,18 +87,26 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
         .partition(|a| a.content_id.is_some());
     let (calendar, files): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) =
         rest.into_iter().partition(|a| is_calendar(&a.content_type));
-    let html = text_part("text/html; charset=utf-8", &message.html);
-    // Pictures the HTML shows through `cid:` travel with it (RFC 2387).
-    let html = if inline.is_empty() {
-        html
-    } else {
-        let mut related = vec![html];
-        related.extend(inline.iter().map(|a| inline_part(a)));
-        multipart("related", related, random)
-    };
-    let mut alternative = vec![text_part("text/plain; charset=utf-8", &message.text), html];
+    let mut alternative = vec![text_part("text/plain; charset=utf-8", &message.text)];
+    // A message written in plain text (card ux-97, D96) has no HTML part.
+    if !message.html.is_empty() {
+        let html = text_part("text/html; charset=utf-8", &message.html);
+        // Pictures the HTML shows through `cid:` travel with it (RFC 2387).
+        let html = if inline.is_empty() {
+            html
+        } else {
+            let mut related = vec![html];
+            related.extend(inline.iter().map(|a| inline_part(a)));
+            multipart("related", related, random)
+        };
+        alternative.push(html);
+    }
     alternative.extend(calendar.iter().map(|a| calendar_part(a)));
-    let body = multipart("alternative", alternative, random);
+    let body = if alternative.len() == 1 {
+        alternative.remove(0)
+    } else {
+        multipart("alternative", alternative, random)
+    };
     let body = if files.is_empty() {
         body
     } else {
@@ -496,6 +509,7 @@ mod tests {
     fn message() -> OutgoingMessage {
         OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "m1@example.test".into(),
             identity: None,
@@ -545,6 +559,23 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_text_message_has_only_a_text_part() {
+        let mut m = message();
+        m.html = String::new();
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(!text.contains("multipart/"));
+        assert!(!text.contains("text/html"));
+        assert!(text.contains("\r\nContent-Type: text/plain; charset=utf-8\r\n"));
+        let parsed = parse(&raw);
+        // A body that is the whole message ends with its last line break.
+        assert_eq!(
+            parsed.body_text(0).as_deref(),
+            Some("Hello =\r\nFrom here\r\n.\r\n")
+        );
+    }
+
+    #[test]
     fn importance_is_written_as_importance_and_x_priority() {
         use crate::importance::Importance;
         let header_of = |importance: Importance| {
@@ -566,6 +597,27 @@ mod tests {
         let text = String::from_utf8(build(&m, 0, &Counter, Copy::Stored)).unwrap();
         assert!(text.contains("\r\nImportance: high\r\n"));
         assert!(text.contains("\r\nX-Priority: 1\r\n"));
+    }
+
+    #[test]
+    fn sensitivity_is_written_unless_normal() {
+        use crate::sensitivity::Sensitivity;
+        for level in [
+            Sensitivity::Personal,
+            Sensitivity::Private,
+            Sensitivity::Confidential,
+        ] {
+            let mut m = message();
+            m.sensitivity = level;
+            let raw = build(&m, 0, &Counter, Copy::Delivery);
+            assert_eq!(Sensitivity::of(&raw), level);
+        }
+        let raw = build(&message(), 0, &Counter, Copy::Delivery);
+        assert!(!String::from_utf8(raw).unwrap().contains("Sensitivity:"));
+        let mut m = message();
+        m.sensitivity = Sensitivity::Confidential;
+        let text = String::from_utf8(build(&m, 0, &Counter, Copy::Stored)).unwrap();
+        assert!(text.contains("\r\nSensitivity: Company-Confidential\r\n"));
     }
 
     #[test]

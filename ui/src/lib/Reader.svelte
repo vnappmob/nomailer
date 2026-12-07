@@ -15,6 +15,7 @@
   import { autoHeight } from "./autoHeight";
   import BodyLoading from "./BodyLoading.svelte";
   import RemoteNotice from "./RemoteNotice.svelte";
+  import SensitivityBar from "./SensitivityBar.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
   import { longDate } from "./format";
 
@@ -283,6 +284,7 @@
       {:else if loading || !message}
         {#key row.id}<BodyLoading />{/key}
       {:else}
+        {#if message.sensitivity}<SensitivityBar level={message.sensitivity} />{/if}
         {#if receiptBar}
           <div class="notice receipt" class:warn={receipt.warn} role="region" aria-label="Read receipt">
             <Icon name={receipt.warn ? "shield" : "info"} /><span class="receipt-text">{receipt.text}</span>

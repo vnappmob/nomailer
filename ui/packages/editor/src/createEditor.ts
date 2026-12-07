@@ -7,6 +7,9 @@ import { Editor, type EditorOptions, type JSONContent } from "@tiptap/core";
 import { ComposerKeys } from "./composerKeys.ts";
 import { editorExtensions } from "./extensions.ts";
 import { ResizablePicture } from "./pictureView.ts";
+import { TableResize } from "./tables.ts";
+import { FindReplace } from "./findReplace.ts";
+import { PlainMode } from "./plainMode.ts";
 
 export type EditorKind = "composer" | "signature" | "template";
 
@@ -33,7 +36,7 @@ export function createEditor(options: CreateEditorOptions): Editor {
   const base = editorExtensions();
   const extensions =
     options.kind === "composer"
-      ? [...base.filter((e) => e.name !== "image"), ResizablePicture, ComposerKeys.configure({ onLink: options.onLink ?? (() => {}) })]
+      ? [...base.filter((e) => e.name !== "image"), ResizablePicture, ComposerKeys.configure({ onLink: options.onLink ?? (() => {}) }), TableResize, FindReplace, PlainMode]
       : base;
   // TipTap merges its defaults only for keys that are absent: an undefined
   // `editorProps` replaces them and breaks the editor, so unset options are left out.

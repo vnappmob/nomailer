@@ -1,7 +1,7 @@
 <script lang="ts">
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, AttachmentDropEvent, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Sensitivity, AttachmentDropEvent, Suggestion, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -42,6 +42,19 @@
     cleanPastedHtml,
     contentToHtml,
     copyFormat,
+    countedParagraphs,
+    countParagraphs,
+    FindBar,
+    findStep,
+    originalStart,
+    WordCountDialog,
+    PlainTextDialog,
+    lossLines,
+    pictureFile,
+    plainLosses,
+    setPlainMode,
+    switchToPlainText,
+    type PlainPicture,
     createEditor,
     DEFAULT_SIZE_PT,
     EDIT_ORIGINAL,
@@ -71,6 +84,8 @@
     type Transaction,
   } from "@nomailer/editor";
   import { rovingToolbar } from "./roving";
+  import MentionList from "./MentionList.svelte";
+  import { mentionCandidates, mentionNotice, mentionOrder, mentionQuery, mentionText } from "./mention";
   import type { SignaturePlacement } from "./signature";
   import { dataUrl, signatureFor } from "./signatureContent";
   import {
@@ -209,6 +224,13 @@
   /** The importance the message is sent with (card ux-21, D67), in the Options area. */
   // svelte-ignore state_referenced_locally
   let importance = $state<Importance>(draft.importance ?? "normal");
+  /**
+   * The sensitivity the message is sent with (card ux-97, D96), under
+   * Importance; a reply starts with the original's. A label only.
+   */
+  // svelte-ignore state_referenced_locally
+  let sensitivity = $state<Sensitivity>(draft.sensitivity ?? "normal");
+  const SENSITIVITY_NAMES = { normal: "Normal", personal: "Personal", private: "Private", confidential: "Confidential" } as const;
   let optionsOpen = $state(false);
   /** The account's server returns delivery receipts. */
   let deliveryOffered = $state(false);
@@ -717,7 +739,14 @@
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
-        handleTextInput: (_view, from, to, text) => commentInput(from, to, text) || expandTrigger(from, text),
+        handleKeyDown: (_view, event) => mentionKey(event),
+        handleTextInput: (view, from, to, text) => {
+          if (commentInput(from, to, text) || expandTrigger(from, text)) return true;
+          // In plain text, typed characters never start a list or a heading (card ux-97).
+          if (!plainText) return false;
+          view.dispatch(view.state.tr.insertText(text, from, to));
+          return true;
+        },
         // Word and Outlook markup goes before the editor parses a paste (card ux-94, D93).
         transformPastedHTML: (html) => cleanPastedHtml(html),
         handlePaste: (view, event) => notePaste(view.state.selection.from, event),
@@ -726,17 +755,21 @@
             paintSoon();
             return false;
           },
+          // A right click in a table opens the Table menu there (card ux-97, screen `cmpx-table-menu`).
+          contextmenu: (_view, event) => tableContextMenu(event),
         },
       },
       onUpdate: () => changed(),
       onTransaction: ({ transaction }) => {
         editorVersion += 1;
         followSignature(transaction.mapping);
+        if (transaction.docChanged || transaction.selectionSet) void updateMention();
         trackPaste(transaction);
         // A selection the editor reads after the pointer was released (a double click).
         if (painter && transaction.selectionSet && !transaction.docChanged && pointerUpAt > 0) setTimeout(paintSelection, 0);
       },
     });
+    if (plainText) setPlainMode(editor, true, (p) => void attachPictures(p));
     freshDraft = draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml);
     placeSignature(freshDraft);
     opened = snapshot();
@@ -1007,7 +1040,7 @@
    */
   function bodyOut(): string {
     if (!editor) return "";
-    if (!defaultFont || isDefaultFont(defaultFont)) return editor.getHTML();
+    if (plainText || !defaultFont || isDefaultFont(defaultFont)) return editor.getHTML();
     const doc = editor.getJSON();
     return contentToHtml({ ...doc, content: withDefaultFont(doc.content ?? [], defaultFont) });
   }
@@ -1022,7 +1055,9 @@
       bodyHtml: bodyOut(),
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
       importance,
+      sensitivity,
       onBehalfOf,
+      ...(plainText ? { plainText: true } : {}),
       ...(quoteMoved ? { dropQuote: true } : {}),
     };
   }
@@ -1216,7 +1251,187 @@
     closePicker();
   }
 
+  // ---- Find and Replace, Word count (card ux-97, D96) ------------------------------
+
+  let find = $state<{ replace: boolean; focus: number } | null>(null);
+  let wordCount = $state(false);
+
+  // ---- Plain text (card ux-97, D96) ------------------------------------------
+
+  /** The body is plain text: sent with a `text/plain` body only. */
+  // svelte-ignore state_referenced_locally
+  let plainText = $state(draft.plainText ?? false);
+  /** "Switch to plain text?" is open, with the list of what would be lost. */
+  let askPlain = $state<string[] | null>(null);
+
+  function onplaintext(on: boolean) {
+    if (!editor) return;
+    if (on) {
+      askPlain = lossLines(plainLosses(editor.getJSON().content ?? []));
+      return;
+    }
+    // Switch to HTML: the text stays as it is; formatting can be used again.
+    setPlainMode(editor, false);
+    plainText = false;
+    editor.commands.focus();
+    changed();
+  }
+
+  function confirmPlain() {
+    askPlain = null;
+    if (!editor) return;
+    followSignature({ map: (pos) => pos });
+    const pictures = switchToPlainText(editor, sigRange, (p) => void attachPictures(p));
+    // The signature is lines of text now; the Signature menu inserts a new one.
+    inserted = null;
+    sigRange = null;
+    sigRangeFor = null;
+    plainText = true;
+    editorVersion += 1;
+    void attachPictures(pictures);
+    editor.commands.focus("start");
+    changed();
+  }
+
+  // ---- @mention (card ux-97, D96) --------------------------------------------
+
+  /** The list of people for the @name before the cursor: the range it replaces and where it is drawn. */
+  let mention = $state<{ from: number; to: number; items: Suggestion[]; active: number; x: number; y: number } | null>(null);
+  /** Escape closed the list for the @ at this position; typing on does not open it again. */
+  let mentionDismissed: number | null = null;
+  let mentionAsked = 0;
+  /** "Mai Vo was added to To because you mentioned them." with Undo, for a few seconds. */
+  let mentionNote = $state<{ text: string; email: string } | null>(null);
+  let mentionNoteTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function closeMention() {
+    mention = null;
+    mentionAsked += 1;
+  }
+
+  /** Reads the text before the cursor after each change and asks for people when it is "@letters". */
+  async function updateMention() {
+    const ed = editor;
+    if (!ed || plainText || !ed.state.selection.empty) return closeMention();
+    const here = ed.state.selection.$from;
+    const q = mentionQuery(here.parent.textBetween(0, here.parentOffset, undefined, "\ufffc"));
+    if (!q) {
+      mentionDismissed = null;
+      return closeMention();
+    }
+    const from = here.pos - q.length;
+    if (from === mentionDismissed) return closeMention();
+    const mine = ++mentionAsked;
+    let found: Suggestion[];
+    try {
+      found = await bridge.suggestRecipients(accountId, q.query);
+    } catch {
+      found = [];
+    }
+    if (mine !== mentionAsked || !editor) return;
+    const items = mentionOrder(mentionCandidates(found));
+    if (items.length === 0) {
+      mention = null;
+      return;
+    }
+    const at = editor.view.coordsAtPos(editor.state.selection.from);
+    mention = { from, to: editor.state.selection.from, items, active: 0, x: at.left, y: at.bottom + 4 };
+  }
+
+  function mentionKey(event: KeyboardEvent): boolean {
+    const m = mention;
+    if (!m) return false;
+    const n = m.items.length;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      mention = { ...m, active: (m.active + (event.key === "ArrowDown" ? 1 : n - 1)) % n };
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      const s = m.items[m.active];
+      if (s) chooseMention(s);
+    } else if (event.key === "Escape") {
+      mentionDismissed = m.from;
+      closeMention();
+    } else {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  /** Inserts "@Name" as a link to the address and adds the person to the end of To. */
+  function chooseMention(s: Suggestion) {
+    const m = mention;
+    closeMention();
+    if (!editor || !m) return;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: m.from, to: m.to }, [
+        { type: "text", text: mentionText(s), marks: [{ type: "link", attrs: { href: `mailto:${s.email}`, class: "mention" } }] },
+        { type: "text", text: " " },
+      ])
+      .run();
+    const all = [...parseRecipients(to), ...parseRecipients(cc), ...parseRecipients(bcc)];
+    if (all.some((r) => r.email.toLowerCase() === s.email.toLowerCase())) return;
+    to = formatRecipients(addRecipients(parseRecipients(to), [{ name: s.name, email: s.email, valid: true }]));
+    changed();
+    mentionNote = { text: mentionNotice(s), email: s.email };
+    clearTimeout(mentionNoteTimer);
+    mentionNoteTimer = setTimeout(() => (mentionNote = null), 8000);
+  }
+
+  /** Undo of the notice: takes the person out of To again; the @mention stays in the text. */
+  function undoMention() {
+    const note = mentionNote;
+    mentionNote = null;
+    clearTimeout(mentionNoteTimer);
+    if (!note) return;
+    to = formatRecipients(parseRecipients(to).filter((r) => r.email.toLowerCase() !== note.email.toLowerCase()));
+    changed();
+  }
+
+  /** Pictures that left the body of a message in plain text go with it as attachments. */
+  async function attachPictures(pictures: PlainPicture[]) {
+    let n = 0;
+    for (const p of pictures) {
+      n += 1;
+      const file = pictureFile(p, n);
+      if (!file) continue;
+      try {
+        attachments = await bridge.attachImage(draftId, file.name, file.data);
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    }
+    if (n > 0) status = n === 1 ? "The picture was attached to the message." : `${n} pictures were attached to the message.`;
+  }
+
+  /** Opens the Find bar, or its Replace row; again while open, focuses its field. */
+  function openFind(replace: boolean) {
+    if (!editor) return;
+    find = { replace: replace || (find?.replace ?? false), focus: (find?.focus ?? 0) + 1 };
+  }
+
+  function closeFind() {
+    find = null;
+  }
+
   function keydown(event: KeyboardEvent) {
+    const mod = IS_MAC ? event.metaKey : event.ctrlKey;
+    // Cmd+F and Option+Cmd+F in the composer are Find and Replace (card ux-97);
+    // elsewhere in the window Cmd+F keeps its meaning.
+    if (mod && event.code === "KeyF" && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      openFind(event.altKey);
+      return;
+    }
+    if (find && editor && mod && event.code === "KeyG" && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      findStep(editor, event.shiftKey ? -1 : 1);
+      return;
+    }
     const action = shortcutFor(event, IS_MAC);
     if (event.code === "KeyV" && (event.metaKey || event.ctrlKey) && event.altKey && event.shiftKey && inEditor(event.target)) {
       // Keep text only for the paste this key starts (card ux-94); the paste itself is the webview's.
@@ -1262,6 +1477,22 @@
     const r = anchor.getBoundingClientRect();
     // The package's menu items name icons by string; they are names of this app's icon set.
     menu = { x: r.left, y: r.bottom + 2, label, items: items as MenuItem[] };
+  }
+
+  let toolbar: { tableItems: () => EditorMenuItem[] } | undefined = $state();
+  /** The composer's width; the Find bar shortens Whole words below 640 px. */
+  let composerWidth = $state(820);
+
+  /** The Table menu at the pointer, for a right click in a table; the editor keeps its cell selection. */
+  function tableContextMenu(event: MouseEvent): boolean {
+    if (!editor || !toolbar || !(event.target instanceof Element) || !event.target.closest("td, th")) return false;
+    event.preventDefault();
+    // A right click outside a selection of cells puts the cursor in the clicked cell first.
+    const at = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+    if (at && !editor.isActive("table")) editor.commands.setTextSelection(at.pos);
+    else if (at && editor.state.selection.empty) editor.commands.setTextSelection(at.pos);
+    menu = { x: event.clientX, y: event.clientY, label: "Table", items: toolbar.tableItems() as MenuItem[] };
+    return true;
   }
 
   /** Runs a menu's command after closing the menu, with the editor focused again. */
@@ -1540,7 +1771,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="composer" class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
+<section class="composer" bind:clientWidth={composerWidth} class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
   {#if heading}
     <p class="heading">
       <Icon name={heading.verb === "Forwarding" ? "forward" : "reply"} />
@@ -1627,6 +1858,9 @@
     <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">To</button>
     <div class="with-toggle">
       <RecipientField {bridge} {accountId} group={idPrefix} box="to" id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} {...fieldProps} />
+      {#if mentionNote}
+        <div class="mention-note" role="status">{mentionNote.text} <button type="button" class="link" onclick={undoMention}>Undo</button></div>
+      {/if}
       {#if !showCopies}
         <button class="link" onclick={() => (showCopies = true)}>Cc/Bcc</button>
       {:else}
@@ -1650,7 +1884,9 @@
 
   <details class="options" bind:open={optionsOpen}>
     <summary
-      >Options{#if !optionsOpen && importance !== "normal"}<span class="requested"
+      >Options{#if !optionsOpen && sensitivity !== "normal"}<span class="sensitivity-pill {sensitivity}" data-testid="sensitivity-pill"
+          ><Icon name="shield" size={14} />{SENSITIVITY_NAMES[sensitivity]}</span
+        >{/if}{#if !optionsOpen && importance !== "normal"}<span class="requested"
           >{importance === "high" ? "High" : "Low"} importance</span
         >{/if}{#if !optionsOpen && (receipts.read || (receipts.delivery && deliveryOffered))}<span class="requested"
           >Receipts requested</span
@@ -1670,6 +1906,26 @@
         <option value="normal">Normal</option>
         <option value="low">Low</option>
       </select>
+    </div>
+    <div class="option">
+      <label for="{idPrefix}-sensitivity">Sensitivity</label>
+      <select
+        id="{idPrefix}-sensitivity"
+        value={sensitivity}
+        aria-describedby={sensitivity !== "normal" ? `${idPrefix}-sensitivity-hint` : undefined}
+        onchange={(e) => {
+          sensitivity = e.currentTarget.value as Sensitivity;
+          changed();
+        }}
+      >
+        <option value="normal">Normal</option>
+        <option value="personal">Personal</option>
+        <option value="private">Private</option>
+        <option value="confidential">Confidential</option>
+      </select>
+      {#if sensitivity !== "normal"}<span class="reason" id="{idPrefix}-sensitivity-hint"
+          >Recipients see “Please treat this as {SENSITIVITY_NAMES[sensitivity]}.”</span
+        >{/if}
     </div>
     <div class="option">
       <label
@@ -1701,6 +1957,7 @@
   </details>
 
   <Toolbar
+    bind:this={toolbar}
     {editor}
     version={editorVersion}
     host={toolbarHost}
@@ -1714,13 +1971,21 @@
     onemoji={() => void openEmoji()}
     ontemplate={(kind) => void openTemplateMenu(kind)}
     onsignature={() => (sigMenu = true)}
+    onfind={openFind}
+    onwordcount={() => (wordCount = true)}
+    plain={plainText}
+    {onplaintext}
     {picture}
     {insert}
     {insertMenus}
   />
+  {#if find && editor}
+    <FindBar {editor} version={editorVersion} Icon={toolbarHost.Icon} bind:replace={find.replace} focusReplace={find.focus} narrow={composerWidth < 640} onclose={closeFind} />
+  {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="editor"
+    class:plain={plainText}
     class:dropping
     class:painting={painter !== null}
     style={defaultVars || undefined}
@@ -1779,6 +2044,39 @@
       onremove={removeLink}
       oncancel={() => {
         linkDialog = null;
+        editor?.commands.focus();
+      }}
+    />
+  {/if}
+  {#if wordCount && editor}
+    {@const ed = editor}
+    <WordCountDialog
+      selection={!ed.state.selection.empty}
+      hasOriginal={originalStart(ed.state.doc) !== null}
+      count={(includeOriginal) => countParagraphs(countedParagraphs(ed.state, sigRange, includeOriginal))}
+      onclose={() => {
+        wordCount = false;
+        ed.commands.focus();
+      }}
+    />
+  {/if}
+  {#if mention}
+    <MentionList
+      items={mention.items}
+      active={mention.active}
+      x={mention.x}
+      y={mention.y}
+      onchoose={chooseMention}
+      onhover={(i) => mention && (mention = { ...mention, active: i })}
+    />
+  {/if}
+  {#if askPlain}
+    <PlainTextDialog
+      losses={askPlain}
+      mac={IS_MAC}
+      onswitch={confirmPlain}
+      oncancel={() => {
+        askPlain = null;
         editor?.commands.focus();
       }}
     />
@@ -2077,6 +2375,33 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
   }
+  /* The level chosen while Options is closed (card ux-97, D96): the reading
+     pane's three strengths, a bar on the left, no border; told apart from
+     the High importance label by shape. */
+  .sensitivity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 10px 0 7px;
+    border-left: 3px solid var(--sensitivity-bar);
+    border-radius: 0 999px 999px 0;
+    background: var(--sensitivity-1);
+    color: var(--sensitivity-text);
+    font-size: var(--text-sm);
+  }
+  .sensitivity-pill.private {
+    background: var(--sensitivity-2);
+    font-weight: 600;
+  }
+  .sensitivity-pill.confidential {
+    background: var(--sensitivity-3);
+    color: var(--sensitivity-3-text);
+    font-weight: 650;
+  }
+  .sensitivity-pill.confidential :global(.icon) {
+    fill: currentColor;
+  }
   .option {
     display: flex;
     flex-wrap: wrap;
@@ -2121,6 +2446,7 @@
     padding: 4px;
   }
   .with-toggle {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-3);
@@ -2276,6 +2602,36 @@
   .editor :global(.ProseMirror p) {
     margin: 0 0 0.6em;
   }
+  /* An @mention (card ux-97, screen `cmpx-mention-added`). */
+  .editor :global(.ProseMirror a.mention) {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    text-decoration: none;
+  }
+  .mention-note {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 30%;
+    z-index: 20;
+    max-width: 24rem;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--text);
+    color: var(--surface);
+    font-size: var(--text-sm);
+    box-shadow: var(--shadow-2);
+  }
+  .mention-note .link {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+  }
+  /* Plain text: one paragraph is one line (card ux-97, screen `cmpx-plain-text`). */
+  .editor.plain :global(.ProseMirror p) {
+    margin: 0;
+  }
   .editor :global(.ProseMirror img) {
     max-width: 100%;
     height: auto;
@@ -2292,7 +2648,9 @@
   .editor :global(.ProseMirror td) {
     border: 1px solid var(--line-strong);
     padding: var(--space-2) var(--space-3);
-    min-width: 3rem;
+    /* A column dragged to its narrowest (24 px, card ux-97) is that wide on screen. */
+    box-sizing: border-box;
+    min-width: 24px;
     vertical-align: top;
   }
   .editor :global(.ProseMirror th) {
@@ -2303,8 +2661,39 @@
   .editor :global(.ProseMirror td p) {
     margin: 0;
   }
+  /* Find (card ux-97): drawn over the text, never written into the message. */
+  .editor :global(.nm-find-match) {
+    background: var(--sun-soft);
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px var(--sun-line);
+  }
+  .editor :global(.nm-find-current) {
+    background: var(--sun);
+    color: #1d2125;
+    box-shadow: 0 0 0 2px var(--sun-line);
+  }
   .editor :global(.ProseMirror .selectedCell) {
     background: var(--accent-soft);
+  }
+  /* What Table properties sets (card ux-97): padding from `cellpadding`, and
+     dashed guides for a table sent without inner borders, shown only here. */
+  .editor :global(.ProseMirror table[cellpadding="2"] :is(td, th)) {
+    padding: 2px;
+  }
+  .editor :global(.ProseMirror table[cellpadding="10"] :is(td, th)) {
+    padding: var(--space-3) 14px;
+  }
+  .editor :global(.ProseMirror table[border="0"] :is(td, th)) {
+    border: none;
+    outline: 1px dashed var(--line);
+    outline-offset: -1px;
+  }
+  .editor :global(.ProseMirror table:not([style*="width"]) :is(td, th)) {
+    min-width: 3rem;
+  }
+  /* Widths set by a drag or Table properties are the columns' own. */
+  .editor :global(.ProseMirror table[style*="width"]) {
+    table-layout: fixed;
   }
   .editor :global(.ProseMirror-hideselection *::selection) {
     background: transparent;

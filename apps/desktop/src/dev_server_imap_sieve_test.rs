@@ -278,6 +278,7 @@ async fn run(created: &mut Created) -> Result<(), String> {
     created.subject = Some(subject.clone());
     let message = OutgoingMessage {
         importance: Default::default(),
+        sensitivity: Default::default(),
         sender: None,
         message_id: new_message_id(&OsRandom, &address),
         identity: None,

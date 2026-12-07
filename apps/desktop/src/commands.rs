@@ -440,6 +440,10 @@ pub(crate) struct MessageDto {
     /// D67); absent for normal.
     #[serde(skip_serializing_if = "Option::is_none")]
     importance: Option<&'static str>,
+    /// `personal`, `private` or `confidential` when the sender marked the
+    /// message so (card ux-97, D96); absent for normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sensitivity: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -1874,6 +1878,8 @@ pub(crate) fn message_dto(
         tracker_host_total: m.trackers.host_total,
         attachments: m.attachments.into_iter().map(Into::into).collect(),
         importance: importance_name(m.importance),
+        sensitivity: (m.sensitivity != nomailer_core::sensitivity::Sensitivity::Normal)
+            .then(|| m.sensitivity.as_str()),
         unsubscribe: m
             .unsubscribe
             .and_then(|u| u.action(true))
@@ -2061,6 +2067,10 @@ pub struct DraftDto {
     receipts: ReceiptsDto,
     /// `low`, `normal` or `high` (card ux-21, D67).
     importance: &'static str,
+    /// Written in plain text (card ux-97, D96).
+    plain_text: bool,
+    /// `normal`, `personal`, `private` or `confidential` (card ux-97, D96).
+    sensitivity: &'static str,
     /// Sent on behalf of this address (card p4-16).
     on_behalf_of: Option<AddressDto>,
     /// Set only when a forward is created: the original's attachments that
@@ -2105,6 +2115,8 @@ impl From<Draft> for DraftDto {
                 delivery: d.content.receipts.delivery,
             },
             importance: d.content.importance.as_str(),
+            plain_text: d.content.plain_text,
+            sensitivity: d.content.sensitivity.as_str(),
             notice: None,
         }
     }
@@ -2126,6 +2138,13 @@ pub struct DraftFieldsDto {
     /// `low`, `normal` or `high`; absent is normal (card ux-21, D67).
     #[serde(default)]
     importance: Option<String>,
+    /// Written in plain text (card ux-97, D96); absent is HTML.
+    #[serde(default)]
+    plain_text: bool,
+    /// `normal`, `personal`, `private` or `confidential`; absent is normal
+    /// (card ux-97, D96).
+    #[serde(default)]
+    sensitivity: Option<String>,
     /// Send on behalf of this address (card p4-16); absent for none.
     #[serde(default)]
     on_behalf_of: Option<AddressInputDto>,
@@ -2149,6 +2168,12 @@ impl DraftFieldsDto {
                 .map_err(|e| format!("\u{201c}{}\u{201d} is not a valid email address.", e.entry))
         };
         Ok(DraftContent {
+            plain_text: self.plain_text,
+            sensitivity: self
+                .sensitivity
+                .as_deref()
+                .map(nomailer_core::sensitivity::Sensitivity::from_name)
+                .unwrap_or_default(),
             importance: self
                 .importance
                 .as_deref()

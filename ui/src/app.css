@@ -90,6 +90,15 @@
   --sun-soft: #fff7d6;
   --sun-line: #f3df99;
   --sun-text: #6b5200;
+  /* Sensitivity (card ux-97, D96): the warning hue in three strengths,
+     mixed into the surface, so they follow the theme. Level 3 is a light
+     fill in dark too, so its text switches to --canvas there. */
+  --sensitivity-1: color-mix(in srgb, var(--sun) 15%, var(--surface));
+  --sensitivity-2: color-mix(in srgb, var(--sun) 35%, var(--surface));
+  --sensitivity-3: color-mix(in srgb, var(--sun) 70%, var(--surface));
+  --sensitivity-text: var(--sun-text);
+  --sensitivity-3-text: var(--sun-text);
+  --sensitivity-bar: var(--sun);
   --orange-text: #b54708;
   --orange: #f79009;
   --danger: #b42318;
@@ -186,6 +195,7 @@
   --sun-soft: #3a3214;
   --sun-line: #574a1c;
   --sun-text: #fde68a;
+  --sensitivity-3-text: var(--canvas);
   --orange-text: #fdb022;
   --orange: #f79009;
   --danger: #f97066;

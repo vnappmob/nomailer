@@ -181,10 +181,10 @@ test("composer: a table is inserted, grown and saved with borders", async ({ pag
   await page.keyboard.type("Time");
   // The table commands are in the Table menu since card ux-94.
   await toolbar.getByRole("button", { name: "Table", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Add row" }).click();
+  await page.getByRole("menuitem", { name: "Insert row below" }).click();
   await expect(editor.locator("table tr")).toHaveCount(4);
   await toolbar.getByRole("button", { name: "Table", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Add column" }).click();
+  await page.getByRole("menuitem", { name: "Insert column right" }).click();
   await expect(editor.locator("table th")).toHaveCount(4);
   await expect.poll(() => savedBody(page), { timeout: 10_000 }).toContain("<table");
   const body = await savedBody(page);

@@ -437,6 +437,15 @@ mod mac {
             &format!("window.__nomailerStubOverrides = {{ loadMessage: () => ({wide}) }};"),
             include_str!("shell_ui/reader-wide.js"),
         );
+        if let Some(measured) = check(
+            handle,
+            "reader: the Sensitivity bar's text keeps 4.5:1 in both themes (ux-97)",
+            "index.html",
+            "",
+            include_str!("shell_ui/sensitivity.js"),
+        ) {
+            println!("        {measured}");
+        }
         let selection_init = format!(
             "window.__messages = {}; window.__pick = 'report'; \
              window.__nomailerStubOverrides = {{ loadMessage: () => window.__messages[window.__pick] }};",

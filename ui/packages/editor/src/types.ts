@@ -39,6 +39,8 @@ export interface EditorMenuItem {
   submenu?: EditorMenuItem[];
   /** A fixed class name that shows the label in a paragraph style's look. */
   preview?: string;
+  /** A colour (`#rrggbb`) shown as a swatch: a submenu of swatches is drawn as a palette (card ux-97). */
+  swatch?: string;
   onselect: () => void;
 }
 

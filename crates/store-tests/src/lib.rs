@@ -76,6 +76,8 @@ macro_rules! conformance {
             list_filters_select_flagged_to_me_and_attachments,
             importance_is_kept_listed_and_learned_from_the_stored_message,
             drafts_keep_their_importance,
+            drafts_keep_plain_text,
+            drafts_keep_their_sensitivity,
             pinned_emails_and_conversations_come_first,
             conversations_sort_by_their_newest_email,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
@@ -2098,6 +2100,47 @@ pub fn drafts_keep_their_importance<S: Store>(store: &S) {
     assert_eq!(
         store.draft(id).unwrap().unwrap().content.importance,
         Importance::Normal
+    );
+}
+
+/// A draft written in plain text stays so (card ux-97, D96).
+pub fn drafts_keep_plain_text<S: Store>(store: &S) {
+    let account = account(store);
+    let mut new = new_draft(account, "plain@example.test");
+    new.content.plain_text = true;
+    let id = store.create_draft(&new).unwrap();
+    assert!(store.draft(id).unwrap().unwrap().content.plain_text);
+    let mut content = content("Hello");
+    assert!(store.save_draft(id, &content, 20).unwrap());
+    assert!(!store.draft(id).unwrap().unwrap().content.plain_text);
+    content.plain_text = true;
+    assert!(store.save_draft(id, &content, 30).unwrap());
+    assert!(store.draft(id).unwrap().unwrap().content.plain_text);
+}
+
+/// A draft keeps the sensitivity it is sent with (card ux-97, D96).
+pub fn drafts_keep_their_sensitivity<S: Store>(store: &S) {
+    use nomailer_core::sensitivity::Sensitivity;
+    let account = account(store);
+    let mut new = new_draft(account, "sensitive@example.test");
+    new.content.sensitivity = Sensitivity::Private;
+    let id = store.create_draft(&new).unwrap();
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Private
+    );
+    let mut content = content("Hello");
+    content.sensitivity = Sensitivity::Confidential;
+    assert!(store.save_draft(id, &content, 20).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Confidential
+    );
+    content.sensitivity = Sensitivity::Normal;
+    assert!(store.save_draft(id, &content, 30).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Normal
     );
 }
 

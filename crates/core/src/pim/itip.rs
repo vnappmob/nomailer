@@ -343,6 +343,8 @@ pub fn queue<S: Store, R: Random, C: Clock>(
         clock,
         draft,
         DraftContent {
+            plain_text: false,
+            sensitivity: Default::default(),
             importance: Default::default(),
             on_behalf_of: None,
             identity: Some(identity.id),
@@ -612,6 +614,8 @@ pub fn queue_organizer<S: Store, R: Random, C: Clock>(
             clock,
             draft,
             DraftContent {
+                plain_text: false,
+                sensitivity: Default::default(),
                 importance: Default::default(),
                 on_behalf_of: None,
                 identity: Some(identity.id),

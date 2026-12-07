@@ -619,6 +619,16 @@ CREATE TABLE suggestion_dismissals (
     PRIMARY KEY (account_id, email)
 );
 ",
+    // Version 32: a draft written in plain text (card ux-97, D96), sent with
+    // a `text/plain` body only.
+    r"
+ALTER TABLE drafts ADD COLUMN plain_text INTEGER NOT NULL DEFAULT 0;
+",
+    // Version 33: the sensitivity a draft is sent with (card ux-97, D96):
+    // 0 normal, 1 personal, 2 private, 3 confidential.
+    r"
+ALTER TABLE drafts ADD COLUMN sensitivity INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.

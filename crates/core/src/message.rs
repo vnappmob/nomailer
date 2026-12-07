@@ -74,6 +74,9 @@ pub struct RenderedMessage {
     pub unsubscribe: Option<crate::unsubscribe::Unsubscribe>,
     /// The importance the sender marked the message with (card ux-21, D67).
     pub importance: crate::importance::Importance,
+    /// The sensitivity the sender marked the message with (card ux-97,
+    /// D96); a label only, nothing is enforced.
+    pub sensitivity: crate::sensitivity::Sensitivity,
 }
 
 /// Parses and sanitizes a raw RFC 5322 message. A message that cannot be
@@ -122,6 +125,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
             attachments: Vec::new(),
             unsubscribe: None,
             importance: crate::importance::Importance::Normal,
+            sensitivity: crate::sensitivity::Sensitivity::Normal,
         };
     };
     let has_html = message
@@ -168,6 +172,7 @@ pub fn render_with(raw: &[u8], allow_images: bool) -> RenderedMessage {
         attachments,
         unsubscribe: crate::unsubscribe::of(raw),
         importance: crate::importance::Importance::of(raw),
+        sensitivity: crate::sensitivity::Sensitivity::of(raw),
     }
 }
 

@@ -1,7 +1,7 @@
 import { Editor, Extension, Mark, Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Blockquote } from "@tiptap/extension-blockquote";
-import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import { NmTable, NmTableCell, NmTableHeader, NmTableRow } from "./tables.ts";
 import { clampIndent, INDENT_STEP_PX, type Alignment } from "./composerFormat.ts";
 
 export const DATA_PICTURE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
@@ -218,15 +218,12 @@ export function editorExtensions() {
     Picture,
     TextStyle,
     BlockFormat,
-    // Borders and padding as attributes, so other mail clients draw the grid
-    // (the core keeps `border`, `cellpadding` and `border-collapse`).
-    Table.configure({
-      resizable: false,
-      HTMLAttributes: { border: "1", cellpadding: "6", style: "border-collapse: collapse" },
-    }),
-    TableRow,
-    TableHeader,
-    TableCell,
+    // Borders, padding, widths and shading as attributes and inline styles the
+    // core keeps, so other mail clients draw them (cards p4-18 and ux-97).
+    NmTable.configure({ resizable: false, View: null }),
+    NmTableRow,
+    NmTableHeader,
+    NmTableCell,
   ];
 }
 

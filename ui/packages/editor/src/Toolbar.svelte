@@ -22,6 +22,22 @@
   import { applyTextStyle } from "./extensions.ts";
   import { foldedGroups, moreSections, TOOLBAR, type MoreItem } from "./toolbarFit.ts";
   import type { EditorMenuItem, ToolbarHost } from "./types.ts";
+  import { SHADING_COLOURS } from "./tableGrid.ts";
+  import {
+    applyTableSettings,
+    canMerge,
+    contentWidth,
+    distributeColumns,
+    mergeSelectedCells,
+    setCellShading,
+    setTableBorders,
+    splitCurrentCell,
+    splitDefaults,
+    tableSettings,
+    type TableSettings,
+  } from "./tables.ts";
+  import SplitCellDialog from "./SplitCellDialog.svelte";
+  import TablePropertiesDialog from "./TablePropertiesDialog.svelte";
 
   let {
     editor,
@@ -37,6 +53,10 @@
     onemoji,
     ontemplate,
     onsignature,
+    onfind,
+    onwordcount,
+    plain = false,
+    onplaintext,
     picture,
     insert,
     insertMenus,
@@ -62,6 +82,14 @@
     ontemplate: (kind: "template" | "quick-text") => void;
     /** Opens the Signature menu (also from More). */
     onsignature: () => void;
+    /** Find (false) or Replace (true), card ux-97. */
+    onfind: (replace: boolean) => void;
+    /** Opens Word count (card ux-97). */
+    onwordcount: () => void;
+    /** The body is plain text: the compact bar of screen `cmpx-plain-text` (card ux-97). */
+    plain?: boolean;
+    /** Switch to plain text (true, after a confirmation the app shows) or to HTML (false). */
+    onplaintext: (on: boolean) => void;
     /** The picture button and its file input. */
     picture: Snippet;
     /** The Template, Quick text and Signature buttons, with their menus; hidden when they moved into More. */
@@ -193,14 +221,67 @@
     }));
   }
 
-  function tableItems(): EditorMenuItem[] {
+  /** Split cell… and Table properties… while open. */
+  let splitDialog = $state<{ cols: number; rows: number } | null>(null);
+  let propsDialog = $state<{ settings: TableSettings; maxWidth: number } | null>(null);
+
+  /**
+   * The Table menu (card ux-97, D96; screen `cmpx-table-menu`), also opened by
+   * a right click in a table: Outlook on the web's names for rows and
+   * columns, merge and split, shading, borders, even columns, delete and
+   * Table properties.
+   */
+  export function tableItems(): EditorMenuItem[] {
     const run = (f: (c: ReturnType<Editor["chain"]>) => ReturnType<Editor["chain"]>) => pick(() => editor && f(editor.chain().focus()).run());
+    const ed = editor;
+    const borders = (ed?.getAttributes("table")["borders"] as string | undefined) ?? "all";
+    const shading = (ed?.getAttributes("tableCell")["background"] ?? ed?.getAttributes("tableHeader")["background"] ?? null) as string | null;
     return [
-      { label: "Add row", onselect: run((c) => c.addRowAfter()) },
-      { label: "Add column", onselect: run((c) => c.addColumnAfter()) },
+      { label: "Insert row above", icon: "rowAbove", onselect: run((c) => c.addRowBefore()) },
+      { label: "Insert row below", icon: "rowBelow", onselect: run((c) => c.addRowAfter()) },
+      { label: "Insert column left", icon: "columnLeft", onselect: run((c) => c.addColumnBefore()) },
+      { label: "Insert column right", icon: "columnRight", onselect: run((c) => c.addColumnAfter()) },
+      { label: "Merge cells", icon: "mergeCells", separator: true, disabled: !ed || !canMerge(ed), onselect: pick(() => ed && mergeSelectedCells(ed)) },
+      {
+        label: "Split cell…",
+        icon: "splitCell",
+        onselect: pick(() => {
+          if (ed) splitDialog = splitDefaults(ed);
+        }),
+      },
+      {
+        label: "Cell shading",
+        icon: "shading",
+        separator: true,
+        onselect: () => {},
+        submenu: [
+          ...SHADING_COLOURS.map((c) => ({ label: c.name, swatch: c.value, checked: shading === c.value, onselect: pick(() => ed && setCellShading(ed, c.value)) })),
+          { label: "No colour", separator: true, onselect: pick(() => ed && setCellShading(ed, null)) },
+        ],
+      },
+      {
+        label: "Borders",
+        icon: "borders",
+        onselect: () => {},
+        submenu: [
+          { label: "All borders", checked: borders === "all", radio: true, onselect: pick(() => ed && setTableBorders(ed, "all")) },
+          { label: "Outside borders", checked: borders === "outside", radio: true, onselect: pick(() => ed && setTableBorders(ed, "outside")) },
+          { label: "No borders", checked: borders === "none", radio: true, onselect: pick(() => ed && setTableBorders(ed, "none")) },
+        ],
+      },
+      { label: "Distribute columns evenly", onselect: pick(() => ed && distributeColumns(ed)) },
       { label: "Delete row", separator: true, onselect: run((c) => c.deleteRow()) },
       { label: "Delete column", onselect: run((c) => c.deleteColumn()) },
-      { label: "Delete table", danger: true, onselect: run((c) => c.deleteTable()) },
+      { label: "Delete table", icon: "trash", danger: true, onselect: run((c) => c.deleteTable()) },
+      {
+        label: "Table properties…",
+        icon: "tableProps",
+        separator: true,
+        onselect: pick(() => {
+          const settings = ed ? tableSettings(ed) : null;
+          if (ed && settings) propsDialog = { settings, maxWidth: contentWidth(ed.view) };
+        }),
+      },
     ];
   }
 
@@ -209,6 +290,16 @@
   }
 
   /** More's menu: its own items and the groups that did not fit, in the order of the bar. */
+  /** More in plain text: Find, Replace, Word count and Switch to HTML. */
+  function plainItems(): EditorMenuItem[] {
+    return [
+      { label: "Find", icon: "find", hint: host.hint("f"), onselect: pick(() => onfind(false)) },
+      { label: "Replace", icon: "replace", hint: host.mac ? "⌥⌘F" : "Ctrl+Alt+F", onselect: pick(() => onfind(true)) },
+      { label: "Word count", icon: "wordCount", onselect: pick(onwordcount) },
+      { label: "Switch to HTML", icon: "plainText", separator: true, onselect: pick(() => onplaintext(false)) },
+    ];
+  }
+
   function moreItems(): EditorMenuItem[] {
     const font = fontSelectValue();
     const size = sizeValue(styleValue("fontSize"), defaultSize);
@@ -246,7 +337,8 @@
         case "insertTable":
           return { label: "Insert a table", icon: "table", disabled: inTable(), onselect: pick(insertTable) };
         case "tableMenu":
-          return { label: "Table", icon: "table", onselect: () => {}, submenu: tableItems() };
+          // A menu opens one submenu deep: Cell shading and Borders stay in the Table button's menu and Table properties.
+          return { label: "Table", icon: "table", onselect: () => {}, submenu: tableItems().filter((i) => !i.submenu) };
         case "hr":
           return { label: "Horizontal line", icon: "horizontalLine", onselect: pick(() => editor?.chain().focus().setHorizontalRule().run()) };
         case "emoji":
@@ -257,12 +349,48 @@
           return { label: "Quick text", icon: "quickText", hint: host.hint("j"), disabled: insertDisabled, onselect: pick(() => ontemplate("quick-text")) };
         case "signature":
           return { label: "Signature", icon: "signature", disabled: insertDisabled, onselect: onsignature };
+        case "find":
+          return { label: "Find", icon: "find", hint: host.hint("f"), onselect: pick(() => onfind(false)) };
+        case "replace":
+          return { label: "Replace", icon: "replace", hint: host.mac ? "⌥⌘F" : "Ctrl+Alt+F", onselect: pick(() => onfind(true)) };
+        case "wordCount":
+          return { label: "Word count", icon: "wordCount", onselect: pick(onwordcount) };
+        case "plainText":
+          return { label: "Switch to plain text", icon: "plainText", onselect: pick(() => onplaintext(true)) };
       }
     };
     return moreSections(folded, inTable()).flatMap((section, i) => section.map((id, k) => ({ ...item(id), separator: i > 0 && k === 0 })));
   }
 </script>
 
+{#if plain}
+  <!-- Plain text (card ux-97, screen `cmpx-plain-text`): no formatting, one compact row. -->
+  <div
+    class="toolbar plain"
+    role="toolbar"
+    aria-label="Formatting"
+    tabindex="-1"
+    style={TOOLBAR_VARS}
+    use:host.roving
+    onmousedown={(e) => {
+      if (e.target instanceof HTMLElement && e.target.closest("button")) e.preventDefault();
+    }}
+  >
+    <button title="Undo ({MOD}+Z)" aria-label="Undo" onclick={() => editor?.chain().focus().undo().run()} disabled={!canHistory("undo")}><Icon name="undo" /></button>
+    <button title="Redo (Shift+{MOD}+Z)" aria-label="Redo" onclick={() => editor?.chain().focus().redo().run()} disabled={!canHistory("redo")}><Icon name="redo" /></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <span class="plain-label"><Icon name="plainText" size={14} />Plain text</span>
+    <span class="plain-fill"></span>
+    <button class="to-html" title="Switch to HTML" onclick={() => onplaintext(false)}>Switch to HTML</button>
+    <button
+      class:on={host.openMenuLabel() === "More formatting"}
+      aria-haspopup="menu"
+      title="More"
+      aria-label="More formatting"
+      onclick={(e) => host.openMenu(e.currentTarget, "More formatting", plainItems())}><Icon name="more" /></button
+    >
+  </div>
+{:else}
 <!-- Buttons keep the editor's focus and selection. One row; groups that do not fit move into More (card ux-94, D93). -->
 <div
   class="toolbar"
@@ -329,6 +457,36 @@
     {@render insertMenus(folded.has("insert"))}
   </span>
 </div>
+{/if}
+
+{#if splitDialog}
+  <SplitCellDialog
+    cols={splitDialog.cols}
+    rows={splitDialog.rows}
+    onsave={(c, r) => {
+      splitDialog = null;
+      if (editor) splitCurrentCell(editor, c, r);
+    }}
+    oncancel={() => {
+      splitDialog = null;
+      editor?.commands.focus();
+    }}
+  />
+{/if}
+{#if propsDialog}
+  <TablePropertiesDialog
+    settings={propsDialog.settings}
+    maxWidth={propsDialog.maxWidth}
+    onsave={(s) => {
+      propsDialog = null;
+      if (editor) applyTableSettings(editor, s);
+    }}
+    oncancel={() => {
+      propsDialog = null;
+      editor?.commands.focus();
+    }}
+  />
+{/if}
 
 <style>
   /* One row that never wraps or scrolls (card ux-94, D93): every part has a
@@ -383,6 +541,30 @@
   .toolbar.toolbar :global(.menu-wrap > button.wide) {
     width: var(--tb-wide);
     gap: 1px;
+  }
+  /* Plain text (screen `cmpx-plain-text`). */
+  .plain-label {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .plain-fill {
+    flex: 1;
+  }
+  .toolbar.toolbar > button.to-html {
+    width: auto;
+    padding: 0 8px;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: var(--text-sm);
   }
   .toolbar :global(.colour-wrap > button) {
     position: relative;
