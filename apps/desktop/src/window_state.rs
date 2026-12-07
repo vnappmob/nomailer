@@ -316,6 +316,25 @@ pub fn restore<'a, R: Runtime, M: Manager<R>>(
     builder
 }
 
+/// The size a window of `key` gets from `restore` (size-only scope): the
+/// saved size fitted to the primary display, or `default` without a saved one.
+pub fn size_for<R: Runtime>(
+    handle: &AppHandle<R>,
+    key: &str,
+    min: (f64, f64),
+    default: (f64, f64),
+) -> (f64, f64) {
+    let Some(saved) = handle.try_state::<WindowStates>().and_then(|s| s.get(key)) else {
+        return default;
+    };
+    if !(saved.width.is_finite() && saved.height.is_finite()) || saved.width < 1.0 {
+        return default;
+    }
+    let (all, primary) = displays(handle);
+    let p = place(&saved, min, &all, primary, false);
+    (p.width, p.height)
+}
+
 /// Starts remembering a window under `key`; the state is written shortly
 /// after each change, when the window closes and when the app exits.
 pub fn track<R: Runtime>(window: &WebviewWindow<R>, key: &'static str, scope: Scope) {
