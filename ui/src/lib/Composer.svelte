@@ -1,7 +1,7 @@
 <script lang="ts">
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, AttachmentDropEvent, Suggestion, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Sensitivity, AttachmentDropEvent, Suggestion, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -224,6 +224,13 @@
   /** The importance the message is sent with (card ux-21, D67), in the Options area. */
   // svelte-ignore state_referenced_locally
   let importance = $state<Importance>(draft.importance ?? "normal");
+  /**
+   * The sensitivity the message is sent with (card ux-97, D96), under
+   * Importance; a reply starts with the original's. A label only.
+   */
+  // svelte-ignore state_referenced_locally
+  let sensitivity = $state<Sensitivity>(draft.sensitivity ?? "normal");
+  const SENSITIVITY_NAMES = { normal: "Normal", personal: "Personal", private: "Private", confidential: "Confidential" } as const;
   let optionsOpen = $state(false);
   /** The account's server returns delivery receipts. */
   let deliveryOffered = $state(false);
@@ -1048,6 +1055,7 @@
       bodyHtml: bodyOut(),
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
       importance,
+      sensitivity,
       onBehalfOf,
       ...(plainText ? { plainText: true } : {}),
       ...(quoteMoved ? { dropQuote: true } : {}),
@@ -1876,7 +1884,9 @@
 
   <details class="options" bind:open={optionsOpen}>
     <summary
-      >Options{#if !optionsOpen && importance !== "normal"}<span class="requested"
+      >Options{#if !optionsOpen && sensitivity !== "normal"}<span class="sensitivity-pill {sensitivity}" data-testid="sensitivity-pill"
+          ><Icon name="shield" size={14} />{SENSITIVITY_NAMES[sensitivity]}</span
+        >{/if}{#if !optionsOpen && importance !== "normal"}<span class="requested"
           >{importance === "high" ? "High" : "Low"} importance</span
         >{/if}{#if !optionsOpen && (receipts.read || (receipts.delivery && deliveryOffered))}<span class="requested"
           >Receipts requested</span
@@ -1896,6 +1906,26 @@
         <option value="normal">Normal</option>
         <option value="low">Low</option>
       </select>
+    </div>
+    <div class="option">
+      <label for="{idPrefix}-sensitivity">Sensitivity</label>
+      <select
+        id="{idPrefix}-sensitivity"
+        value={sensitivity}
+        aria-describedby={sensitivity !== "normal" ? `${idPrefix}-sensitivity-hint` : undefined}
+        onchange={(e) => {
+          sensitivity = e.currentTarget.value as Sensitivity;
+          changed();
+        }}
+      >
+        <option value="normal">Normal</option>
+        <option value="personal">Personal</option>
+        <option value="private">Private</option>
+        <option value="confidential">Confidential</option>
+      </select>
+      {#if sensitivity !== "normal"}<span class="reason" id="{idPrefix}-sensitivity-hint"
+          >Recipients see “Please treat this as {SENSITIVITY_NAMES[sensitivity]}.”</span
+        >{/if}
     </div>
     <div class="option">
       <label
@@ -2344,6 +2374,33 @@
   .requested {
     color: var(--text-secondary);
     font-size: var(--text-sm);
+  }
+  /* The level chosen while Options is closed (card ux-97, D96): the reading
+     pane's three strengths, a bar on the left, no border; told apart from
+     the High importance label by shape. */
+  .sensitivity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 10px 0 7px;
+    border-left: 3px solid var(--sensitivity-bar);
+    border-radius: 0 999px 999px 0;
+    background: var(--sensitivity-1);
+    color: var(--sensitivity-text);
+    font-size: var(--text-sm);
+  }
+  .sensitivity-pill.private {
+    background: var(--sensitivity-2);
+    font-weight: 600;
+  }
+  .sensitivity-pill.confidential {
+    background: var(--sensitivity-3);
+    color: var(--sensitivity-3-text);
+    font-weight: 650;
+  }
+  .sensitivity-pill.confidential :global(.icon) {
+    fill: currentColor;
   }
   .option {
     display: flex;

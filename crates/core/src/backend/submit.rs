@@ -70,6 +70,9 @@ pub struct OutgoingMessage {
     /// `X-Priority` for High and Low, nothing for Normal. Set on drafts
     /// too.
     pub importance: crate::importance::Importance,
+    /// The sensitivity to write (card ux-97, D96): `Sensitivity` for any
+    /// level but Normal. Set on drafts too.
+    pub sensitivity: crate::sensitivity::Sensitivity,
 }
 
 /// A report the user's client sends of its own accord, such as a read

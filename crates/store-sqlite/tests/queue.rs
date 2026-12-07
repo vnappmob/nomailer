@@ -471,6 +471,7 @@ impl Env {
     fn content(&self, subject: &str) -> DraftContent {
         DraftContent {
             plain_text: false,
+            sensitivity: Default::default(),
             importance: Default::default(),
             on_behalf_of: None,
             identity: Some(self.store.identities(self.account).unwrap()[0].id),
@@ -2510,6 +2511,33 @@ fn a_forward_starts_with_the_originals_attachments_but_not_its_body_pictures() {
         .unwrap()
         .unwrap();
     assert_eq!(data, b"first file");
+}
+
+#[test]
+fn a_reply_or_forward_keeps_the_originals_sensitivity() {
+    use nomailer_core::sensitivity::Sensitivity;
+    let env = env();
+    let (original, raw) = stored_original_with_attachments(&env);
+    let mut marked = b"Sensitivity: Company-Confidential\r\n".to_vec();
+    marked.extend_from_slice(&raw);
+    for mode in [ReplyMode::Reply, ReplyMode::ReplyAll, ReplyMode::Forward] {
+        let draft =
+            queue::create_reply(&env.store, &env.random, &env.clock, original, &marked, mode)
+                .unwrap();
+        let content = env.store.draft(draft).unwrap().unwrap().content;
+        assert_eq!(content.sensitivity, Sensitivity::Confidential);
+    }
+    let draft = queue::create_reply(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        &raw,
+        ReplyMode::Reply,
+    )
+    .unwrap();
+    let content = env.store.draft(draft).unwrap().unwrap().content;
+    assert_eq!(content.sensitivity, Sensitivity::Normal);
 }
 
 #[test]

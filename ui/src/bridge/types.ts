@@ -1307,6 +1307,8 @@ export interface Draft {
   importance?: Importance;
   /** Written in plain text (card ux-97, D96): sent with a `text/plain` body only; missing means HTML. */
   plainText?: boolean;
+  /** The sensitivity the message is sent with (card ux-97, D96); missing means normal. */
+  sensitivity?: Sensitivity;
   /** Sent on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
   /**
@@ -1318,6 +1320,12 @@ export interface Draft {
 
 /** The importance a message is composed with (card ux-21, D67). */
 export type Importance = "low" | "normal" | "high";
+
+/**
+ * The sensitivity a message is marked with (card ux-97, D96): written as the
+ * `Sensitivity` header, a label for the reader only; nothing is enforced.
+ */
+export type Sensitivity = "normal" | "personal" | "private" | "confidential";
 
 /** The receipts a message asks for when it is sent (card p4-14). */
 export interface Receipts {
@@ -1338,6 +1346,8 @@ export interface DraftFields {
   importance?: Importance;
   /** Written in plain text (card ux-97, D96); missing is HTML. */
   plainText?: boolean;
+  /** Missing is normal (card ux-97, D96). */
+  sensitivity?: Sensitivity;
   /** Send on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
   /** "Edit original" moved the quote into the body: the save drops it (card ux-91, D89). */
@@ -2179,6 +2189,8 @@ export interface Message {
   unsubscribe?: Unsubscribe | null;
   /** Marked high or low by its sender (card ux-21, D67); missing means normal. */
   importance?: "high" | "low";
+  /** The sensitivity its sender marked (card ux-97, D96); missing means normal. */
+  sensitivity?: Exclude<Sensitivity, "normal">;
 }
 
 /**

@@ -135,6 +135,10 @@ fn email_object(message: &OutgoingMessage, mailbox: &str, blobs: &[String]) -> V
         );
         email.insert("header:X-Priority:asText".into(), json!(x_priority));
     }
+    // Sensitivity (card ux-97, D96): nothing for Normal.
+    if let Some(value) = message.sensitivity.header_value() {
+        email.insert("header:Sensitivity:asText".into(), json!(value));
+    }
     // A message written in plain text (card ux-97, D96) has no HTML part.
     let plain = message.html.is_empty();
     let mut alternative = vec![json!({ "partId": "text", "type": "text/plain" })];
@@ -961,6 +965,7 @@ mod tests {
     fn email_object_leaves_out_empty_headers() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -998,6 +1003,7 @@ mod tests {
     fn a_plain_text_message_has_only_a_text_part() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1030,6 +1036,7 @@ mod tests {
         use nomailer_core::importance::Importance;
         let mut message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1063,9 +1070,42 @@ mod tests {
     }
 
     #[test]
+    fn sensitivity_is_written_only_when_it_is_not_normal() {
+        use nomailer_core::sensitivity::Sensitivity;
+        let mut message = OutgoingMessage {
+            importance: Default::default(),
+            sensitivity: Default::default(),
+            sender: None,
+            message_id: "abc@example.test".into(),
+            identity: None,
+            from: EmailAddress {
+                name: None,
+                email: "alice@example.test".into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Hi".into(),
+            html: "<p>x</p>".into(),
+            text: "x".into(),
+            in_reply_to: Vec::new(),
+            references: Vec::new(),
+            attachments: Vec::new(),
+            read_receipt_to: None,
+            delivery_receipt: false,
+        };
+        let normal = email_object(&message, "d", &[]);
+        assert!(normal.get("header:Sensitivity:asText").is_none());
+        message.sensitivity = Sensitivity::Confidential;
+        let set = email_object(&message, "d", &[]);
+        assert_eq!(set["header:Sensitivity:asText"], "Company-Confidential");
+    }
+
+    #[test]
     fn attachments_make_a_mixed_message_of_uploaded_blobs() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1111,6 +1151,7 @@ mod tests {
     fn inline_pictures_go_into_a_related_part_with_the_html() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
@@ -1161,6 +1202,7 @@ mod tests {
     fn an_imip_reply_goes_inside_the_alternative_part() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,

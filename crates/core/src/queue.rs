@@ -281,6 +281,9 @@ pub fn create_reply_within<S: Store, R: Random, C: Clock>(
         content: DraftContent {
             plain_text: false,
             importance: Default::default(),
+            // A reply or forward keeps the original's level (card ux-97,
+            // D96); the user can change it in Options.
+            sensitivity: addressed.sensitivity,
             on_behalf_of,
             identity: identity.map(|i| i.id),
             to: seed.to,
@@ -2276,6 +2279,7 @@ fn outgoing<S: Store>(
         read_receipt_to: (sending && draft.content.receipts.read).then(|| from.clone()),
         delivery_receipt: sending && draft.content.receipts.delivery,
         importance: draft.content.importance,
+        sensitivity: draft.content.sensitivity,
         from,
         sender,
     };

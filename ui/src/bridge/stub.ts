@@ -72,6 +72,11 @@ declare global {
      * reading pane's layout tests (ux-75).
      */
     __nomailerStubBody?: string;
+    /**
+     * The sensitivity of every message the stub opens that is not part of
+     * the synthetic conversation (card ux-97); a reply starts with it.
+     */
+    __nomailerStubSensitivity?: "personal" | "private" | "confidential";
   }
 }
 
@@ -318,6 +323,7 @@ function message(id: number): Message {
     remotePolicy: "ask",
     attachments: [],
     importance: row.importance,
+    sensitivity: typeof window !== "undefined" ? window.__nomailerStubSensitivity : undefined,
   };
 }
 
@@ -652,6 +658,8 @@ const answers: Record<string, Answer> = {
       subject: `${forward ? "Fwd" : "Re"}: ${row?.subject ?? ""}`,
       bodyHtml,
       isReply: true,
+      // As the core does (card ux-97, D96): the original's level.
+      sensitivity: (typeof window !== "undefined" ? window.__nomailerStubSensitivity : undefined) ?? "normal",
     });
   },
   loadDraft: (draftId: unknown) => drafts.get(Number(draftId)) ?? newDraft(),

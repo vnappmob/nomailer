@@ -4,6 +4,7 @@
   import AttachmentBar from "./AttachmentBar.svelte";
   import { autoHeight, FRAME_START_HEIGHT } from "./autoHeight";
   import RemoteNotice from "./RemoteNotice.svelte";
+  import SensitivityBar from "./SensitivityBar.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
   import { withZoom } from "./textZoom";
   import { addressLabel, longDate, shortDate } from "./format";
@@ -311,6 +312,7 @@
               />
             </div>
           {/if}
+          {#if m.sensitivity}<SensitivityBar level={m.sensitivity} />{/if}
           {#if m.html}
             <RemoteNotice
               message={m}

@@ -42,6 +42,7 @@ pub mod report;
 pub mod rules;
 pub mod rules_sync;
 pub mod search;
+pub mod sensitivity;
 pub mod share;
 pub mod shell;
 pub mod snooze;

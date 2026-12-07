@@ -463,3 +463,91 @@ test.describe("@mention", () => {
     await expect(list.getByText("Managers")).toHaveCount(0);
   });
 });
+
+test.describe("sensitivity", () => {
+  /** WCAG 2 contrast of two computed `rgb()` colours. */
+  const contrast = (page: Page, fg: string, bg: string) =>
+    page.evaluate(
+      ([a, b]) => {
+        const lum = (c: string) => {
+          // `color-mix()` computes to `color(srgb r g b)` in 0 to 1, the rest to `rgb()`.
+          const scale = c.startsWith("color(") ? 1 : 255;
+          const [r, g, bl] = (c.replace(/^color\(srgb/, "").match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => {
+            const s = Number(v) / scale;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r! + 0.7152 * g! + 0.0722 * bl!;
+        };
+        const [hi, lo] = [lum(a!), lum(b!)].sort((x, y) => y - x);
+        return (hi! + 0.05) / (lo! + 0.05);
+      },
+      [fg, bg],
+    );
+
+  for (const [level, name] of [
+    ["personal", "Personal"],
+    ["private", "Private"],
+    ["confidential", "Confidential"],
+  ] as const) {
+    test(`the reading pane says "Please treat this as ${name}." above the other notices`, async ({ page }) => {
+      await page.addInitScript((l) => {
+        window.__nomailerStubSensitivity = l;
+      }, level);
+      await page.goto("/");
+      await page.locator("button.row").first().click();
+      const bar = page.getByRole("note", { name: `Sensitivity: ${name}` });
+      await expect(bar).toBeVisible();
+      await expect(bar).toContainText(`Please treat this as ${name}.`);
+      const style = await bar.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, background: s.backgroundColor, borderTop: s.borderTopWidth, borderLeft: s.borderLeftWidth, radius: s.borderTopLeftRadius };
+      });
+      expect(style).toMatchObject({ borderTop: "0px", borderLeft: "4px", radius: "0px" });
+      const ratio = await contrast(page, style.color, style.background);
+      console.log(`sensitivity ${level}: ${style.color} on ${style.background}: ${ratio.toFixed(2)}:1`);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+      // Nothing is enforced: forwarding stays offered.
+      await expect(page.getByRole("button", { name: /^Forward$/ }).first()).toBeEnabled();
+    });
+  }
+
+  test("a message without the field shows no bar", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("button.row").first().click();
+    await expect(page.locator("article.reader iframe.body")).toBeVisible();
+    await expect(page.getByTestId("sensitivity-bar")).toHaveCount(0);
+  });
+
+  test("Options has Sensitivity under Importance; closed, it shows a pill; the draft keeps it", async ({ page }) => {
+    await openComposer(page);
+    await page.locator("details.options summary").click();
+    const select = page.getByLabel("Sensitivity", { exact: true });
+    await expect(select).toHaveValue("normal");
+    const labels = await page.locator("details.options .option > label").allInnerTexts();
+    expect(labels.slice(0, 2)).toEqual(["Importance", "Sensitivity"]);
+    await select.selectOption("confidential");
+    await expect(page.getByText("Recipients see “Please treat this as Confidential.”")).toBeVisible();
+    await page.locator("details.options summary").click();
+    const pill = page.getByTestId("sensitivity-pill");
+    await expect(pill).toHaveText("Confidential");
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => ((await savedFields(page)) as { sensitivity?: string }).sensitivity).toBe("confidential");
+    // Normal again: the pill goes.
+    await page.locator("details.options summary").click();
+    await select.selectOption("normal");
+    await page.locator("details.options summary").click();
+    await expect(pill).toHaveCount(0);
+  });
+
+  test("a reply starts with the original's level", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__nomailerStubSensitivity = "private";
+    });
+    await page.goto("/");
+    await page.locator("button.row").first().click();
+    await page.getByRole("button", { name: /^Reply$/ }).first().click();
+    const composer = page.locator("section.composer");
+    await expect(composer).toBeVisible();
+    await expect(composer.getByTestId("sensitivity-pill")).toHaveText("Private");
+  });
+});

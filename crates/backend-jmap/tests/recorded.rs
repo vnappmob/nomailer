@@ -505,6 +505,7 @@ fn methods(http: &Scripted, index: usize) -> Vec<String> {
 fn outgoing() -> OutgoingMessage {
     OutgoingMessage {
         importance: Default::default(),
+        sensitivity: Default::default(),
         sender: None,
         message_id: "4d499ce7768e934a0f62082a7e248add@example.test".into(),
         identity: Some(RemoteIdentityId("b".into())),

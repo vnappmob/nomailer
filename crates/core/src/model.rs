@@ -471,6 +471,9 @@ pub struct DraftContent {
     /// The importance the message is sent with (card ux-21, D67); kept on
     /// the saved draft too.
     pub importance: crate::importance::Importance,
+    /// The sensitivity the message is sent with (card ux-97, D96); kept on
+    /// the saved draft too. A reply or forward starts with the original's.
+    pub sensitivity: crate::sensitivity::Sensitivity,
     /// Written in plain text (card ux-97, D96): `body_html` holds one
     /// paragraph per line and the message is sent with a `text/plain` body
     /// only.

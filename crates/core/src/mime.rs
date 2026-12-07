@@ -74,6 +74,11 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
         header(&mut out, "Importance", message.importance.as_str());
         header(&mut out, "X-Priority", x_priority);
     }
+    // Sensitivity (card ux-97, D96, RFC 2156 section 5.3.4); nothing for
+    // Normal.
+    if let Some(value) = message.sensitivity.header_value() {
+        header(&mut out, "Sensitivity", value);
+    }
     header(&mut out, "MIME-Version", "1.0");
 
     let (inline, rest): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) = message
@@ -504,6 +509,7 @@ mod tests {
     fn message() -> OutgoingMessage {
         OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "m1@example.test".into(),
             identity: None,
@@ -591,6 +597,27 @@ mod tests {
         let text = String::from_utf8(build(&m, 0, &Counter, Copy::Stored)).unwrap();
         assert!(text.contains("\r\nImportance: high\r\n"));
         assert!(text.contains("\r\nX-Priority: 1\r\n"));
+    }
+
+    #[test]
+    fn sensitivity_is_written_unless_normal() {
+        use crate::sensitivity::Sensitivity;
+        for level in [
+            Sensitivity::Personal,
+            Sensitivity::Private,
+            Sensitivity::Confidential,
+        ] {
+            let mut m = message();
+            m.sensitivity = level;
+            let raw = build(&m, 0, &Counter, Copy::Delivery);
+            assert_eq!(Sensitivity::of(&raw), level);
+        }
+        let raw = build(&message(), 0, &Counter, Copy::Delivery);
+        assert!(!String::from_utf8(raw).unwrap().contains("Sensitivity:"));
+        let mut m = message();
+        m.sensitivity = Sensitivity::Confidential;
+        let text = String::from_utf8(build(&m, 0, &Counter, Copy::Stored)).unwrap();
+        assert!(text.contains("\r\nSensitivity: Company-Confidential\r\n"));
     }
 
     #[test]

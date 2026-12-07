@@ -201,6 +201,7 @@ async fn steps(app: &crate::mail::App, created: &mut Created) -> Result<(), Stri
     let identity = app.store.identities(id).map_err(|e| e.0)?.remove(0).id;
     let content = DraftContent {
         plain_text: false,
+        sensitivity: Default::default(),
         importance: Default::default(),
         on_behalf_of: None,
         identity: Some(identity),

@@ -205,6 +205,7 @@ fn dev_server_pop3() {
         let subject = format!("nomailer pop3 app test {}", &tag[..8]);
         let content = DraftContent {
             plain_text: false,
+            sensitivity: Default::default(),
             importance: Default::default(),
             on_behalf_of: None,
             identity: Some(identity),

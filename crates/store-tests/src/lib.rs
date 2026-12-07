@@ -77,6 +77,7 @@ macro_rules! conformance {
             importance_is_kept_listed_and_learned_from_the_stored_message,
             drafts_keep_their_importance,
             drafts_keep_plain_text,
+            drafts_keep_their_sensitivity,
             pinned_emails_and_conversations_come_first,
             conversations_sort_by_their_newest_email,
             list_rows_carry_recipients_attachments_and_sent_or_drafts,
@@ -2115,6 +2116,32 @@ pub fn drafts_keep_plain_text<S: Store>(store: &S) {
     content.plain_text = true;
     assert!(store.save_draft(id, &content, 30).unwrap());
     assert!(store.draft(id).unwrap().unwrap().content.plain_text);
+}
+
+/// A draft keeps the sensitivity it is sent with (card ux-97, D96).
+pub fn drafts_keep_their_sensitivity<S: Store>(store: &S) {
+    use nomailer_core::sensitivity::Sensitivity;
+    let account = account(store);
+    let mut new = new_draft(account, "sensitive@example.test");
+    new.content.sensitivity = Sensitivity::Private;
+    let id = store.create_draft(&new).unwrap();
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Private
+    );
+    let mut content = content("Hello");
+    content.sensitivity = Sensitivity::Confidential;
+    assert!(store.save_draft(id, &content, 20).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Confidential
+    );
+    content.sensitivity = Sensitivity::Normal;
+    assert!(store.save_draft(id, &content, 30).unwrap());
+    assert_eq!(
+        store.draft(id).unwrap().unwrap().content.sensitivity,
+        Sensitivity::Normal
+    );
 }
 
 /// The order and grouping of a folder's lists follow each email's date
