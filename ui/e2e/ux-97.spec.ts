@@ -1,7 +1,8 @@
 /**
  * Card ux-97 (D96), the composer's advanced features, against the stub
  * bridge: tables (the Table menu, merge, split, shading, borders, column
- * widths and Table properties). All data is synthetic.
+ * widths and Table properties), Find and Replace, Word count. All data is
+ * synthetic.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -201,5 +202,100 @@ test.describe("tables", () => {
     await page.keyboard.press(`${MOD}+z`);
     await expect(editor.locator("table th")).toHaveCount(3);
     await expect(editor.locator("table")).not.toHaveAttribute("align", "center");
+  });
+});
+
+test.describe("find and replace, word count", () => {
+  test("Cmd+F finds every match, Aa and Whole words narrow it, Escape closes", async ({ page }) => {
+    const { editor } = await openComposer(page);
+    await editor.click();
+    await page.keyboard.type("Delivery dates: the delivery is late. Redelivery after delivery.");
+    await page.keyboard.press(`${MOD}+f`);
+    const bar = page.getByRole("search", { name: "Find in message" });
+    await expect(bar).toBeVisible();
+    const field = bar.getByLabel("Find", { exact: true });
+    await expect(field).toBeFocused();
+    await field.fill("delivery");
+    await expect(bar.getByText("1 of 4")).toBeVisible();
+    await expect(editor.locator(".nm-find-match")).toHaveCount(4);
+    await expect(editor.locator(".nm-find-current")).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await expect(bar.getByText("2 of 4")).toBeVisible();
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.press("Shift+Enter");
+    await expect(bar.getByText("4 of 4")).toBeVisible();
+
+    await bar.getByRole("button", { name: "Match case" }).click();
+    await expect(bar.getByText(/of 3$/)).toBeVisible();
+    await bar.getByRole("button", { name: "Whole words" }).click();
+    await expect(bar.getByText(/of 2$/)).toBeVisible();
+    await field.fill("parcel");
+    await expect(bar.getByText("No results")).toBeVisible();
+
+    await field.press("Escape");
+    await expect(bar).toHaveCount(0);
+    await expect(editor.locator(".nm-find-match")).toHaveCount(0);
+  });
+
+  test("Replace keeps the formatting, Replace all is one Undo", async ({ page }) => {
+    const { editor } = await openComposer(page);
+    await editor.click();
+    await page.keyboard.press(`${MOD}+b`);
+    await page.keyboard.type("Draft");
+    await page.keyboard.press(`${MOD}+b`);
+    await page.keyboard.type(" one, draft two, draft three.");
+    await page.keyboard.press(`Alt+${MOD}+f`);
+    const bar = page.getByRole("search", { name: "Find in message" });
+    await expect(bar.getByLabel("Replace with")).toBeVisible();
+    await bar.getByLabel("Find", { exact: true }).fill("draft");
+    await expect(bar.getByText("1 of 3")).toBeVisible();
+    await bar.getByLabel("Replace with").fill("version");
+    await bar.getByRole("button", { name: "Replace", exact: true }).click();
+    // The bold word stays bold, and its case is not copied.
+    await expect(editor.locator("strong")).toHaveText("version");
+    await expect(bar.getByText("1 of 2")).toBeVisible();
+    await bar.getByRole("button", { name: "Replace all" }).click();
+    await expect(bar.getByText("Replaced 2")).toBeVisible();
+    await expect(editor.locator("p").first()).toHaveText("version one, version two, version three.");
+    await editor.click();
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editor.locator("p").first()).toHaveText("version one, draft two, draft three.");
+  });
+
+  test("Find also searches the quoted original of a reply", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("button.row", { hasText: "Build report" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Reply/ }).first().click();
+    const editor = page.locator(".ProseMirror");
+    await expect(editor.locator("hr")).toHaveCount(1);
+    await page.keyboard.type("checks look fine");
+    await page.keyboard.press(`${MOD}+f`);
+    const bar = page.getByRole("search", { name: "Find in message" });
+    await bar.getByLabel("Find", { exact: true }).fill("checks");
+    // The search starts from the cursor, so the first match is the one in the original.
+    await expect(bar.getByText("2 of 2")).toBeVisible();
+    await expect(editor.locator(".nm-find-match")).toHaveCount(2);
+    await expect(editor.locator(".nm-find-current")).toHaveText("checks");
+    await expect(editor.locator("p", { hasText: "All checks passed." }).locator(".nm-find-current")).toHaveCount(1);
+  });
+
+  test("Word count leaves out the original unless asked", async ({ page }) => {
+    await page.goto("/");
+    await page.locator("button.row", { hasText: "Build report" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Reply/ }).first().click();
+    const editor = page.locator(".ProseMirror");
+    await expect(editor.locator("hr")).toHaveCount(1);
+    await page.keyboard.type("Three short words");
+    await page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "More formatting" }).click();
+    await page.getByRole("menuitem", { name: "Word count" }).click();
+    const dialog = page.getByRole("dialog", { name: "Word count" });
+    await expect(dialog).toBeVisible();
+    const words = dialog.locator("dt:text-is('Words') + dd");
+    await expect(words).toHaveText("3");
+    await expect(dialog.locator("dt:text-is('Paragraphs') + dd")).toHaveText("1");
+    await dialog.getByLabel("Include the original message").check();
+    await expect(words).not.toHaveText("3");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
   });
 });

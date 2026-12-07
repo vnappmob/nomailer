@@ -75,7 +75,10 @@ export type MoreItem =
   | "emoji"
   | "template"
   | "quickText"
-  | "signature";
+  | "signature"
+  | "find"
+  | "replace"
+  | "wordCount";
 
 /**
  * More's menu, as sections divided by lines: the moved groups in the order of
@@ -90,5 +93,7 @@ export function moreSections(hidden: ReadonlySet<FoldGroup>, inTable: boolean): 
   if (hidden.has("table")) insert.push(...(inTable ? (["insertTable", "tableMenu"] as const) : (["insertTable"] as const)));
   sections.push([...insert, "hr", "emoji"]);
   if (hidden.has("insert")) sections.push(["template", "quickText", "signature"]);
+  // Find, Replace and Word count end the menu (card ux-97, screen `cmpx-more-menu`).
+  sections.push(["find", "replace", "wordCount"]);
   return sections;
 }

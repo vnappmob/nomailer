@@ -44,6 +44,7 @@ test("More holds its own items, and moved groups in the order of the bar", () =>
     ["strike", "clear", "painter"],
     ["outdent", "indent"],
     ["hr", "emoji"],
+    ["find", "replace", "wordCount"],
   ]);
   assert.deepEqual(moreSections(all, false), [
     ["styles", "font", "size"],
@@ -51,7 +52,8 @@ test("More holds its own items, and moved groups in the order of the bar", () =>
     ["outdent", "indent"],
     ["insertTable", "hr", "emoji"],
     ["template", "quickText", "signature"],
+    ["find", "replace", "wordCount"],
   ]);
   assert.deepEqual(moreSections(all, true)[3], ["insertTable", "tableMenu", "hr", "emoji"]);
-  assert.deepEqual(moreSections(new Set(["insert"]), true).at(-1), ["template", "quickText", "signature"]);
+  assert.deepEqual(moreSections(new Set(["insert"]), true).at(-2), ["template", "quickText", "signature"]);
 });

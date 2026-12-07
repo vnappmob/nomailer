@@ -42,6 +42,12 @@
     cleanPastedHtml,
     contentToHtml,
     copyFormat,
+    countedParagraphs,
+    countParagraphs,
+    FindBar,
+    findStep,
+    originalStart,
+    WordCountDialog,
     createEditor,
     DEFAULT_SIZE_PT,
     EDIT_ORIGINAL,
@@ -1218,7 +1224,37 @@
     closePicker();
   }
 
+  // ---- Find and Replace, Word count (card ux-97, D96) ------------------------------
+
+  let find = $state<{ replace: boolean; focus: number } | null>(null);
+  let wordCount = $state(false);
+
+  /** Opens the Find bar, or its Replace row; again while open, focuses its field. */
+  function openFind(replace: boolean) {
+    if (!editor) return;
+    find = { replace: replace || (find?.replace ?? false), focus: (find?.focus ?? 0) + 1 };
+  }
+
+  function closeFind() {
+    find = null;
+  }
+
   function keydown(event: KeyboardEvent) {
+    const mod = IS_MAC ? event.metaKey : event.ctrlKey;
+    // Cmd+F and Option+Cmd+F in the composer are Find and Replace (card ux-97);
+    // elsewhere in the window Cmd+F keeps its meaning.
+    if (mod && event.code === "KeyF" && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      openFind(event.altKey);
+      return;
+    }
+    if (find && editor && mod && event.code === "KeyG" && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      findStep(editor, event.shiftKey ? -1 : 1);
+      return;
+    }
     const action = shortcutFor(event, IS_MAC);
     if (event.code === "KeyV" && (event.metaKey || event.ctrlKey) && event.altKey && event.shiftKey && inEditor(event.target)) {
       // Keep text only for the paste this key starts (card ux-94); the paste itself is the webview's.
@@ -1267,6 +1303,8 @@
   }
 
   let toolbar: { tableItems: () => EditorMenuItem[] } | undefined = $state();
+  /** The composer's width; the Find bar shortens Whole words below 640 px. */
+  let composerWidth = $state(820);
 
   /** The Table menu at the pointer, for a right click in a table; the editor keeps its cell selection. */
   function tableContextMenu(event: MouseEvent): boolean {
@@ -1556,7 +1594,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="composer" class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
+<section class="composer" bind:clientWidth={composerWidth} class:dropping-files={droppingFiles} aria-label="New message" onkeydown={keydown} ondragover={filesDragged} ondragleave={() => (droppingFiles = false)} ondrop={filesDropped}>
   {#if heading}
     <p class="heading">
       <Icon name={heading.verb === "Forwarding" ? "forward" : "reply"} />
@@ -1731,10 +1769,15 @@
     onemoji={() => void openEmoji()}
     ontemplate={(kind) => void openTemplateMenu(kind)}
     onsignature={() => (sigMenu = true)}
+    onfind={openFind}
+    onwordcount={() => (wordCount = true)}
     {picture}
     {insert}
     {insertMenus}
   />
+  {#if find && editor}
+    <FindBar {editor} version={editorVersion} Icon={toolbarHost.Icon} bind:replace={find.replace} focusReplace={find.focus} narrow={composerWidth < 640} onclose={closeFind} />
+  {/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="editor"
@@ -1797,6 +1840,18 @@
       oncancel={() => {
         linkDialog = null;
         editor?.commands.focus();
+      }}
+    />
+  {/if}
+  {#if wordCount && editor}
+    {@const ed = editor}
+    <WordCountDialog
+      selection={!ed.state.selection.empty}
+      hasOriginal={originalStart(ed.state.doc) !== null}
+      count={(includeOriginal) => countParagraphs(countedParagraphs(ed.state, sigRange, includeOriginal))}
+      onclose={() => {
+        wordCount = false;
+        ed.commands.focus();
       }}
     />
   {/if}
@@ -2321,6 +2376,17 @@
   .editor :global(.ProseMirror th p),
   .editor :global(.ProseMirror td p) {
     margin: 0;
+  }
+  /* Find (card ux-97): drawn over the text, never written into the message. */
+  .editor :global(.nm-find-match) {
+    background: var(--sun-soft);
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px var(--sun-line);
+  }
+  .editor :global(.nm-find-current) {
+    background: var(--sun);
+    color: #1d2125;
+    box-shadow: 0 0 0 2px var(--sun-line);
   }
   .editor :global(.ProseMirror .selectedCell) {
     background: var(--accent-soft);

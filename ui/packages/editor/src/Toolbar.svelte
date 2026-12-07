@@ -53,6 +53,8 @@
     onemoji,
     ontemplate,
     onsignature,
+    onfind,
+    onwordcount,
     picture,
     insert,
     insertMenus,
@@ -78,6 +80,10 @@
     ontemplate: (kind: "template" | "quick-text") => void;
     /** Opens the Signature menu (also from More). */
     onsignature: () => void;
+    /** Find (false) or Replace (true), card ux-97. */
+    onfind: (replace: boolean) => void;
+    /** Opens Word count (card ux-97). */
+    onwordcount: () => void;
     /** The picture button and its file input. */
     picture: Snippet;
     /** The Template, Quick text and Signature buttons, with their menus; hidden when they moved into More. */
@@ -327,6 +333,12 @@
           return { label: "Quick text", icon: "quickText", hint: host.hint("j"), disabled: insertDisabled, onselect: pick(() => ontemplate("quick-text")) };
         case "signature":
           return { label: "Signature", icon: "signature", disabled: insertDisabled, onselect: onsignature };
+        case "find":
+          return { label: "Find", icon: "find", hint: host.hint("f"), onselect: pick(() => onfind(false)) };
+        case "replace":
+          return { label: "Replace", icon: "replace", hint: host.mac ? "⌥⌘F" : "Ctrl+Alt+F", onselect: pick(() => onfind(true)) };
+        case "wordCount":
+          return { label: "Word count", icon: "wordCount", onselect: pick(onwordcount) };
       }
     };
     return moreSections(folded, inTable()).flatMap((section, i) => section.map((id, k) => ({ ...item(id), separator: i > 0 && k === 0 })));

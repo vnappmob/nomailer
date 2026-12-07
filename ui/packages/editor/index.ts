@@ -14,10 +14,14 @@ export { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "./src
 export * from "./src/composerFormat.ts";
 export { linkAddress } from "./src/linkDialog.ts";
 export * from "./src/tableGrid.ts";
+export * from "./src/findText.ts";
+export { countedParagraphs, endFind, findState, findStep, originalStart, replaceAll, replaceCurrent, setFind } from "./src/findReplace.ts";
 export { applyTableSettings, setCellShading, setTableBorders, splitCurrentCell, tableSettings, type TableSettings } from "./src/tables.ts";
 export { default as Toolbar } from "./src/Toolbar.svelte";
 export { default as LinkDialog } from "./src/LinkDialog.svelte";
 export { default as AltTextDialog } from "./src/AltTextDialog.svelte";
+export { default as FindBar } from "./src/FindBar.svelte";
+export { default as WordCountDialog } from "./src/WordCountDialog.svelte";
 export { default as SplitCellDialog } from "./src/SplitCellDialog.svelte";
 export { default as TablePropertiesDialog } from "./src/TablePropertiesDialog.svelte";
 export type { ColourPickerComponent, EditorMenuItem, IconComponent, ToolbarHost } from "./src/types.ts";
