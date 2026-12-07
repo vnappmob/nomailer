@@ -313,8 +313,7 @@ pub fn search_text(raw: &[u8]) -> String {
     MessageParser::default()
         .parse(raw)
         .and_then(|m| {
-            m.body_text(0)
-                .map(|t| t.chars().take(SEARCH_TEXT_LIMIT).collect())
+            crate::charset::text_body(&m).map(|t| t.chars().take(SEARCH_TEXT_LIMIT).collect())
         })
         .unwrap_or_default()
 }
@@ -608,8 +607,11 @@ fn sanitize_message(
     // Trackers are removed in every mode and counted apart (card ux-60,
     // D64): pixels found by a first pass, and known tracking addresses.
     // `<image>` is parsed as `img`, so the gate looks for `<im` (qa review).
-    let pixels = if contains_ignore_case(html, "<im") {
-        crate::trackers::pixel_sources(html)
+    // The tracker pass reads the same input as the main pass, so a source
+    // value is the same string in both (qa review, card ux-105).
+    let input = separate_removed_elements(html);
+    let pixels = if contains_ignore_case(&input, "<im") {
+        crate::trackers::pixel_sources(&input)
     } else {
         HashSet::new()
     };
@@ -707,7 +709,7 @@ fn sanitize_message(
                 _ => Some(value.into()),
             },
         );
-    let body = builder.clean(&separate_removed_elements(html)).to_string();
+    let body = builder.clean(&input).to_string();
     let (body, links) = match links {
         Some(place) if contains_ignore_case(&body, "href") => crate::links::rewrite(&body, place),
         _ => (body, Vec::new()),
@@ -758,53 +760,136 @@ const SEPARATING_ELEMENTS: &[&str] = &[
     "section", "select", "textarea",
 ];
 
-/// `html` with a space before every start or end tag of a
-/// [`SEPARATING_ELEMENTS`] element that follows other text, so the words
-/// on either side stay apart once the tag is removed. A space is never
-/// markup, and the result is sanitized like any other input, so this
-/// changes what text is shown, never what is allowed.
+/// Elements whose content the HTML parser reads as raw text: no tag
+/// inside them is markup.
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script",
+    "style",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "title",
+    "textarea",
+    "plaintext",
+];
+
+/// `html` with a space where a [`SEPARATING_ELEMENTS`] tag stood between
+/// two word characters of text, so the words stay apart once the tag is
+/// removed (`One</option><option>Two`, `end</marquee>Next`). The space goes
+/// right before the next text character, never inside a tag, a comment or
+/// raw text, and never before punctuation or existing white space. A space
+/// is never markup, and the result is sanitized like any other input, so
+/// this changes which text is shown, never what is allowed.
 fn separate_removed_elements(html: &str) -> std::borrow::Cow<'_, str> {
+    if !SEPARATING_ELEMENTS
+        .iter()
+        .any(|e| contains_ignore_case(html, e))
+    {
+        return std::borrow::Cow::Borrowed(html);
+    }
     let bytes = html.as_bytes();
-    let mut out: Option<String> = None;
+    let mut out = String::with_capacity(html.len() + 64);
     let mut copied = 0;
+    // Whether the last text character was a word character, and whether a
+    // separating tag came after it.
+    let mut word_before = false;
+    let mut pending = false;
     let mut i = 0;
-    while let Some(lt) = bytes[i..].iter().position(|&b| b == b'<') {
-        let at = i + lt;
-        i = at + 1;
-        let name_start = if bytes.get(at + 1) == Some(&b'/') {
-            at + 2
-        } else {
-            at + 1
-        };
-        let name_len = bytes[name_start.min(bytes.len())..]
-            .iter()
-            .take_while(|b| b.is_ascii_alphabetic())
-            .count();
-        let name = &html[name_start.min(html.len())..(name_start + name_len).min(html.len())];
-        let ends = bytes
-            .get(name_start + name_len)
-            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'));
-        let after_text = at > 0 && !bytes[at - 1].is_ascii_whitespace();
-        if name_len > 0
-            && ends
-            && after_text
-            && SEPARATING_ELEMENTS
+    let mut raw_until: Option<String> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'<' {
+            if let Some(close) = &raw_until {
+                if bytes[i..]
+                    .get(..close.len())
+                    .is_some_and(|r| r.eq_ignore_ascii_case(close.as_bytes()))
+                {
+                    raw_until = None;
+                } else {
+                    // A `<` inside raw text; `textarea` text is shown.
+                    word_before = false;
+                    pending = false;
+                    i += 1;
+                    continue;
+                }
+            }
+            let rest = &html[i..];
+            if rest.starts_with("<!--") {
+                // `<!-->` and `<!--->` end at once, as in the tokenizer.
+                i += rest[2..].find("-->").map_or(rest.len(), |e| e + 5);
+                continue;
+            }
+            let next = bytes.get(i + 1).copied().unwrap_or(0);
+            if !(next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')) {
+                // Not a tag: a literal `<`, which is text.
+                word_before = false;
+                pending = false;
+                i += 1;
+                continue;
+            }
+            let closing = next == b'/';
+            let name_start = i + 1 + usize::from(closing);
+            let name_len = bytes[name_start..]
                 .iter()
-                .any(|e| e.eq_ignore_ascii_case(name))
-        {
-            let out = out.get_or_insert_with(|| String::with_capacity(html.len() + 64));
-            out.push_str(&html[copied..at]);
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            let name = &html[name_start..name_start + name_len];
+            // The end of the tag, past quoted attribute values.
+            let mut j = name_start + name_len;
+            let mut quote = None;
+            while j < bytes.len() {
+                match (quote, bytes[j]) {
+                    (None, q @ (b'"' | b'\'')) => quote = Some(q),
+                    (Some(q), c) if c == q => quote = None,
+                    (None, b'>') => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            i = (j + 1).min(bytes.len());
+            if name_len > 0
+                && SEPARATING_ELEMENTS
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(name))
+            {
+                pending = true;
+            }
+            if !closing
+                && RAW_TEXT_ELEMENTS
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(name))
+            {
+                raw_until = Some(format!("</{name}"));
+            }
+            continue;
+        }
+        let in_raw = raw_until
+            .as_deref()
+            .is_some_and(|c| !c.eq_ignore_ascii_case("</textarea"));
+        if in_raw {
+            i += 1;
+            continue;
+        }
+        let Some(c) = html[i..].chars().next() else {
+            break;
+        };
+        let word = c.is_alphanumeric() || c == '&';
+        if pending && word_before && word {
+            out.push_str(&html[copied..i]);
             out.push(' ');
-            copied = at;
+            copied = i;
         }
+        pending = false;
+        word_before = word;
+        i += c.len_utf8();
     }
-    match out {
-        Some(mut out) => {
-            out.push_str(&html[copied..]);
-            std::borrow::Cow::Owned(out)
-        }
-        None => std::borrow::Cow::Borrowed(html),
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(html);
     }
+    out.push_str(&html[copied..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// The `data:` URL for a `cid:` source, within the total size of pictures
@@ -1662,6 +1747,18 @@ mod tests {
     }
 
     #[test]
+    fn a_separated_tag_in_a_pixel_source_does_not_hide_the_pixel() {
+        for html in [
+            "<img src=\"https://t.example.test/p.gif?a<input>b\" width=\"1\" height=\"1\">",
+            "<img src=\"https://t.example.test/p.gif?a<input/>b\" style=\"width:1px;height:1px\">",
+        ] {
+            let (out, _, trackers) = sanitize_html_reporting(html, true);
+            assert!(!out.contains("t.example.test"), "{out}");
+            assert_eq!(trackers.count, 1, "{html}");
+        }
+    }
+
+    #[test]
     fn cite_goes_through_the_link_filter() {
         for bad in [
             "javascript:alert(1)",
@@ -1708,7 +1805,32 @@ mod tests {
             "caf<b>e</b> <select>"
         );
         assert_eq!(separate_removed_elements("a<selection>b"), "a<selection>b");
-        assert_eq!(separate_removed_elements("a</OPTION>"), "a </OPTION>");
+        assert_eq!(separate_removed_elements("a</OPTION>B"), "a</OPTION> B");
+        // Punctuation, attribute values, comments and raw text are left
+        // alone (qa review).
+        for kept in [
+            "<p>Press <button>OK</button>.</p>",
+            "<a href=\"https://www.example.test/?q=a<form>b\">x</a>",
+            "<img alt=\"a<select>b\">",
+            "<!-- a<select>b -->",
+            "<style>a<select>b{}</style>",
+            "<script>a<select>b</script>",
+            "<style>\u{202e}<x</style>",
+            "<title>\u{e9}<\u{e9}</title>",
+            "<textarea>a<select>b</textarea>",
+            "x < y <select> z",
+        ] {
+            assert_eq!(separate_removed_elements(kept), kept);
+        }
+        // `<!-->` is a whole comment; what follows is text.
+        assert_eq!(
+            separate_removed_elements("<!-->a<select>b"),
+            "<!-->a<select> b"
+        );
+        assert_eq!(
+            separate_removed_elements("<textarea>a</textarea>b"),
+            "<textarea>a</textarea> b"
+        );
     }
 
     #[test]

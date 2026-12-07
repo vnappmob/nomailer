@@ -52,32 +52,38 @@ pub fn part_text<'m>(part: &MessagePart<'m>) -> Option<Cow<'m, str>> {
     if !part.is_text() {
         return None;
     }
+    let bytes = part.decoded();
+    // A byte order mark wins over any label (the HTML Standard's sniffing,
+    // step 1).
+    for (mark, charset) in [
+        (&b"\xef\xbb\xbf"[..], Charset::Utf8),
+        (&b"\xfe\xff"[..], Charset::Utf16Be),
+        (&b"\xff\xfe"[..], Charset::Utf16Le),
+    ] {
+        if let Some(rest) = bytes.strip_prefix(mark) {
+            return Some(Cow::Owned(charset.decode(rest).into_owned()));
+        }
+    }
     let label = part
         .content_type()
         .and_then(|c| c.attribute("charset"))
         .map(str::trim);
-    match label {
-        Some(label) if is_ascii_label(label) => {
-            let bytes = part.decoded();
-            if std::str::from_utf8(&bytes).is_ok() {
-                return Some(match bytes {
-                    Cow::Borrowed(b) => Cow::Borrowed(std::str::from_utf8(b).unwrap_or_default()),
-                    Cow::Owned(b) => Cow::Owned(String::from_utf8(b).unwrap_or_default()),
-                });
-            }
-            part.text()
+    let declared = label.and_then(|l| Charset::from_label(l.as_bytes()));
+    let charset = match (label, declared) {
+        (Some(label), _) if is_ascii_label(label) && std::str::from_utf8(&bytes).is_ok() => {
+            Charset::Utf8
         }
-        Some(label) if Charset::from_label(label.as_bytes()).is_some() => part.text(),
+        (_, Some(charset)) => charset,
         _ if matches!(part.kind(), PartKind::Html) => {
-            let bytes = part.decoded();
             let head = bytes.get(..PRESCAN_BYTES).unwrap_or(&bytes);
-            match meta_charset(head) {
-                Some(charset) => Some(Cow::Owned(charset.decode(&bytes).into_owned())),
-                None => part.text(),
-            }
+            meta_charset(head).unwrap_or_default()
         }
-        _ => part.text(),
-    }
+        _ => Charset::default(),
+    };
+    Some(match bytes {
+        Cow::Borrowed(b) => charset.decode(b),
+        Cow::Owned(v) => Cow::Owned(charset.decode_owned(v)),
+    })
 }
 
 /// The HTML body of a parsed message as `mail-parser`'s `body_html(0)`
@@ -97,10 +103,11 @@ pub fn html_body<'m>(message: &'m mail_parser::Message<'m>) -> Option<Cow<'m, st
 #[must_use]
 pub fn text_body<'m>(message: &'m mail_parser::Message<'m>) -> Option<Cow<'m, str>> {
     let part = message.text_body().next()?;
-    if matches!(part.kind(), PartKind::Text) {
-        part_text(&part)
-    } else {
-        message.body_text(0)
+    match part.kind() {
+        PartKind::Text => part_text(&part),
+        PartKind::Html => part_text(&part)
+            .map(|html| Cow::Owned(mail_parser::decoders::html::html_to_text(&html))),
+        _ => message.body_text(0),
     }
 }
 
@@ -129,14 +136,17 @@ fn meta_charset(head: &[u8]) -> Option<Charset> {
             continue;
         }
         if rest.starts_with(b"<!--") {
-            i += find(&rest[4..], b"-->").map_or(rest.len(), |e| e + 7);
+            // `<!-->` and `<!--->` end at once, as the prescan's search
+            // for `-->` may reuse the dashes of `<!--`.
+            i += find(&rest[2..], b"-->").map_or(rest.len(), |e| e + 5);
             continue;
         }
         let is_meta = rest.len() > 5
             && rest[1..5].eq_ignore_ascii_case(b"meta")
             && (rest[5].is_ascii_whitespace() || rest[5] == b'/');
-        let (attributes, end) = attributes(&rest[1..]);
-        if is_meta {
+        let (attributes, end, closed) = attributes(&rest[1..]);
+        // A tag cut off by the prescan limit may hold a cut-off label.
+        if is_meta && closed {
             let value = |name: &str| {
                 attributes
                     .iter()
@@ -149,7 +159,11 @@ fn meta_charset(head: &[u8]) -> Option<Charset> {
                     .and(value("content"))
                     .and_then(charset_in_content)
             });
-            if let Some(charset) = label.and_then(|l| Charset::from_label(l.trim().as_bytes())) {
+            // UTF-7 is a mail label, not one a browser accepts here.
+            if let Some(charset) = label
+                .and_then(|l| Charset::from_label(l.trim().as_bytes()))
+                .filter(|c| *c != Charset::Utf7)
+            {
                 return Some(match charset {
                     Charset::Utf16 | Charset::Utf16Le | Charset::Utf16Be => Charset::Utf8,
                     Charset::XUserDefined => Charset::Windows1252,
@@ -167,8 +181,9 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// The attributes of the tag whose name starts `tag` (just after `<`), and
-/// the offset just past its `>` (or the end of `tag`).
-fn attributes(tag: &[u8]) -> (Vec<(String, String)>, usize) {
+/// the offset just past its `>` (or the end of `tag`), and whether the
+/// `>` was found.
+fn attributes(tag: &[u8]) -> (Vec<(String, String)>, usize, bool) {
     let mut out = Vec::new();
     let mut i = 0;
     // The tag name.
@@ -180,10 +195,10 @@ fn attributes(tag: &[u8]) -> (Vec<(String, String)>, usize) {
             i += 1;
         }
         if i >= tag.len() {
-            return (out, i);
+            return (out, i, false);
         }
         if tag[i] == b'>' {
-            return (out, i + 1);
+            return (out, i + 1, true);
         }
         let start = i;
         while i < tag.len()
@@ -340,6 +355,36 @@ mod tests {
             let raw = message("text/html", body.as_bytes());
             assert!(html_of(&raw).contains("caf\u{e9}"), "{body}");
         }
+    }
+
+    #[test]
+    fn edge_cases_of_the_qa_review() {
+        // A byte order mark wins over the header.
+        let raw = message(
+            "text/html; charset=windows-1252",
+            b"\xef\xbb\xbf<p>caf\xc3\xa9</p>",
+        );
+        assert_eq!(html_of(&raw), "<p>caf\u{e9}</p>");
+        // A meta cut off at the prescan limit is ignored.
+        let mut body = "x"
+            .repeat(PRESCAN_BYTES - "<meta charset=\"iso-8859-1".len())
+            .into_bytes();
+        body.extend_from_slice(b"<meta charset=\"iso-8859-15\"><p>\xa4</p>");
+        let raw = message("text/html", &body);
+        assert!(!html_of(&raw).contains('\u{a4}'));
+        // UTF-7 is not taken from a meta.
+        let raw = message("text/html", b"<meta charset=utf-7><p>C++ and A+B</p>");
+        assert!(html_of(&raw).contains("C++ and A+B"));
+        // `<!-->` is a whole comment.
+        let raw = message(
+            "text/html",
+            b"<!--><meta charset=windows-1252><p>caf\xe9</p>",
+        );
+        assert!(html_of(&raw).contains("caf\u{e9}"));
+        // The text of an HTML-only message follows the same rules.
+        let raw = message("text/html; charset=us-ascii", "<p>caf\u{e9}</p>".as_bytes());
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert!(text_body(&parsed).unwrap().contains("caf\u{e9}"));
     }
 
     #[test]
