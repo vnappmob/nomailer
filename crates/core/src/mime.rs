@@ -79,7 +79,7 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
     let (inline, rest): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) = message
         .attachments
         .iter()
-        .partition(|a| a.content_id.is_some());
+        .partition(|a| a.content_id.is_some() && !message.html.is_empty());
     let (calendar, files): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) =
         rest.into_iter().partition(|a| is_calendar(&a.content_type));
     let mut alternative = vec![text_part("text/plain; charset=utf-8", &message.text)];
@@ -567,6 +567,41 @@ mod tests {
             parsed.body_text(0).as_deref(),
             Some("Hello =\r\nFrom here\r\n.\r\n")
         );
+    }
+
+    #[test]
+    fn a_plain_text_message_keeps_diacritics_signature_and_long_lines() {
+        let mut m = message();
+        m.html = String::new();
+        let long = "Việt ".repeat(600);
+        m.text = format!("Xin chào Bình,\n{long}\n\n-- \nMinh");
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(
+            text.lines()
+                .all(|l| l.len() <= 76 || l.starts_with("Subject") || l.contains(':')),
+            "a body line is too long"
+        );
+        let parsed = parse(&raw);
+        let body = parsed.body_text(0).unwrap().replace("\r\n", "\n");
+        assert_eq!(body, format!("Xin chào Bình,\n{long}\n\n-- \nMinh\n"));
+        // The separator keeps its trailing space (encoded before the break).
+        assert!(text.contains("\r\n--=20\r\nMinh"));
+    }
+
+    #[test]
+    fn a_plain_text_message_does_not_drop_inline_pictures() {
+        let mut m = message();
+        m.html = String::new();
+        m.attachments = vec![OutgoingAttachment {
+            name: "logo.png".into(),
+            content_type: "image/png".into(),
+            data: vec![1, 2, 3],
+            content_id: Some("c1@example.test".into()),
+        }];
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        let parsed = parse(&raw);
+        assert_eq!(parsed.attachments().count(), 1);
     }
 
     #[test]

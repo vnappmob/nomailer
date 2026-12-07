@@ -144,7 +144,9 @@ fn email_object(message: &OutgoingMessage, mailbox: &str, blobs: &[String]) -> V
     let mut parts = Vec::new();
     let mut related = Vec::new();
     for (a, blob) in message.attachments.iter().zip(blobs) {
-        if let Some(cid) = &a.content_id {
+        // Without an HTML part nothing shows a picture by `cid:`: it is an
+        // ordinary attachment (card ux-97, D96).
+        if let Some(cid) = a.content_id.as_ref().filter(|_| !plain) {
             related.push(json!({
                 "blobId": blob,
                 "type": a.content_type,
@@ -1023,6 +1025,41 @@ mod tests {
             json!({ "partId": "text", "type": "text/plain" })
         );
         assert_eq!(object["bodyValues"], json!({ "text": { "value": "x" } }));
+    }
+
+    #[test]
+    fn a_plain_text_message_keeps_inline_pictures_as_attachments() {
+        let message = OutgoingMessage {
+            importance: Default::default(),
+            sender: None,
+            message_id: "abc@example.test".into(),
+            identity: None,
+            from: EmailAddress {
+                name: None,
+                email: "alice@example.test".into(),
+            },
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Hi".into(),
+            html: String::new(),
+            text: "x".into(),
+            in_reply_to: Vec::new(),
+            references: Vec::new(),
+            attachments: vec![nomailer_core::backend::submit::OutgoingAttachment {
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                data: vec![1],
+                content_id: Some("c1@example.test".into()),
+            }],
+            read_receipt_to: None,
+            delivery_receipt: false,
+        };
+        let object = email_object(&message, "d", &["b1".to_owned()]);
+        let parts = object["bodyStructure"]["subParts"].as_array().unwrap();
+        assert_eq!(parts[0], json!({ "partId": "text", "type": "text/plain" }));
+        assert_eq!(parts[1]["blobId"], "b1");
+        assert_eq!(parts[1]["disposition"], "attachment");
     }
 
     #[test]

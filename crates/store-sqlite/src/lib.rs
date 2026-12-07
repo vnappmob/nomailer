@@ -4042,4 +4042,41 @@ mod tests {
         store.clear_emails(account).unwrap();
         assert_eq!(fts_rows(&store), 0);
     }
+    #[test]
+    fn version_31_drafts_read_as_html_after_the_plain_text_column() {
+        let path = std::env::temp_dir().join(format!("nomailer-v31-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            for (index, migration) in MIGRATIONS.iter().take(31).enumerate() {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(migration).unwrap();
+                after_migration(index + 1, &tx).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute(
+                "INSERT INTO accounts (id, name, session_url, username)
+                 VALUES (1, 'A', 'https://jmap.example.test', 'a@example.test')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO drafts (id, account_id, message_id, to_json, cc_json, bcc_json,
+                                     subject, body_html, in_reply_to, references_json, status,
+                                     updated_at)
+                 VALUES (7, 1, 'old@example.test', '[]', '[]', '[]', 'Old', '<p>Hi</p>', '[]',
+                         '[]', 'editing', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch("PRAGMA user_version = 31;").unwrap();
+        }
+        let store = SqliteStore::open(&path).unwrap();
+        let draft = store.draft(DraftId(7)).unwrap().unwrap();
+        assert!(!draft.content.plain_text);
+        assert_eq!(draft.content.body_html, "<p>Hi</p>");
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
 }
