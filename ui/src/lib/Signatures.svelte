@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { Editor } from "@tiptap/core";
   import type { Identity, ReplySignatureMode, SignatureState } from "../bridge";
   import Icon from "./Icon.svelte";
   import Segmented from "./Segmented.svelte";
-  import { applyTextStyle, editorExtensions } from "./signature";
+  import { applyTextStyle, createEditor, type Editor } from "@nomailer/editor";
   import {
     FONT_SIZES,
     TEXT_COLOURS,
@@ -112,10 +111,9 @@
 
   onMount(() => {
     if (!editorElement) return;
-    editor = new Editor({
+    editor = createEditor({
+      kind: "signature",
       element: editorElement,
-      injectCSS: false,
-      extensions: editorExtensions(),
       content: shownHtml(),
       onTransaction: () => {
         editorVersion += 1;

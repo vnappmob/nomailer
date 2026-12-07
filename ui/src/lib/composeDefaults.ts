@@ -11,7 +11,7 @@
  * `span` styles the core's sanitizer keeps (`sanitize_composed`).
  */
 
-import { FONT_FAMILIES } from "./composerFormat.ts";
+import { FONT_FAMILIES } from "@nomailer/editor/format";
 import { TEXT_COLOURS } from "./signatureContent.ts";
 
 /**

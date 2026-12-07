@@ -13,7 +13,7 @@ import {
   sizeOptions,
   sizeStyle,
   sizeValue,
-} from "../src/lib/composerFormat.ts";
+} from "../src/composerFormat.ts";
 
 test("font sizes are Outlook's points from 8 to 36, 11 meaning no size", () => {
   assert.equal(FONT_SIZES_PT[0], 8);

@@ -4,7 +4,7 @@
    * Display as and Web address (URL). The composer inserts the link.
    */
   import { onMount } from "svelte";
-  import { linkAddress } from "./linkDialog";
+  import { linkAddress } from "./linkDialog.ts";
 
   let {
     text,

@@ -6,10 +6,9 @@
    * sanitizes the HTML again on save and says what is wrong with the input.
    */
   import { onDestroy, onMount } from "svelte";
-  import { Editor } from "@tiptap/core";
   import type { Template, TemplateInput, TemplateKind } from "../bridge";
   import Icon from "./Icon.svelte";
-  import { applyTextStyle, editorExtensions } from "./signature";
+  import { applyTextStyle, createEditor, type Editor } from "@nomailer/editor";
   import { FONT_SIZES, dataUrl, imageTypeOf, pictureProblem } from "./signatureContent";
 
   let {
@@ -51,10 +50,9 @@
 
   onMount(() => {
     if (!editorElement) return;
-    editor = new Editor({
+    editor = createEditor({
+      kind: "template",
       element: editorElement,
-      injectCSS: false,
-      extensions: editorExtensions(),
       content: existing?.html ?? "",
       onTransaction: () => {
         editorVersion += 1;

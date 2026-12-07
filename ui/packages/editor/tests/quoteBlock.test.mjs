@@ -1,7 +1,7 @@
 // Unit tests for the original in the body of a reply or forward (card ux-91). Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "../src/lib/quoteBlock.ts";
+import { EDIT_ORIGINAL, FRAME_NOTE, freshNodes, startsWithOriginal } from "../src/quoteBlock.ts";
 
 test("a body the core started with the original's block is fresh", () => {
   assert.equal(startsWithOriginal("<hr><p><strong>From:</strong> Lan</p><p>Hi</p>"), true);

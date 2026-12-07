@@ -4,6 +4,9 @@
   "version": "0.1.22",
   "license": "Apache-2.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite",
     "dev:web": "vite --mode web",
@@ -11,16 +14,12 @@
     "build:web": "vite build --mode web",
     "build:e2e": "vite build --mode e2e",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "node --test \"tests/*.test.mjs\"",
+    "test": "node --test \"tests/*.test.mjs\" && npm --prefix packages/editor test",
     "dev:e2e": "vite --mode e2e --port 5199"
   },
   "dependencies": {
+    "@nomailer/editor": "*",
     "@tauri-apps/api": "2.12.5",
-    "@tiptap/core": "3.34.0",
-    "@tiptap/extension-blockquote": "3.34.0",
-    "@tiptap/extension-table": "3.34.0",
-    "@tiptap/pm": "3.34.0",
-    "@tiptap/starter-kit": "3.34.0",
     "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {

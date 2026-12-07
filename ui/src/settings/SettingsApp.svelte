@@ -62,7 +62,7 @@
   import { replyModeOf, type SignatureChange } from "../lib/signatureContent";
   import { WHEN_OPENS_CHOICES, parseWhenOpens } from "../lib/openFolder";
   import { COMPOSE_SIZES, type ComposeFont } from "../lib/composeDefaults";
-  import { FONT_FAMILIES } from "../lib/composerFormat";
+  import { FONT_FAMILIES } from "@nomailer/editor/format";
   import { TEXT_COLOURS } from "../lib/signatureContent";
   import { MARK_READ_CHOICES, SPELL_LANGUAGES, UNDO_SEND_CHOICES, refreshAppearance, savePref, type Prefs } from "../lib/prefs";
   import { ZOOM_STEPS, zoomLabel } from "../lib/textZoom";

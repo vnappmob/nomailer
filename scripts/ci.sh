@@ -111,6 +111,20 @@ check_tauri_imports() {
   fi
 }
 
+# D94: the editor package (ui/packages/editor) imports nothing from the
+# application: not ui/src (by a relative path of two or more levels up that
+# ends in src/, or by the name ui/src), not the bridge ($shell), not Tauri.
+check_editor_boundary() {
+  local hits
+  hits="$(grep -rnE --include='*.ts' --include='*.svelte' --include='*.mjs' --include='*.js' \
+    "ui/src|[\"'](\.\./){2,}src/|[\"']\\\$shell|@tauri-apps/" ui/packages/editor --exclude-dir=node_modules || true)"
+  if [ -n "$hits" ]; then
+    printf '%s\n' "$hits"
+    echo "error: ui/packages/editor reaches the application (ui/src, the bridge or Tauri; D94)" >&2
+    return 1
+  fi
+}
+
 # Invariant 3: the core pulls in no async runtime, no randomness source and no
 # OS event loop. Everything of that kind is reached through a shell trait.
 check_core_dependencies() {
@@ -154,6 +168,7 @@ run_step "UI: build with the stub bridge" npm --prefix ui run build:e2e
 # scripts/build-web.sh, which needs wasm-bindgen-cli; CI type-checks the web
 # bridge (above) and checks the crates for wasm32 (below) instead.
 run_step "invariant 4: Tauri APIs only in ui/src/bridge" check_tauri_imports
+run_step "D94: the editor package imports nothing from the application" check_editor_boundary
 
 run_step "clippy: workspace, native" cargo clippy --workspace --all-targets -- -D warnings
 run_step "clippy: portable crates, wasm32" cargo clippy -p nomailer-core -p nomailer-backend-jmap -p nomailer-backend-ics -p nomailer-backend-dav -p nomailer-store-mem -p nomailer-wasm --target wasm32-unknown-unknown -- -D warnings
