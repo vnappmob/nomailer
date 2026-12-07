@@ -276,6 +276,33 @@ Remote images are blocked by default. Card ux-45 (D52) changed the flow describe
 
 Checked on macOS on 2026-11-20 with synthetic messages on a local test server: the sandboxed `srcdoc` frame renders under the application's Content Security Policy, which allows `style` attributes (`style-src-attr 'unsafe-inline'`) and `data:` images; inline colours in sanitized mail are applied, and remote images are neither shown nor fetched. Not checked: real-world newsletters, `data:` images (the synthetic one was malformed), and the frame on Windows.
 
+### Fuzzing the sanitizer (card ux-104)
+
+Layer 3 of card ux-104 attacks the HTML and CSS sanitizer (invariant 7) with generated input. Both parts check the same rules, written once in `crates/core/tests/support/invariants.rs`; the checks read the output with a scanner of their own, not with the parser that produced it.
+
+The rules, for the output of `sanitize_html_with` in both image modes, of `render_with` on raw messages, of `html_document`, `quote_document` and `links::inert`, and of `css::sanitize_style_sheet_reporting`:
+
+- No element of a forbidden set (`script`, `iframe`, `object`, `embed`, `base`, `meta`, `link`, `form` and its controls, `svg`, `math`, `template`, `noscript` and others), as a start or an end tag.
+- No attribute starting with `on`, no `srcdoc`.
+- No `javascript:`, `vbscript:` or similar scheme in a URL attribute after character references are decoded and whitespace, control and invisible characters are removed; no `data:` URL in `href`, none but an image in `src`.
+- With images blocked, no remote URL in `src`, `srcset`, `background` or `poster`, and none in a `url()` of a style; with images allowed, only `https:`.
+- In CSS: no `@import` rule, no `expression()`, `behavior` or `-moz-binding` in a declaration, no script URL or non-image `data:` URL in `url()`, no `</style` or comment opener in the text of a style, after CSS escapes are read. A `<` anywhere outside a tag is itself a finding, since the output is a serialization.
+- A document made by the renderer starts with the frame's own head, whose single Content Security Policy comes before anything of the message, and ends with the frame's tail.
+- Sanitizing the output again yields the same set of element names (apart from `div`, which each style scope adds): a re-parse that introduces an element is the shape of a mutation XSS. The check compares sets, not counts, because the HTML parser turns a stray `</p>` into an empty `<p></p>`.
+- No panic, and no input that takes more than two seconds in a debug build.
+
+**Property tests (CI).** `crates/core/tests/sanitizer_fuzz.rs` draws random and mutated markup from a vocabulary of risky tags, attributes, schemes (entity-encoded, split by whitespace and NUL, with bidirectional characters), CSS (`url()` forms, escapes, `@import`, `</style>` inside strings, unterminated comments), conditional comments and CDATA, with a seeded generator written in the test (no new dependency). Each test runs 5,000 cases, about five seconds in a debug build, and prints the seed, the case number, and a shrunk and the full failing input as escaped strings. `NOMAILER_FUZZ_CASES` raises the count and `NOMAILER_FUZZ_SEED` moves the sequence for a longer run; the test file also checks that the checker rejects known bad output, so a checker that passes everything fails the build.
+
+**Coverage-guided fuzzing (on demand, not in CI).** The `fuzz/` directory is its own Cargo workspace, like `spikes/`, with three `cargo-fuzz` targets: `sanitize_html`, `render` (raw message bytes) and `css`. The first byte of an input picks the image mode. It needs nightly Rust and the tool: `rustup toolchain install nightly`, `cargo install cargo-fuzz --locked`, then, from `fuzz/`:
+
+```
+cargo +nightly fuzz run sanitize_html corpus/sanitize_html seeds/sanitize_html -- -max_total_time=600 -timeout=10
+```
+
+`seeds/<target>` holds synthetic seed inputs and is kept; `corpus/` (where the fuzzer writes what it finds), `artifacts/` (crashes) and the build output are not committed. A crash is minimized with `cargo +nightly fuzz tmin`, and its input goes under `fuzz/regressions/` with an `#[ignore]`d test in `sanitizer_fuzz.rs` that names the problem. Sanitizer bugs found this way are fixed and reviewed apart from the change that found them.
+
+Known finding: `cite` of `blockquote` and `q` is not filtered for URL schemes, so `javascript:` stays in the attribute. No browser follows `cite`, so it does not run code; the ignored test `cite_attribute_keeps_script_urls` records it, and the checker skips `cite` until it is fixed. Unverified: that no other attribute outside the checker's URL list carries a URL a browser follows.
+
 ## Mail MVP slice 2
 
 Slice 2 of the mail MVP (D22) sends mail from the JMAP account of slice 1: compose, reply, reply all, forward and drafts. It adds the first write path, so it adds the operation queue. Attachments, a separate compose window, signatures and `$answered`/`$forwarded` keywords are not in slice 2.
