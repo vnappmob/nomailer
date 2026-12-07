@@ -443,10 +443,13 @@ pub fn html_document_with(body: &str, allow_images: bool) -> String {
 }
 
 /// Like [`html_document`], with [`QUOTE_FRAME_STYLE`]: the document of the
-/// composer's quote frame. Remote images are never admitted there.
+/// composer's quote frame. Remote images are never admitted there, and its
+/// links lead nowhere: the frame cannot show the warning before a
+/// suspicious link (card ux-101), and the original is there to be read and
+/// sent, not followed. What is sent keeps the addresses.
 #[must_use]
 pub fn quote_document(body: &str) -> String {
-    framed(body, MESSAGE_CSP, QUOTE_FRAME_STYLE)
+    framed(&crate::links::inert(body), MESSAGE_CSP, QUOTE_FRAME_STYLE)
 }
 
 /// The frame's document. DNS prefetching is turned off so that the host
@@ -1226,6 +1229,24 @@ mod tests {
         ] {
             assert!(!is_public_mail_domain(d), "{d}");
         }
+    }
+
+    #[test]
+    fn links_of_the_quote_frame_lead_nowhere() {
+        // The composer's read-only original cannot show the warning of card
+        // ux-101, so its links do not navigate at all.
+        let body = sanitize_html(
+            "<p><a href=\"https://login.example.net/\">billing.example.com</a> \
+             <a href=\"https://example.com/\">News</a></p>",
+        )
+        .0;
+        assert!(
+            body.contains("href=\"https://login.example.net/\""),
+            "{body}"
+        );
+        let html = quote_document(&body);
+        assert!(!html.contains("href"), "{html}");
+        assert!(html.contains("billing.example.com") && html.contains("News"));
     }
 
     #[test]

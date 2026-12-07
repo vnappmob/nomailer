@@ -98,7 +98,6 @@ fn text_that_is_not_an_address_does_not_ask() {
         "Track your delivery",
         "Version 1.2 is out",
         "report.notatld",
-        "lan@example.com",
         "",
         "   ",
         "...",
@@ -344,4 +343,123 @@ fn rewrite_leaves_a_body_without_links_unchanged() {
     let (out, links) = rewrite(body, JUNK);
     assert_eq!(out, body);
     assert!(links.is_empty());
+}
+
+// ---- QA review of card ux-101 ---------------------------------------------------
+
+#[test]
+fn format_controls_and_lookalike_dots_do_not_hide_an_address() {
+    for text in [
+        "paypal\u{200e}.com",
+        "paypal\u{200f}.com",
+        "\u{202e}paypal.com",
+        "pay\u{202a}pal.com\u{202c}",
+        "\u{2066}paypal.com\u{2069}",
+        "paypal\u{2024}com",
+        "paypal\u{ff0e}com",
+        "paypal\u{fe52}com",
+        "pay\u{34f}pal.com",
+    ] {
+        assert_eq!(
+            reasons("https://evil.example.net/", text, INBOX),
+            [LinkReason::TextMismatch],
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dotted_word_that_does_not_parse_still_counts() {
+    // `%` cannot be in a host, but the reader sees an address.
+    assert_eq!(
+        reasons("https://evil.example.net/", "paypal.com%", INBOX),
+        [LinkReason::TextMismatch]
+    );
+}
+
+#[test]
+fn an_at_sign_does_not_hide_an_address() {
+    let link = classify("https://evil.example.net/", &["pay@pal.com"], INBOX).unwrap();
+    assert_eq!(link.reasons, [LinkReason::TextMismatch]);
+    assert_eq!(link.shown_host.as_deref(), Some("pal.com"));
+    // The same site after the @ does not ask.
+    assert!(reasons("https://example.com/", "support@example.com", INBOX).is_empty());
+}
+
+#[test]
+fn punctuation_inside_a_word_does_not_hide_an_address() {
+    for text in [
+        "Login:paypal.com",
+        "Account;paypal.com",
+        "(paypal.com)/help",
+        "»paypal.com«",
+    ] {
+        assert_eq!(
+            reasons("https://evil.example.net/", text, INBOX),
+            [LinkReason::TextMismatch],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn link_text_with_a_user_name_shows_that_name() {
+    let link = classify(
+        "https://evil.example.net/",
+        &["https://paypal.com@evil.example.net/"],
+        INBOX,
+    )
+    .unwrap();
+    assert_eq!(link.reasons, [LinkReason::TextMismatch]);
+    assert_eq!(link.shown_host.as_deref(), Some("paypal.com"));
+}
+
+#[test]
+fn the_user_name_shown_has_no_format_controls() {
+    let link = classify(
+        "https://pay%E2%80%AEmoc.lap@evil.example.net/",
+        &["x"],
+        INBOX,
+    )
+    .unwrap();
+    assert_eq!(link.userinfo.as_deref(), Some("paymoc.lap"));
+}
+
+#[test]
+fn picture_alt_text_inside_a_link_is_read() {
+    let body = "<a href=\"https://evil.example.net/\"><img alt=\"paypal.com\" src=\"data:image/png;base64,AA==\"></a>";
+    let (out, links) = rewrite(body, INBOX);
+    assert_eq!(links[0].reasons, [LinkReason::TextMismatch]);
+    assert!(!out.contains("evil.example.net"), "{out}");
+}
+
+#[test]
+// A test's own timing; the core itself never reads the clock.
+#[allow(clippy::disallowed_types)]
+fn many_links_are_listed_quickly() {
+    let mut body = String::new();
+    for i in 0..30_000 {
+        body.push_str(&format!("<a href=\"https://example.com/{i}\">x</a>"));
+    }
+    let started = std::time::Instant::now();
+    let (_, links) = rewrite(&body, JUNK);
+    assert_eq!(links.len(), 30_000);
+    assert!(
+        started.elapsed().as_secs_f64() < 2.0,
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn inert_removes_every_link_address() {
+    let body = "<p><a href=\"https://example.com/a\" title=\"x > y\">a</a> \
+        <a href=\"mailto:a@example.com\">m</a><map><area href=\"http://203.0.113.7/\" alt=\"z\"></map>\
+        <a href=\"#top\">t</a></p>";
+    let out = inert(body);
+    assert!(!out.contains("href"), "{out}");
+    assert!(
+        out.contains("title=\"x > y\"") && out.contains(">a</a>"),
+        "{out}"
+    );
 }

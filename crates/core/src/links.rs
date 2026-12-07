@@ -9,6 +9,8 @@
 //! address for the UI. Design: `docs/02-architecture.md`, "Suspicious
 //! links".
 
+use std::collections::HashSet;
+
 use ammonia::url::{Host, Url};
 
 /// The host of the address that stands in for a suspicious link: a name
@@ -146,10 +148,12 @@ pub fn classify(address: &str, text: &[&str], place: Placement) -> Option<Messag
     let key = site_key(&host);
     let mut reasons = Vec::new();
     let userinfo = (!url.username().is_empty() || url.password().is_some()).then(|| {
-        let mut user = percent_decode(url.username());
+        // Without characters that do not show: a bidirectional control in
+        // the warning's sentence could reorder what it says.
+        let mut user = visible(&percent_decode(url.username()));
         if let Some(password) = url.password() {
             user.push(':');
-            user.push_str(&percent_decode(password));
+            user.push_str(&visible(&percent_decode(password)));
         }
         user
     });
@@ -161,9 +165,9 @@ pub fn classify(address: &str, text: &[&str], place: Placement) -> Option<Messag
     } else {
         text.iter()
             .flat_map(|t| words(t))
-            .filter_map(|word| text_host(&word))
-            .find(|shown| site_key(shown) != key)
-            .map(|shown| unicode_host(&shown))
+            .flat_map(|word| shown_sites(&word))
+            .find(|(site, _)| *site != key)
+            .map(|(_, shown)| shown)
     };
     if shown_host.is_some() {
         reasons.push(LinkReason::TextMismatch);
@@ -253,12 +257,49 @@ fn domain_to_unicode(ascii: &str) -> String {
     idna::domain_to_unicode(ascii).0
 }
 
-/// Characters that do not show but can split an address in the source:
-/// zero-width space, non-joiner and joiner, word joiner, the byte order
-/// mark and the soft hyphen.
-const INVISIBLE: [char; 6] = [
-    '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}', '\u{ad}',
+/// Whether `c` does not show (Unicode's default-ignorable code points and
+/// format characters: zero-width characters, bidirectional controls, the
+/// soft hyphen, variation selectors, tags), so it can split or reorder an
+/// address in the source without the reader seeing it.
+fn ignorable(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xad | 0x34f
+            | 0x600..=0x605
+            | 0x61c
+            | 0x6dd
+            | 0x70f
+            | 0x115f..=0x1160
+            | 0x17b4..=0x17b5
+            | 0x180b..=0x180f
+            | 0x200b..=0x200f
+            | 0x202a..=0x202e
+            | 0x2060..=0x206f
+            | 0x3164
+            | 0xfe00..=0xfe0f
+            | 0xfeff
+            | 0xffa0
+            | 0xfff0..=0xfffb
+            | 0x110bd
+            | 0x1bca0..=0x1bca3
+            | 0x1d173..=0x1d17a
+            | 0xe0000..=0xe0fff
+    )
+}
+
+/// Characters that read as the dot of an address.
+const DOTS: [char; 6] = [
+    '\u{2024}', '\u{fe52}', '\u{ff0e}', '\u{3002}', '\u{ff61}', '\u{2e31}',
 ];
+
+/// `text` without the characters that do not show, its look-alike dots made
+/// plain.
+fn visible(text: &str) -> String {
+    text.chars()
+        .filter(|c| !ignorable(*c))
+        .map(|c| if DOTS.contains(&c) { '.' } else { c })
+        .collect()
+}
 
 /// Punctuation that may surround an address in running text.
 const SURROUNDING: &[char] = &[
@@ -267,27 +308,82 @@ const SURROUNDING: &[char] = &[
 ];
 
 /// The words of a link text, invisible characters removed and surrounding
-/// punctuation trimmed.
+/// punctuation trimmed. A word that holds punctuation (`Login:paypal.com`)
+/// also gives each of its parts.
 fn words(text: &str) -> Vec<String> {
-    let visible: String = text.chars().filter(|c| !INVISIBLE.contains(c)).collect();
-    visible
-        .split(char::is_whitespace)
-        .map(|w| w.trim_matches(SURROUNDING))
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned)
-        .collect()
+    let visible = visible(text);
+    let mut out = Vec::new();
+    for word in visible.split(char::is_whitespace) {
+        let word = word.trim_matches(SURROUNDING);
+        if word.is_empty() {
+            continue;
+        }
+        out.push(word.to_owned());
+        let inner: Vec<&str> = word
+            .split(|c| c != '.' && SURROUNDING.contains(&c))
+            .map(|p| p.trim_matches(SURROUNDING))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if inner.len() > 1 {
+            out.extend(inner.into_iter().map(str::to_owned));
+        }
+    }
+    out
+}
+
+/// The sites a word of link text shows, as (what they are compared by,
+/// what the warning shows): see [`text_host`]. A word that only looks like
+/// an address (a known suffix after its last dot, but not a host the parser
+/// accepts) counts as a site of its own.
+fn shown_sites(word: &str) -> Vec<(String, String)> {
+    let mut sites = Vec::new();
+    let lower = word.to_lowercase();
+    let schemed = lower.starts_with("http://") || lower.starts_with("https://");
+    // A mail address shows the site after its last `@`; so does an address
+    // with hidden text before an `@`.
+    let word = if schemed {
+        word
+    } else {
+        word.rsplit('@').next().unwrap_or(word)
+    };
+    // `https://paypal.com@evil.example/` shows paypal.com.
+    let named = schemed
+        .then(|| Url::parse(word).ok())
+        .flatten()
+        .filter(|url| !url.username().is_empty());
+    if let Some(url) = named {
+        let user = visible(&percent_decode(url.username()));
+        sites.extend(shown_sites(&user));
+    }
+    match text_host(word) {
+        Some(host) => sites.push((site_key(&host), unicode_host(&host))),
+        None if looks_like_address(word) => sites.push((lower, word.to_owned())),
+        None => {}
+    }
+    sites
+}
+
+/// Whether a word that the parser refuses still reads as an address: its
+/// last label starts with a suffix the Public Suffix List knows.
+fn looks_like_address(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let Some((head, last)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    let label: String = last.chars().take_while(|c| c.is_alphabetic()).collect();
+    !head.is_empty()
+        && label.len() >= 2
+        && Url::parse(&format!("http://{word}")).is_err()
+        && psl::suffix(format!("x.{label}").as_bytes()).is_some_and(|s| s.is_known())
 }
 
 /// The host a word of link text shows, when the word is a web address: it
 /// starts with a scheme or `www.`, its host is a dotted IPv4 address or a
 /// bracketed IPv6 address, or its last label is a suffix the Public Suffix
-/// List knows. Words with `@` are mail addresses, not sites.
+/// List knows.
 fn text_host(word: &str) -> Option<Host<String>> {
     let lower = word.to_lowercase();
     let schemed = lower.starts_with("http://") || lower.starts_with("https://");
-    if !schemed && word.contains('@') {
-        return None;
-    }
     let url = if schemed {
         Url::parse(word).ok()?
     } else {
@@ -397,8 +493,7 @@ struct Open {
 /// no element whose content is raw text is allowed.
 pub(crate) fn rewrite(body: &str, place: Placement) -> (String, Vec<MessageLink>) {
     let mut out = String::with_capacity(body.len());
-    let mut links: Vec<MessageLink> = Vec::new();
-    let mut listed_plain = 0usize;
+    let mut found = Found::default();
     let mut stack: Vec<Open> = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
@@ -440,14 +535,7 @@ pub(crate) fn rewrite(body: &str, place: Placement) -> (String, Vec<MessageLink>
                 if let Some((s, e)) = tag.href {
                     let address = decode(&raw[s..e]);
                     let alt = tag.alt.as_deref().map(decode).unwrap_or_default();
-                    finish(
-                        &mut out,
-                        &mut links,
-                        &mut listed_plain,
-                        (start + s, start + e, address),
-                        &[&alt],
-                        place,
-                    );
+                    found.finish(&mut out, (start + s, start + e, address), &[&alt], place);
                 }
             }
             (true, "a") => {
@@ -457,52 +545,95 @@ pub(crate) fn rewrite(body: &str, place: Placement) -> (String, Vec<MessageLink>
                         outer.joined.push_str(&open.joined);
                     }
                     if let Some(href) = open.href {
-                        finish(
-                            &mut out,
-                            &mut links,
-                            &mut listed_plain,
-                            href,
-                            &[&open.spaced, &open.joined],
-                            place,
-                        );
+                        found.finish(&mut out, href, &[&open.spaced, &open.joined], place);
                     }
                 }
                 out.push_str(raw);
+            }
+            (false, "img") => {
+                out.push_str(raw);
+                // Shown in place of a blocked or missing picture.
+                if let (Some(alt), Some(open)) = (&tag.alt, stack.last_mut()) {
+                    let alt = format!(" {} ", decode(alt));
+                    open.spaced.push_str(&alt);
+                    open.joined.push_str(&alt);
+                }
             }
             _ => out.push_str(raw),
         }
         rest = &rest[tag.len..];
     }
-    (out, links)
+    (out, found.links)
 }
 
-/// Classifies one link and, when it is suspicious, replaces its `href`
-/// value (at `start..end` of `out`, which nothing after it has been written
-/// into but the link's own content) with the stand-in address.
-fn finish(
-    out: &mut String,
-    links: &mut Vec<MessageLink>,
-    listed_plain: &mut usize,
-    (start, end, address): (usize, usize, String),
-    text: &[&str],
-    place: Placement,
-) {
-    let Some(link) = classify(&address, text, place) else {
-        return;
-    };
-    if link.suspicious() {
-        out.replace_range(start..end, &link.href);
+/// A body whose links lead nowhere: every `href` of `a` and `area` removed,
+/// the text and other attributes kept. For the composer's read-only frame
+/// of an original (card ux-101), where no warning can be shown; what is
+/// sent keeps the addresses. `body` is a serialization as for [`rewrite`].
+#[must_use]
+pub fn inert(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+        let Some(tag) = read_tag(rest) else {
+            out.push('<');
+            rest = &rest[1..];
+            continue;
+        };
+        let raw = &rest[..tag.len];
+        match (tag.end, tag.name.as_str(), tag.href) {
+            (false, "a" | "area", Some((s, e))) => {
+                let attr = raw[..s].trim_end_matches("href=\"").trim_end();
+                out.push_str(attr);
+                out.push_str(&raw[e + 1..]);
+            }
+            _ => out.push_str(raw),
+        }
+        rest = &rest[tag.len..];
     }
-    if links.iter().any(|l| l.href == link.href) {
-        return;
-    }
-    if !link.suspicious() {
-        if *listed_plain >= MAX_LISTED {
+    out.push_str(rest);
+    out
+}
+
+/// The links found so far in a body.
+#[derive(Default)]
+struct Found {
+    links: Vec<MessageLink>,
+    hrefs: HashSet<String>,
+    listed_plain: usize,
+}
+
+impl Found {
+    /// Classifies one link and, when it is suspicious, replaces its `href`
+    /// value (at `start..end` of `out`, which nothing after it has been
+    /// written into but the link's own content) with the stand-in address.
+    fn finish(
+        &mut self,
+        out: &mut String,
+        (start, end, address): (usize, usize, String),
+        text: &[&str],
+        place: Placement,
+    ) {
+        let Some(link) = classify(&address, text, place) else {
+            return;
+        };
+        if link.suspicious() {
+            out.replace_range(start..end, &link.href);
+        }
+        if self.hrefs.contains(&link.href) {
             return;
         }
-        *listed_plain += 1;
+        if !link.suspicious() {
+            if self.listed_plain >= MAX_LISTED {
+                return;
+            }
+            self.listed_plain += 1;
+        }
+        self.hrefs.insert(link.href.clone());
+        self.links.push(link);
     }
-    links.push(link);
 }
 
 fn push_text(out: &mut String, stack: &mut [Open], text: &str) {
