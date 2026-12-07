@@ -50,7 +50,14 @@ test("G1: the event editor's selects line up with its fields and stay keyboard-o
   const location = page.getByLabel("Location");
   const [r, l] = await Promise.all([repeat.boundingBox(), location.boundingBox()]);
   expect(Math.round(r?.height ?? 0)).toBe(Math.round(l?.height ?? -1));
-  for (const name of ["Calendar", "Time zone", "Repeat", "Reminder"]) {
+  // The calendar is a picker button since ux-89, not a select; it opens a listbox from the keyboard.
+  const calendar = page.getByRole("button", { name: /^Calendar: / });
+  await expect(calendar).toBeVisible();
+  await calendar.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("listbox", { name: "Calendar" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  for (const name of ["Time zone", "Repeat", "Reminder"]) {
     await expect(page.getByRole("combobox", { name, exact: true })).toBeVisible();
   }
   await repeat.selectOption("weekly");
