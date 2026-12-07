@@ -88,6 +88,32 @@
 
 Installers for macOS (universal, signed and notarized), Windows and Linux are on the [releases page](https://github.com/vnappmob/nomailer/releases/latest) and on the project website, <https://nomailer.vnappmob.com>. The app updates itself from Settings > About. The Windows installer is not signed, so SmartScreen warns on the first install ("More info", then "Run anyway"); on Linux the app keeps passwords in the Secret Service (GNOME Keyring or KWallet), which must be running. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
+### Verify your download
+
+NoMailer is published only on the [releases page](https://github.com/vnappmob/nomailer/releases) of this repository and on the project website. A copy from anywhere else is not the project's; do not install it.
+
+Every release carries a `SHA256SUMS.txt` and a build provenance attestation for each installer. Download the installer and `SHA256SUMS.txt` into the same folder, then check them.
+
+Checksum on macOS and Linux (other installers in the folder are reported as missing; `--ignore-missing` hides that):
+
+```bash
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+```
+
+Checksum on Windows (PowerShell; compare the output with the line for your file):
+
+```powershell
+Get-FileHash .\NoMailer_X.Y.Z_x64-setup.exe -Algorithm SHA256
+```
+
+Provenance, with the [GitHub CLI](https://cli.github.com), on any system; it proves the file was built by this repository's release workflow:
+
+```bash
+gh attestation verify <file> --repo vnappmob/nomailer
+```
+
+On macOS, the app and disk image are signed with an Apple Developer ID and notarized; `spctl -a -vv /Applications/NoMailer.app` and `codesign -dv --verbose=2 /Applications/NoMailer.app` show the signing identity. The Windows and Linux builds are unsigned previews, so the checksum and the attestation are the way to check them. More in [SECURITY.md](SECURITY.md).
+
 ## 🛠️ Build and run
 
 Requirements: the stable Rust toolchain with the `wasm32-unknown-unknown` target (`rust-toolchain.toml` requests both), Node.js with npm, and on macOS the Xcode command line tools. macOS is the supported platform; Windows and Linux build as previews (on Linux with the WebKitGTK 4.1, D-Bus and OpenSSL development packages; the packages the release workflow installs are in `.github/workflows/release.yml`).

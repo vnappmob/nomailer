@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Check that a download is genuine.** Each release now has a `SHA256SUMS.txt` and a build provenance attestation for every installer. The README, SECURITY.md and the website explain how to check them (`shasum -a 256 -c`, `Get-FileHash`, `gh attestation verify`).
+
 ## [0.1.24] - 2026-12-07
 
 ### Added

@@ -151,3 +151,52 @@ jobs:
           xcrun stapler staple "$dmg"
           spctl -a -vvv -t open --context context:primary-signature "$dmg"
           gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Checksums and build provenance (D99). Runs once every platform has uploaded its
+  # assets: downloads them from the draft release, attests the installers with GitHub
+  # artifact attestations (verify with `gh attestation verify`), writes SHA256SUMS.txt
+  # for every other asset and uploads it. Does not touch latest.json or the signatures.
+  # A draft is not reachable by tag, so assets are found through the releases API.
+  checksums:
+    name: checksums and provenance
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download the release assets
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .assets[] | select(.name != \"SHA256SUMS.txt\") | \"\(.id) \(.name)\"" > assets.list
+          [ -s assets.list ] || { echo "::error::no assets found on the release for $GITHUB_REF_NAME"; exit 1; }
+          while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "assets/$name"
+          done < assets.list
+          ls -l assets
+
+      - name: Attest the installers
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            assets/*.dmg
+            assets/*.exe
+            assets/*.msi
+            assets/*.AppImage
+            assets/*.deb
+            assets/*.rpm
+
+      - name: Write and upload SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -- * > ../SHA256SUMS.txt
+          cd ..
+          cat SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
