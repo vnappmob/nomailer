@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { getBridge, type CoreBridge, type EmailRow, type Message, type ReplyMode } from "../bridge";
+  import { getBridge, type CoreBridge, type EmailRow, type Invitation, type Message, type ReplyMode } from "../bridge";
+  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
+  import { refusedPim } from "../lib/refusedStore.svelte";
   import { listedAttachments } from "../lib/attachmentList";
   import type { ImageChoice } from "../lib/remoteImages";
   import { readingDate } from "../lib/format";
@@ -16,6 +18,8 @@
 
   /** Text zoom of the message (card p4-22), shared with the main window through the preferences. */
   let zoom = $state(loadPrefs(() => localStorage).textZoom);
+
+  const COMPACT = 640;
 
   /**
    * A message in a window of its own (card p4-20): the reading pane's header
@@ -35,6 +39,15 @@
   let confirmDelete = $state(false);
   let stopMenu: (() => void) | undefined;
   let stopSettings: (() => void) | undefined;
+  let stopPim: (() => void) | undefined;
+  /** The window's width; below COMPACT the command bar shows icons and a More menu (card ux-90). */
+  let width = $state(typeof window === "undefined" ? 1000 : window.innerWidth);
+  const compact = $derived(width < COMPACT);
+  let moreMenu = $state<{ x: number; y: number } | null>(null);
+  /** Counts the calendar changes the window heard of, so the invitation card reads again. */
+  let invitationToken = $state(0);
+  /** The account that holds the invitation's meeting: where its refused answers are listed. */
+  let meetingAccount: number | null = null;
 
   const row = $derived<EmailRow>({
     id: emailId,
@@ -69,6 +82,11 @@
       stopSettings = await b.onSettingsChanged((topic) => {
         if (topic === "privacy") void act(async () => (message = await b.loadMessage(id)));
       });
+      // A queue run or a sync changed the calendar: read the invitation and the refused answers again (card ux-90).
+      stopPim = await b.onPimChanged(() => {
+        invitationToken += 1;
+        void loadRefused();
+      });
     } catch (e) {
       error = text(e);
     }
@@ -76,7 +94,30 @@
   onDestroy(() => {
     stopMenu?.();
     stopSettings?.();
+    stopPim?.();
   });
+
+  async function loadRefused() {
+    if (!bridge || meetingAccount === null) return;
+    await refusedPim.load(bridge, [meetingAccount]).catch(() => {});
+  }
+
+  function invitationRead(i: Invitation | null) {
+    meetingAccount = i?.accountId ?? null;
+    void loadRefused();
+  }
+
+  function openMore(e: MouseEvent) {
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    moreMenu = { x: box.right, y: box.bottom };
+  }
+
+  const printHint = IS_MAC ? "⌘P" : "Ctrl+P";
+  const moreItems = $derived<MenuItem[]>([
+    { label: unread ? "Mark as read" : "Mark as unread", icon: "unread", onselect: () => void toggleRead() },
+    { label: "Print", icon: "print", hint: printHint, separator: true, onselect: () => void print() },
+    { label: "Save as…", icon: "import", onselect: () => void saveAs() },
+  ]);
 
   /** "Show images" on this message, or trusting its sender or domain (D52). */
   async function showImages(choice: ImageChoice) {
@@ -209,7 +250,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} bind:innerWidth={width} />
 
 <div class="window">
   <header class="titlebar" data-tauri-drag-region>{title}</header>
@@ -217,17 +258,24 @@
     {#if error}
       <p role="alert" class="error problem">{error}</p>
     {:else if bridge && message}
-      <div class="tools" role="toolbar" aria-label="Message actions">
-        <button class="quiet" onclick={() => void reply("reply")}><Icon name="reply" size={14} />Reply</button>
-        <button class="quiet" onclick={() => void reply("replyAll")}><Icon name="replyAll" size={14} />Reply all</button>
-        <button class="quiet" onclick={() => void reply("forward")}><Icon name="forward" size={14} />Forward</button>
+      <div class="tools" class:compact role="toolbar" aria-label="Message actions">
+        <button class="quiet" title="Reply ({IS_MAC ? "⌘R" : "Ctrl+R"})" aria-label="Reply" onclick={() => void reply("reply")}><Icon name="reply" size={14} />{#if !compact}Reply{/if}</button>
+        <button class="quiet" title="Reply all ({IS_MAC ? "⇧⌘R" : "Ctrl+Shift+R"})" aria-label="Reply all" onclick={() => void reply("replyAll")}><Icon name="replyAll" size={14} />{#if !compact}Reply all{/if}</button>
+        <button class="quiet" title="Forward ({IS_MAC ? "⌘J" : "Ctrl+J"})" aria-label="Forward" onclick={() => void reply("forward")}><Icon name="forward" size={14} />{#if !compact}Forward{/if}</button>
         <span class="sep" aria-hidden="true"></span>
-        <button class="quiet" aria-pressed={flagged} onclick={() => void toggleFlag()}><Icon name="flag" size={14} />{flagged ? "Clear flag" : "Flag"}</button>
-        <button class="quiet" onclick={() => void toggleRead()}><Icon name="unread" size={14} />{unread ? "Mark as read" : "Mark as unread"}</button>
-        <button class="quiet" onclick={() => (confirmDelete = true)}><Icon name="trash" size={14} />Delete</button>
-        <span class="sep" aria-hidden="true"></span>
-        <button class="quiet" onclick={() => void print()}><Icon name="print" size={14} />Print</button>
-        <button class="quiet" onclick={() => void saveAs()}><Icon name="import" size={14} />Save as…</button>
+        <button class="quiet" title={flagged ? "Clear flag" : "Flag"} aria-label={flagged ? "Clear flag" : "Flag"} aria-pressed={flagged} onclick={() => void toggleFlag()}><Icon name="flag" size={14} />{#if !compact}{flagged ? "Clear flag" : "Flag"}{/if}</button>
+        {#if !compact}
+          <button class="quiet" onclick={() => void toggleRead()}><Icon name="unread" size={14} />{unread ? "Mark as read" : "Mark as unread"}</button>
+        {/if}
+        <button class="quiet" title="Delete" aria-label="Delete" onclick={() => (confirmDelete = true)}><Icon name="trash" size={14} />{#if !compact}Delete{/if}</button>
+        {#if compact}
+          <span class="fill"></span>
+          <button class="quiet" title="More actions" aria-label="More" aria-haspopup="menu" aria-expanded={moreMenu !== null} onclick={openMore}><Icon name="more" size={14} /></button>
+        {:else}
+          <span class="sep" aria-hidden="true"></span>
+          <button class="quiet" onclick={() => void print()}><Icon name="print" size={14} />Print</button>
+          <button class="quiet" onclick={() => void saveAs()}><Icon name="import" size={14} />Save as…</button>
+        {/if}
       </div>
       {#if notice}<p role="status" class="notice-line">{notice}</p>{/if}
       <div class="body">
@@ -240,7 +288,8 @@
           error={null}
           confirmDestroy={confirmDelete}
           {zoom}
-          invitationCard={false}
+          {invitationToken}
+          oninvitation={invitationRead}
           onreply={(mode) => void reply(mode)}
           onopened={() => undefined}
           onconfirm={() => void remove()}
@@ -256,6 +305,9 @@
     {/if}
   </main>
 </div>
+{#if moreMenu}
+  <ContextMenu x={moreMenu.x} y={moreMenu.y} items={moreItems} label="More actions" onclose={() => (moreMenu = null)} />
+{/if}
 <PrintView />
 
 <style>
@@ -293,6 +345,22 @@
     border-bottom: 1px solid var(--line);
     flex-wrap: wrap;
   }
+  .tools.compact {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    gap: 2px;
+    padding-inline: var(--space-3);
+  }
+  .tools.compact button {
+    width: 32px;
+    height: 30px;
+    padding: 0;
+    justify-content: center;
+    flex: none;
+  }
+  .fill {
+    flex: 1;
+  }
   .tools button {
     display: inline-flex;
     align-items: center;
@@ -303,6 +371,22 @@
     align-self: stretch;
     margin: 0 var(--space-2);
     background: var(--line);
+  }
+  @media (max-width: 559px) {
+    .body :global(.invite) {
+      padding: var(--space-4);
+    }
+    .body :global(.invite .actions button) {
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+    .body :global(.invite .actions .propose-btn) {
+      flex-basis: 100%;
+    }
+    .body :global(.invite .propose) {
+      flex-direction: column;
+      align-items: stretch;
+    }
   }
   .notice-line {
     margin: var(--space-2) var(--space-5) 0;

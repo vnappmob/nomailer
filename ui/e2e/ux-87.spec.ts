@@ -178,27 +178,3 @@ test("the event popover shows the same line for a refused answer", async ({ page
   await expect(line).toHaveCount(0);
   expect(await argsOf(page, "dismissRefusedPimChange")).toEqual([[1, 6]]);
 });
-
-// Card ux-88: the message window's capability grants no calendar commands, so it shows no
-// invitation card (and no refused-answer line); the stub gives it the same invitation the
-// main window shows.
-test("the message window shows no invitation card", async ({ page }) => {
-  await pinClock(page);
-  await page.addInitScript(() => {
-    window.__nomailerStubOverrides = {
-      "calendar.loadInvitation": () => ({
-        method: "REQUEST", title: "Design review", start: new Date(2026, 10, 27, 15, 0).getTime(), end: new Date(2026, 10, 27, 16, 0).getTime(),
-        allDay: false, recurring: false, location: null, organizer: "Organizer Example", attendees: 3, canRespond: true,
-        eventId: 41, uid: "review@example.test", myStatus: null, freshness: "same", changes: [], previous: null, recurrenceId: null, sequence: 0,
-      }),
-      listRefusedPimChanges: () => [
-        { id: 5, at: 500, accountId: 1, collectionId: 1, item: "event", action: "accept", objectId: 41, uid: "review@example.test", title: "Design review", start: null, organizer: "Organizer Example", reason: "other", open: true },
-      ],
-    };
-  });
-  await page.goto("/?window=message&email=1");
-  await expect(page.locator(".toolbar, .window").first()).toBeVisible();
-  await expect(page.locator("[data-refused-answer]")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
-  await expect(page.getByText("Design review")).toHaveCount(0);
-});

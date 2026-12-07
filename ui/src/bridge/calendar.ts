@@ -233,6 +233,8 @@ export interface Invitation {
   sequence?: number;
   /** The meeting's `uid`, to find a refused answer to it (card ux-87). */
   uid?: string | null;
+  /** The account whose calendar holds the meeting, where a refused answer is listed (card ux-90). */
+  accountId?: number;
 }
 
 export type InvitationFreshness = "newer" | "same" | "older";
