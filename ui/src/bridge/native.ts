@@ -410,6 +410,9 @@ export const nativeBridge: CoreBridge = {
     listen<SettingsTopic>("settings-changed", (event) => handler(event.payload)),
   openLicences: () => invoke<void>("open_licences"),
   openLink: (url) => invoke<void>("open_link", { url }),
+  openMailLink: (url) => invokeChecked<void>("open_mail_link", { url }),
+  // This window only: another window showing the same message must not ask too.
+  onMailLink: (handler) => windowListen<string>("mail-link", (e) => handler(e.payload)),
   openDevtools: () => invoke<void>("open_devtools"),
   showCharacterPalette: () => invoke<boolean>("show_character_palette"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),

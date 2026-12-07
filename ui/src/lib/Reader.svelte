@@ -18,6 +18,9 @@
   import SensitivityBar from "./SensitivityBar.svelte";
   import { watchImages, type ImageChoice } from "./remoteImages";
   import { longDate } from "./format";
+  import LinkChip from "./LinkChip.svelte";
+  import { linkHover, type HoveredLink } from "./linkHover";
+  import { showLinks } from "./mailLinks";
 
   let {
     bridge,
@@ -202,11 +205,17 @@
   function reportLine(text: string, at: number | null): string {
     return at === null ? text : `${text} at ${longDate(at)}`;
   }
+
+  // The real destination of the hovered link, and the links the warning of
+  // card ux-101 may ask about while this message is shown.
+  let article = $state<HTMLElement | null>(null);
+  let hovered = $state<HoveredLink | null>(null);
+  $effect(() => showLinks(message?.links));
 </script>
 
 <!-- One message scrolls as one pane, header included (ux-06); a conversation keeps its own scroll under the subject.
      tabindex -1: Firefox makes a scroll container a tab stop of its own, one more than WebKit; F6 reaches the pane. -->
-<article class="reader" class:single={thread.length <= 1} tabindex="-1">
+<article class="reader" class:single={thread.length <= 1} tabindex="-1" bind:this={article}>
   <header>
     {#if confirmDestroy}
       <div class="confirm notice" role="alertdialog" aria-label="Delete permanently">
@@ -324,12 +333,14 @@
             srcdoc={withZoom(message.html, zoom)}
             use:autoHeight
             use:watchImages={(n) => (failedImages = n)}
+            use:linkHover={(h) => (hovered = h)}
           ></iframe>
         {:else}
           <pre class="body text selectable">{message.text ?? ""}</pre>
         {/if}
       {/if}
     </section>
+    <LinkChip {hovered} anchor={article} />
   {/if}
 </article>
 

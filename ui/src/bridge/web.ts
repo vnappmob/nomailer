@@ -745,6 +745,14 @@ export const bridge: CoreBridge = {
     window.open(url, "_blank", "noopener,noreferrer");
     return Promise.resolve();
   },
+  // Suspicious links open nothing in the web client (no navigation policy
+  // for its frames, card ux-101), so nothing calls this; kept to the same
+  // rule as a link the user opens on purpose.
+  openMailLink: (url) => {
+    if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error("Only web addresses can be opened."));
+    window.open(url, "_blank", "noopener,noreferrer");
+    return Promise.resolve();
+  },
   openDevtools: notYet("Opening the developer tools"),
   // A page cannot open the system's emoji picker; the composer names its key.
   showCharacterPalette: async () => false,

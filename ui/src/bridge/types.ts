@@ -864,6 +864,18 @@ export interface CoreBridge {
    * `https:` addresses; others are refused.
    */
   openLink(url: string): Promise<void>;
+  /**
+   * Opens a link of a message after the user confirmed the warning of a
+   * suspicious link (card ux-101): any `http:` or `https:` address.
+   */
+  openMailLink(url: string): Promise<void>;
+  /**
+   * A suspicious link was clicked in a message frame of this window (card
+   * ux-101): the handler gets the link's id, from the `href` of its
+   * stand-in address. Desktop only; the web client's frames have no
+   * navigation policy.
+   */
+  onMailLink?(handler: (id: string) => void): Promise<() => void>;
   /** Opens the developer tools of the calling window; refused outside debug builds of the desktop shell. */
   openDevtools(): Promise<void>;
   /**
@@ -2191,6 +2203,34 @@ export interface Message {
   importance?: "high" | "low";
   /** The sensitivity its sender marked (card ux-97, D96); missing means normal. */
   sensitivity?: Exclude<Sensitivity, "normal">;
+  /** The web links of the HTML body (card ux-101, D97); absent from older answers. */
+  links?: MessageLink[];
+}
+
+/** Why a link of a message asks before it opens (card ux-101), in the order the warning lists them. */
+export type LinkReason = "userinfo" | "mismatch" | "numeric" | "punycode" | "junk";
+
+/**
+ * A web link of a message body, as the core classified it (card ux-101,
+ * D97). Hosts and the user name come from the message: untrusted text.
+ */
+export interface MessageLink {
+  /** The `href` the document carries: the real address, or a stand-in on `nomailer-link.invalid` for a suspicious link. */
+  href: string;
+  /** The address the browser opens. */
+  url: string;
+  /** The host as people read it (punycode decoded). */
+  host: string;
+  /** The host as the browser opens it. */
+  asciiHost: string;
+  /** The registrable domain within `host`; absent for an IP address. */
+  registrable?: string;
+  /** The host the link text shows, when it names another site. */
+  shownHost?: string;
+  /** The user name before `@` in the address. */
+  userinfo?: string;
+  /** Empty when the link opens straight away. */
+  reasons: LinkReason[];
 }
 
 /**

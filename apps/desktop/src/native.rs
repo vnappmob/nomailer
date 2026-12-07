@@ -92,8 +92,9 @@ fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
         Navigation::Allow => true,
         Navigation::Warn(id) => {
             use tauri::Emitter;
-            let target = tauri::EventTarget::webview(webview.label());
-            if let Err(error) = webview.emit_to(target, MAIL_LINK_EVENT, id) {
+            // To this window only: the UI listens on its own window, so
+            // another window showing the same message does not ask too.
+            if let Err(error) = webview.emit_to(webview.label(), MAIL_LINK_EVENT, id) {
                 logging::warn("app", &format!("cannot ask about a link: {error}"));
             }
             false

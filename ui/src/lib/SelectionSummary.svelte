@@ -9,6 +9,9 @@
   import { stackOf } from "./mailview";
   import { watchImages, type ImageChoice } from "./remoteImages";
   import { withZoom } from "./textZoom";
+  import LinkChip from "./LinkChip.svelte";
+  import { linkHover, type HoveredLink } from "./linkHover";
+  import { showLinks } from "./mailLinks";
 
   /**
    * The reading pane while several messages are selected (ux-50, "Selection
@@ -127,9 +130,14 @@
 
   const from = $derived(message?.from[0] ?? row?.from[0] ?? null);
   const subject = $derived(message?.subject ?? row?.subject ?? "(no subject)");
+
+  // The hover chip and the links of the shown message (card ux-101).
+  let summary = $state<HTMLElement | null>(null);
+  let hovered = $state<HoveredLink | null>(null);
+  $effect(() => showLinks(message?.links));
 </script>
 
-<div class="summary">
+<div class="summary" bind:this={summary}>
   <div class="bar">
     <h2>{rows.length} messages selected</h2>
     {#if accounts.length > 1}
@@ -180,6 +188,7 @@
             srcdoc={withZoom(message.html, zoom)}
             use:autoHeight
             use:watchImages={(n) => (failedImages = n)}
+            use:linkHover={(h) => (hovered = h)}
           ></iframe>
         {:else}
           <pre class="body text selectable">{message.text ?? ""}</pre>
@@ -210,6 +219,7 @@
       {/if}
     </div>
   {/if}
+  <LinkChip {hovered} anchor={summary} />
 </div>
 
 <style>
