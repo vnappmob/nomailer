@@ -1037,6 +1037,7 @@ mod tests {
     fn a_plain_text_message_keeps_inline_pictures_as_attachments() {
         let message = OutgoingMessage {
             importance: Default::default(),
+            sensitivity: Default::default(),
             sender: None,
             message_id: "abc@example.test".into(),
             identity: None,
