@@ -178,7 +178,7 @@ Read the relevant document before changing anything it governs. The documents ar
 ### 5. Language and tone
 
 - Everything in the repository is written in English: documents, code comments, identifiers, commit messages, issue and pull-request text.
-- Write plainly and professionally. No marketing language, no emoji, no filler.
+- Write plainly and professionally. No marketing language, no emoji, no filler. The one exception is the section headings and feature-list markers of the root `README.md` (D98).
 - Refer to "the maintainers" and "pilot users". Do not name individuals, customers or private infrastructure.
 
 ### 6. Public repository hygiene

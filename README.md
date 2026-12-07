@@ -1,16 +1,96 @@
-# NoMailer
+<p align="center">
+  <img src="apps/desktop/icons/128x128@2x.png" alt="NoMailer icon" width="128" height="128">
+</p>
 
-An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3: a self-hostable, open-standards alternative to Exchange-based mail and calendaring. It runs on macOS, with Windows and Linux previews.
+<h1 align="center">NoMailer</h1>
 
-> **Status: current release 0.1.3; the first public release was 0.1.1 (D54). macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The desktop app can add a JMAP account from an email address, read mail in a conversation view, compose, reply, forward and send it with drafts and attachments, mark it read or flagged, move or delete it, and search it locally and on the server. It updates from the server's push stream, supports several accounts and notifications, and queues changes while offline. Early versions of several P2 items exist: shortcuts, context menu and drag and drop, signatures, rules stored as Sieve (over JMAP, or ManageSieve for IMAP accounts) or, for POP3 accounts, run on this computer as mail is downloaded, automatic replies, a log with an exportable problem report, and mail import from Outlook PST files, with calendars and contacts from PST files and from `.ics`, `.vcf` and CSV files. Calendars and contacts sync into the local store; the desktop app has a Contacts module (address books, groups, create, edit, delete), a contact card for a message sender and recipient autocomplete in the composer; an early Calendar module shows day, week and month views, edits events including recurring ones, sends meeting invitations, updates and cancellations with a scheduling assistant for free/busy, and shows invitations in the reading pane, where answers and proposals of a new time are sent to the organizer. Published calendars (`webcal:` or `https:` addresses) can be subscribed to read-only, as accounts without mail. The web client reads, searches, composes and sends mail and has the Settings pages it can back, including automatic replies and rules. Not yet done: a tested Windows build, and invitation round trips tested with Outlook and Google Calendar. See the [roadmap](docs/03-roadmap.md) for the status of each item. Dates are targets and will change.
+<p align="center">
+  An open-source, offline-first client for mail, calendar and contacts, built on JMAP with IMAP and POP3:<br>
+  a self-hostable, open-standards alternative to Exchange-based mail and calendaring.
+</p>
 
-## Download
+<p align="center">
+  <a href="https://github.com/vnappmob/nomailer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/vnappmob/nomailer"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="Platforms: macOS, Windows preview, Linux preview" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20(preview)%20%7C%20Linux%20(preview)-lightgrey">
+</p>
+
+<p align="center">
+  <img src="docs/images/mail-light.png" alt="The mail module: folder pane, message list and reading pane" width="900">
+</p>
+
+> **Status: release 0.1.23. macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The mail MVP and most of the migration and familiar-workflow items are built, and the calendar, contacts, IMAP, POP3 and web client are well under way. The first public release was 0.1.1 (D54). See the [roadmap](docs/03-roadmap.md) for the status of each item; dates are targets and will change. Screenshots on this page show the UI with synthetic data.
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td><img src="docs/images/mail-dark.png" alt="The mail module in the dark theme"></td>
+    <td><img src="docs/images/calendar-light.png" alt="The calendar module in the work week view"></td>
+  </tr>
+  <tr>
+    <td align="center">Mail, dark theme</td>
+    <td align="center">Calendar, work week</td>
+  </tr>
+</table>
+
+## ✨ Features
+
+### ✉️ Mail
+
+- Conversation view, local and server search, rules, automatic replies, signatures, templates and quick text, categories, follow-up flags, snooze, pin and mute.
+- Compose in HTML or plain text, with tables, find and replace, @mentions and a sensitivity label; replies and forwards keep the original in the body; send later with an undo delay, delivery and read receipts, forward as attachment, attachment preview.
+- Shared mailboxes and sending on behalf of their owner, the organization's directory in autocomplete, mailbox quota, Unsubscribe for mailing-list mail.
+- Unified Inboxes, Unread and Flagged across accounts; message lists and recent bodies are kept on this computer, so the app works offline and queues changes until the server is reachable.
+
+### 📅 Calendar
+
+- Day, work week, week and month views, recurring events, time zones, reminders, attachments on events, room and resource booking.
+- Meeting invitations, updates and cancellations sent through the server, with a scheduling assistant for free/busy; invitations in the reading pane can be answered or countered with a new time.
+- Shared calendars, and read-only subscriptions to published iCalendar addresses.
+
+### 👥 Contacts
+
+- Address books, groups, contact photos, the organization's directory and distribution lists, recipient autocomplete and a "Select recipients" dialog.
+
+### 🔌 Accounts and protocols
+
+- **JMAP** for mail, calendars and contacts, with the server found from an email address and updates pushed from the server.
+- **IMAP + SMTP** and **POP3 + SMTP**, found through SRV records or an autoconfig file, with server-side rules through ManageSieve; Gmail accounts show each message once whatever its labels.
+- **CalDAV and CardDAV** as accounts of their own or paired with a mail account.
+- Several accounts, shared mailboxes and calendars of other users as linked accounts, and changing an account's server settings in place.
+- Microsoft 365 and Outlook.com sign-in through the browser is built but not offered until a client id is registered.
+
+### 📦 Moving to NoMailer
+
+- Import mail from PST data files, as Outlook writes them, and calendars and contacts from PST, `.ics`, `.vcf` and CSV files.
+- Copy a mail folder from one of your accounts into another; open and save `.eml` files; export contacts, calendars and mail folders.
+- See [Moving to NoMailer](docs/04-moving-from-outlook.md).
+
+### 🔒 Privacy and security
+
+- Your server, your data: NoMailer is a client only and works with a server that you or an operator run, such as [Stalwart](https://stalw.art).
+- HTML mail is sanitized and shown in a sandboxed frame; remote images are blocked until you allow them.
+- Passwords and tokens are kept only in the operating system's secret store, never in the local database or in logs.
+
+### 🌐 Web client
+
+- The same Rust core compiled to WebAssembly: read, search, change and send mail, with the Settings pages it can back, including automatic replies and rules. Hosting: [Deploying the web client](docs/07-deploying-the-web-client.md).
+
+### 🚧 Not done yet
+
+- A tested Windows build, Linux packages beyond the preview, and mobile apps.
+- Invitation round trips tested with Outlook and Google Calendar.
+- IMAP and POP3 are younger than JMAP; see the roadmap for what each phase still lists.
+- Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
+
+## ⬇️ Download
 
 Installers for macOS (universal, signed and notarized), Windows and Linux are on the [releases page](https://github.com/vnappmob/nomailer/releases/latest) and on the project website, <https://nomailer.vnappmob.com>. The app updates itself from Settings > About. The Windows installer is not signed, so SmartScreen warns on the first install ("More info", then "Run anyway"); on Linux the app keeps passwords in the Secret Service (GNOME Keyring or KWallet), which must be running. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
-## Build and run
+## 🛠️ Build and run
 
-Requirements: the stable Rust toolchain with the `wasm32-unknown-unknown` target (`rust-toolchain.toml` requests both), Node.js with npm, and on macOS the Xcode command line tools. The desktop app is the only shell so far. macOS is the supported platform; Windows and Linux build as previews (on Linux with the WebKitGTK 4.1, D-Bus and OpenSSL development packages; the packages the release workflow installs are in `.github/workflows/release.yml`).
+Requirements: the stable Rust toolchain with the `wasm32-unknown-unknown` target (`rust-toolchain.toml` requests both), Node.js with npm, and on macOS the Xcode command line tools. macOS is the supported platform; Windows and Linux build as previews (on Linux with the WebKitGTK 4.1, D-Bus and OpenSSL development packages; the packages the release workflow installs are in `.github/workflows/release.yml`).
 
 ```bash
 scripts/ci.sh --fast
@@ -28,34 +108,11 @@ To work on the desktop app with automatic rebuilds (after `npm ci` and `npm --pr
 NOMAILER_DATA_DIR="$(mktemp -d)" npm run tauri dev
 ```
 
+`scripts/build-bundle.sh` builds an unsigned macOS app bundle and disk image in `target/bundle`; macOS blocks its first launch, so right-click the app, choose Open, and confirm. Signed releases are built by the release workflow on GitHub (maintainers only; see "Releasing" in [CONTRIBUTING.md](CONTRIBUTING.md)).
+
 The commands in full, including the opt-in tests against a test server, are in [AGENTS.md](AGENTS.md#commands); the rules for contributors are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Goals
-
-- **Open standards.** JMAP first, with IMAP and POP3; JSCalendar, JSContact, iCalendar, vCard and Sieve instead of private formats.
-- **Your server, your data.** A client only: it works with a server you host yourself, such as Stalwart, and keeps your mail, calendars and contacts there, as an alternative to Exchange-based mail and calendaring.
-- **Nothing is lost.** Import mail, calendars and contacts from PST data files (as Outlook writes them), `.ics`, `.vcf` and CSV files.
-- **Familiar workflows.** Three-pane layout, keyboard shortcuts business users already know, drag and drop, separate compose windows, signatures and rules.
-- **It is fast.** Offline-first: the UI reads from a local store and syncs in the background.
-- **One core, several shells.** A shared Rust core powers the desktop app and the web client, and later mobile.
-
-## Planned features for 1.0
-
-| Area | Features |
-|---|---|
-| Mail | JMAP accounts, HTML compose, replies and forwards with the original in the body, attachments, drafts, search, conversation view, server-side rules, vacation responses, send later, delivery and read receipts, categories and follow-up flags, muted conversations, forward as attachment, attachment preview, quota, shared mailboxes and delegation |
-| Calendar | Day, week and month views, recurrence, time zones, reminders, meeting invitations, room and resource booking, Show as and Private, attachments on events, a chosen first day of the week, shared calendars and delegation |
-| Contacts | Address books, groups, contact photos, the organization's directory and distribution lists, autocomplete while composing |
-| Migration | PST import, `.ics`, `.vcf` and CSV import |
-| Platforms | macOS, Windows, web |
-
-IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDAV and CardDAV accounts are started early, read-write, paired with the mail account they were found from and sending meeting invitations through the server or that mail account (D83); Linux packages and mobile apps are planned after 1.0. Exchange protocols (MAPI, EWS, ActiveSync) are out of scope.
-
-## Building an app bundle (macOS)
-
-`scripts/build-bundle.sh` builds the UI and a release binary and assembles `target/bundle/NoMailer.app` and `target/bundle/NoMailer.dmg`. The bundle is unsigned and not notarized, so macOS blocks the first launch: right-click the app, choose Open, and confirm. Signed releases for all three systems are built by the release workflow on GitHub (maintainers only; see "Releasing" in `CONTRIBUTING.md`). The bundle carries `THIRD-PARTY-NOTICES.txt` in `Contents/Resources`, generated by `scripts/third-party-notices.mjs`; Help > Open-source Licences opens it.
-
-## Technology
+### 🧱 Technology
 
 | Layer | Choice |
 |---|---|
@@ -66,7 +123,16 @@ IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDA
 | Web client | The same core, compiled to WebAssembly |
 | Reference server | [Stalwart](https://stalw.art) |
 
-## Roadmap
+## 🎯 Goals
+
+- **Open standards.** JMAP first, with IMAP and POP3; JSCalendar, JSContact, iCalendar, vCard and Sieve instead of private formats.
+- **Your server, your data.** A client only, for a server you host yourself.
+- **Nothing is lost.** Import mail, calendars and contacts from PST data files, `.ics`, `.vcf` and CSV files.
+- **Familiar workflows.** Three-pane layout, familiar keyboard shortcuts, drag and drop, separate compose windows, signatures and rules.
+- **It is fast.** Offline-first: the UI reads from a local store and syncs in the background.
+- **One core, several shells.** A shared Rust core powers the desktop app and the web client, and later mobile.
+
+## 🗺️ Roadmap
 
 | Phase | Scope | Target end |
 |---|---|---|
@@ -79,9 +145,9 @@ IMAP + SMTP and POP3 are built early (D33, D34) and continue in P5 and P6; CalDA
 | P6 | Basic POP3 | 2027-09-05 |
 | P7 | Mobile | Late 2027 |
 
-See the [full roadmap](docs/03-roadmap.md) for deliverables and exit criteria.
+IMAP + SMTP, POP3, CalDAV and CardDAV were started early (D33, D34, D83) and continue in P5 and P6. See the [full roadmap](docs/03-roadmap.md) for deliverables and exit criteria.
 
-## Documentation
+## 📚 Documentation
 
 - [Vision and scope](docs/01-vision-and-scope.md)
 - [Architecture](docs/02-architecture.md)
@@ -91,11 +157,11 @@ See the [full roadmap](docs/03-roadmap.md) for deliverables and exit criteria.
 - [Design system](docs/06-design-system.md)
 - [Deploying the web client](docs/07-deploying-the-web-client.md)
 
-## Contributing
+## 🤝 Contributing
 
-The project has published its first release and continues with the roadmap (D22, D54). Bug reports, feedback and code contributions are welcome. Contributions require a `Signed-off-by` line on every commit (Developer Certificate of Origin); see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security issue, see [SECURITY.md](SECURITY.md).
+Bug reports, feedback and code contributions are welcome. Contributions require a `Signed-off-by` line on every commit (Developer Certificate of Origin); see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security issue, see [SECURITY.md](SECURITY.md).
 
-## License
+## 📄 License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
