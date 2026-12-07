@@ -21,6 +21,7 @@ async function setup(page: Page, kind: "request" | "cancel" = "request", refused
     ([kind, refused]) => {
       window.__nomailerStubProps = { "calendar.scheduling": true };
       let status: string | null = null;
+      let removed = false;
       let list: Record<string, unknown>[] = refused
         ? [{ id: 5, at: 500, accountId: 1, collectionId: 1, item: "event", action: "accept", objectId: 41, uid: "review@example.test", title: "Design review", start: null, organizer: "Organizer Example", reason: "other", open: true }]
         : [];
@@ -31,12 +32,13 @@ async function setup(page: Page, kind: "request" | "cancel" = "request", refused
           start: new Date(2026, 10, 27, 15, 0).getTime(),
           end: new Date(2026, 10, 27, 16, 0).getTime(),
           allDay: false, recurring: false, location: null, organizer: "Organizer Example", attendees: 3,
-          canRespond: true, eventId: kind === "cancel" ? 41 : status ? 41 : null, uid: "review@example.test",
+          canRespond: true, eventId: kind === "cancel" ? (removed ? null : 41) : status ? 41 : null, uid: "review@example.test",
           myStatus: status, freshness: kind === "cancel" ? "newer" : "same", changes: [], previous: null,
           recurrenceId: null, sequence: kind === "cancel" ? 1 : 0, accountId: 1,
         }),
         "calendar.respondInvitation": (_id: unknown, response: unknown) => {
           status = response === "accepted" ? "accepted" : null;
+          if (response === "remove") removed = true;
           return { replyQueued: true };
         },
         listRefusedPimChanges: () => list,
@@ -64,12 +66,19 @@ test("the message window shows the invitation card and Accept answers it", async
   expect(await argsOf(page, "closeMessageWindow")).toEqual([]);
 });
 
-test("a cancelled meeting offers Remove from calendar in the message window", async ({ page }) => {
+test("a cancelled meeting is two compact rows with Remove from calendar", async ({ page }) => {
   await setup(page, "cancel");
-  const remove = page.getByRole("button", { name: "Remove from calendar" });
-  await expect(remove).toBeVisible();
-  await remove.click();
+  const card = page.getByRole("group", { name: "Meeting cancelled" }).or(page.getByRole("region", { name: "Meeting cancelled" }));
+  await expect(card.getByText("Cancelled", { exact: true })).toBeVisible();
+  await expect(card.getByText(/Cancelled by Organizer Example/)).toBeVisible();
+  await expect(card.getByText(/Removing it sends nothing to Organizer Example/)).toBeVisible();
+  // Two rows, not the full card: no organiser line, no invited count.
+  expect((await card.boundingBox())!.height).toBeLessThan(110);
+  await expect(card.getByText(/organiser\)|invited/)).toHaveCount(0);
+  await card.getByRole("button", { name: "Remove from calendar" }).click();
   expect(await argsOf(page, "calendar.respondInvitation")).toEqual([[1, "remove"]]);
+  await expect(card.getByText("Removed from your calendar.")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Remove from calendar" })).toHaveCount(0);
 });
 
 test("a refused answer shows its line in the message window and Dismiss removes it", async ({ page }) => {

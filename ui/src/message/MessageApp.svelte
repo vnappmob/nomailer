@@ -289,6 +289,7 @@
           confirmDestroy={confirmDelete}
           {zoom}
           {invitationToken}
+          compactInvitation
           oninvitation={invitationRead}
           onreply={(mode) => void reply(mode)}
           onopened={() => undefined}
@@ -379,6 +380,9 @@
     .body :global(.invite .actions button) {
       flex: 1 1 auto;
       justify-content: center;
+    }
+    .body :global(.cx-row button) {
+      flex-basis: 100%;
     }
     .body :global(.invite .actions .propose-btn) {
       flex-basis: 100%;
