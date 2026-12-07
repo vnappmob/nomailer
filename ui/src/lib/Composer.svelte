@@ -1,7 +1,7 @@
 <script lang="ts">
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, AttachmentDropEvent, Template } from "../bridge";
+  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, AttachmentDropEvent, Suggestion, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -84,6 +84,8 @@
     type Transaction,
   } from "@nomailer/editor";
   import { rovingToolbar } from "./roving";
+  import MentionList from "./MentionList.svelte";
+  import { mentionCandidates, mentionNotice, mentionOrder, mentionQuery, mentionText } from "./mention";
   import type { SignaturePlacement } from "./signature";
   import { dataUrl, signatureFor } from "./signatureContent";
   import {
@@ -730,6 +732,7 @@
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
+        handleKeyDown: (_view, event) => mentionKey(event),
         handleTextInput: (view, from, to, text) => {
           if (commentInput(from, to, text) || expandTrigger(from, text)) return true;
           // In plain text, typed characters never start a list or a heading (card ux-97).
@@ -753,6 +756,7 @@
       onTransaction: ({ transaction }) => {
         editorVersion += 1;
         followSignature(transaction.mapping);
+        if (transaction.docChanged || transaction.selectionSet) void updateMention();
         trackPaste(transaction);
         // A selection the editor reads after the pointer was released (a double click).
         if (painter && transaction.selectionSet && !transaction.docChanged && pointerUpAt > 0) setTimeout(paintSelection, 0);
@@ -1281,6 +1285,103 @@
     changed();
   }
 
+  // ---- @mention (card ux-97, D96) --------------------------------------------
+
+  /** The list of people for the @name before the cursor: the range it replaces and where it is drawn. */
+  let mention = $state<{ from: number; to: number; items: Suggestion[]; active: number; x: number; y: number } | null>(null);
+  /** Escape closed the list for the @ at this position; typing on does not open it again. */
+  let mentionDismissed: number | null = null;
+  let mentionAsked = 0;
+  /** "Mai Vo was added to To because you mentioned them." with Undo, for a few seconds. */
+  let mentionNote = $state<{ text: string; email: string } | null>(null);
+  let mentionNoteTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function closeMention() {
+    mention = null;
+    mentionAsked += 1;
+  }
+
+  /** Reads the text before the cursor after each change and asks for people when it is "@letters". */
+  async function updateMention() {
+    const ed = editor;
+    if (!ed || plainText || !ed.state.selection.empty) return closeMention();
+    const here = ed.state.selection.$from;
+    const q = mentionQuery(here.parent.textBetween(0, here.parentOffset, undefined, "\ufffc"));
+    if (!q) {
+      mentionDismissed = null;
+      return closeMention();
+    }
+    const from = here.pos - q.length;
+    if (from === mentionDismissed) return closeMention();
+    const mine = ++mentionAsked;
+    let found: Suggestion[];
+    try {
+      found = await bridge.suggestRecipients(accountId, q.query);
+    } catch {
+      found = [];
+    }
+    if (mine !== mentionAsked || !editor) return;
+    const items = mentionOrder(mentionCandidates(found));
+    if (items.length === 0) {
+      mention = null;
+      return;
+    }
+    const at = editor.view.coordsAtPos(editor.state.selection.from);
+    mention = { from, to: editor.state.selection.from, items, active: 0, x: at.left, y: at.bottom + 4 };
+  }
+
+  function mentionKey(event: KeyboardEvent): boolean {
+    const m = mention;
+    if (!m) return false;
+    const n = m.items.length;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      mention = { ...m, active: (m.active + (event.key === "ArrowDown" ? 1 : n - 1)) % n };
+    } else if (event.key === "Enter" || event.key === "Tab") {
+      const s = m.items[m.active];
+      if (s) chooseMention(s);
+    } else if (event.key === "Escape") {
+      mentionDismissed = m.from;
+      closeMention();
+    } else {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  /** Inserts "@Name" as a link to the address and adds the person to the end of To. */
+  function chooseMention(s: Suggestion) {
+    const m = mention;
+    closeMention();
+    if (!editor || !m) return;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt({ from: m.from, to: m.to }, [
+        { type: "text", text: mentionText(s), marks: [{ type: "link", attrs: { href: `mailto:${s.email}`, class: "mention" } }] },
+        { type: "text", text: " " },
+      ])
+      .run();
+    const all = [...parseRecipients(to), ...parseRecipients(cc), ...parseRecipients(bcc)];
+    if (all.some((r) => r.email.toLowerCase() === s.email.toLowerCase())) return;
+    to = formatRecipients(addRecipients(parseRecipients(to), [{ name: s.name, email: s.email, valid: true }]));
+    changed();
+    mentionNote = { text: mentionNotice(s), email: s.email };
+    clearTimeout(mentionNoteTimer);
+    mentionNoteTimer = setTimeout(() => (mentionNote = null), 8000);
+  }
+
+  /** Undo of the notice: takes the person out of To again; the @mention stays in the text. */
+  function undoMention() {
+    const note = mentionNote;
+    mentionNote = null;
+    clearTimeout(mentionNoteTimer);
+    if (!note) return;
+    to = formatRecipients(parseRecipients(to).filter((r) => r.email.toLowerCase() !== note.email.toLowerCase()));
+    changed();
+  }
+
   /** Pictures that left the body of a message in plain text go with it as attachments. */
   async function attachPictures(pictures: PlainPicture[]) {
     let n = 0;
@@ -1749,6 +1850,9 @@
     <button type="button" class="field-label" onclick={() => openPicker("to")} title="Select recipients ({IS_MAC ? "⇧⌘B" : "Ctrl+Shift+B"})">To</button>
     <div class="with-toggle">
       <RecipientField {bridge} {accountId} group={idPrefix} box="to" id="{idPrefix}-to" label="To" bind:value={to} onchange={changed} {...fieldProps} />
+      {#if mentionNote}
+        <div class="mention-note" role="status">{mentionNote.text} <button type="button" class="link" onclick={undoMention}>Undo</button></div>
+      {/if}
       {#if !showCopies}
         <button class="link" onclick={() => (showCopies = true)}>Cc/Bcc</button>
       {:else}
@@ -1924,6 +2028,16 @@
         wordCount = false;
         ed.commands.focus();
       }}
+    />
+  {/if}
+  {#if mention}
+    <MentionList
+      items={mention.items}
+      active={mention.active}
+      x={mention.x}
+      y={mention.y}
+      onchoose={chooseMention}
+      onhover={(i) => mention && (mention = { ...mention, active: i })}
     />
   {/if}
   {#if askPlain}
@@ -2275,6 +2389,7 @@
     padding: 4px;
   }
   .with-toggle {
+    position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-3);
@@ -2429,6 +2544,32 @@
   }
   .editor :global(.ProseMirror p) {
     margin: 0 0 0.6em;
+  }
+  /* An @mention (card ux-97, screen `cmpx-mention-added`). */
+  .editor :global(.ProseMirror a.mention) {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: var(--accent-soft);
+    color: var(--accent-soft-text);
+    text-decoration: none;
+  }
+  .mention-note {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 30%;
+    z-index: 20;
+    max-width: 24rem;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--text);
+    color: var(--surface);
+    font-size: var(--text-sm);
+    box-shadow: var(--shadow-2);
+  }
+  .mention-note .link {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: underline;
   }
   /* Plain text: one paragraph is one line (card ux-97, screen `cmpx-plain-text`). */
   .editor.plain :global(.ProseMirror p) {

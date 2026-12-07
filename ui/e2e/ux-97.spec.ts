@@ -381,3 +381,85 @@ test.describe("plain text", () => {
     await expect.poll(async () => (await savedFields(page)).plainText).toBeUndefined();
   });
 });
+
+test.describe("@mention", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      const s = (kind: string, name: string | null, email: string) => ({ kind, name, email, detail: null, members: [] });
+      window.__nomailerStubOverrides = {
+        suggestRecipients: (_account: unknown, query: string) =>
+          String(query).toLowerCase().startsWith("ma")
+            ? [
+                s("list", "Marketing", "marketing@example.test"),
+                s("group", "Managers", ""),
+                s("directory", "Marta Ruiz", "marta.ruiz@example.test"),
+                s("contact", "Mai Vo", "mai.vo@example.test"),
+              ]
+            : [],
+      };
+    });
+  });
+
+  test("@ and letters suggest people; Enter mentions and adds them to To, with Undo", async ({ page }) => {
+    const { editor } = await openComposer(page);
+    await editor.click();
+    await page.keyboard.type("Shelving goes first. @ma");
+    const list = page.getByRole("listbox", { name: "People to mention" });
+    await expect(list).toBeVisible();
+    await expect(list.getByRole("option")).toHaveText([/Mai Vo/, /Marta Ruiz/]);
+    await expect(list.locator(".section")).toHaveText(["Contacts", "Directory"]);
+    await expect(page.getByText("↩ to mention")).toBeVisible();
+    await page.keyboard.press("ArrowDown");
+    await expect(list.getByRole("option", { name: /Marta Ruiz/ })).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
+    await expect(list).toHaveCount(0);
+
+    const link = editor.locator('a[href="mailto:mai.vo@example.test"]');
+    await expect(link).toHaveText("@Mai Vo");
+    await expect(link).toHaveClass(/mention/);
+    await page.keyboard.type("can you bring the pallet jack?");
+    await expect(editor.locator("p").first()).toHaveText("Shelving goes first. @Mai Vo can you bring the pallet jack?");
+    const note = page.getByRole("status").filter({ hasText: "Mai Vo was added to To because you mentioned them." });
+    await expect(note).toBeVisible();
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => ((await savedFields(page)) as { to?: string }).to ?? "").toContain("Mai Vo <mai.vo@example.test>");
+
+    await note.getByRole("button", { name: "Undo" }).click();
+    await expect(note).toHaveCount(0);
+    await editor.click();
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => ((await savedFields(page)) as { to?: string }).to ?? "").not.toContain("mai.vo@example.test");
+    // The mention stays in the text.
+    await expect(link).toHaveText("@Mai Vo");
+  });
+
+  test("Escape keeps typing, and deleting a mention keeps the person in To", async ({ page }) => {
+    const { editor } = await openComposer(page);
+    await editor.click();
+    await page.keyboard.type("@ma");
+    const list = page.getByRole("listbox", { name: "People to mention" });
+    await expect(list).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await page.keyboard.type("rket");
+    await expect(list).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("@ma");
+    await expect(list).toBeVisible();
+    await list.getByRole("option", { name: /Marta Ruiz/ }).click();
+    await expect(editor.locator('a[href="mailto:marta.ruiz@example.test"]')).toHaveText("@Marta Ruiz");
+    await page.keyboard.press(`${MOD}+a`);
+    await page.keyboard.press("Backspace");
+    await expect(editor.locator("a")).toHaveCount(0);
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => ((await savedFields(page)) as { to?: string }).to ?? "").toContain("marta.ruiz@example.test");
+    // Groups and distribution lists are never offered.
+    await page.keyboard.type("@ma");
+    await expect(list).toBeVisible();
+    await expect(list.getByText("Marketing")).toHaveCount(0);
+    await expect(list.getByText("Managers")).toHaveCount(0);
+  });
+});
