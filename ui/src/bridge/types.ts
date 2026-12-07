@@ -1305,6 +1305,8 @@ export interface Draft {
   receipts?: Receipts;
   /** The importance the message is sent with (card ux-21, D67); missing means normal. */
   importance?: Importance;
+  /** Written in plain text (card ux-97, D96): sent with a `text/plain` body only; missing means HTML. */
+  plainText?: boolean;
   /** Sent on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
   /**
@@ -1334,6 +1336,8 @@ export interface DraftFields {
   receipts?: Receipts;
   /** Missing is normal. */
   importance?: Importance;
+  /** Written in plain text (card ux-97, D96); missing is HTML. */
+  plainText?: boolean;
   /** Send on behalf of this address (card p4-16); null or absent for none. */
   onBehalfOf?: Address | null;
   /** "Edit original" moved the quote into the body: the save drops it (card ux-91, D89). */

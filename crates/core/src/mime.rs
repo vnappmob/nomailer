@@ -82,18 +82,26 @@ pub fn build<R: Random>(message: &OutgoingMessage, date: i64, random: &R, copy: 
         .partition(|a| a.content_id.is_some());
     let (calendar, files): (Vec<&OutgoingAttachment>, Vec<&OutgoingAttachment>) =
         rest.into_iter().partition(|a| is_calendar(&a.content_type));
-    let html = text_part("text/html; charset=utf-8", &message.html);
-    // Pictures the HTML shows through `cid:` travel with it (RFC 2387).
-    let html = if inline.is_empty() {
-        html
-    } else {
-        let mut related = vec![html];
-        related.extend(inline.iter().map(|a| inline_part(a)));
-        multipart("related", related, random)
-    };
-    let mut alternative = vec![text_part("text/plain; charset=utf-8", &message.text), html];
+    let mut alternative = vec![text_part("text/plain; charset=utf-8", &message.text)];
+    // A message written in plain text (card ux-97, D96) has no HTML part.
+    if !message.html.is_empty() {
+        let html = text_part("text/html; charset=utf-8", &message.html);
+        // Pictures the HTML shows through `cid:` travel with it (RFC 2387).
+        let html = if inline.is_empty() {
+            html
+        } else {
+            let mut related = vec![html];
+            related.extend(inline.iter().map(|a| inline_part(a)));
+            multipart("related", related, random)
+        };
+        alternative.push(html);
+    }
     alternative.extend(calendar.iter().map(|a| calendar_part(a)));
-    let body = multipart("alternative", alternative, random);
+    let body = if alternative.len() == 1 {
+        alternative.remove(0)
+    } else {
+        multipart("alternative", alternative, random)
+    };
     let body = if files.is_empty() {
         body
     } else {
@@ -542,6 +550,23 @@ mod tests {
         );
         assert_eq!(parsed.body_html(0).as_deref(), Some("<p>Hello =</p>"));
         assert!(text.contains("Date: Sun, 22 Nov 2026 09:05:00 +0000"));
+    }
+
+    #[test]
+    fn a_plain_text_message_has_only_a_text_part() {
+        let mut m = message();
+        m.html = String::new();
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(!text.contains("multipart/"));
+        assert!(!text.contains("text/html"));
+        assert!(text.contains("\r\nContent-Type: text/plain; charset=utf-8\r\n"));
+        let parsed = parse(&raw);
+        // A body that is the whole message ends with its last line break.
+        assert_eq!(
+            parsed.body_text(0).as_deref(),
+            Some("Hello =\r\nFrom here\r\n.\r\n")
+        );
     }
 
     #[test]

@@ -471,6 +471,10 @@ pub struct DraftContent {
     /// The importance the message is sent with (card ux-21, D67); kept on
     /// the saved draft too.
     pub importance: crate::importance::Importance,
+    /// Written in plain text (card ux-97, D96): `body_html` holds one
+    /// paragraph per line and the message is sent with a `text/plain` body
+    /// only.
+    pub plain_text: bool,
     /// Send on behalf of this address (card p4-16): it becomes From and the
     /// identity becomes Sender.
     pub on_behalf_of: Option<EmailAddress>,

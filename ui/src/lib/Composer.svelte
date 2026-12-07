@@ -48,6 +48,13 @@
     findStep,
     originalStart,
     WordCountDialog,
+    PlainTextDialog,
+    lossLines,
+    pictureFile,
+    plainLosses,
+    setPlainMode,
+    switchToPlainText,
+    type PlainPicture,
     createEditor,
     DEFAULT_SIZE_PT,
     EDIT_ORIGINAL,
@@ -723,7 +730,13 @@
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
-        handleTextInput: (_view, from, to, text) => commentInput(from, to, text) || expandTrigger(from, text),
+        handleTextInput: (view, from, to, text) => {
+          if (commentInput(from, to, text) || expandTrigger(from, text)) return true;
+          // In plain text, typed characters never start a list or a heading (card ux-97).
+          if (!plainText) return false;
+          view.dispatch(view.state.tr.insertText(text, from, to));
+          return true;
+        },
         // Word and Outlook markup goes before the editor parses a paste (card ux-94, D93).
         transformPastedHTML: (html) => cleanPastedHtml(html),
         handlePaste: (view, event) => notePaste(view.state.selection.from, event),
@@ -745,6 +758,7 @@
         if (painter && transaction.selectionSet && !transaction.docChanged && pointerUpAt > 0) setTimeout(paintSelection, 0);
       },
     });
+    if (plainText) setPlainMode(editor, true, (p) => void attachPictures(p));
     freshDraft = draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml);
     placeSignature(freshDraft);
     opened = snapshot();
@@ -1015,7 +1029,7 @@
    */
   function bodyOut(): string {
     if (!editor) return "";
-    if (!defaultFont || isDefaultFont(defaultFont)) return editor.getHTML();
+    if (plainText || !defaultFont || isDefaultFont(defaultFont)) return editor.getHTML();
     const doc = editor.getJSON();
     return contentToHtml({ ...doc, content: withDefaultFont(doc.content ?? [], defaultFont) });
   }
@@ -1031,6 +1045,7 @@
       receipts: { read: receipts.read, delivery: receipts.delivery && deliveryOffered },
       importance,
       onBehalfOf,
+      ...(plainText ? { plainText: true } : {}),
       ...(quoteMoved ? { dropQuote: true } : {}),
     };
   }
@@ -1228,6 +1243,59 @@
 
   let find = $state<{ replace: boolean; focus: number } | null>(null);
   let wordCount = $state(false);
+
+  // ---- Plain text (card ux-97, D96) ------------------------------------------
+
+  /** The body is plain text: sent with a `text/plain` body only. */
+  // svelte-ignore state_referenced_locally
+  let plainText = $state(draft.plainText ?? false);
+  /** "Switch to plain text?" is open, with the list of what would be lost. */
+  let askPlain = $state<string[] | null>(null);
+
+  function onplaintext(on: boolean) {
+    if (!editor) return;
+    if (on) {
+      askPlain = lossLines(plainLosses(editor.getJSON().content ?? []));
+      return;
+    }
+    // Switch to HTML: the text stays as it is; formatting can be used again.
+    setPlainMode(editor, false);
+    plainText = false;
+    editor.commands.focus();
+    changed();
+  }
+
+  function confirmPlain() {
+    askPlain = null;
+    if (!editor) return;
+    followSignature({ map: (pos) => pos });
+    const pictures = switchToPlainText(editor, sigRange, (p) => void attachPictures(p));
+    // The signature is lines of text now; the Signature menu inserts a new one.
+    inserted = null;
+    sigRange = null;
+    sigRangeFor = null;
+    plainText = true;
+    editorVersion += 1;
+    void attachPictures(pictures);
+    editor.commands.focus("start");
+    changed();
+  }
+
+  /** Pictures that left the body of a message in plain text go with it as attachments. */
+  async function attachPictures(pictures: PlainPicture[]) {
+    let n = 0;
+    for (const p of pictures) {
+      n += 1;
+      const file = pictureFile(p, n);
+      if (!file) continue;
+      try {
+        attachments = await bridge.attachImage(draftId, file.name, file.data);
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    }
+    if (n > 0) status = n === 1 ? "The picture was attached to the message." : `${n} pictures were attached to the message.`;
+  }
 
   /** Opens the Find bar, or its Replace row; again while open, focuses its field. */
   function openFind(replace: boolean) {
@@ -1771,6 +1839,8 @@
     onsignature={() => (sigMenu = true)}
     onfind={openFind}
     onwordcount={() => (wordCount = true)}
+    plain={plainText}
+    {onplaintext}
     {picture}
     {insert}
     {insertMenus}
@@ -1781,6 +1851,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="editor"
+    class:plain={plainText}
     class:dropping
     class:painting={painter !== null}
     style={defaultVars || undefined}
@@ -1852,6 +1923,17 @@
       onclose={() => {
         wordCount = false;
         ed.commands.focus();
+      }}
+    />
+  {/if}
+  {#if askPlain}
+    <PlainTextDialog
+      losses={askPlain}
+      mac={IS_MAC}
+      onswitch={confirmPlain}
+      oncancel={() => {
+        askPlain = null;
+        editor?.commands.focus();
       }}
     />
   {/if}
@@ -2347,6 +2429,10 @@
   }
   .editor :global(.ProseMirror p) {
     margin: 0 0 0.6em;
+  }
+  /* Plain text: one paragraph is one line (card ux-97, screen `cmpx-plain-text`). */
+  .editor.plain :global(.ProseMirror p) {
+    margin: 0;
   }
   .editor :global(.ProseMirror img) {
     max-width: 100%;

@@ -304,6 +304,7 @@ fn dev_server_imap_app_add_read_send_change() {
         let tag = new_message_id(&OsRandom, &s.address.address);
         let subject = format!("nomailer imap app test {}", &tag[..8]);
         let content = DraftContent {
+            plain_text: false,
             importance: Default::default(),
             on_behalf_of: None,
             identity: Some(identity),

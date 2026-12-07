@@ -141,6 +141,7 @@ async fn send(app: &App, id: AccountId, subject: &str) -> Result<(), String> {
         queue::create_draft(&app.store, &OsRandom, &SystemClock, id).map_err(|e| e.to_string())?;
     let identity = app.store.identities(id).map_err(|e| e.0)?.remove(0).id;
     let content = DraftContent {
+        plain_text: false,
         importance: Default::default(),
         on_behalf_of: None,
         identity: Some(identity),

@@ -279,6 +279,7 @@ pub fn create_reply_within<S: Store, R: Random, C: Clock>(
         account,
         message_id: new_message_id(random, &sender),
         content: DraftContent {
+            plain_text: false,
             importance: Default::default(),
             on_behalf_of,
             identity: identity.map(|i| i.id),
@@ -2233,10 +2234,16 @@ fn outgoing<S: Store>(
     // `data:` or remote sources (card p2-sig-01).
     // The quote's pictures too: the original's own, as `data:` since card
     // ux-91 (D89).
-    let (html, inline) = inline_images(
-        &outgoing_html(&draft.content.body_html, quote),
-        &draft.message_id,
-    );
+    // A message written in plain text (card ux-97, D96) has no HTML part:
+    // an empty `html` tells the message builders so.
+    let (html, inline) = if draft.content.plain_text {
+        (String::new(), Vec::new())
+    } else {
+        inline_images(
+            &outgoing_html(&draft.content.body_html, quote),
+            &draft.message_id,
+        )
+    };
     let message = OutgoingMessage {
         message_id: draft.message_id.clone(),
         identity: identity.map(|i| i.remote_id.clone()),
@@ -2245,7 +2252,11 @@ fn outgoing<S: Store>(
         bcc: draft.content.bcc.clone(),
         subject: draft.content.subject.clone(),
         html,
-        text: outgoing_text(&draft.content.body_html, quote),
+        text: if draft.content.plain_text {
+            crate::compose::plain_draft_text(&draft.content.body_html, quote)
+        } else {
+            outgoing_text(&draft.content.body_html, quote)
+        },
         in_reply_to: draft.in_reply_to.clone(),
         references: draft.references.clone(),
         attachments: store

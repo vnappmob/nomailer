@@ -539,6 +539,54 @@ pub fn outgoing_text(body_html: &str, quote: Option<&Quote>) -> String {
     text
 }
 
+/// The `text/plain` body of a draft written in plain text (card ux-97,
+/// D96): the composer keeps one paragraph per line, so each paragraph is a
+/// line, `<br>` a line break and an empty paragraph an empty line. Spaces
+/// are kept as typed. A quote follows after an empty line.
+#[must_use]
+pub fn plain_draft_text(body_html: &str, quote: Option<&Quote>) -> String {
+    let mut out = String::new();
+    let mut rest = body_html;
+    let mut in_line = false;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('<') {
+            let end = tag_end(after);
+            let tag = &after[..end];
+            let closing = tag.starts_with('/');
+            let name: String = tag
+                .trim_start_matches('/')
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect::<String>()
+                .to_ascii_lowercase();
+            match (name.as_str(), closing) {
+                ("br", _) => out.push('\n'),
+                ("p" | "div" | "li" | "h1" | "h2" | "h3" | "pre" | "blockquote", false) => {
+                    in_line = true;
+                }
+                ("p" | "div" | "li" | "h1" | "h2" | "h3" | "pre", true) if in_line => {
+                    out.push('\n');
+                    in_line = false;
+                }
+                _ => {}
+            }
+            rest = after.get(end + 1..).unwrap_or_default();
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            out.push_str(&decode_entities(&rest[..end]).replace('\u{a0}', " "));
+            rest = &rest[end..];
+        }
+    }
+    let mut text = out.trim_end_matches('\n').to_owned();
+    if let Some(quote) = quote {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&quote.text);
+    }
+    text
+}
+
 // ---- plain text from sanitized HTML ----------------------------------------
 
 /// Converts HTML that went through [`sanitize_composed`] into plain text:
@@ -1403,6 +1451,25 @@ fn is_html_part(message: &mail_parser::Message<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_draft_is_one_line_per_paragraph_with_spaces_kept() {
+        let body = "<p>Hi Lan,</p><p></p><p>Item | 2026</p><p>Packing  material | 42,000,000</p>\
+                    <p>a&amp;b&nbsp;&lt;c&gt;</p><p></p><p>-- </p><p>Minh<br>Operations</p>";
+        assert_eq!(
+            plain_draft_text(body, None),
+            "Hi Lan,\n\nItem | 2026\nPacking  material | 42,000,000\na&b <c>\n\n-- \nMinh\nOperations"
+        );
+        let quote = Quote {
+            html: String::new(),
+            text: "> earlier".into(),
+        };
+        assert_eq!(
+            plain_draft_text("<p>Yes</p>", Some(&quote)),
+            "Yes\n\n> earlier"
+        );
+        assert_eq!(plain_draft_text("", Some(&quote)), "> earlier");
+    }
 
     #[test]
     fn composer_html_keeps_only_simple_formatting() {

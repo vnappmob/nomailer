@@ -55,6 +55,8 @@
     onsignature,
     onfind,
     onwordcount,
+    plain = false,
+    onplaintext,
     picture,
     insert,
     insertMenus,
@@ -84,6 +86,10 @@
     onfind: (replace: boolean) => void;
     /** Opens Word count (card ux-97). */
     onwordcount: () => void;
+    /** The body is plain text: the compact bar of screen `cmpx-plain-text` (card ux-97). */
+    plain?: boolean;
+    /** Switch to plain text (true, after a confirmation the app shows) or to HTML (false). */
+    onplaintext: (on: boolean) => void;
     /** The picture button and its file input. */
     picture: Snippet;
     /** The Template, Quick text and Signature buttons, with their menus; hidden when they moved into More. */
@@ -284,6 +290,16 @@
   }
 
   /** More's menu: its own items and the groups that did not fit, in the order of the bar. */
+  /** More in plain text: Find, Replace, Word count and Switch to HTML. */
+  function plainItems(): EditorMenuItem[] {
+    return [
+      { label: "Find", icon: "find", hint: host.hint("f"), onselect: pick(() => onfind(false)) },
+      { label: "Replace", icon: "replace", hint: host.mac ? "⌥⌘F" : "Ctrl+Alt+F", onselect: pick(() => onfind(true)) },
+      { label: "Word count", icon: "wordCount", onselect: pick(onwordcount) },
+      { label: "Switch to HTML", icon: "plainText", separator: true, onselect: pick(() => onplaintext(false)) },
+    ];
+  }
+
   function moreItems(): EditorMenuItem[] {
     const font = fontSelectValue();
     const size = sizeValue(styleValue("fontSize"), defaultSize);
@@ -339,12 +355,42 @@
           return { label: "Replace", icon: "replace", hint: host.mac ? "⌥⌘F" : "Ctrl+Alt+F", onselect: pick(() => onfind(true)) };
         case "wordCount":
           return { label: "Word count", icon: "wordCount", onselect: pick(onwordcount) };
+        case "plainText":
+          return { label: "Switch to plain text", icon: "plainText", onselect: pick(() => onplaintext(true)) };
       }
     };
     return moreSections(folded, inTable()).flatMap((section, i) => section.map((id, k) => ({ ...item(id), separator: i > 0 && k === 0 })));
   }
 </script>
 
+{#if plain}
+  <!-- Plain text (card ux-97, screen `cmpx-plain-text`): no formatting, one compact row. -->
+  <div
+    class="toolbar plain"
+    role="toolbar"
+    aria-label="Formatting"
+    tabindex="-1"
+    style={TOOLBAR_VARS}
+    use:host.roving
+    onmousedown={(e) => {
+      if (e.target instanceof HTMLElement && e.target.closest("button")) e.preventDefault();
+    }}
+  >
+    <button title="Undo ({MOD}+Z)" aria-label="Undo" onclick={() => editor?.chain().focus().undo().run()} disabled={!canHistory("undo")}><Icon name="undo" /></button>
+    <button title="Redo (Shift+{MOD}+Z)" aria-label="Redo" onclick={() => editor?.chain().focus().redo().run()} disabled={!canHistory("redo")}><Icon name="redo" /></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <span class="plain-label"><Icon name="plainText" size={14} />Plain text</span>
+    <span class="plain-fill"></span>
+    <button class="to-html" title="Switch to HTML" onclick={() => onplaintext(false)}>Switch to HTML</button>
+    <button
+      class:on={host.openMenuLabel() === "More formatting"}
+      aria-haspopup="menu"
+      title="More"
+      aria-label="More formatting"
+      onclick={(e) => host.openMenu(e.currentTarget, "More formatting", plainItems())}><Icon name="more" /></button
+    >
+  </div>
+{:else}
 <!-- Buttons keep the editor's focus and selection. One row; groups that do not fit move into More (card ux-94, D93). -->
 <div
   class="toolbar"
@@ -411,6 +457,7 @@
     {@render insertMenus(folded.has("insert"))}
   </span>
 </div>
+{/if}
 
 {#if splitDialog}
   <SplitCellDialog
@@ -494,6 +541,30 @@
   .toolbar.toolbar :global(.menu-wrap > button.wide) {
     width: var(--tb-wide);
     gap: 1px;
+  }
+  /* Plain text (screen `cmpx-plain-text`). */
+  .plain-label {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .plain-fill {
+    flex: 1;
+  }
+  .toolbar.toolbar > button.to-html {
+    width: auto;
+    padding: 0 8px;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: var(--text-sm);
   }
   .toolbar :global(.colour-wrap > button) {
     position: relative;

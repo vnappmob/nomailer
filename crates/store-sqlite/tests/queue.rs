@@ -470,6 +470,7 @@ impl Env {
 
     fn content(&self, subject: &str) -> DraftContent {
         DraftContent {
+            plain_text: false,
             importance: Default::default(),
             on_behalf_of: None,
             identity: Some(self.store.identities(self.account).unwrap()[0].id),

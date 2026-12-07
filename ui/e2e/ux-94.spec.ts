@@ -84,9 +84,9 @@ test("820 px: every group is on the bar and More holds its own commands", async 
   const labels = await menu.locator(":scope > li > button").allInnerTexts();
   expect(labels.map((l) => l.split("\n")[0]?.trim())).toEqual([
     "Strikethrough", "Clear formatting", "Format painter", "Decrease indent", "Increase indent", "Horizontal line", "Emoji",
-    "Find", "Replace", "Word count",
+    "Find", "Replace", "Word count", "Switch to plain text",
   ]);
-  await expect(menu.locator("[role=separator]")).toHaveCount(3);
+  await expect(menu.locator("[role=separator]")).toHaveCount(4);
 
   // In a table the Table button joins the bar, which still fits.
   await page.keyboard.press("Escape");
@@ -114,7 +114,7 @@ test("560 px: the insert group, the table and the styles move into More, in the 
   const labels = (await menu.locator(":scope > li > button").allInnerTexts()).map((l) => l.split("\n")[0]?.trim());
   expect(labels).toEqual([
     "Styles", "Font", "Font size", "Strikethrough", "Clear formatting", "Format painter", "Decrease indent", "Increase indent",
-    "Insert a table", "Horizontal line", "Emoji", "Insert template", "Quick text", "Signature", "Find", "Replace", "Word count",
+    "Insert a table", "Horizontal line", "Emoji", "Insert template", "Quick text", "Signature", "Find", "Replace", "Word count", "Switch to plain text",
   ]);
   // Styles opens its submenu, with the current style checked.
   await menu.getByRole("menuitem", { name: "Styles" }).click();

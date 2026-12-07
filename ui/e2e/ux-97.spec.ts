@@ -299,3 +299,85 @@ test.describe("find and replace, word count", () => {
     await expect(dialog).toHaveCount(0);
   });
 });
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+/** The fields of the last save. */
+async function savedFields(page: Page): Promise<{ bodyHtml?: string; plainText?: boolean }> {
+  const saves = await argsOf(page, "saveDraft");
+  return (saves[saves.length - 1]?.[1] ?? {}) as { bodyHtml?: string; plainText?: boolean };
+}
+
+test.describe("plain text", () => {
+  test("switching asks first, keeps the text as lines, attaches the pictures and cannot be undone", async ({ page }) => {
+    const { toolbar, editor } = await openComposer(page);
+    await editor.click();
+    await page.keyboard.press(`${MOD}+b`);
+    await page.keyboard.type("Numbers");
+    await page.keyboard.press(`${MOD}+b`);
+    await page.keyboard.type(" below.");
+    await page.locator('input[type="file"][accept*="image/png"]').first().setInputFiles({ name: "chart.png", mimeType: "image/png", buffer: PNG });
+    await expect(editor.locator("img").first()).toBeVisible();
+    await insertTable(page, toolbar, editor);
+    await page.keyboard.type("Item");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("2026");
+
+    await toolbar.getByRole("button", { name: "More formatting" }).click();
+    await page.getByRole("menuitem", { name: "Switch to plain text" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Switch to plain text?" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await expect(dialog.locator("li")).toHaveText([
+      "bold, colours, fonts and sizes",
+      "1 table (its text is kept, one row per line)",
+      "1 picture (attached to the message instead)",
+    ]);
+    // Cancel changes nothing.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(editor.locator("table")).toHaveCount(1);
+
+    await toolbar.getByRole("button", { name: "More formatting" }).click();
+    await page.getByRole("menuitem", { name: "Switch to plain text" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Switch to plain text" }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+
+    // The compact bar.
+    await expect(toolbar.getByText("Plain text", { exact: true })).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Switch to HTML" })).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Bold" })).toHaveCount(0);
+
+    await expect(editor.locator("table, img, strong")).toHaveCount(0);
+    const lines = await editor.locator("p").allInnerTexts();
+    expect(lines.filter((l) => l.trim() !== "")).toEqual(["Numbers below.", "Item | 2026"]);
+    await expect.poll(async () => (await argsOf(page, "attachImage")).length).toBe(1);
+    expect((await argsOf(page, "attachImage"))[0]?.[1]).toBe("Picture 1.png");
+
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => (await savedFields(page)).plainText).toBe(true);
+    expect((await savedFields(page)).bodyHtml).toContain("<p>Item | 2026</p>");
+
+    // Undo does not bring the formatting back.
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(editor.locator("table, strong")).toHaveCount(0);
+
+    // Bold and lists do nothing in plain text.
+    await editor.locator("p", { hasText: "Item | 2026" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press(`${MOD}+b`);
+    await page.keyboard.type("- not a list");
+    await expect(editor.locator("strong, ul")).toHaveCount(0);
+    await expect(editor.locator("p").last()).toHaveText("- not a list");
+
+    // Switch to HTML brings the formatting bar back; the text stays.
+    await toolbar.getByRole("button", { name: "Switch to HTML" }).click();
+    await expect(toolbar.getByRole("button", { name: "Bold" })).toBeVisible();
+    await expect(editor.locator("p", { hasText: "Item | 2026" })).toHaveCount(1);
+    await page.keyboard.press(`${MOD}+s`);
+    await expect.poll(async () => (await savedFields(page)).plainText).toBeUndefined();
+  });
+});
