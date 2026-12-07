@@ -1,0 +1,19 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic alternative-both
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-alternative-both@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b"
+
+--b
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Plain part of the newsletter, caf=C3=A9 and =E2=80=9Cquotes=E2=80=9D.
+--b
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><h1>HTML part</h1><p>Rich caf=C3=A9 and =E2=80=9Cquotes=E2=80=9D.</p></body></html>
+--b--

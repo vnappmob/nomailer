@@ -1,0 +1,15 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic text-only
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-text-only@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Just plain text.
+
+Second paragraph with a link https://www.example.test/plain and <angle> brackets & ampersand.
+
+-- 
+Signature line

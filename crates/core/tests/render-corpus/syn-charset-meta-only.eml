@@ -1,0 +1,10 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic charset-meta-only
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-charset-meta-only@example.test>
+MIME-Version: 1.0
+Content-Type: text/html
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1252"></head><body><p>Only the meta declares it: café.</p></body></html>

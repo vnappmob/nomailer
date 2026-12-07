@@ -1,0 +1,28 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic related-in-alternative
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-related-in-alternative@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Plain version of the message.
+
+--alt
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>HTML version with a picture.</p><img src="cid:logo@example.test" alt="logo"></body></html>
+--rel
+Content-Type: image/png
+Content-ID: <logo@example.test>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+--rel--
+--alt--

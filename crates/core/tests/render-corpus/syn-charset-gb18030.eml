@@ -1,0 +1,10 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic charset-gb18030
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-charset-gb18030@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=gb18030
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>你好，世界。邮件测试 𠀀</p></body></html>

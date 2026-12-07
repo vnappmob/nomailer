@@ -1,0 +1,16 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic hostile-scripts
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-hostile-scripts@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><script>alert('head script')</script></head><body onload="alert(1)">
+<p onclick="alert(2)" onmouseover="alert(3)">Click me paragraph.</p>
+<a href="javascript:alert(4)">js link</a> <a href="JaVaScRiPt:alert(5)">mixed case js link</a> <a href="data:text/html,<script>alert(6)</script>">data link</a>
+<a href="  &#106;avascript:alert(7)">entity js link</a> <img src=x onerror="alert(8)" alt="broken">
+<style>@import url(https://www.example.test/x.css); p{background:url(https://images.example.test/t.gif);behavior:url(x.htc);width:expression(alert(9))}</style>
+<meta http-equiv="refresh" content="0;url=https://www.example.test/redirect">
+<script>document.write('late')</script><p>Safe closing paragraph.</p></body></html>

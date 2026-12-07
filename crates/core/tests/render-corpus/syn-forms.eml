@@ -1,0 +1,13 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic forms
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-forms@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><form action="https://www.example.test/post" method="post"><label>Name <input type="text" name="n" value="prefilled"></label>
+<select name="s"><option>One</option><option>Two</option></select><textarea name="t">Area words</textarea>
+<input type="checkbox" checked> <button type="submit" formaction="https://www.example.test/other">Send form</button><input type="image" src="https://images.example.test/b.png"></form>
+<iframe src="https://www.example.test/frame"></iframe><object data="https://www.example.test/o.swf"></object><embed src="https://www.example.test/e.swf"><video src="https://www.example.test/v.mp4" poster="https://images.example.test/p.png"></video><audio src="https://www.example.test/a.mp3"></audio></body></html>

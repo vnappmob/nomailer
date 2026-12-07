@@ -1,0 +1,10 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic nested-tables-10
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-nested-tables-10@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><table width="100%" cellpadding="1" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 10 <br><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 9 <br><table width="100%" cellpadding="3" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 8 <br><table width="100%" cellpadding="2" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 7 <br><table width="100%" cellpadding="1" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 6 <br><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 5 <br><table width="100%" cellpadding="3" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 4 <br><table width="100%" cellpadding="2" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 3 <br><table width="100%" cellpadding="1" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 2 <br><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:2px">Level 1 <br><p>Innermost cell text</p></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></td></tr></table></body></html>

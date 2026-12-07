@@ -1,0 +1,13 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic bgcolor-attributes
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-bgcolor-attributes@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body bgcolor="#eeeeee" text="#222222" link="#0044cc">
+<table width="600" align="center" bgcolor="#ffffff" background="https://images.example.test/paper.png" cellpadding="10" border="1">
+<tr bgcolor="#ddeeff"><td width="200" valign="top" bgcolor="#ccddee">Side cell</td><td align="right" background="https://images.example.test/cell.png">Main cell</td></tr>
+</table><a href="https://www.example.test/l">Coloured link</a></body></html>

@@ -1,0 +1,575 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Corpus cerberus-fluid
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <corpus-cerberus-fluid@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html>
+<html lang=3D"en" xmlns=3D"http://www.w3.org/1999/xhtml" xmlns:v=3D"urn:sch=
+emas-microsoft-com:vml" xmlns:o=3D"urn:schemas-microsoft-com:office:office">
+<head>
+    <meta charset=3D"utf-8"> <!-- utf-8 works for most cases -->
+    <meta name=3D"viewport" content=3D"width=3Ddevice-width"> <!-- Forcing =
+initial-scale shouldn't be necessary -->
+    <meta http-equiv=3D"X-UA-Compatible" content=3D"IE=3Dedge"> <!-- Use th=
+e latest (edge) version of IE rendering engine -->
+    <meta name=3D"x-apple-disable-message-reformatting">  <!-- Disable auto=
+-scale in iOS 10 Mail entirely -->
+    <meta name=3D"format-detection" content=3D"telephone=3Dno,address=3Dno,=
+email=3Dno,date=3Dno,url=3Dno"> <!-- Tell iOS not to automatically link cer=
+tain text strings. -->
+    <meta name=3D"color-scheme" content=3D"light dark">
+    <meta name=3D"supported-color-schemes" content=3D"light dark">
+    <title></title> <!-- The title tag shows in email notifications, like A=
+ndroid 4.4. -->
+
+    <!-- What it does: Makes background images in 72ppi Outlook render at c=
+orrect size. -->
+    <!--[if gte mso 9]>
+    <xml>
+        <o:OfficeDocumentSettings>
+            <o:PixelsPerInch>96</o:PixelsPerInch>
+        </o:OfficeDocumentSettings>
+    </xml>
+    <![endif]-->
+
+    <!-- Web Font / @font-face : BEGIN -->
+    <!-- NOTE: If web fonts are not required, lines 23 - 41 can be safely r=
+emoved. -->
+
+    <!-- Desktop Outlook chokes on web font references and defaults to Time=
+s New Roman, so we force a safe fallback font. -->
+    <!--[if mso]>
+        <style>
+            * {
+                font-family: sans-serif !important;
+            }
+        </style>
+    <![endif]-->
+
+    <!-- All other clients get the webfont reference; some will render the =
+font and others will silently fail to the fallbacks. More on that here: htt=
+ps://www.example.test/web/20190717120616/http://stylecampaign.com/blog/2015=
+/02/webfont-support-in-email/ -->
+    <!--[if !mso]><!-->
+    <!-- insert web font reference, eg: <link href=3D'https://fonts.example=
+.test/css?family=3DRoboto:400,700' rel=3D'stylesheet' type=3D'text/css'> -->
+    <!--<![endif]-->
+
+    <!-- Web Font / @font-face : END -->
+
+    <!-- CSS Reset : BEGIN -->
+    <style>
+
+        /* What it does: Tells the email client that both light and dark st=
+yles are provided. A duplicate of meta color-scheme meta tag above. */
+        :root {
+          color-scheme: light dark;
+          supported-color-schemes: light dark;
+        }
+
+        /* What it does: Remove spaces around the email design added by som=
+e email clients. */
+        /* Beware: It can remove the padding / margin and add a background =
+color to the compose a reply window. */
+        html,
+        body {
+            margin: 0 auto !important;
+            padding: 0 !important;
+            height: 100% !important;
+            width: 100% !important;
+        }
+
+        /* What it does: Stops email clients resizing small text. */
+        * {
+            -ms-text-size-adjust: 100%;
+            -webkit-text-size-adjust: 100%;
+        }
+
+        /* What it does: Centers email on Android 4.4 */
+        div[style*=3D"margin: 16px 0"] {
+            margin: 0 !important;
+        }
+
+        /* What it does: forces Samsung Android mail clients to use the ent=
+ire viewport */
+        #MessageViewBody, #MessageWebViewDiv{
+            width: 100% !important;
+        }
+
+        /* What it does: Stops Outlook from adding extra spacing to tables.=
+ */
+        table,
+        td {
+            mso-table-lspace: 0pt !important;
+            mso-table-rspace: 0pt !important;
+        }
+
+        /* What it does: Fixes webkit padding issue. */
+        table {
+            border-spacing: 0 !important;
+            border-collapse: collapse !important;
+            table-layout: fixed !important;
+            margin: 0 auto !important;
+        }
+
+        /* What it does: Uses a better rendering method when resizing image=
+s in IE. */
+        img {
+            -ms-interpolation-mode:bicubic;
+        }
+
+        /* What it does: Prevents Windows 10 Mail from underlining links de=
+spite inline CSS. Styles for underlined links should be inline. */
+        a {
+            text-decoration: none;
+        }
+
+        /* What it does: A work-around for email clients meddling in trigge=
+red links. */
+        a[x-apple-data-detectors],  /* iOS */
+        .unstyle-auto-detected-links a,
+        .aBn {
+            border-bottom: 0 !important;
+            cursor: default !important;
+            color: inherit !important;
+            text-decoration: none !important;
+            font-size: inherit !important;
+            font-family: inherit !important;
+            font-weight: inherit !important;
+            line-height: inherit !important;
+        }
+
+        /* What it does: Prevents Gmail from displaying a download button o=
+n large, non-linked images. */
+        .a6S {
+            display: none !important;
+            opacity: 0.01 !important;
+        }
+
+        /* What it does: Prevents Gmail from changing the text color in con=
+versation threads. */
+        .im {
+            color: inherit !important;
+        }
+
+        /* If the above doesn't work, add a .g-img class to any image in qu=
+estion. */
+        img.g-img + div {
+            display: none !important;
+        }
+
+        /* What it does: Removes right gutter in Gmail iOS app: https://www=
+.example.test/TedGoas/Cerberus/issues/89  */
+        /* Create one of these media queries for each additional viewport s=
+ize you'd like to fix */
+
+        /* iPhone 4, 4S, 5, 5S, 5C, and 5SE */
+        @media only screen and (min-device-width: 320px) and (max-device-wi=
+dth: 374px) {
+            u ~ div .email-container {
+                min-width: 320px !important;
+            }
+        }
+        /* iPhone 6, 6S, 7, 8, and X */
+        @media only screen and (min-device-width: 375px) and (max-device-wi=
+dth: 413px) {
+            u ~ div .email-container {
+                min-width: 375px !important;
+            }
+        }
+        /* iPhone 6+, 7+, and 8+ */
+        @media only screen and (min-device-width: 414px) {
+            u ~ div .email-container {
+                min-width: 414px !important;
+            }
+        }
+
+    </style>
+    <!-- CSS Reset : END -->
+
+    <!-- Progressive Enhancements : BEGIN -->
+    <style>
+
+	    /* What it does: Hover styles for buttons */
+	    .button-td,
+	    .button-a {
+	        transition: all 100ms ease-in;
+	    }
+	    .button-td-primary:hover,
+	    .button-a-primary:hover {
+	        background: #555555 !important;
+	        border-color: #555555 !important;
+	    }
+
+	    /* Media Queries */
+	    @media screen and (max-width: 600px) {
+
+	        /* What it does: Adjust typography on small screens to improve rea=
+dability */
+	        .email-container p {
+	            font-size: 17px !important;
+	        }
+
+	    }
+
+        /* Dark Mode Styles : BEGIN */
+        @media (prefers-color-scheme: dark) {
+			.email-bg {
+				background: #111111 !important;
+			}
+            .darkmode-bg {
+                background: #222222 !important;
+            }
+			h1,
+			h2,
+			h3,
+			p,
+			li,
+			.darkmode-text,
+			.email-container a:not([class]) {
+				color: #F7F7F9 !important;
+			}
+			td.button-td-primary,
+			td.button-td-primary a {
+				background: #ffffff !important;
+				border-color: #ffffff !important;
+				color: #222222 !important;
+			}
+			td.button-td-primary:hover,
+			td.button-td-primary a:hover {
+				background: #cccccc !important;
+				border-color: #cccccc !important;
+			}
+			.footer td {
+				color: #aaaaaa !important;
+			}
+            .darkmode-fullbleed-bg {
+                background-color: #0F3016 !important;
+            }
+		}
+        /* Dark Mode Styles : END */
+    </style>
+    <!-- Progressive Enhancements : END -->
+
+</head>
+<!--
+	The email background color (#222222) is defined in three places:
+	1. body tag: for most email clients
+	2. center tag: for Gmail and Inbox mobile apps and web versions of Gmail, =
+GSuite, Inbox, Yahoo, AOL, Libero, Comcast, freenet, Mail.ru, Orange.fr
+	3. mso conditional: For Windows 10 Mail
+-->
+<body width=3D"100%" style=3D"margin: 0; padding: 0 !important; mso-line-he=
+ight-rule: exactly; background-color: #222222;" class=3D"email-bg">
+	<center role=3D"article" aria-roledescription=3D"email" lang=3D"en" style=
+=3D"width: 100%; background-color: #222222;" class=3D"email-bg">
+    <!--[if mso | IE]>
+    <table role=3D"presentation" border=3D"0" cellpadding=3D"0" cellspacing=
+=3D"0" width=3D"100%" style=3D"background-color: #222222;" class=3D"email-b=
+g">
+    <tr>
+    <td>
+    <![endif]-->
+
+        <!-- Visually Hidden Preheader Text : BEGIN -->
+        <div style=3D"max-height:0; overflow:hidden; mso-hide:all;" aria-hi=
+dden=3D"true">
+            (Optional) This text will appear in the inbox preview, but not =
+the email body. It can be used to supplement the email subject line or even=
+ summarize the email's contents. Extended text preheaders (~490 characters)=
+ seems like a better UX for anyone using a screenreader or voice-command ap=
+ps like Siri to dictate the contents of an email. If this text is not inclu=
+ded, email clients will automatically populate it using the text (including=
+ image alt text) at the start of the email's body.
+        </div>
+        <!-- Visually Hidden Preheader Text : END -->
+
+        <!-- Create white space after the desired preview text so email cli=
+ents don=E2=80=99t pull other distracting text into the inbox preview. Exte=
+nd as necessary. -->
+        <!-- Preview Text Spacing Hack : BEGIN -->
+        <div style=3D"display: none; font-size: 1px; line-height: 1px; max-=
+height: 0px; max-width: 0px; opacity: 0; overflow: hidden; mso-hide: all; f=
+ont-family: sans-serif;">
+	        &zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;=
+&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nb=
+sp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;
+        </div>
+        <!-- Preview Text Spacing Hack : END -->
+
+        <!--
+            Set the email width. Defined in two places:
+            1. max-width for all clients except Desktop Windows Outlook, al=
+lowing the email to squish on narrow but never go wider than 600px.
+            2. MSO tags for Desktop Windows Outlook enforce a 600px width.
+        -->
+        <div style=3D"max-width: 600px; margin: 0 auto;" class=3D"email-con=
+tainer">
+            <!--[if mso]>
+            <table align=3D"center" role=3D"presentation" cellspacing=3D"0"=
+ cellpadding=3D"0" border=3D"0" width=3D"600">
+            <tr>
+            <td>
+            <![endif]-->
+
+	        <!-- Email Body : BEGIN -->
+	        <table align=3D"center" role=3D"presentation" cellspacing=3D"0" ce=
+llpadding=3D"0" border=3D"0" width=3D"100%" style=3D"margin: auto;">
+		        <!-- Email Header : BEGIN -->
+	            <tr>
+	                <td style=3D"padding: 20px 0; text-align: center">
+	                    <img src=3D"https://images.example.test/200x50" width=
+=3D"200" height=3D"50" alt=3D"alt_text" border=3D"0" style=3D"height: auto;=
+ background: #dddddd; font-family: sans-serif; font-size: 15px; line-height=
+: 15px; color: #555555;">
+	                </td>
+	            </tr>
+		        <!-- Email Header : END -->
+
+                <!-- Hero Image, Flush : BEGIN -->
+                <tr>
+                    <td style=3D"background-color: #ffffff;" class=3D"darkm=
+ode-bg">
+                        <img src=3D"https://images.example.test/1200x600" w=
+idth=3D"600" height=3D"" alt=3D"alt_text" border=3D"0" style=3D"width: 100%=
+; max-width: 600px; height: auto; background: #dddddd; font-family: sans-se=
+rif; font-size: 15px; line-height: 15px; color: #555555; margin: auto; disp=
+lay: block;" class=3D"g-img">
+                    </td>
+                </tr>
+                <!-- Hero Image, Flush : END -->
+
+                <!-- 1 Column Text + Button : BEGIN -->
+                <tr>
+                    <td style=3D"background-color: #ffffff;" class=3D"darkm=
+ode-bg">
+                        <table role=3D"presentation" cellspacing=3D"0" cell=
+padding=3D"0" border=3D"0" width=3D"100%">
+                            <tr>
+                                <td style=3D"padding: 20px; font-family: sa=
+ns-serif; font-size: 15px; line-height: 20px; color: #555555;">
+                                    <h1 style=3D"margin: 0 0 10px 0; font-f=
+amily: sans-serif; font-size: 25px; line-height: 30px; color: #333333; font=
+-weight: normal;">Praesent laoreet malesuada&nbsp;cursus.</h1>
+                                    <p style=3D"margin: 0;">Maecenas sed an=
+te pellentesque, posuere leo id, eleifend dolor. Class aptent taciti socios=
+qu ad litora torquent per conubia nostra, per inceptos himenaeos. Praesent =
+laoreet malesuada cursus. Maecenas scelerisque congue eros eu posuere. Prae=
+sent in felis ut velit pretium lobortis rhoncus ut&nbsp;erat.</p>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style=3D"padding: 0 20px;">
+                                    <!-- Button : BEGIN -->
+                                    <table align=3D"center" role=3D"present=
+ation" cellspacing=3D"0" cellpadding=3D"0" border=3D"0" style=3D"margin: au=
+to;">
+                                        <tr>
+                                            <td class=3D"button-td button-t=
+d-primary" style=3D"border-radius: 4px; background: #222222;">
+											     <a class=3D"button-a button-a-primary" href=3D"https://www.=
+example.test/" style=3D"background: #222222; border: 1px solid #000000; fon=
+t-family: sans-serif; font-size: 15px; line-height: 15px; text-decoration: =
+none; padding: 13px 17px; color: #ffffff; display: block; border-radius: 4p=
+x;">Primary Button</a>
+											</td>
+                                        </tr>
+                                    </table>
+                                    <!-- Button : END -->
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style=3D"padding: 20px; font-family: sa=
+ns-serif; font-size: 15px; line-height: 20px; color: #555555;">
+                                    <h2 style=3D"margin: 0 0 10px 0; font-f=
+amily: sans-serif; font-size: 18px; line-height: 22px; color: #333333; font=
+-weight: bold;">Praesent in felis ut velit pretium lobortis rhoncus ut&nbsp=
+;erat.</h2>
+                                    <ul style=3D"padding: 0; margin: 0 0 10=
+px 0; list-style-type: disc;">
+										<li style=3D"margin:0 0 10px 30px;" class=3D"list-item-first">A l=
+ist item.</li>
+										<li style=3D"margin:0 0 10px 30px;">Another list item here.</li>
+										<li style=3D"margin: 0 0 0 30px;" class=3D"list-item-last">Everyo=
+ne gets a list item, list items for everyone!</li>
+									</ul>
+                                    <p style=3D"margin: 0;">Maecenas sed an=
+te pellentesque, posuere leo id, eleifend dolor. Class aptent taciti socios=
+qu ad litora torquent per conubia nostra, per inceptos himenaeos. Praesent =
+laoreet malesuada cursus. Maecenas scelerisque congue eros eu posuere. Prae=
+sent in felis ut velit pretium lobortis rhoncus ut&nbsp;erat.</p>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+                <!-- 1 Column Text + Button : END -->
+
+                <!-- 2 Even Columns : BEGIN -->
+                <tr>
+                    <td style=3D"padding: 0 10px 40px 10px; background-colo=
+r: #ffffff;" class=3D"darkmode-bg">
+                        <table role=3D"presentation" border=3D"0" cellpaddi=
+ng=3D"0" cellspacing=3D"0" width=3D"100%">
+                            <tr>
+                                <td valign=3D"top" width=3D"50%">
+                                    <table role=3D"presentation" cellspacin=
+g=3D"0" cellpadding=3D"0" border=3D"0" width=3D"100%">
+                                        <tr>
+                                            <td style=3D"text-align: center=
+; padding: 0 10px;">
+                                                <img src=3D"https://images.=
+example.test/200" width=3D"200" height=3D"" alt=3D"alt_text" border=3D"0" s=
+tyle=3D"width: 100%; max-width: 200px; background: #dddddd; font-family: sa=
+ns-serif; font-size: 15px; line-height: 15px; color: #555555;">
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style=3D"text-align: left; =
+font-family: sans-serif; font-size: 15px; line-height: 20px; color: #555555=
+; padding: 10px 10px 0;">
+                                               <p style=3D"margin: 0;">Maec=
+enas sed ante pellentesque, posuere leo id, eleifend dolor.</p>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </td>
+                                <td valign=3D"top" width=3D"50%">
+                                    <table role=3D"presentation" cellspacin=
+g=3D"0" cellpadding=3D"0" border=3D"0" width=3D"100%">
+                                        <tr>
+                                            <td style=3D"text-align: center=
+; padding: 0 10px;">
+                                                <img src=3D"https://images.=
+example.test/200" width=3D"200" height=3D"" alt=3D"alt_text" border=3D"0" s=
+tyle=3D"width: 100%; max-width: 200px; background: #dddddd; font-family: sa=
+ns-serif; font-size: 15px; line-height: 15px; color: #555555;">
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style=3D"text-align: left; =
+font-family: sans-serif; font-size: 15px; line-height: 20px; color: #555555=
+; padding: 10px 10px 0;">
+                                                <p style=3D"margin: 0;">Mae=
+cenas sed ante pellentesque, posuere leo id, eleifend dolor.</p>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+                <!-- 2 Even Columns : END -->
+
+                <!-- Clear Spacer : BEGIN -->
+                <tr>
+                    <td aria-hidden=3D"true" height=3D"40" style=3D"font-si=
+ze: 0px; line-height: 0px;">
+                        &nbsp;
+                    </td>
+                </tr>
+                <!-- Clear Spacer : END -->
+
+                <!-- 1 Column Text : BEGIN -->
+                <tr>
+                    <td style=3D"background-color: #ffffff;" class=3D"darkm=
+ode-bg">
+                        <table role=3D"presentation" cellspacing=3D"0" cell=
+padding=3D"0" border=3D"0" width=3D"100%">
+                            <tr>
+                                <td style=3D"padding: 20px; font-family: sa=
+ns-serif; font-size: 15px; line-height: 20px; color: #555555;">
+                                    <p style=3D"margin: 0;">Maecenas sed an=
+te pellentesque, posuere leo id, eleifend dolor. Class aptent taciti socios=
+qu ad litora torquent per conubia nostra, per inceptos himenaeos. Praesent =
+laoreet malesuada cursus. Maecenas scelerisque congue eros eu posuere. Prae=
+sent in felis ut velit pretium lobortis rhoncus ut&nbsp;erat.</p>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+                <!-- 1 Column Text : END -->
+
+            </table>
+            <!-- Email Body : END -->
+
+            <!-- Email Footer : BEGIN -->
+	        <table align=3D"center" role=3D"presentation" cellspacing=3D"0" ce=
+llpadding=3D"0" border=3D"0" width=3D"100%" style=3D"margin: auto;" class=
+=3D"footer">
+                <tr>
+                    <td style=3D"padding: 20px; font-family: sans-serif; fo=
+nt-size: 12px; line-height: 15px; text-align: center; color: #ffffff;">
+                        <webversion style=3D"color: #ffffff; text-decoratio=
+n: underline; font-weight: bold;">View as a Web Page</webversion>
+                        <br><br>
+						Company Name<br><span class=3D"unstyle-auto-detected-links">123 Fake =
+Street, SpringField, OR, 97477 US<br>(123) 456-7890</span>
+                        <br><br>
+                        <unsubscribe style=3D"color: #ffffff; text-decorati=
+on: underline;">unsubscribe</unsubscribe>
+                    </td>
+                </tr>
+            </table>
+            <!-- Email Footer : END -->
+
+            <!--[if mso]>
+            </td>
+            </tr>
+            </table>
+            <![endif]-->
+        </div>
+
+        <!-- Full Bleed Background Section : BEGIN -->
+        <table role=3D"presentation" cellspacing=3D"0" cellpadding=3D"0" bo=
+rder=3D"0" width=3D"100%" style=3D"background-color: #709f2b;" class=3D"dar=
+kmode-fullbleed-bg">
+            <tr>
+                <td>
+                    <div align=3D"center" style=3D"max-width: 600px; margin=
+: auto;" class=3D"email-container">
+                        <!--[if mso]>
+                        <table role=3D"presentation" cellspacing=3D"0" cell=
+padding=3D"0" border=3D"0" width=3D"600" align=3D"center">
+                        <tr>
+                        <td>
+                        <![endif]-->
+                        <table role=3D"presentation" cellspacing=3D"0" cell=
+padding=3D"0" border=3D"0" width=3D"100%">
+                            <tr>
+                                <td style=3D"padding: 20px; text-align: lef=
+t; font-family: sans-serif; font-size: 15px; line-height: 20px; color: #fff=
+fff;">
+                                    <p style=3D"margin: 0;">Maecenas sed an=
+te pellentesque, posuere leo id, eleifend dolor. Class aptent taciti socios=
+qu ad litora torquent per conubia nostra, per inceptos himenaeos. Praesent =
+laoreet malesuada cursus. Maecenas scelerisque congue eros eu posuere. Prae=
+sent in felis ut velit pretium lobortis rhoncus ut&nbsp;erat.</p>
+                                </td>
+                            </tr>
+                        </table>
+                        <!--[if mso]>
+                        </td>
+                        </tr>
+                        </table>
+                        <![endif]-->
+                    </div>
+                </td>
+            </tr>
+        </table>
+        <!-- Full Bleed Background Section : END -->
+
+    <!--[if mso | IE]>
+    </td>
+    </tr>
+    </table>
+    <![endif]-->
+    </center>
+</body>
+</html>
