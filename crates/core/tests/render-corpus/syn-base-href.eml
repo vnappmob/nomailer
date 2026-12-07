@@ -1,0 +1,10 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic base-href
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-base-href@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><base href="https://www.example.test/base/"><title>Base</title></head><body><p><a href="page.html">Relative link</a> and <img src="pic.png" alt="relative picture"></p><a href="/root">Root relative</a><form action="submit"><input name="q"></form></body></html>

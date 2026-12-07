@@ -1,0 +1,12 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic base64-body
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-base64-body@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGJvZHk+PGgxPkJhc2U2NCBlbmNvZGVkIGJvZHk8L2gxPjxwPlRleHQgc2VudCB3aXRo
+IGJhc2U2NCB0cmFuc2ZlciBlbmNvZGluZywgd2l0aCBhY2NlbnRzOiBjYWbDqSwgbmHDr3ZlLCBn
+csO2w59lci48L3A+PC9ib2R5PjwvaHRtbD4=

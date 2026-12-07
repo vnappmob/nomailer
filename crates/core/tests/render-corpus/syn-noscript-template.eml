@@ -1,0 +1,11 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic noscript-template
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-noscript-template@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><noscript><p>Enable scripts words noscript</p><img src="https://images.example.test/ns.gif"></noscript>
+<template><p>Template words never rendered</p></template><p>Normal paragraph.</p></body></html>

@@ -1,0 +1,15 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic hidden-preheader
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-hidden-preheader@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body>
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all">Preheader secretword that readers never see &nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;</div>
+<div style="visibility:hidden;height:0">Invisible tracker words</div>
+<p hidden>Hidden attribute words</p>
+<table width="100%"><tr><td><h2>Visible heading</h2><p>Visible paragraph text.</p></td></tr></table>
+</body></html>

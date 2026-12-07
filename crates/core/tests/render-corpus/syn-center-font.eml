@@ -1,0 +1,13 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic center-font
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-center-font@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><center><font face="Verdana, sans-serif" size="4" color="#336699">Old school heading</font>
+<br><font size="2">Smaller <b>bold</b> <i>italic</i> <u>underline</u> <strike>struck</strike> text.</font><br>
+<font color="red"><big>Big</big> and <small>small</small> and <tt>mono</tt></font></center>
+<marquee>Moving text</marquee><blink>Blinking text</blink></body></html>

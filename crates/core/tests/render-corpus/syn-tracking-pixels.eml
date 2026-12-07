@@ -1,0 +1,11 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic tracking-pixels
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-tracking-pixels@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><p>Mail with trackers.</p><img src="https://track.example.test/open.gif?u=1" width="1" height="1"><img src="https://images.example.test/spacer.gif" width="1" height="1" style="display:none">
+<a href="https://www.example.test/redirect?url=https%3A%2F%2Fwww.example.test%2Ftarget">Tracked link</a><img src="https://images.example.test/photo.jpg" alt="Photo" width="300"></body></html>

@@ -1,0 +1,23 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic outlook-conditional
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-outlook-conditional@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><head>
+<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
+<title>Outlook conditional</title></head><body>
+<!--[if mso]><table role="presentation" width="600"><tr><td><![endif]-->
+<div style="max-width:600px;margin:0 auto">
+<!--[if !mso]><!--><p>Shown by modern clients only.</p><!--<![endif]-->
+<!--[if mso]><p>Shown by Outlook only conditional text.</p><![endif]-->
+<!--[if gte mso 9]><v:rect xmlns:v="urn:schemas-microsoft-com:vml" fill="true" stroke="false" style="width:600px;height:100px"><v:fill type="tile" src="https://images.example.test/bg.png" color="#333333"/><v:textbox inset="0,0,0,0"><![endif]-->
+<div><p>Text on a background drawn with VML.</p></div>
+<!--[if gte mso 9]></v:textbox></v:rect><![endif]-->
+<v:roundrect href="https://www.example.test/go" style="height:40px;width:200px" arcsize="10%" fillcolor="#1e88e5"><center>Bulletproof button</center></v:roundrect>
+</div>
+<!--[if mso]></td></tr></table><![endif]-->
+</body></html>

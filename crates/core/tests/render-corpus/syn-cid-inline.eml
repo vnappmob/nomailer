@@ -1,0 +1,20 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic cid-inline
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-cid-inline@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Picture below comes from a message part.</p><img src="cid:pic1@example.test" width="40" height="40" alt="inline"><p>Another reference: <img src="cid:missing@example.test" alt="missing"></p></body></html>
+--rel
+Content-Type: image/png; name="pic.png"
+Content-ID: <pic1@example.test>
+Content-Disposition: inline; filename="pic.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+--rel--

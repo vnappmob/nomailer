@@ -1,0 +1,12 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic bidi
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-bidi@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body dir="rtl"><p>שלום עולם, this is mixed text בדיקה.</p>
+<p dir="rtl">مرحبا بالعالم ‫embedded‬ text ‏RLM mark.</p>
+<p dir="ltr">Left to right paragraph with <bdo dir="rtl">reversed run</bdo> inside.</p><bdi>إيميل</bdi></body></html>

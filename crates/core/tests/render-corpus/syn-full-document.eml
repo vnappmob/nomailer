@@ -1,0 +1,14 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic full-document
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-full-document@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="x-apple-disable-message-reformatting"><title>Hidden title words zebra</title>
+<style>body{margin:0;background:#f4f4f4}.card{background:#fff;padding:16px}</style></head>
+<body><div class="card"><h1>Quarterly notes</h1><p>The visible body has <b>two</b> paragraphs.</p><p>Second paragraph with a <a href="https://www.example.test/a">link</a>.</p></div></body></html>

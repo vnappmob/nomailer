@@ -1,0 +1,476 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Corpus mjml-gallery
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <corpus-mjml-gallery@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!doctype html>
+<html lang=3D"und" dir=3D"auto" xmlns=3D"http://www.w3.org/1999/xhtml" xmln=
+s:v=3D"urn:schemas-microsoft-com:vml" xmlns:o=3D"urn:schemas-microsoft-com:=
+office:office">
+
+<head>
+  <title>Gallery notes</title>
+  <!--[if !mso]><!-->
+  <meta http-equiv=3D"X-UA-Compatible" content=3D"IE=3Dedge">
+  <!--<![endif]-->
+  <meta http-equiv=3D"Content-Type" content=3D"text/html; charset=3DUTF-8">
+  <meta name=3D"viewport" content=3D"width=3Ddevice-width, initial-scale=3D=
+1">
+  <style type=3D"text/css">
+    #outlook a {
+      padding: 0;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }
+
+    table,
+    td {
+      border-collapse: collapse;
+      mso-table-lspace: 0pt;
+      mso-table-rspace: 0pt;
+    }
+
+    img {
+      border: 0;
+      height: auto;
+      line-height: 100%;
+      outline: none;
+      text-decoration: none;
+      -ms-interpolation-mode: bicubic;
+    }
+
+    p {
+      display: block;
+      margin: 13px 0;
+    }
+
+  </style>
+  <!--[if mso]>
+    <noscript>
+    <xml>
+    <o:OfficeDocumentSettings>
+      <o:AllowPNG/>
+      <o:PixelsPerInch>96</o:PixelsPerInch>
+    </o:OfficeDocumentSettings>
+    </xml>
+    </noscript>
+    <![endif]-->
+  <!--[if lte mso 11]>
+    <style type=3D"text/css">
+      .mj-outlook-group-fix { width:100% !important; }
+    </style>
+    <![endif]-->
+  <!--[if !mso]><!-->
+  <link href=3D"https://fonts.example.test/css?family=3DUbuntu:300,400,500,=
+700" rel=3D"stylesheet" type=3D"text/css">
+  <link href=3D"https://fonts.example.test/raleway.css" rel=3D"stylesheet" =
+type=3D"text/css">
+  <style type=3D"text/css">
+    @import url(https://fonts.example.test/css?family=3DUbuntu:300,400,500,=
+700);
+    @import url(https://fonts.example.test/raleway.css);
+
+  </style>
+  <!--<![endif]-->
+  <style type=3D"text/css">
+    @media only screen and (min-width:480px) {
+      .mj-column-per-100 {
+        width: 100% !important;
+        max-width: 100%;
+      }
+
+      .mj-column-per-50 {
+        width: 50% !important;
+        max-width: 50%;
+      }
+    }
+
+  </style>
+  <style media=3D"screen and (min-width:480px)">
+    .moz-text-html .mj-column-per-100 {
+      width: 100% !important;
+      max-width: 100%;
+    }
+
+    .moz-text-html .mj-column-per-50 {
+      width: 50% !important;
+      max-width: 50%;
+    }
+
+  </style>
+  <style type=3D"text/css">
+    .mj-carousel {
+      -webkit-user-select: none;
+      -moz-user-select: none;
+      user-select: none;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-icons-cell {
+      display: table-cell !important;
+      width: 44px !important;
+    }
+
+    .mj-carousel-radio,
+    .mj-carousel-next,
+    .mj-carousel-previous {
+      display: none !important;
+    }
+
+    .mj-carousel-thumbnail,
+    .mj-carousel-next,
+    .mj-carousel-previous {
+      touch-action: manipulation;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-radio:checked+.mj-carousel-content .mj-ca=
+rousel-image,
+    .mj-carousel-6ca9062c5bbea4c6-radio:checked+*+.mj-carousel-content .mj-=
+carousel-image {
+      display: none !important;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-radio-1:checked+*+.mj-carousel-content .m=
+j-carousel-image-1,
+    .mj-carousel-6ca9062c5bbea4c6-radio-2:checked+.mj-carousel-content .mj-=
+carousel-image-2 {
+      display: block !important;
+    }
+
+    .mj-carousel-previous-icons,
+    .mj-carousel-next-icons,
+    .mj-carousel-6ca9062c5bbea4c6-radio-1:checked+*+.mj-carousel-content .m=
+j-carousel-next-2,
+    .mj-carousel-6ca9062c5bbea4c6-radio-2:checked+.mj-carousel-content .mj-=
+carousel-next-1,
+    .mj-carousel-6ca9062c5bbea4c6-radio-1:checked+*+.mj-carousel-content .m=
+j-carousel-previous-2,
+    .mj-carousel-6ca9062c5bbea4c6-radio-2:checked+.mj-carousel-content .mj-=
+carousel-previous-1 {
+      display: block !important;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-radio-1:checked+*+.mj-carousel-content .m=
+j-carousel-6ca9062c5bbea4c6-thumbnail-1,
+    .mj-carousel-6ca9062c5bbea4c6-radio-2:checked+.mj-carousel-content .mj-=
+carousel-6ca9062c5bbea4c6-thumbnail-2 {
+      border-color: #cccccc !important;
+    }
+
+    .mj-carousel-image img+div,
+    .mj-carousel-thumbnail img+div {
+      display: none !important;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-thumbnail:hover+*+.mj-carousel-main .mj-c=
+arousel-image,
+    .mj-carousel-6ca9062c5bbea4c6-thumbnail:hover+.mj-carousel-main .mj-car=
+ousel-image {
+      display: none !important;
+    }
+
+    .mj-carousel-thumbnail:hover {
+      border-color: #fead0d !important;
+    }
+
+    .mj-carousel-6ca9062c5bbea4c6-thumbnail-1:hover+*+.mj-carousel-main .mj=
+-carousel-image-1,
+    .mj-carousel-6ca9062c5bbea4c6-thumbnail-2:hover+.mj-carousel-main .mj-c=
+arousel-image-2 {
+      display: block !important;
+    }
+
+    .mj-carousel noinput {
+      display: block !important;
+    }
+
+    .mj-carousel noinput .mj-carousel-image-1 {
+      display: block !important;
+    }
+
+    .mj-carousel noinput .mj-carousel-arrows,
+    .mj-carousel noinput .mj-carousel-thumbnails {
+      display: none !important;
+    }
+
+    [owa] .mj-carousel-thumbnail {
+      display: none !important;
+    }
+
+    @media screen yahoo {
+
+      .mj-carousel-6ca9062c5bbea4c6-icons-cell,
+      .mj-carousel-previous-icons,
+      .mj-carousel-next-icons {
+        display: none !important;
+      }
+
+      .mj-carousel-6ca9062c5bbea4c6-radio-1:checked+*+.mj-carousel-content =
+.mj-carousel-6ca9062c5bbea4c6-thumbnail-1 {
+        border-color: transparent;
+      }
+    }
+
+  </style>
+</head>
+
+<body style=3D"word-spacing:normal;">
+  <div style=3D"" lang=3D"und" dir=3D"auto">
+    <!--[if mso | IE]><table align=3D"center" border=3D"0" cellpadding=3D"0=
+" cellspacing=3D"0" class=3D"" role=3D"presentation" style=3D"width:560px;"=
+ width=3D"560" ><tr><td style=3D"line-height:0px;font-size:0px;mso-line-hei=
+ght-rule:exactly;"><![endif]-->
+    <div style=3D"margin:0px auto;max-width:560px;">
+      <table align=3D"center" border=3D"0" cellpadding=3D"0" cellspacing=3D=
+"0" role=3D"presentation" style=3D"width:100%;">
+        <tbody>
+          <tr>
+            <td style=3D"border:1px solid #dddddd;direction:ltr;font-size:0=
+px;padding:10px;text-align:center;">
+              <!--[if mso | IE]><table role=3D"presentation" border=3D"0" c=
+ellpadding=3D"0" cellspacing=3D"0"><tr><td class=3D"" width=3D"560px" ><tab=
+le align=3D"center" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" class=
+=3D"" role=3D"presentation" style=3D"width:538px;" width=3D"538" ><tr><td s=
+tyle=3D"line-height:0px;font-size:0px;mso-line-height-rule:exactly;"><![end=
+if]-->
+              <div style=3D"margin:0px auto;max-width:538px;">
+                <table align=3D"center" border=3D"0" cellpadding=3D"0" cell=
+spacing=3D"0" role=3D"presentation" style=3D"width:100%;">
+                  <tbody>
+                    <tr>
+                      <td style=3D"direction:ltr;font-size:0px;padding:20px=
+ 0;text-align:center;">
+                        <!--[if mso | IE]><table role=3D"presentation" bord=
+er=3D"0" cellpadding=3D"0" cellspacing=3D"0"><tr><td class=3D"" style=3D"ve=
+rtical-align:top;width:538px;" ><![endif]-->
+                        <div class=3D"mj-column-per-100 mj-outlook-group-fi=
+x" style=3D"font-size:0px;text-align:left;direction:ltr;display:inline-bloc=
+k;vertical-align:top;width:100%;">
+                          <table border=3D"0" cellpadding=3D"0" cellspacing=
+=3D"0" role=3D"presentation" style=3D"vertical-align:top;" width=3D"100%">
+                            <tbody>
+                              <tr>
+                                <td align=3D"left" style=3D"font-size:0px;p=
+adding:10px 25px;word-break:break-word;">
+                                  <div style=3D"font-family:Raleway, Arial;=
+font-size:13px;line-height:1;text-align:left;color:#000000;">Gallery notes<=
+/div>
+                                </td>
+                              </tr>
+                              <tr>
+                                <td align=3D"center" style=3D"font-size:0px=
+;word-break:break-word;">
+                                  <!--[if !mso]><!-->
+                                  <div class=3D"mj-carousel"><input class=
+=3D"mj-carousel-radio mj-carousel-6ca9062c5bbea4c6-radio mj-carousel-6ca906=
+2c5bbea4c6-radio-1" checked=3D"checked" type=3D"radio" name=3D"mj-carousel-=
+radio-6ca9062c5bbea4c6" id=3D"mj-carousel-6ca9062c5bbea4c6-radio-1" style=
+=3D"display:none;mso-hide:all;" /><input class=3D"mj-carousel-radio mj-caro=
+usel-6ca9062c5bbea4c6-radio mj-carousel-6ca9062c5bbea4c6-radio-2" type=3D"r=
+adio" name=3D"mj-carousel-radio-6ca9062c5bbea4c6" id=3D"mj-carousel-6ca9062=
+c5bbea4c6-radio-2" style=3D"display:none;mso-hide:all;" />
+                                    <div class=3D"mj-carousel-content mj-ca=
+rousel-6ca9062c5bbea4c6-content" style=3D"display:table;width:100%;table-la=
+yout:fixed;text-align:center;font-size:0px;"><a style=3D"border:2px solid t=
+ransparent;border-radius:6px;display:inline-block;overflow:hidden;width:110=
+px;" href=3D"#1" target=3D"_blank" class=3D"mj-carousel-thumbnail mj-carous=
+el-6ca9062c5bbea4c6-thumbnail mj-carousel-6ca9062c5bbea4c6-thumbnail-1 "><l=
+abel for=3D"mj-carousel-6ca9062c5bbea4c6-radio-1"><img style=3D"display:blo=
+ck;width:100%;height:auto;" src=3D"https://images.example.test/c1.jpg" alt=
+=3D"" width=3D"110" /></label></a><a style=3D"border:2px solid transparent;=
+border-radius:6px;display:inline-block;overflow:hidden;width:110px;" href=
+=3D"#2" target=3D"_blank" class=3D"mj-carousel-thumbnail mj-carousel-6ca906=
+2c5bbea4c6-thumbnail mj-carousel-6ca9062c5bbea4c6-thumbnail-2 "><label for=
+=3D"mj-carousel-6ca9062c5bbea4c6-radio-2"><img style=3D"display:block;width=
+:100%;height:auto;" src=3D"https://images.example.test/c2.jpg" alt=3D"" wid=
+th=3D"110" /></label></a>
+                                      <table style=3D"caption-side:top;disp=
+lay:table-caption;table-layout:fixed;width:100%;" border=3D"0" cellpadding=
+=3D"0" cellspacing=3D"0" width=3D"100%" role=3D"presentation" class=3D"mj-c=
+arousel-main">
+                                        <tbody>
+                                          <tr>
+                                            <td class=3D"mj-carousel-6ca906=
+2c5bbea4c6-icons-cell" style=3D"font-size:0px;display:none;mso-hide:all;pad=
+ding:0px;">
+                                              <div class=3D"mj-carousel-pre=
+vious-icons" style=3D"display:none;mso-hide:all;"><label for=3D"mj-carousel=
+-6ca9062c5bbea4c6-radio-1" class=3D"mj-carousel-previous mj-carousel-previo=
+us-1"><img src=3D"https://images.example.test/xTh3hln.png" alt=3D"previous"=
+ style=3D"display:block;width:44px;height:auto;" width=3D"44" /></label><la=
+bel for=3D"mj-carousel-6ca9062c5bbea4c6-radio-2" class=3D"mj-carousel-previ=
+ous mj-carousel-previous-2"><img src=3D"https://images.example.test/xTh3hln=
+.png" alt=3D"previous" style=3D"display:block;width:44px;height:auto;" widt=
+h=3D"44" /></label></div>
+                                            </td>
+                                            <td style=3D"padding:0px;">
+                                              <div class=3D"mj-carousel-ima=
+ges">
+                                                <div class=3D"mj-carousel-i=
+mage mj-carousel-image-1 " style=3D""><img src=3D"https://images.example.te=
+st/c1.jpg" alt=3D"" style=3D"border-radius:6px;display:block;width:538px;ma=
+x-width:100%;height:auto;" width=3D"538" border=3D"0" /></div>
+                                                <div class=3D"mj-carousel-i=
+mage mj-carousel-image-2 " style=3D"display:none;mso-hide:all;"><img src=3D=
+"https://images.example.test/c2.jpg" alt=3D"" style=3D"border-radius:6px;di=
+splay:block;width:538px;max-width:100%;height:auto;" width=3D"538" border=
+=3D"0" /></div>
+                                              </div>
+                                            </td>
+                                            <td class=3D"mj-carousel-6ca906=
+2c5bbea4c6-icons-cell" style=3D"font-size:0px;display:none;mso-hide:all;pad=
+ding:0px;">
+                                              <div class=3D"mj-carousel-nex=
+t-icons" style=3D"display:none;mso-hide:all;"><label for=3D"mj-carousel-6ca=
+9062c5bbea4c6-radio-1" class=3D"mj-carousel-next mj-carousel-next-1"><img s=
+rc=3D"https://images.example.test/os7o9kz.png" alt=3D"next" style=3D"displa=
+y:block;width:44px;height:auto;" width=3D"44" /></label><label for=3D"mj-ca=
+rousel-6ca9062c5bbea4c6-radio-2" class=3D"mj-carousel-next mj-carousel-next=
+-2"><img src=3D"https://images.example.test/os7o9kz.png" alt=3D"next" style=
+=3D"display:block;width:44px;height:auto;" width=3D"44" /></label></div>
+                                            </td>
+                                          </tr>
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </div><!--<![endif]-->
+                                  <!--[if mso]><div class=3D"mj-carousel-im=
+age mj-carousel-image-1 " style=3D"" ><img src=3D"https://images.example.te=
+st/c1.jpg" alt=3D"" style=3D"border-radius:6px;display:block;width:538px;ma=
+x-width:100%;height:auto;" width=3D"538" border=3D"0" /></div><![endif]-->
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <!--[if mso | IE]></td></tr></table><![endif]-->
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <!--[if mso | IE]></td></tr></table></td></tr><tr><td class=
+=3D"" width=3D"560px" ><table align=3D"center" border=3D"0" cellpadding=3D"=
+0" cellspacing=3D"0" class=3D"" role=3D"presentation" style=3D"width:538px;=
+" width=3D"538" ><tr><td style=3D"line-height:0px;font-size:0px;mso-line-he=
+ight-rule:exactly;"><![endif]-->
+              <div style=3D"margin:0px auto;max-width:538px;">
+                <table align=3D"center" border=3D"0" cellpadding=3D"0" cell=
+spacing=3D"0" role=3D"presentation" style=3D"width:100%;">
+                  <tbody>
+                    <tr>
+                      <td style=3D"direction:ltr;font-size:0px;padding:20px=
+ 0;text-align:center;">
+                        <!--[if mso | IE]><table role=3D"presentation" bord=
+er=3D"0" cellpadding=3D"0" cellspacing=3D"0"><tr><td class=3D"" style=3D"wi=
+dth:538px;" ><![endif]-->
+                        <div class=3D"mj-column-per-100 mj-outlook-group-fi=
+x" style=3D"font-size:0;line-height:0;text-align:left;display:inline-block;=
+width:100%;direction:ltr;">
+                          <!--[if mso | IE]><table border=3D"0" cellpadding=
+=3D"0" cellspacing=3D"0" role=3D"presentation" ><tr><td style=3D"vertical-a=
+lign:top;width:269px;" ><![endif]-->
+                          <div class=3D"mj-column-per-50 mj-outlook-group-f=
+ix" style=3D"font-size:0px;text-align:left;direction:ltr;display:inline-blo=
+ck;vertical-align:top;width:50%;">
+                            <table border=3D"0" cellpadding=3D"0" cellspaci=
+ng=3D"0" role=3D"presentation" style=3D"vertical-align:top;" width=3D"100%">
+                              <tbody>
+                                <tr>
+                                  <td align=3D"left" style=3D"font-size:0px=
+;padding:10px 25px;word-break:break-word;">
+                                    <div style=3D"font-family:Ubuntu, Helve=
+tica, Arial, sans-serif;font-size:13px;line-height:1;text-align:left;color:=
+#000000;">Left of a group</div>
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                          <!--[if mso | IE]></td><td style=3D"vertical-alig=
+n:top;width:269px;" ><![endif]-->
+                          <div class=3D"mj-column-per-50 mj-outlook-group-f=
+ix" style=3D"font-size:0px;text-align:left;direction:ltr;display:inline-blo=
+ck;vertical-align:top;width:50%;">
+                            <table border=3D"0" cellpadding=3D"0" cellspaci=
+ng=3D"0" role=3D"presentation" style=3D"vertical-align:top;" width=3D"100%">
+                              <tbody>
+                                <tr>
+                                  <td align=3D"left" style=3D"font-size:0px=
+;padding:10px 25px;word-break:break-word;">
+                                    <div style=3D"font-family:Ubuntu, Helve=
+tica, Arial, sans-serif;font-size:13px;line-height:1;text-align:left;color:=
+#000000;">Right of a group</div>
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                          <!--[if mso | IE]></td></tr></table><![endif]-->
+                        </div>
+                        <!--[if mso | IE]></td></tr></table><![endif]-->
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <!--[if mso | IE]></td></tr></table></td></tr><tr><td class=
+=3D"" width=3D"560px" ><table align=3D"center" border=3D"0" cellpadding=3D"=
+0" cellspacing=3D"0" class=3D"" role=3D"presentation" style=3D"width:538px;=
+" width=3D"538" ><tr><td style=3D"line-height:0px;font-size:0px;mso-line-he=
+ight-rule:exactly;"><![endif]-->
+              <div style=3D"margin:0px auto;max-width:538px;">
+                <table align=3D"center" border=3D"0" cellpadding=3D"0" cell=
+spacing=3D"0" role=3D"presentation" style=3D"width:100%;">
+                  <tbody>
+                    <tr>
+                      <td style=3D"direction:ltr;font-size:0px;padding:20px=
+ 0;text-align:center;">
+                        <!--[if mso | IE]><table role=3D"presentation" bord=
+er=3D"0" cellpadding=3D"0" cellspacing=3D"0"><tr><td class=3D"" style=3D"ve=
+rtical-align:top;width:538px;" ><![endif]-->
+                        <div class=3D"mj-column-per-100 mj-outlook-group-fi=
+x" style=3D"font-size:0px;text-align:left;direction:ltr;display:inline-bloc=
+k;vertical-align:top;width:100%;">
+                          <table border=3D"0" cellpadding=3D"0" cellspacing=
+=3D"0" role=3D"presentation" style=3D"vertical-align:top;" width=3D"100%">
+                            <tbody>
+                              <!-- [if mso] -->
+                              <p>Raw Outlook-only line</p><!-- [endif] -->
+                              <tr>
+                                <td align=3D"left" style=3D"font-size:0px;p=
+adding:10px 25px;word-break:break-word;">
+                                  <div style=3D"font-family:Ubuntu, Helveti=
+ca, Arial, sans-serif;font-size:13px;line-height:1;text-align:left;color:#0=
+00000;">Closing line.</div>
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <!--[if mso | IE]></td></tr></table><![endif]-->
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <!--[if mso | IE]></td></tr></table></td></tr></table><![endi=
+f]-->
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <!--[if mso | IE]></td></tr></table><![endif]-->
+  </div>
+</body>
+
+</html>

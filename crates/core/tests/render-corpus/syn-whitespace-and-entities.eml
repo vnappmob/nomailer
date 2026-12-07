@@ -1,0 +1,12 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic whitespace-and-entities
+Date: Mon, 07 Dec 2026 09:00:00 +0000
+Message-ID: <syn-whitespace-and-entities@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><body><p>Entities: &amp; &lt;tag&gt; &quot;q&quot; &copy; 2026 &mdash; &eacute;t&eacute; &#8364;5 &#x41; &nbsp;&nbsp; spaced</p>
+<pre>  preformatted
+     text   stays</pre><p>Line<br>break<br/>again</p><p>&unknownentity; stays literal &amp</p></body></html>
