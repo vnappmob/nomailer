@@ -120,6 +120,7 @@ mod mac {
     /// A synthetic page with one element per case, at fixed places.
     const CHECK_PAGE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>check</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src http: https:">
 <style>
   body { margin: 0; font: 16px sans-serif; }
   .at { position: absolute; left: 10px; width: 300px; height: 40px; margin: 0; }
@@ -134,6 +135,10 @@ mod mac {
 <img id="image" class="at" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==">
 <iframe id="frame" class="at" sandbox="" referrerpolicy="no-referrer"
   srcdoc="<body style='margin:0'><a href='https://example.test/frame' style='display:block;height:40px;font:16px sans-serif'>A link in the frame</a></body>"></iframe>
+<iframe id="frame2" class="at" style="left:330px;top:300px;height:80px;border:0" sandbox="allow-same-origin" referrerpolicy="no-referrer"
+  srcdoc="<body style='margin:0'><a href='https://example.test/frame2' style='display:block;height:40px;font:16px sans-serif'>Same origin frame</a></body>"></iframe>
+<iframe id="frame3" class="at" style="left:650px;top:300px;height:80px;border:0;width:140px" sandbox="allow-same-origin" referrerpolicy="no-referrer"
+  srcdoc="<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='x-dns-prefetch-control' content='off'><meta name='referrer' content='no-referrer'><meta http-equiv='Content-Security-Policy' content=&quot;default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'&quot;></head><body style='margin:0'><a href='https://example.test/frame3' rel='noopener noreferrer' style='display:block;height:40px;font:16px sans-serif'>App frame</a></body></html>"></iframe>
 <script>window.marker = String(Math.random());</script>
 </body></html>"#;
 
@@ -1622,6 +1627,16 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             verify(
                 "navigation: a link clicked in the sandboxed frame opens outside",
                 wait_open("https://example.test/frame") && stays(check, marker),
+                || format!("opened {:?}", opens.lines()),
+            );
+        }
+        for (id, left) in [("frame2", 340.0), ("frame3", 660.0)] {
+            let point = (left, 320.0);
+            click(check, point, false);
+            let expected = format!("https://example.test/{id}");
+            verify(
+                &format!("navigation: a link clicked in {id} opens outside"),
+                wait_open(&expected) && stays(check, marker),
                 || format!("opened {:?}", opens.lines()),
             );
         }
