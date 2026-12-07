@@ -4,9 +4,16 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-07
+
 ### Added
 
 - **Check that a download is genuine.** Each release now has a `SHA256SUMS.txt` and a build provenance attestation for every installer. The README, SECURITY.md and the website explain how to check them (`shasum -a 256 -c`, `Get-FileHash`, `gh attestation verify`).
+
+### Fixed
+
+- **Closing one new message no longer closes the others.** Each composer window now closes on its own, keeping the other drafts open. The same applies to Settings pages, menu commands and messages opened from a notification, which now reach only the window they are meant for.
+- **New message windows no longer open on top of each other.** Each new composer or message window opens a little below and to the right of the last one, and starts again at the top left of the screen when it would not fit.
 
 ## [0.1.24] - 2026-12-07
 
@@ -336,7 +343,8 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.24...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.25...HEAD
+[0.1.25]: https://github.com/vnappmob/nomailer/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/vnappmob/nomailer/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/vnappmob/nomailer/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/vnappmob/nomailer/compare/v0.1.21...v0.1.22
