@@ -35,15 +35,15 @@ export function createEditor(options: CreateEditorOptions): Editor {
     options.kind === "composer"
       ? [...base.filter((e) => e.name !== "image"), ResizablePicture, ComposerKeys.configure({ onLink: options.onLink ?? (() => {}) })]
       : base;
-  return new Editor({
-    element: options.element,
-    injectCSS: false,
-    extensions,
-    content: options.content,
-    editorProps: options.editorProps,
-    onUpdate: options.onUpdate,
-    onTransaction: options.onTransaction,
-  });
+  // TipTap merges its defaults only for keys that are absent: an undefined
+  // `editorProps` replaces them and breaks the editor, so unset options are left out.
+  const config: Partial<EditorOptions> = { injectCSS: false, extensions };
+  if (options.element) config.element = options.element;
+  if (options.content !== undefined) config.content = options.content;
+  if (options.editorProps) config.editorProps = options.editorProps;
+  if (options.onUpdate) config.onUpdate = options.onUpdate;
+  if (options.onTransaction) config.onTransaction = options.onTransaction;
+  return new Editor(config);
 }
 
 /** The HTML of a document, as the editors write it; for changing a body without touching the one on screen. */

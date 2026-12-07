@@ -334,8 +334,10 @@
   /* One row that never wraps or scrolls (card ux-94, D93): every part has a
      fixed width from `toolbarFit.ts` (the --tb-* properties), and groups that
      do not fit move into More. The buttons the app passes in as snippets get
-     these rules through :global; `.toolbar.toolbar` keeps the specificity the
-     rules had in the composer, above the application's own button rules. */
+     these rules through :global, but only the toolbar's own buttons: the
+     buttons inside the menus those snippets open are not styled here.
+     `.toolbar.toolbar` keeps the specificity the rules had in the composer,
+     above the application's own button rules. */
   .toolbar {
     display: flex;
     align-items: center;
@@ -348,7 +350,8 @@
     /* Its row of fixed widths must not widen the composer; what does not fit goes into More. */
     contain: inline-size;
   }
-  .toolbar.toolbar :global(button) {
+  .toolbar.toolbar > :global(button),
+  .toolbar.toolbar :global(.menu-wrap > button) {
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -362,18 +365,22 @@
     box-shadow: none;
     color: var(--text-secondary);
   }
-  .toolbar.toolbar :global(button:hover:not(:disabled)) {
+  .toolbar.toolbar > :global(button:hover:not(:disabled)),
+  .toolbar.toolbar :global(.menu-wrap > button:hover:not(:disabled)) {
     background: var(--surface-hover);
     color: var(--text);
   }
-  .toolbar.toolbar :global(button.on) {
+  .toolbar.toolbar > :global(button.on),
+  .toolbar.toolbar :global(.menu-wrap > button.on) {
     background: var(--surface-selected);
     color: var(--text);
   }
-  .toolbar.toolbar :global(button:active:not(:disabled)) {
+  .toolbar.toolbar > :global(button:active:not(:disabled)),
+  .toolbar.toolbar :global(.menu-wrap > button:active:not(:disabled)) {
     background: var(--surface-pressed);
   }
-  .toolbar.toolbar :global(button.wide) {
+  .toolbar.toolbar > :global(button.wide),
+  .toolbar.toolbar :global(.menu-wrap > button.wide) {
     width: var(--tb-wide);
     gap: 1px;
   }
