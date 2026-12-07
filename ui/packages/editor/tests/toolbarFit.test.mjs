@@ -2,7 +2,7 @@
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FOLD_ORDER, foldedGroups, moreSections, toolbarWidth } from "../src/lib/toolbarFit.ts";
+import { FOLD_ORDER, foldedGroups, moreSections, toolbarWidth } from "../src/toolbarFit.ts";
 
 const none = new Set();
 const all = new Set(FOLD_ORDER);

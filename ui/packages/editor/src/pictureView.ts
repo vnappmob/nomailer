@@ -7,8 +7,8 @@
  */
 
 import { NodeSelection } from "@tiptap/pm/state";
-import { dragSize, HANDLES, pictureLabel, type Handle, type PictureSize } from "./composerFormat";
-import { DATA_PICTURE, Picture } from "./signature";
+import { dragSize, HANDLES, pictureLabel, type Handle, type PictureSize } from "./composerFormat.ts";
+import { DATA_PICTURE, Picture } from "./extensions.ts";
 
 /** The natural size of a loaded picture; its shown size until it has loaded. */
 export function naturalSize(img: HTMLImageElement): PictureSize {

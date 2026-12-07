@@ -10,7 +10,7 @@ import {
   bodyPictureProblem,
   clampIndent,
   fontLabel,
-} from "../src/lib/composerFormat.ts";
+} from "../packages/editor/src/composerFormat.ts";
 
 const file = (index, shownInBody) => ({ index, name: `f${index}`, contentType: "image/png", size: 1, inline: shownInBody, shownInBody });
 

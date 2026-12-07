@@ -157,6 +157,9 @@ function npmPackages() {
     // for Node, card p4-22): npm installs only the one for the machine, and
     // the browser bundle never contains them.
     if (key === "" || pkg.dev || pkg.optional) continue;
+    // The workspace packages of ui/ (packages/*, D94) are this project's own
+    // code, not third-party software.
+    if (pkg.link || !key.includes("node_modules/")) continue;
     wanted.add(key);
   }
   for (const root of BUNDLED_DEV_ROOTS) addTree(root);

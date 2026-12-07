@@ -52,8 +52,14 @@ for (const [project, lockPath] of LOCKS) {
   const lock = JSON.parse(readFileSync(lockPath, "utf8"));
   for (const [path, pkg] of Object.entries(lock.packages ?? {})) {
     if (path === "") continue; // the project itself
+    // A workspace package of ui/ (packages/*, D94) is listed twice: as a link
+    // under node_modules, which records no licence, and by its own folder,
+    // which does and is checked like any other package.
+    if (pkg.link) continue;
     count += 1;
-    const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+    const name = path.includes("node_modules/")
+      ? path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length)
+      : (pkg.name ?? path);
     const where = `${project}: ${name}@${pkg.version} (${pkg.dev ? "build-time" : "runtime"})`;
     const licence = pkg.license;
     if (typeof licence !== "string" || licence === "") {

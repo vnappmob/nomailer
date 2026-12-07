@@ -2,7 +2,7 @@
 // Run with `npm --prefix ui test`. All content is synthetic.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cleanPastedHtml, textParagraphs, withoutMsoStyles } from "../src/lib/pasteClean.ts";
+import { cleanPastedHtml, textParagraphs, withoutMsoStyles } from "../src/pasteClean.ts";
 
 /** The shape Word for Mac puts on the clipboard, shortened. */
 const WORD = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word">

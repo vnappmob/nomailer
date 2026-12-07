@@ -17,5 +17,5 @@
     // desktop bridge, and web.ts is checked on its own as part of src.
     "paths": { "$shell": ["./src/bridge/native.ts"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "packages/*/index.ts", "packages/*/src/**/*.ts", "packages/*/src/**/*.svelte", "vite.config.ts"]
 }

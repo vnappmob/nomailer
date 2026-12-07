@@ -6,6 +6,7 @@
  * run under the Node test runner.
  */
 
+import { base64Bytes, pictureSizes, SIGNATURE_IMAGE_TYPES, TEXT_COLOURS } from "@nomailer/editor/format";
 import type { Identity, ReplySignature, ReplySignatureMode } from "../bridge/types";
 
 /** Largest picture, decoded; the core's `MAX_INLINE_IMAGE_BYTES`. */
@@ -13,10 +14,9 @@ export const MAX_INLINE_IMAGE_BYTES = 256 * 1024;
 /** All pictures of one signature together; the core's `MAX_SIGNATURE_IMAGES_BYTES`. */
 export const MAX_SIGNATURE_IMAGES_BYTES = 512 * 1024;
 
-/** Picture types a signature may hold, as the core's allow-list. */
-export const SIGNATURE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-
-const DATA_IMAGE = /data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]*)/gi;
+// The helpers of the editor package that signatures use too; re-exported so
+// the app's modules and tests keep one import.
+export { base64Bytes, pictureSizes, SIGNATURE_IMAGE_TYPES, TEXT_COLOURS };
 
 /** Font sizes of the toolbar; "Normal" removes the size. */
 export const FONT_SIZES: ReadonlyArray<{ label: string; value: string | null }> = [
@@ -26,32 +26,6 @@ export const FONT_SIZES: ReadonlyArray<{ label: string; value: string | null }> 
   { label: "Larger", value: "18pt" },
   { label: "Huge", value: "24pt" },
 ];
-
-/** Outlook's standard text colours, so a signature looks the same to people who use it. */
-export const TEXT_COLOURS: ReadonlyArray<{ name: string; value: string }> = [
-  { name: "Black", value: "#000000" },
-  { name: "Dark red", value: "#c00000" },
-  { name: "Red", value: "#ff0000" },
-  { name: "Orange", value: "#ffc000" },
-  { name: "Yellow", value: "#ffff00" },
-  { name: "Light green", value: "#92d050" },
-  { name: "Green", value: "#00b050" },
-  { name: "Light blue", value: "#00b0f0" },
-  { name: "Blue", value: "#0070c0" },
-  { name: "Dark blue", value: "#002060" },
-  { name: "Purple", value: "#7030a0" },
-];
-
-/** The decoded size of a base64 payload, without decoding it. */
-export function base64Bytes(payload: string): number {
-  const clean = payload.replace(/[\s=]/g, "");
-  return Math.floor((clean.length * 3) / 4);
-}
-
-/** The decoded sizes of the `data:` pictures in some HTML. */
-export function pictureSizes(html: string): number[] {
-  return Array.from(html.matchAll(DATA_IMAGE), (m) => base64Bytes(m[1] ?? ""));
-}
 
 /** Why a picture of `bytes` and `type` cannot join a signature that holds `html`, or null. */
 export function pictureProblem(html: string, type: string, bytes: number): string | null {

@@ -2,7 +2,7 @@
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkAddress } from "../src/lib/linkDialog.ts";
+import { linkAddress } from "../src/linkDialog.ts";
 
 test("an address without a scheme gets https://", () => {
   assert.equal(linkAddress("portal.example.test/prices"), "https://portal.example.test/prices");

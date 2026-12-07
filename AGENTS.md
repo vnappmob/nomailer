@@ -130,6 +130,7 @@ Rust build output grows quickly when several checkouts or git worktrees each kee
 | `crates/wasm` | The web shell: the core packaged for the browser with `wasm-bindgen`, shell traits on browser APIs |
 | `apps/desktop` | Tauri 2 desktop shell; allow-listed commands in `build.rs` and `capabilities/` (one capability per window: `main.json`, `settings.json`, `reminders.json`, `composer.json`) |
 | `ui` | Svelte + TypeScript UI; `ui/src/bridge` is the only place that reaches a shell; the build mode picks the desktop or web bridge; `ui/src/settings` is the Settings window |
+| `ui/packages/editor` | `@nomailer/editor` (card ux-99, D94), an npm workspace of `ui/`: the message editor (TipTap factory and extensions, formatting toolbar, link and alt-text dialogs, their tests); imports nothing from `ui/src` (checked by `scripts/ci.sh`); the app passes in what it needs; private, Apache-2.0 |
 | `vendor/` | Patched third-party crates (`outlook-pst`, `compressed-rtf`, MIT; D25). Not workspace members; do not edit except as `vendor/outlook-pst/VENDORED.md` allows |
 | `spikes/` | Throwaway spike binaries, each with its own Cargo workspace; not built by CI |
 | `scripts/ci.sh` | Local CI, run before every commit |

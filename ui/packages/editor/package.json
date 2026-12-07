@@ -1,0 +1,32 @@
+{
+  "name": "@nomailer/editor",
+  "version": "0.1.22",
+  "private": true,
+  "description": "NoMailer's message editor: a TipTap setup, its extensions, the formatting toolbar and the editor's dialogs.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "svelte": "./index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "svelte": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./format": "./src/composerFormat.ts"
+  },
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "@tiptap/core": "3.34.0",
+    "@tiptap/extension-blockquote": "3.34.0",
+    "@tiptap/extension-table": "3.34.0",
+    "@tiptap/pm": "3.34.0",
+    "@tiptap/starter-kit": "3.34.0"
+  },
+  "peerDependencies": {
+    "svelte": "^5.0.0"
+  }
+}

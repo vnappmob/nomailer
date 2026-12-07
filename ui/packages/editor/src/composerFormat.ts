@@ -5,7 +5,36 @@
  * run under the Node test runner.
  */
 
-import { pictureSizes, SIGNATURE_IMAGE_TYPES } from "./signatureContent.ts";
+/** Picture types the core's allow-list keeps. */
+export const SIGNATURE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+
+const DATA_IMAGE = /data:image\/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]*)/gi;
+
+/** The decoded size of a base64 payload, without decoding it. */
+export function base64Bytes(payload: string): number {
+  const clean = payload.replace(/[\s=]/g, "");
+  return Math.floor((clean.length * 3) / 4);
+}
+
+/** The decoded sizes of the `data:` pictures in some HTML. */
+export function pictureSizes(html: string): number[] {
+  return Array.from(html.matchAll(DATA_IMAGE), (m) => base64Bytes(m[1] ?? ""));
+}
+
+/** Outlook's standard text colours, so text looks the same to people who use another client. */
+export const TEXT_COLOURS: ReadonlyArray<{ name: string; value: string }> = [
+  { name: "Black", value: "#000000" },
+  { name: "Dark red", value: "#c00000" },
+  { name: "Red", value: "#ff0000" },
+  { name: "Orange", value: "#ffc000" },
+  { name: "Yellow", value: "#ffff00" },
+  { name: "Light green", value: "#92d050" },
+  { name: "Green", value: "#00b050" },
+  { name: "Light blue", value: "#00b0f0" },
+  { name: "Blue", value: "#0070c0" },
+  { name: "Dark blue", value: "#002060" },
+  { name: "Purple", value: "#7030a0" },
+];
 
 /** Largest picture placed in a message body, decoded; the core's `MAX_BODY_PICTURE_BYTES`. */
 export const MAX_BODY_PICTURE_BYTES = 5 * 1024 * 1024;
