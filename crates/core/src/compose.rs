@@ -2084,6 +2084,49 @@ mod tests {
     }
 
     #[test]
+    fn table_attributes_cannot_carry_script_urls_or_overlays() {
+        let dirty = "<table align=\"center\" onclick=\"x()\" background=\"https://t.example/p\" \
+            style=\"position: fixed; top: 0; width: -5px; border: 1px solid url(https://t.example/x); \
+            background-image: url(https://t.example/y); behavior: url(x); margin-left: expression(alert(1))\">\
+            <tbody><tr><td colspan=\"1000\" rowspan=\"-1\" onmouseover=\"x()\" \
+            style=\"background-color: expression(alert(1)); border: 1px solid #000 url(x); \
+            width: -1px; position: absolute; z-index: 9; vertical-align: top\">x</td>\
+            <td colspan=\"2\" style=\"@import url(x); background-color: #fff\">y</td></tr></tbody></table>";
+        let clean = sanitize_composed(dirty);
+        assert_eq!(
+            clean,
+            "<table align=\"center\"><tbody><tr><td style=\"vertical-align: top\">x</td>\
+             <td colspan=\"2\" style=\"background-color: #fff\">y</td></tr></tbody></table>"
+        );
+        let lower = clean.to_ascii_lowercase();
+        for bad in [
+            "url(",
+            "expression",
+            "position",
+            "onclick",
+            "@import",
+            "javascript:",
+        ] {
+            assert!(!lower.contains(bad), "{bad} survived");
+        }
+        // The same rules apply to the original of a reply.
+        assert!(
+            !sanitize_for_editor(dirty)
+                .to_ascii_lowercase()
+                .contains("url(")
+        );
+    }
+
+    #[test]
+    fn a_plain_draft_drops_remote_pictures_and_keeps_vietnamese() {
+        let body = "<p>Xin chào Bình</p><p><img src=\"https://t.example/p.png\" alt=\"pixel\"></p>\
+                    <p>Tiếng Việt &#7897; &amp; &lt;b&gt;</p>";
+        let text = plain_draft_text(body, None);
+        assert_eq!(text, "Xin chào Bình\n\nTiếng Việt ộ & <b>");
+        assert!(!text.contains("t.example") && !text.contains("pixel"));
+    }
+
+    #[test]
     fn plain_borders_only() {
         assert!(is_plain_border("none"));
         assert!(is_plain_border("1px solid #a5a5a5"));
