@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-08
+
 ### Added
 
 - **Press and drag to select messages.** Press on a message and move the pointer up or down to select every message from there to the pointer; the list scrolls when you reach its top or bottom edge. Moving sideways still drags the message to a folder. Hold Cmd (Ctrl) to add the range to the selection, or to take it out when you start on a selected message; hold Shift to extend from where the selection started; press Escape to keep the selection you had. The reading pane changes only when you let go.
@@ -376,7 +378,9 @@ The first public release. macOS is the primary platform; the Windows and Linux b
 - **Moving from Outlook.** Import mail from Outlook PST files, and calendars and contacts from `.ics`, `.vcf` and CSV files; save, open and export `.eml`, `.mbox`, `.ics` and `.vcf` files.
 - **Updates.** The app checks for a new release from Settings > About and installs it after verifying its signature.
 
-[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/vnappmob/nomailer/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/vnappmob/nomailer/compare/v0.1.26...v0.1.27
+[0.1.26]: https://github.com/vnappmob/nomailer/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/vnappmob/nomailer/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/vnappmob/nomailer/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/vnappmob/nomailer/compare/v0.1.22...v0.1.23
