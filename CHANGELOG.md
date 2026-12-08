@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **A short loading screen while NoMailer starts.** When opening takes more than a moment, the window shows the app icon with a thin progress bar on the app's background, and "Opening…" if it takes longer than three seconds. It follows the system's light or dark appearance, stays still when you have reduced motion on, and fades away once your folders and messages are drawn.
+
 ### Fixed
 
 - **NoMailer no longer shows an empty window while it starts.** The main window now appears once your folders and message list are drawn, in the app's own background colour, instead of first showing a blank page.

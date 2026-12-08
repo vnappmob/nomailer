@@ -40,6 +40,7 @@
     type RulesSorted,
     type RulesProgress,
   } from "./bridge";
+  import { removeSplashNow } from "./lib/splash";
   import CategoryList from "./lib/CategoryList.svelte";
   import FollowUpDialog from "./lib/FollowUpDialog.svelte";
   import SnoozeDialog from "./lib/SnoozeDialog.svelte";
@@ -2120,6 +2121,9 @@
     if (firstViewAnnounced) return;
     firstViewAnnounced = true;
     await tick();
+    // The real UI has a first view (also the onboarding page or an error):
+    // the launch splash of index.html fades out (card ux-106).
+    removeSplashNow();
     const dark = document.documentElement.dataset.theme === "dark";
     try {
       await (bridge ?? (await getBridge())).windowReady(dark);

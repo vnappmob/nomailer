@@ -1871,6 +1871,44 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             || format!("background {rgb:?}"),
         );
         let _ = window.destroy();
+
+        // The page load alone shows the window, without `window_ready`: the
+        // launch splash of `index.html` is what a slow start shows (ux-106).
+        let painted = Arc::new(AtomicBool::new(false));
+        let built = WebviewWindowBuilder::new(
+            handle,
+            "reveal-page-load",
+            WebviewUrl::App("check.html".into()),
+        )
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .inner_size(800.0, 600.0)
+        .on_page_load(window_state::show_on_page_load(&painted))
+        .build();
+        let Ok(window) = built else {
+            record("reveal follows the page load", Err("no window".into()));
+            return;
+        };
+        let started = Instant::now();
+        let rx = shown(
+            &window,
+            window_state::Until {
+                maximized: false,
+                painted: Some(Arc::clone(&painted)),
+            },
+            Duration::from_secs(10),
+        );
+        let at = rx
+            .recv_timeout(Duration::from_secs(5))
+            .ok()
+            .map(|at| at - started);
+        verify(
+            "reveal shows a window once its page has loaded, with no word from the UI",
+            at.is_some() && painted.load(Ordering::Acquire),
+            || format!("shown after {at:?}"),
+        );
+        let _ = window.destroy();
     }
 
     /// The sRGB components of a window's background colour.

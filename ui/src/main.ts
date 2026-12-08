@@ -9,6 +9,7 @@ import { installNativeFeel } from "./lib/nativeFeel";
 import { IS_MAC } from "./lib/shortcuts";
 import { watchTabReach } from "./lib/tabReach";
 import { getBridge } from "./bridge";
+import { removeSplashNow } from "./lib/splash";
 import { setWeekStart } from "./calendar/dates";
 import { loadCalendarPrefs } from "./calendar/prefs";
 import "./app.css";
@@ -47,6 +48,12 @@ watchTabReach(document.body);
 // window with `?window=composer&draft=<id>`, a message window with
 // `?window=message&email=<id>`.
 const windowName = new URLSearchParams(window.location.search).get("window");
+
+// The launch splash in `index.html` belongs to the main window. The other
+// windows load the same page, so they drop it before anything is drawn; the
+// choice is made here, not in the page, because the content security policy
+// allows no inline script.
+if (windowName !== null) removeSplashNow();
 
 export default windowName === "settings"
   ? mount(SettingsApp, { target })

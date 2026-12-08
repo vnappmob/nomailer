@@ -315,11 +315,14 @@ fn main() {
                     config.min_width.unwrap_or(0.0),
                     config.min_height.unwrap_or(0.0),
                 );
-                // Built hidden and shown once the UI has drawn its first view
-                // (`window_ready`), so the window never appears blank; the
-                // canvas colour covers any frame before the page paints.
+                // Built hidden and shown once the page has loaded, when the
+                // launch splash of `index.html` is drawn, or at the UI's first
+                // view (`window_ready`) if that comes first, so the window
+                // never appears blank; the canvas colour covers any frame
+                // before the page paints.
                 let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                     .on_download(native::on_download)
+                    .on_page_load(window_state::show_on_page_load(&painted))
                     .visible(false)
                     .background_color(chrome::canvas(false));
                 let maximized = window_state::waits_for_maximized(
