@@ -324,6 +324,7 @@ fn main() {
                 );
                 let window = chrome::overlay(builder).build()?;
                 window_state::track(&window, "main", window_state::Scope::Full);
+                window_state::reveal(&window);
             }
             let _ = state.handle.set(app.handle().clone());
             // A password change interrupted by a stop is finished before

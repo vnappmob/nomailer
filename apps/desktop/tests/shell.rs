@@ -899,6 +899,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         thread_frames(thread);
         wide_frames(thread);
         window_buttons(handle);
+        hidden_maximized(handle);
         if let Some(ui) = ui {
             built_ui(ui);
         } else {
@@ -1702,6 +1703,40 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
     /// The page reads which link of a sandboxed frame without script is
     /// under the pointer, after a real mouse move (card ux-101: listeners
     /// in the frame do not run, so the hover chip reads the frame's state).
+    /// A window restored as maximized is built hidden and shown only once it
+    /// is maximized (`window_state::reveal`), so that the zoom is never seen.
+    /// This checks the half that needs a real window: a window that is never
+    /// shown still reaches the maximized state. It is never shown here.
+    fn hidden_maximized(handle: &AppHandle) {
+        let window =
+            WebviewWindowBuilder::new(handle, "maximized", WebviewUrl::App("check.html".into()))
+                .visible(false)
+                .focused(false)
+                .focusable(false)
+                .maximized(true)
+                .inner_size(800.0, 600.0)
+                .build();
+        let Ok(window) = window else {
+            record(
+                "a hidden window can be maximized",
+                Err("it was not built".into()),
+            );
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !window.is_maximized().unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let maximized = window.is_maximized().unwrap_or(false);
+        let visible = window.is_visible().unwrap_or(true);
+        verify(
+            "a hidden window reaches the maximized state without being shown",
+            maximized && !visible,
+            || format!("maximized {maximized}, visible {visible}"),
+        );
+        let _ = window.destroy();
+    }
+
     fn frame_hover(check: &WebviewWindow) {
         let v = eval(
             check,

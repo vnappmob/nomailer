@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -313,7 +313,54 @@ pub fn restore<'a, R: Runtime, M: Manager<R>>(
             builder = builder.maximized(true);
         }
     }
+    if opens_hidden(saved.maximized, saved.fullscreen, scope, ZOOM_ANIMATES) {
+        builder = builder.visible(false);
+    }
     builder
+}
+
+/// Whether the system animates a window growing to its maximized frame.
+///
+/// On macOS tao zooms a window with `NSWindow.zoom(_:)` after it has been
+/// ordered front, so a window restored maximized is first seen at its saved
+/// normal frame and then slides to the screen (read from tao 0.37.3; the
+/// absence of the animation on a hidden window is not verified by a test).
+const ZOOM_ANIMATES: bool = cfg!(target_os = "macos");
+
+/// Whether a restored window is built hidden, to be shown by [`reveal`] once
+/// it has reached its maximized frame. Full screen is applied by tao before
+/// the window is shown, so it needs no help.
+fn opens_hidden(maximized: bool, fullscreen: bool, scope: Scope, zoom_animates: bool) -> bool {
+    zoom_animates && scope == Scope::Full && maximized && !fullscreen
+}
+
+/// How long [`reveal`] waits for the maximized frame before showing anyway.
+const REVEAL_TIMEOUT: Duration = Duration::from_millis(1500);
+const REVEAL_POLL: Duration = Duration::from_millis(10);
+
+/// Shows a window built hidden by [`restore`], as soon as it is maximized, or
+/// after a short wait if it never is, so that a window is never lost. Does
+/// nothing for a window that is already visible.
+pub fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
+    if window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let window = window.clone();
+    let started = std::thread::Builder::new()
+        .name("window-reveal".to_owned())
+        .spawn({
+            let window = window.clone();
+            move || {
+                let deadline = Instant::now() + REVEAL_TIMEOUT;
+                while Instant::now() < deadline && !window.is_maximized().unwrap_or(true) {
+                    std::thread::sleep(REVEAL_POLL);
+                }
+                let _ = window.show();
+            }
+        });
+    if started.is_err() {
+        let _ = window.show();
+    }
 }
 
 /// The size a window of `key` gets from `restore` (size-only scope): the
@@ -435,6 +482,15 @@ fn record<R: Runtime>(window: &WebviewWindow<R>, states: &WindowStates, key: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_maximized_window_on_a_system_that_animates_opens_hidden() {
+        assert!(opens_hidden(true, false, Scope::Full, true));
+        assert!(!opens_hidden(true, false, Scope::Full, false));
+        assert!(!opens_hidden(false, false, Scope::Full, true));
+        assert!(!opens_hidden(true, true, Scope::Full, true));
+        assert!(!opens_hidden(true, false, Scope::SizeOnly, true));
+    }
 
     const MIN: (f64, f64) = (760.0, 480.0);
 
