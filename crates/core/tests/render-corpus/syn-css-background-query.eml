@@ -1,0 +1,20 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic css-background-query
+Date: Tue, 08 Dec 2026 09:00:00 +0000
+Message-ID: <syn-css-background-query@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html><head><style>
+.hero{background:#ddd url(https://images.example.test/hero.jpg?w=600&h=200&sig=abc) no-repeat center / cover}
+</style></head><body>
+<p>Three people shared posts.</p>
+<table><tr>
+<td><div style="width:130px;;height:130px;background:url(https://images.example.test/post-1.jpg?stp=c0.5&amp;ccb=1-7&amp;oh=00_ab&amp;oe=6789) no-repeat center / cover;border-radius:8px"></div></td>
+<td><div style="width:130px;height:130px;background-image:url('https://images.example.test/post-2.jpg?a=1&amp;b=2')"></div></td>
+<td><div class="hero" style="width:130px;height:130px"></div></td>
+</tr></table>
+<p style="background:url(https://images.example.test/paper.png?u=1&amp;m=2)">See the posts.</p>
+</body></html>
