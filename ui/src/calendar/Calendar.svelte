@@ -69,6 +69,7 @@
     eventToShow = null,
     prefsVersion = 0,
     printRequest = 0,
+    newEventRequest = 0,
     onnotice,
     onaddaccount,
     onchoosecalendar,
@@ -93,6 +94,8 @@
     prefsVersion?: number;
     /** Bumped by the app (the Print menu command) to print the shown view. */
     printRequest?: number;
+    /** Counts New event requests from outside the module (the tray menu, card ux-107): each new value opens the editor. */
+    newEventRequest?: number;
     /** Tells the app to show a short result (an export finished). */
     onnotice?: (text: string) => void;
     /** Add an account, from the empty state. */
@@ -594,6 +597,14 @@
       notice = e instanceof Error ? e.message : String(e);
     }
   }
+
+  let lastNewEvent = 0;
+  $effect(() => {
+    const request = newEventRequest;
+    if (request === lastNewEvent) return;
+    lastNewEvent = request;
+    if (request > 0) newEvent();
+  });
 
   let lastPrint = 0;
   $effect(() => {

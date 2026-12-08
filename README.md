@@ -42,6 +42,7 @@
 - Compose in HTML or plain text, with tables, find and replace, @mentions and a sensitivity label; replies and forwards keep the original in the body; send later with an undo delay, delivery and read receipts, forward as attachment, attachment preview.
 - Shared mailboxes and sending on behalf of their owner, the organization's directory in autocomplete, mailbox quota, Unsubscribe for mailing-list mail.
 - Unified Inboxes, Unread and Flagged across accounts; message lists and recent bodies are kept on this computer, so the app works offline and queues changes until the server is reachable.
+- An icon in the menu bar (or the notification area and system tray) with unread mail, today's meetings and quick commands; NoMailer keeps syncing and notifying after its window is closed
 
 ### 📅 Calendar
 

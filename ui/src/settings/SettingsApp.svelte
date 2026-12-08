@@ -18,6 +18,7 @@
     type CoreBridge,
     type Identity,
     type NotifySettings,
+    type TraySettings,
     type Privacy,
     type LinkedSummary,
     type LocalMailStatus,
@@ -228,6 +229,16 @@
 
   let prefs = $state<Prefs>(refreshAppearance());
   let notifications = $state(true);
+  /** The tray icon (card ux-107, D102); null until read, and in a shell without one. */
+  let tray = $state<TraySettings | null>(null);
+  /** Where the icon lives, in the platform's words (Design Reference, tray-settings). */
+  const trayWords = $derived(
+    tray?.place === "notificationArea"
+      ? { block: "Notification area", where: "the notification area", quit: "Quit from the notification area." }
+      : tray?.place === "systemTray"
+        ? { block: "System tray", where: "the system tray", quit: "Quit from the system tray." }
+        : { block: "Menu bar", where: "the menu bar", quit: "Quit from the menu bar or with ⌘Q." },
+  );
 
   // ---- calendar and contacts: per installation, in localStorage ---------------
   const initialCalendar = loadCalendarPrefs(() => localStorage);
@@ -608,6 +619,7 @@
       bridge = b;
       version = await b.coreVersion();
       notifications = await b.getNotifications();
+      tray = await b.getTraySettings().catch(() => null);
       await loadAccounts();
       await loadPrivacy();
       await loadNotify();
@@ -1225,6 +1237,13 @@
   /** The look of the sample on white paper. */
   function sampleStyle(font: ComposeFont): string {
     return `font-family: ${font.family ?? "var(--font-ui)"}; font-size: ${font.size}pt; color: ${font.colour ?? "#222"}`;
+  }
+
+  async function setTray(shown: boolean, details: boolean) {
+    await act(async () => {
+      await bridge!.setTraySettings(shown, details);
+      tray = await bridge!.getTraySettings();
+    });
   }
 
   async function setNotifications(on: boolean) {
@@ -2666,6 +2685,31 @@
             <Switch label="Follow-up reminders" checked={prefs.followUpReminders} onchange={(on) => setPref("followUpReminders", on)} />
           </div>
         </section>
+        {#if tray && bridge?.setTrayStatus !== undefined}
+          {@const t = tray}
+          <section class="section" aria-label={trayWords.block}>
+            <h2>{trayWords.block}</h2>
+            <div class="row">
+              <div class="text">
+                <span class="label">Show NoMailer in {trayWords.where}</span>
+                <span class="desc">Unread mail, today's meetings and quick commands, one click away. When you close the window, NoMailer keeps running to sync and notify you. {trayWords.quit}</span>
+              </div>
+              <Switch label={`Show NoMailer in ${trayWords.where}`} checked={t.shown} onchange={(on) => void setTray(on, t.details)} />
+            </div>
+            <div class="row sub" class:off={!t.shown}>
+              <div class="text">
+                <span class="label">Show senders, subjects and meeting titles</span>
+                <span class="desc">Off shows only how many messages are unread in each account, and meeting times. Turn off if others can see your screen.</span>
+              </div>
+              <Switch
+                label="Show senders, subjects and meeting titles"
+                checked={t.details}
+                disabled={!t.shown}
+                onchange={(on) => void setTray(t.shown, on)}
+              />
+            </div>
+          </section>
+        {/if}
       {:else if page === "appearance"}
         <h1>Appearance</h1>
         <p class="lead">How NoMailer looks. Changes apply right away.</p>
@@ -4026,6 +4070,13 @@
   }
   .row + .row {
     border-top: 1px solid var(--line);
+  }
+  /* A switch that depends on the one above it (the tray's details). */
+  .row.sub {
+    padding-left: calc(var(--space-5) + var(--space-6));
+  }
+  .row.sub.off .text {
+    color: var(--text-tertiary);
   }
   .row-icon {
     display: grid;

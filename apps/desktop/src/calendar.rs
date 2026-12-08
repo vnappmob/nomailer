@@ -189,7 +189,7 @@ pub(crate) fn masks_private(app: &App, account: AccountId) -> bool {
 /// it was found from and the identities of the mail account that sends its
 /// invitations: the paired one, else the user's own mail accounts that have
 /// an identity for that address (card ux-81).
-fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
+pub(crate) fn my_addresses(app: &App, account: AccountId) -> Vec<String> {
     let mut list: Vec<String> = app
         .store
         .identities(account)
@@ -342,7 +342,7 @@ fn invitation_route(
     }
 }
 
-fn my_status(view: &event::EventView, me: &[String]) -> Option<String> {
+pub(crate) fn my_status(view: &event::EventView, me: &[String]) -> Option<String> {
     view.participants
         .iter()
         .find(|p| {

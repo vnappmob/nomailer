@@ -239,6 +239,14 @@ pub struct Stored {
     /// apps off (SMTP AUTH, card ux-62, D84); cleared once a message from
     /// the account is sent.
     pub sending_off: Vec<i64>,
+    /// "Show NoMailer in the menu bar" (card ux-107, D102): the tray icon,
+    /// and closing the main window keeps the app running.
+    pub tray: bool,
+    /// "Show senders, subjects and meeting titles" in the tray menu; off
+    /// shows counts and meeting times only.
+    pub tray_details: bool,
+    /// The one-time "NoMailer is still running" notification was posted.
+    pub tray_notice_shown: bool,
 }
 
 /// One category of an account's master list: its name as the user wrote it
@@ -275,6 +283,9 @@ impl Default for Stored {
             attachment_limits: BTreeMap::new(),
             sieve_checks: BTreeMap::new(),
             sending_off: Vec::new(),
+            tray: true,
+            tray_details: true,
+            tray_notice_shown: false,
         }
     }
 }
@@ -541,5 +552,19 @@ mod tests {
         assert_eq!(back.update_channel, crate::updates::Channel::Beta);
         assert!(back.notifications);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_tray_is_on_by_default_also_for_an_older_file() {
+        let fresh = Stored::default();
+        assert!(fresh.tray && fresh.tray_details && !fresh.tray_notice_shown);
+        // A file written before card ux-107 has none of the fields.
+        let old: Stored = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
+        assert!(old.tray && old.tray_details && !old.tray_notice_shown);
+        assert!(!old.notifications);
+        let off: Stored =
+            serde_json::from_str(r#"{"tray":false,"tray_details":false,"tray_notice_shown":true}"#)
+                .unwrap();
+        assert!(!off.tray && !off.tray_details && off.tray_notice_shown);
     }
 }

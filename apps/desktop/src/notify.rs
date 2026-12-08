@@ -191,6 +191,8 @@ pub fn refresh_badge(app: &crate::mail::App) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.set_badge_count(count);
     }
+    // The tray counts the same Inboxes (card ux-107).
+    crate::tray::nudge();
 }
 
 /// What a new-mail notification carries: local ids only.
