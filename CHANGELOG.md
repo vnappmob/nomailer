@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- **NoMailer in the menu bar.** An icon in the macOS menu bar (the notification area on Windows, the system tray on Linux) shows whether you have unread mail, and its menu lists the newest unread messages, today's remaining meetings, New message, New event and Sync now. With the icon on, closing the window keeps NoMailer running in the background so mail keeps syncing and notifications keep coming; quit from the icon's menu or with Cmd+Q. You can turn the icon off, or hide senders, subjects and meeting titles in its menu, in Settings, General.
 - **A short loading screen while NoMailer starts.** When opening takes more than a moment, the window shows the app icon with a thin progress bar on the app's background, and "Opening…" if it takes longer than three seconds. It follows the system's light or dark appearance, stays still when you have reduced motion on, and fades away once your folders and messages are drawn.
 
 ### Fixed
