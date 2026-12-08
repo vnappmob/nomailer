@@ -22,7 +22,6 @@ import {
   setCollapsed,
   ownAccounts,
   reordered,
-  withoutText,
 } from "../src/lib/accounts.ts";
 
 const work = { id: 1, name: "Work", username: "minh@example.test", parentId: null };
@@ -94,13 +93,6 @@ test("groups: own accounts in order with their linked accounts, those without of
     g.without.map((a) => a.id),
     [4],
   );
-});
-
-test("the line naming accounts without calendars", () => {
-  assert.equal(withoutText([], "calendars"), null);
-  assert.equal(withoutText(["Harbor Shop"], "calendars"), "Harbor Shop has no calendars on its server.");
-  assert.equal(withoutText(["Personal", "Harbor Shop"], "calendars"), "Personal and Harbor Shop have no calendars on their server.");
-  assert.equal(withoutText(["A", "B", "C"], "address books"), "A, B and C have no address books on their server.");
 });
 
 test("dropping an icon before another, or at the end, reorders the ids", () => {

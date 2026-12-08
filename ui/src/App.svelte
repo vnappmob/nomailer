@@ -63,6 +63,7 @@
   import EmptyState from "./lib/EmptyState.svelte";
   import Calendar from "./calendar/Calendar.svelte";
   import FailedChanges from "./lib/FailedChanges.svelte";
+  import HelpTip from "./lib/HelpTip.svelte";
   import { refusedPim } from "./lib/refusedStore.svelte";
   import { countsByModule, unsavedTarget } from "./lib/refusedPim";
   import EmlViewer from "./lib/EmlViewer.svelte";
@@ -798,6 +799,7 @@
   /** The accounts the folder pane shows: all, or the filtered one with its linked accounts (D53). */
   const shownAccounts = $derived(paneAccounts(accounts, filter));
   /** Favourites and Search folders span the accounts shown; view entries only where the All accounts section is (D56). */
+  const FAVOURITES_HELP = "Right-click a folder and choose Add to Favourites. Right-click a favourite to remove it.";
   const favouriteRows = $derived(shownFavourites(favouriteList, shownAccounts, foldersOf, showUnified && filter === null));
   const searchRows = $derived(
     shownSearchFolders(
@@ -4905,14 +4907,19 @@
             >
               {#if account}
                 <div class="favourites">
-                  <button
-                    class="section"
-                    aria-expanded={favouritesOpen}
-                    onclick={() => (favouritesOpen = !favouritesOpen)}
-                    ><Icon name={favouritesOpen ? "chevronDown" : "chevronRight"} size={12} /><span>Favourites</span></button
-                  >
+                  <!-- Card ux-113: the how-to is behind a [?]; always there while the list is empty, else on hover or focus. -->
+                  <div class="fav-head" class:empty={favouriteRows.length === 0}>
+                    <button
+                      class="section"
+                      aria-expanded={favouritesOpen}
+                      onclick={() => (favouritesOpen = !favouritesOpen)}
+                      ><Icon name={favouritesOpen ? "chevronDown" : "chevronRight"} size={12} /><span>Favourites</span></button
+                    >
+                    <span class="fav-q"><HelpTip label="About Favourites" text={FAVOURITES_HELP} /></span>
+                  </div>
                   {#if favouritesOpen}
-                    <ul aria-label="Favourites">
+                    <span id="favourites-help" class="fav-desc">{FAVOURITES_HELP}</span>
+                    <ul aria-label="Favourites" aria-describedby={favouriteRows.length === 0 ? "favourites-help" : undefined}>
                       {#each favouriteRows as f ("view" in f ? `v:${f.view}` : `${f.account.id}:${f.folder.id}`)}
                         <li>
                           {#if "view" in f}
@@ -4921,8 +4928,6 @@
                             {@render folder(f.folder, 0, f.account, true)}
                           {/if}
                         </li>
-                      {:else}
-                        <li class="muted hint">Right-click a folder and choose Add to Favourites.</li>
                       {/each}
                     </ul>
                   {/if}
@@ -6282,9 +6287,32 @@
   .section:hover {
     background: var(--surface-hover);
   }
-  .hint {
-    padding: var(--space-2) var(--space-4);
-    font-size: var(--text-sm);
+  .fav-head {
+    display: flex;
+    align-items: center;
+  }
+  .fav-head .section {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+  /* The [?] keeps its place so the header does not jump; it shows when the list is empty, on hover and on focus. */
+  .fav-q {
+    flex: none;
+    visibility: hidden;
+  }
+  .fav-head.empty .fav-q,
+  .fav-head:hover .fav-q,
+  .fav-head:focus-within .fav-q {
+    visibility: visible;
+  }
+  .fav-desc {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .icon-button {
     margin-left: auto;
