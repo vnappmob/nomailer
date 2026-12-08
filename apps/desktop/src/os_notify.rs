@@ -110,6 +110,18 @@ pub fn post(handle: &AppHandle, post: Post) {
     let _ = builder.show();
 }
 
+/// Asks for the notification permission now, once per run, instead of just
+/// before the first notification (card ux-111). A fresh install syncs its
+/// first mail silently, so that notification may not come for a long time,
+/// and the Dock badge needs the permission too (unverified). Does nothing
+/// outside a macOS app bundle, where the system asks nothing.
+pub fn request_permission(handle: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    mac::request_early(handle);
+    #[cfg(not(target_os = "macos"))]
+    let _ = handle;
+}
+
 /// Hands a response to the modules that post notifications.
 pub fn respond(handle: &AppHandle, action: &str, extra: &HashMap<String, Value>) {
     crate::notify::on_response(handle, action, extra);
@@ -172,7 +184,7 @@ mod mac {
         UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
         UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Manager};
 
     use super::{Category, Post};
 
@@ -340,6 +352,22 @@ mod mac {
         true
     }
 
+    /// Asks for the permission now when nothing has asked yet this run. A
+    /// request already pending or answered is left alone, so the system is
+    /// never asked twice; posts made while this one is pending wait for it
+    /// through the same state as in [`post`].
+    pub fn request_early(handle: &AppHandle) {
+        if HANDLE.get().is_none() {
+            return;
+        }
+        let mut state = AUTHORIZATION.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, Authorization::NotAsked) {
+            *state = Authorization::Asking(Vec::new());
+            drop(state);
+            ask(handle);
+        }
+    }
+
     /// Asks for the permission once per run, before the first notification.
     /// The system shows its prompt only the first time an app asks; later
     /// calls answer from the user's setting. What was posted meanwhile is
@@ -357,6 +385,18 @@ mod mac {
                     }
                 };
                 on_main(&for_answer, waiting);
+                // A badge set before the answer was not shown (unverified):
+                // set it again now. Off the system's queue, since it reads
+                // the store.
+                let for_badge = for_answer.clone();
+                let _ = std::thread::Builder::new()
+                    .name("notification-badge".into())
+                    .spawn(move || {
+                        if let Some(app) = for_badge.try_state::<std::sync::Arc<crate::mail::App>>()
+                        {
+                            crate::notify::refresh_badge(&app);
+                        }
+                    });
             });
             UNUserNotificationCenter::currentNotificationCenter()
                 .requestAuthorizationWithOptions_completionHandler(

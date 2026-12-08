@@ -11,6 +11,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Changed
 
+- **macOS asks for notification permission earlier.** The system prompt now appears when the app starts with an account set up, after you add an account, or when you turn on notifications or the Dock badge, instead of only when the first new message arrives, which on a new install could be never. The Dock badge is set again once you answer.
 - **Selected messages are easier to tell apart.** Messages selected next to each other now form one block with rounded ends and a thin line between them, instead of running together. A selected message you point at turns a shade darker.
 
 ### Fixed

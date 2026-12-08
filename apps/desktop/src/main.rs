@@ -375,6 +375,9 @@ fn main() {
             let push = Arc::new(push::Push::new(Arc::clone(&state), app.handle().clone()));
             push.start_all();
             app.manage(Arc::clone(&state));
+            // Asked now, not before the first notification, which a fresh
+            // install may not reach for a long time (card ux-111).
+            notify::ask_permission_if_wanted(&state);
             app.manage(push);
             app.manage(reminders::Announced::default());
             snooze::start(Arc::clone(&state));
