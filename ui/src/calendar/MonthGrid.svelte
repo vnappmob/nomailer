@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { onDestroy, tick } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import type { Occurrence } from "../bridge";
   import { IS_MAC } from "../lib/shortcuts";
   import { addDays, isAllDayLike, onDay, rowWeek, sameDay } from "./dates";
-  import { DAY_SECONDS, cellAt, daysText, passedThreshold, shiftText, spanLabel, spanRange } from "./direct";
+  import { DAY_SECONDS, cellAt, daysText, passedThreshold, shiftMs, shiftText, spanLabel, spanRange } from "./direct";
+  import { COMMIT_AFTER_MS, NO_EDIT, applyStep, dayBounds, editSeconds, eventKeyStep, isNoEdit, isPlainArrow, nextInOrder, type KeyEdit } from "./directKeys";
   import DragTip from "./DragTip.svelte";
+  import KeyHint from "./KeyHint.svelte";
   import QuickStrip from "./QuickStrip.svelte";
 
   /**
@@ -129,6 +131,8 @@
   }
 
   let g = $state<Gesture | null>(null);
+  /** The change a run of key presses has added up to, not yet saved (slice 3). */
+  let kb = $state<{ key: string; o: Occurrence; first: number; last: number; edit: KeyEdit } | null>(null);
   let monthEl = $state<HTMLDivElement | null>(null);
   let cellEls = $state<(HTMLElement | undefined)[]>([]);
   let quickInput = $state<HTMLInputElement | null>(null);
@@ -161,6 +165,11 @@
   }
 
   const live = $derived.by(() => {
+    if (!g && kb) {
+      // Keys: the cells the pending change puts the event on.
+      const shift = kb.edit.days;
+      return { kind: "move" as const, first: kb.first + shift, last: kb.last + shift, shift, copying: false, denied: false };
+    }
     if (!g || !g.moved) return null;
     const here = cellIndex(g.x, g.y);
     if (g.kind === "create") return { kind: "create" as const, ...spanRange(g.idx, here), shift: 0, copying: false, denied: false };
@@ -213,6 +222,9 @@
   });
 
   const moving = $derived(live && live.kind === "move" && !live.denied && !g?.outside && live.shift !== 0 ? live : null);
+  /** The event the landing copy shows: the one dragged, or the one moved with the keys. */
+  const movingEvent = $derived(g?.o ?? kb?.o ?? null);
+  const movingKey = $derived(g ? g.key : (kb?.key ?? ""));
 
   function inCells(i: number): "drop" | "pick" | "" {
     if (!live || g?.outside || live.denied) return "";
@@ -223,6 +235,7 @@
   function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, idx: number, el: HTMLElement | null) {
     if (e.button !== 0) return;
     quick = null;
+    commitKb(false);
     const span = o ? cellsOf(o) : { first: idx, last: idx };
     g = { kind, o, key: o ? keyOf(o) : "", el, idx, ...span, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
     try {
@@ -352,7 +365,115 @@
     quick = null;
   });
 
-  onDestroy(end);
+  onDestroy(() => {
+    end();
+    commitKb(false);
+  });
+
+  // ---- keys (card ux-114, slice 3) -------------------------------------------------
+  //
+  // Option+Up and Down move the focused event a week, Cmd+Option+Left and Right
+  // a day (Ctrl+Alt elsewhere; Option+Left and Right already change the
+  // period). A run of key presses is one pending change, shown on the cells at
+  // once and saved once, after COMMIT_AFTER_MS without a key or when the focus
+  // leaves the event: one queued change and one Undo. Escape puts the event
+  // back. The arrow keys move the focus between events in reading order.
+
+  let kbTimer = 0;
+  let announced = $state("");
+  let refocus: string | null = null;
+  let refocusTimer = 0;
+
+  const title = (o: Occurrence) => o.title || "(No title)";
+
+  function kbText(o: Occurrence, edit: KeyEdit): string {
+    const { startBy } = editSeconds(edit, "month");
+    const t = shiftMs(o.start, startBy);
+    const day = new Date(t).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    return `${title(o)}, ${day}${isAllDayLike(o) ? "" : ` ${time(t)}`}`;
+  }
+
+  function keyStep(e: KeyboardEvent, o: Occurrence): boolean {
+    const step = eventKeyStep(e, IS_MAC, "month");
+    if (!step) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = keyOf(o);
+    if (!(canMove?.(o) ?? true)) {
+      announced = `Can't move: ${readOnlyName?.(o) ?? "this calendar"} is read-only.`;
+      return true;
+    }
+    if (kb && kb.key !== key) commitKb(false);
+    const cur = kb ?? { key, o, ...cellsOf(o), edit: NO_EDIT };
+    const edit = applyStep(cur.edit, step, dayBounds(cur.last - cur.first + 1));
+    window.clearTimeout(kbTimer);
+    if (isNoEdit(edit)) {
+      kb = null;
+      announced = `${title(o)}, back where it was`;
+      return true;
+    }
+    kb = { ...cur, edit };
+    kbTimer = window.setTimeout(() => commitKb(true), COMMIT_AFTER_MS);
+    announced = kbText(o, edit);
+    return true;
+  }
+
+  /** Saves the pending change as one move. */
+  function commitKb(restoreFocus: boolean) {
+    window.clearTimeout(kbTimer);
+    const k = kb;
+    kb = null;
+    if (!k || isNoEdit(k.edit)) return;
+    if (restoreFocus) {
+      refocus = k.key;
+      window.clearTimeout(refocusTimer);
+      refocusTimer = window.setTimeout(() => (refocus = null), 8000);
+    }
+    onmove?.(k.o, editSeconds(k.edit, "month").startBy);
+  }
+
+  function focusKey(key: string) {
+    monthEl?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  function eventKey(e: KeyboardEvent, o: Occurrence) {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      menuAt(e, o);
+    } else if (e.key === "Escape" && kb?.key === keyOf(o)) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.clearTimeout(kbTimer);
+      kb = null;
+      announced = `${title(o)}, put back`;
+    } else if (!keyStep(e, o) && isPlainArrow(e)) {
+      e.preventDefault();
+      const order = perDay.flatMap((list) => list.slice(0, MAX).map(keyOf));
+      const to = nextInOrder(order, keyOf(o), e.key);
+      if (to) focusKey(to);
+    }
+  }
+
+  /** After the change was saved the event is drawn in another cell: the focus follows it. */
+  $effect(() => {
+    void occurrences;
+    const key = refocus;
+    if (!key) return;
+    void tick().then(() => {
+      const now = document.activeElement;
+      if (refocus !== key || (now && now !== document.body && !monthEl?.contains(now))) return;
+      const el = monthEl?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+      if (el) {
+        refocus = null;
+        el.focus();
+      }
+    });
+  });
+
+  // The period changed under a pending change: save it for the event it belongs to.
+  $effect(() => {
+    void days;
+    untrack(() => commitKb(false));
+  });
 </script>
 
 <div
@@ -397,16 +518,18 @@
           class="event"
           class:whole
           class:writable
-          class:ghosted={!!moving && !moving.copying && g?.key === keyOf(o)}
+          class:ghosted={!!moving && !moving.copying && movingKey === keyOf(o)}
           class:selected={selectedKey === keyOf(o)}
           class:tentative={o.myStatus === "tentative" || o.showAs === "tentative"}
           class:free={o.showAs === "free"}
           style={styleOf(o)}
           title={o.title}
+          data-key={keyOf(o)}
           onpointerdown={(e) => down(e, o, i)}
           onclick={(e) => e.detail === 0 && onselect(o, e.currentTarget)}
           oncontextmenu={(e) => menuAt(e, o)}
-          onkeydown={(e) => (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && menuAt(e, o)}
+          onkeydown={(e) => eventKey(e, o)}
+          onfocusout={() => kb?.key === keyOf(o) && commitKb(false)}
           ondblclick={() => onopen(o)}
           >{#if !whole}<span class="time">{time(o.start)}</span>{/if}<span class="title">{#if o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{o.title || "(No title)"}</span></button
         >
@@ -414,8 +537,8 @@
       {#if list.length > MAX}
         <button class="more link" onclick={() => onday(day)}>{list.length - MAX} more</button>
       {/if}
-      {#if moving && g?.o && i >= moving.first && i <= moving.last}
-        {@const o = g.o}
+      {#if moving && movingEvent && i >= moving.first && i <= moving.last}
+        {@const o = movingEvent}
         {@const whole = isAllDayLike(o)}
         <span class="event landing" class:whole style={styleOf(o)} aria-hidden="true"
           >{#if !whole}<span class="time">{time(o.start)}</span>{/if}<span class="title">{o.title || "(No title)"}</span></span
@@ -448,6 +571,8 @@
   {#if tipText && tipAt}
     <DragTip a={tipText.a} b={tipText.b} left={tipAt.left} top={tipAt.top} flip={tipAt.flip} />
   {/if}
+  {#if kb}<KeyHint title={kb.o.title} mode="month" />{/if}
+  <div class="sr-only" role="status" aria-live="polite" data-key-status>{announced}</div>
 </div>
 
 <style>
@@ -464,6 +589,17 @@
   }
   .month.numbered {
     grid-template-columns: 36px repeat(7, minmax(0, 1fr));
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
   .dow.wk,
   .weekno {
