@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-08
+
 ### Added
 
 - **NoMailer in the menu bar.** An icon in the macOS menu bar (the notification area on Windows, the system tray on Linux) shows whether you have unread mail, and its menu lists the newest unread messages, today's remaining meetings, New message, New event and Sync now. With the icon on, closing the window keeps NoMailer running in the background so mail keeps syncing and notifications keep coming; quit from the icon's menu or with Cmd+Q. You can turn the icon off, or hide senders, subjects and meeting titles in its menu, in Settings, General.
@@ -16,6 +18,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 - **The window no longer slides in when NoMailer starts maximized.** On macOS a window remembered as maximized was shown at its smaller size and then grew to the screen with an animation. It now appears at once in its final size.
 - **Text in some messages no longer shows wrong characters.** Messages that claim to be plain ASCII but contain accented or non-Latin letters, and messages whose character set is named only inside the message's HTML, now show their letters correctly.
 - **Hidden parts of a message stay hidden.** Content a sender marked as hidden, and fallback content meant for browsers without scripts, no longer appears in the message, so the code of tracking pictures no longer shows as text.
+- **A newsletter's page title no longer shows above its text.** Messages written as a full web page showed the page's title as a line of text before the message.
 - **Words no longer run together** where a message contained form fields, scrolling text or other elements NoMailer removes.
 - **Pictures meant for phones show in a narrow reading pane.** Newsletters that show some pictures only on small screens no longer show their description text in place of the picture. These pictures load like any other picture from the internet, after Show images or for senders you trust; known tracking addresses stay blocked.
 
