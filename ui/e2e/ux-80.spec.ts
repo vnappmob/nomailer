@@ -119,8 +119,11 @@ test("an account whose server creates calendars shows the empty state and create
   await setup(page);
   await openCalendar(page);
   const block = page.locator('[data-dav-empty="51"]');
-  await expect(block).toContainText("No calendars on dav.example.test yet.");
+  // Card ux-113: one row; the sentence is its tooltip and description.
   await expect(block.getByRole("button", { name: "Create a calendar…" })).toBeVisible();
+  await expect(block.getByRole("button", { name: "Create a calendar…" })).toHaveAttribute("title", "No calendars on dav.example.test yet.");
+  await expect(block.getByRole("button", { name: "Create a calendar…" })).toHaveAccessibleDescription("No calendars on dav.example.test yet.");
+  await expect(block.locator("p")).toHaveCount(0);
   // The account that cannot create keeps the faint line, with no Create.
   await expect(page.locator('[data-dav-empty="52"]')).toHaveCount(0);
   await expect(page.getByText(/shop@shop\.example\.test/).first()).toBeVisible();
@@ -167,7 +170,8 @@ test("offline, a new calendar waits for the server", async ({ page }) => {
   await openCalendar(page);
   await page.locator('[data-dav-empty="51"]').getByRole("button", { name: "Create a calendar…" }).click();
   await page.getByRole("dialog", { name: "Create a calendar" }).getByRole("button", { name: "Create" }).click();
-  await expect(page.locator("[data-waiting]").first()).toHaveText("Waiting to create Calendar on dav.example.test");
+  await expect(page.locator("[data-waiting]").first()).toHaveText("Waiting");
+  await expect(page.locator("[data-waiting]").first()).toHaveAttribute("title", "Waiting to create Calendar on dav.example.test");
   await shoot(page, "cal-dav-waiting");
 });
 
@@ -207,7 +211,8 @@ test("an account whose server creates address books offers one in Contacts", asy
   await page.goto("/");
   await page.getByRole("button", { name: "Contacts" }).first().click();
   const block = page.locator('[data-dav-empty="51"]');
-  await expect(block).toContainText("No address books on dav.example.test yet.");
+  await expect(block.getByRole("button", { name: "Create an address book…" })).toHaveAttribute("title", "No address books on dav.example.test yet.");
+  await expect(block.locator("p")).toHaveCount(0);
   await expect(page.locator('[data-dav-empty="52"]')).toHaveCount(0);
   await block.getByRole("button", { name: "Create an address book…" }).click();
   const dialog = page.getByRole("dialog", { name: "Create an address book" });

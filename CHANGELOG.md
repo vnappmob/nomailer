@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Quieter Calendar, Contacts and Favourites panes.** The explanation lines are gone from the side lists. "Create a calendar…" and "Create an address book…" are one row under their account, a read-only calendar shows a lock instead of the word, and what the faint lines at the foot of the list said is behind an info button stuck to the foot of the pane, which takes the accent colour while an account is hidden from the list. An empty Favourites shows only its header with a [?] that explains how to add a folder. Sync errors and progress stay where they were.
+
 ## [0.1.27] - 2026-12-08
 
 ### Added

@@ -136,7 +136,13 @@ test("Calendar groups calendars by account on one grid", async ({ page }) => {
   const side = page.getByRole("complementary", { name: "Calendars" });
   await expect(side.getByRole("button", { name: /^Work/ })).toBeVisible();
   await expect(side.getByRole("button", { name: /^Team Mailbox/ })).toBeVisible();
-  await expect(side.getByText("Personal and Harbor Shop have no calendars on their server.")).toBeVisible();
+  // Card ux-113: no sentence in the list; the info button at the foot names them.
+  await expect(side.getByText(/have no calendars/)).toHaveCount(0);
+  await side.getByRole("button", { name: "About calendars: 2 accounts have none" }).click();
+  const info = page.getByRole("dialog", { name: "About calendars" });
+  await expect(info).toContainText("Personal has no calendars on its server.");
+  await expect(info).toContainText("Harbor Shop has no calendars on its server.");
+  await page.keyboard.press("Escape");
   const grid = page.getByRole("region", { name: "Calendar" });
   await expect(grid.getByText("Work stand-up")).toBeVisible();
   await expect(grid.getByText("Team board prep")).toBeVisible();
@@ -198,7 +204,10 @@ test("Contacts groups address books by account", async ({ page }) => {
   await rail(page).getByRole("button", { name: "Contacts" }).click();
   const books = page.getByRole("navigation", { name: "Address books" });
   await expect(books.getByText("Team contacts")).toBeVisible();
-  await expect(books.getByText("Personal and Harbor Shop have no address books on their server.")).toBeVisible();
+  await expect(books.getByText(/have no address books/)).toHaveCount(0);
+  await books.getByRole("button", { name: "About address books: 2 accounts have none" }).click();
+  await expect(page.getByRole("dialog", { name: "About address books" })).toContainText("Harbor Shop has no address books on its server.");
+  await page.keyboard.press("Escape");
   await expect(books.locator(".account.coloured")).toHaveCount(2);
 });
 

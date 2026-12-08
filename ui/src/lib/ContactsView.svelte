@@ -30,7 +30,7 @@
   import DirectoryPane from "./DirectoryPane.svelte";
   import { isLinked, shareMenuLabel } from "./sharing";
   import { groupHead, syncLine, withPairs } from "./dav";
-  import { accountColour, accountColourStyle, groupByOffer, withoutText } from "./accounts";
+  import { accountColour, accountColourStyle, groupByOffer } from "./accounts";
   import EmptyState from "./EmptyState.svelte";
   import Icon from "./Icon.svelte";
   import { eventWhen, initials, shortDate } from "./format";
@@ -42,6 +42,8 @@
   import DavEmptyBlock from "./DavEmptyBlock.svelte";
   import CreateCollectionDialog from "./CreateCollectionDialog.svelte";
   import { blockLabel, creatingText, emptyBlock, type EmptyAction } from "./davEmpty";
+  import PaneInfo from "./PaneInfo.svelte";
+  import { paneNotes } from "./paneNotes";
   import type { RefusedCreate } from "../bridge";
   import FailedChanges from "./FailedChanges.svelte";
   import RefusedNotice from "./RefusedNotice.svelte";
@@ -153,14 +155,18 @@
     const order = withPairs(g.shown.map((t) => t.account));
     return { shown: order.map((a) => g.shown.find((t) => t.account === a)!), without: g.without };
   });
-  const withoutLine = $derived(
-    withoutText(
-      grouped.without
+  /** What the info button at the foot of the list says (card ux-113). */
+  const info = $derived(
+    paneNotes("contacts", {
+      empty: grouped.shown.flatMap((t) => {
+        const b = blockOf(t);
+        return b?.tone === "plain" && t.account.host ? [{ id: t.account.id, name: groupHead(t.account, accounts).name, host: t.account.host }] : [];
+      }),
+      hidden: grouped.without
         // A mail account whose paired address books are shown under its name is not named (card p5-15).
         .filter((t) => !isLinked(t.account) && !grouped.shown.some((s) => s.account.pairedWith === t.account.id))
-        .map((t) => t.account.name),
-      "address books",
-    ),
+        .map((t) => ({ id: t.account.id, name: t.account.name })),
+    }),
   );
   /** The refresh of each CalDAV and CardDAV account (card p5-15). */
   let davSync = $state<Record<number, DavSyncState>>({});
@@ -791,7 +797,7 @@
 {:else}
   <CommandBar label="Contact commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
   <div class="shell">
-    <nav class="books" aria-label="Address books" bind:this={booksNav}>
+    <nav class="books" aria-label="Address books" aria-describedby={info.notes.length > 0 ? "ct-info-desc" : undefined} bind:this={booksNav}>
       {#each grouped.shown as t (t.account.id)}
         {@const head = groupHead(t.account, accounts)}
         {@const block = blockOf(t)}
@@ -835,9 +841,8 @@
             >{#if !b.mayWrite}<span class="lock" title="Read only" aria-label="Read only"><Icon name="lock" size={12} /></span>{/if}{#if b.creating && !b.waiting}<span
                 class="creating"
                 data-creating={b.id}>{creatingText(b, t.account.host)}</span
-              >{/if}<span class="count">{b.contacts}</span>
+              >{/if}{#if b.waiting}<span class="creating" data-waiting={b.id} title={creatingText(b, t.account.host)}>Waiting</span>{/if}<span class="count">{b.contacts}</span>
           </button>
-          {#if b.waiting}<p class="waiting" data-waiting={b.id}>{creatingText(b, t.account.host)}</p>{/if}
           {#if sel?.bookId === b.id}
             <div class="section-label">Contact groups</div>
             {#each b.groups as g (g.id)}
@@ -880,8 +885,10 @@
           </button>
         {/if}
       {/each}
-      {#if withoutLine}<p class="note muted without">{withoutLine}</p>{/if}
       <div class="couldnt"><FailedChanges count={refused.length} onshow={() => void showRefused()} /></div>
+      {#if info.notes.length > 0}
+        <PaneInfo id="ct-info" label={info.label} notes={info.notes} accent={info.accent} onsettings={onaccountserver} bleed="var(--space-3)" />
+      {/if}
     </nav>
 
     {#if dirAccount !== null}
@@ -1236,14 +1243,6 @@
   }
   .account.linked {
     margin-left: 14px;
-  }
-  .without {
-    margin-top: var(--space-3);
-  }
-  .note {
-    margin: 0;
-    padding: 0 var(--space-2);
-    font-size: var(--text-sm);
   }
   .nav {
     display: flex;
@@ -1710,12 +1709,6 @@
   }
   .creating {
     font-size: var(--text-xs);
-    color: var(--text-tertiary);
-  }
-  .waiting {
-    margin: 0;
-    padding: 0 8px 4px 30px;
-    font-size: var(--text-sm);
     color: var(--text-tertiary);
   }
 </style>
