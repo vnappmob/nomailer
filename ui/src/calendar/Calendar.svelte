@@ -7,6 +7,7 @@
   import { IS_MAC, shortcutFor, shortcutLabel, type ShortcutAction } from "../lib/shortcuts";
   import {
     addDays,
+    civilAdd,
     colourIndex,
     localText,
     sameDay,
@@ -22,7 +23,7 @@
   import { categoryStyle } from "../lib/categories";
   import type { CategoryDef } from "../bridge";
   import { isCalendarPrefKey, loadCalendarPrefs } from "./prefs";
-  import { loadNewEventPrefs, newEventOrder, pickCalendar } from "./newEvent";
+  import { loadNewEventPrefs, newEventOrder, pickCalendar, saveLastUsedCalendar } from "./newEvent";
   import EventEditor from "./EventEditor.svelte";
   import EventPopover from "./EventPopover.svelte";
   import MiniMonth from "./MiniMonth.svelte";
@@ -75,6 +76,7 @@
     printRequest = 0,
     newEventRequest = 0,
     onnotice,
+    onundo,
     onaddaccount,
     onchoosecalendar,
     onaccountserver,
@@ -105,6 +107,8 @@
     newEventRequest?: number;
     /** Tells the app to show a short result (an export finished). */
     onnotice?: (text: string) => void;
+    /** Shows a result with Undo (8 seconds) and keeps `undo` for Cmd/Ctrl+Z for 60 seconds, as Mail does (card ux-114). */
+    onundo?: (text: string, undo: () => void) => void;
     /** Add an account, from the empty state. */
     onaddaccount?: () => void;
     /** "Choose where new events go…" in the event editor: Settings, Calendar (card ux-89). */
@@ -646,7 +650,7 @@
   let popover = $state<{ o: Occurrence; anchor: DOMRect } | null>(null);
   let asking = $state<{ o: Occurrence; action: "open" | "delete" } | null>(null);
   let editor = $state<
-    | { event: CalendarEvent | null; scope: Scope; initial: { start: string; end: string; allDay: boolean; calendarId: number | null } }
+    | { event: CalendarEvent | null; scope: Scope; initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string } }
     | null
   >(null);
   let notice = $state<string | null>(null);
@@ -688,7 +692,7 @@
     popover = { o, anchor: el.getBoundingClientRect() };
   }
 
-  function newEvent(start?: Date, end?: Date, allDay = false) {
+  function newEvent(start?: Date, end?: Date, allDay = false, title?: string, calendarId?: number) {
     if (!calendars.some((c) => c.mayWrite)) {
       notice = calendars.length === 0
         ? "No account has calendars yet. If a server offers calendars, they appear after the next sync."
@@ -705,7 +709,11 @@
       fromGrid: start !== undefined,
       prefs: loadNewEventPrefs(() => localStorage),
     });
-    editor = { event: null, scope: "series", initial: { start: localText(s), end: localText(e), allDay, calendarId: picked.id } };
+    editor = {
+      event: null,
+      scope: "series",
+      initial: { start: localText(s), end: localText(e), allDay, calendarId: calendarId ?? picked.id, ...(title ? { title } : {}) },
+    };
   }
 
   function nextHalfHour(): Date {
@@ -842,25 +850,41 @@
   });
 
   /** A move or deletion of a meeting the user organizes, waiting for "send or not". */
-  let notifying = $state<{ action: "move" | "delete"; title: string; attendees: number; run: (notify: boolean) => Promise<void> } | null>(
+  let notifying = $state<{
+    action: "move" | "delete";
+    title: string;
+    attendees: number;
+    /** The new and the old time, for a move or a change of length (card ux-114). */
+    change: { now: string; was: string } | null;
+    run: (notify: boolean) => Promise<void>;
+  } | null>(
     null,
   );
 
-  /** The number of attendees who would be notified, or 0 when the event is not a meeting the user may notify for. */
-  async function meetingSize(eventId: number): Promise<number> {
-    if (!calendar.scheduling) return 0;
+  /**
+   * The number of attendees who would be notified (0 when the event is not a
+   * meeting the user may notify for), and whether someone else organizes it.
+   */
+  async function meetingSize(eventId: number): Promise<{ size: number; foreign: boolean }> {
+    if (!calendar.scheduling) return { size: 0, foreign: false };
     try {
       const ev = await calendar.loadEvent(eventId, null);
-      return ev.canNotify ? (ev.attendees?.length ?? 0) : 0;
+      return { size: ev.canNotify ? (ev.attendees?.length ?? 0) : 0, foreign: ev.isOrganizer === false };
     } catch {
-      return 0;
+      return { size: 0, foreign: false };
     }
   }
 
-  async function askOrRun(action: "move" | "delete", eventId: number, title: string, run: (notify: boolean) => Promise<void>) {
-    const attendees = await meetingSize(eventId);
-    if (attendees > 0) notifying = { action, title, attendees, run };
-    else await run(false);
+  async function askOrRun(
+    action: "move" | "delete",
+    eventId: number,
+    title: string,
+    run: (notify: boolean, foreign: boolean) => Promise<void>,
+    change: { now: string; was: string } | null = null,
+  ) {
+    const { size, foreign } = await meetingSize(eventId);
+    if (size > 0) notifying = { action, title, attendees: size, change, run: (notify) => run(notify, foreign) };
+    else await run(false, foreign);
   }
 
   function deleteEvent(eventId: number, recurrenceId: string | null, scope: Scope, title: string) {
@@ -880,17 +904,208 @@
     deleteEvent(o.eventId, o.recurrenceId, scope, o.title);
   }
 
-  async function moved(o: Occurrence, delta: number) {
-    popover = null;
-    await askOrRun("move", o.eventId, o.title, async (notify) => {
-      try {
-        await calendar.moveEvent(o.eventId, o.recurrenceId, delta, notify);
-      } catch (e) {
-        notice = String(e);
-      }
-      await refresh();
-    });
+  // ---- direct manipulation of the time grid (card ux-114) -------------------------
+  //
+  // A drag is one change through the operation queue, shown at once, then
+  // "Send the update?" for a meeting the user organises, then an Undo notice.
+  // Undo queues the opposite change; the first one was sent as usual.
+
+  const dayTime = (ms: number) =>
+    `${new Date(ms).toLocaleDateString(undefined, { weekday: "short" })} ${new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+  const clockText = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const fullSpan = (start: number, end: number) =>
+    `${new Date(start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${clockText(start)} – ${clockText(end)}`;
+  const quoted = (o: Occurrence) => `“${o.title || "(No title)"}”`;
+
+  /** Shows the result with Undo, which Cmd/Ctrl+Z repeats for a minute. */
+  function offerUndo(text: string, undo: () => void) {
+    if (onundo) onundo(text, undo);
+    else onnotice?.(text);
   }
+
+  /**
+   * Changes the time of an occurrence and offers Undo. `apply` and `revert`
+   * are the change and its opposite; the dialog (and Undo's, when the update
+   * was sent) shows the old and the new time.
+   */
+  async function retime(
+    o: Occurrence,
+    now: { start: number; end: number },
+    text: (foreign: boolean) => string,
+    apply: (notify: boolean) => Promise<void>,
+    revert: (notify: boolean) => Promise<void>,
+  ) {
+    popover = null;
+    const was = { start: o.start, end: o.end };
+    await askOrRun(
+      "move",
+      o.eventId,
+      o.title,
+      async (notify, foreign) => {
+        try {
+          await apply(notify);
+        } catch (e) {
+          notice = String(e);
+          await refresh();
+          return;
+        }
+        await refresh();
+        offerUndo(text(foreign), () => {
+          const back = async (n: boolean) => {
+            try {
+              await revert(n);
+            } catch (e) {
+              notice = String(e);
+            }
+            await refresh();
+          };
+          if (notify) void askOrRun("move", o.eventId, o.title, back, { now: fullSpan(was.start, was.end), was: fullSpan(now.start, now.end) });
+          else void back(false);
+        });
+      },
+      { now: fullSpan(now.start, now.end), was: fullSpan(was.start, was.end) },
+    );
+  }
+
+  async function moved(o: Occurrence, delta: number) {
+    const now = { start: o.start + delta * 1000, end: o.end + delta * 1000 };
+    await retime(
+      o,
+      now,
+      (foreign) =>
+        o.recurring
+          ? `Moved this ${quoted(o)} only`
+          : `Moved ${quoted(o)} to ${dayTime(now.start)}${foreign ? ". Only your calendar changed" : ""}`,
+      (notify) => calendar.moveEvent(o.eventId, o.recurrenceId, delta, notify),
+      (notify) => calendar.moveEvent(o.eventId, o.recurrenceId, -delta, notify),
+    );
+  }
+
+  /** Sets an occurrence's start and end `startBy` and `endBy` seconds later, on the event's own clock. */
+  async function shiftTimes(o: Occurrence, startBy: number, endBy: number, notify: boolean) {
+    const ev = await calendar.loadEvent(o.eventId, o.recurrenceId);
+    const fields = patched(ev, { start: civilAdd(ev.start, startBy), end: civilAdd(ev.end, endBy) });
+    await calendar.updateEvent(o.eventId, o.recurrenceId, o.recurring ? "occurrence" : "series", fields, null, notify);
+  }
+
+  async function resized(o: Occurrence, startBy: number, endBy: number) {
+    const now = { start: o.start + startBy * 1000, end: o.end + endBy * 1000 };
+    await retime(
+      o,
+      now,
+      () => (o.recurring ? `Changed this ${quoted(o)} only` : `Changed ${quoted(o)} to ${clockText(now.start)} – ${clockText(now.end)}`),
+      (notify) => shiftTimes(o, startBy, endBy, notify),
+      (notify) => shiftTimes(o, -startBy, -endBy, notify),
+    );
+  }
+
+  /** The calendar a copy goes to: the original's when it may be changed, else the one new events start in (card ux-89). */
+  function copyTarget(o: Occurrence): number | null {
+    const own = o.calendarIds[0];
+    if (own !== undefined && mayWrite(o)) return own;
+    return pickCalendar({ calendars: newEventCalendars(), shown: shownCalendars, fromGrid: true, prefs: loadNewEventPrefs(() => localStorage) }).id;
+  }
+
+  /** The copy of an event, `delta` seconds later: its fields but not its attendees or its repeat rule. */
+  async function copied(o: Occurrence, delta: number) {
+    popover = null;
+    const target = copyTarget(o);
+    const account = accountOf(target);
+    if (target === null || !account) {
+      notice = "None of your calendars can be changed.";
+      return;
+    }
+    let id: number;
+    try {
+      const ev = await calendar.loadEvent(o.eventId, o.recurrenceId);
+      if (ev.masked) {
+        notice = "A private event in someone else's calendar can't be copied.";
+        return;
+      }
+      id = await calendar.createEvent(
+        account.id,
+        target,
+        {
+          title: ev.title,
+          description: ev.description,
+          location: ev.location,
+          start: civilAdd(ev.start, delta),
+          end: civilAdd(ev.end, delta),
+          timeZone: ev.timeZone,
+          allDay: false,
+          repeatChanged: false,
+          repeat: null,
+          reminderChanged: true,
+          reminderMinutes: ev.reminderMinutes,
+          categories: ev.categories ?? null,
+          showAs: ev.showAs ?? null,
+          private: ev.private ?? null,
+        },
+        false,
+      );
+    } catch (e) {
+      notice = String(e);
+      return;
+    }
+    await refresh();
+    offerUndo(`Copied ${quoted(o)} to ${dayTime(o.start + delta * 1000)}`, () => void removeCreated(id));
+  }
+
+  async function removeCreated(eventId: number) {
+    try {
+      await calendar.deleteEvent(eventId, null, "series", false);
+    } catch (e) {
+      notice = String(e);
+    }
+    await refresh();
+  }
+
+  /** Enter in the title field of a block made by dragging: saved to the chosen calendar, like Save in the editor. */
+  async function quickCreate(start: Date, end: Date, title: string, calendarId: number) {
+    const account = accountOf(calendarId);
+    if (!account) return;
+    let id: number;
+    try {
+      id = await calendar.createEvent(
+        account.id,
+        calendarId,
+        {
+          title,
+          description: null,
+          location: null,
+          start: localText(start),
+          end: localText(end),
+          timeZone: ZONE,
+          allDay: false,
+          repeatChanged: false,
+          repeat: null,
+          reminderChanged: true,
+          reminderMinutes: 15,
+        },
+        false,
+      );
+    } catch (e) {
+      notice = String(e);
+      return;
+    }
+    saveLastUsedCalendar(() => localStorage, calendarId);
+    await refresh();
+    offerUndo("Event created", () => void removeCreated(id));
+  }
+
+  const groupNameOf = (calendarId: number) => {
+    const a = accountOf(calendarId);
+    return a ? groupHead(a, accounts).name : null;
+  };
+  /** The calendars the quick-create strip offers, in the order of the editor's list. */
+  const quickCalendars = $derived(
+    newEventCalendars()
+      .filter((c) => c.mayWrite)
+      .map((c) => ({ id: c.id, name: c.name, group: several ? groupNameOf(c.id) : null })),
+  );
+  const quickCalendarId = $derived(
+    pickCalendar({ calendars: newEventCalendars(), shown: shownCalendars, fromGrid: true, prefs: loadNewEventPrefs(() => localStorage) }).id,
+  );
 
   function chosen(scope: Scope) {
     const a = asking;
@@ -1192,11 +1407,18 @@
             {styleOf}
             accountOf={eventAccount}
             canMove={mayWrite}
+            canCopy={quickCalendars.length > 0}
+            readOnlyName={calendarName}
+            {quickCalendars}
+            {quickCalendarId}
             onselect={select}
             onopen={edit}
             onmenu={openEventMenu}
             oncreate={newEvent}
             onmove={moved}
+            oncopy={copied}
+            onresize={resized}
+            onquickcreate={quickCreate}
           />
         {/key}
       {/if}
@@ -1301,6 +1523,7 @@
     action={n.action}
     title={n.title}
     attendees={n.attendees}
+    change={n.change}
     onchoose={(notify) => {
       // Taken before the dialog closes: `n` follows `notifying`.
       const run = n.run;

@@ -97,7 +97,7 @@
     /** Which events of a series the change applies to. */
     scope: Scope;
     /** Start and end of a new event, on the viewer's clock. */
-    initial: { start: string; end: string; allDay: boolean; calendarId: number | null };
+    initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string };
     viewerZone: string;
     onsaved: () => void;
     ondelete: (() => void) | null;
@@ -115,7 +115,7 @@
     const endText = ev?.end ?? initial.end;
     const wasAllDay = ev?.allDay ?? initial.allDay;
     return {
-      title: ev?.title ?? "",
+      title: ev?.title ?? initial.title ?? "",
       location: ev?.location ?? "",
       description: ev?.description ?? "",
       calendarId:

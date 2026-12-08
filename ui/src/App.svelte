@@ -2792,6 +2792,18 @@
     return entry.run;
   }
 
+  /** An Undo notice for a change made in the calendar (card ux-114): the same toast and the same Cmd/Ctrl+Z as Mail. */
+  function offerCalendarUndo(text: string, work: () => void) {
+    const undo = remember(text, async () => work());
+    toast = {
+      text,
+      undo: () => {
+        toast = null;
+        undo();
+      },
+    };
+  }
+
   /** Cmd/Ctrl+Z: undoes the last move, delete, flag or read change (card ux-17). */
   function undoLast() {
     const last = undoable(lastUndo, Date.now());
@@ -3522,6 +3534,12 @@
     }
     // Esc stops a running sync after the account it is at.
     if (e.key === "Escape" && syncing) syncStop = true;
+    // Cmd/Ctrl+Z undoes the last calendar change too (card ux-114); the notice is shared with Mail.
+    if (module === "calendar" && action === "undo" && !composing && !typing(e.target)) {
+      e.preventDefault();
+      undoLast();
+      return;
+    }
     // The Calendar module handles its own keys.
     if (module !== "mail") return;
     if (e.key === "Escape" && !typing(e.target)) {
@@ -5433,7 +5451,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}

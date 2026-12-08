@@ -10,12 +10,15 @@
     action,
     title,
     attendees,
+    change = null,
     onchoose,
     oncancel,
   }: {
     action: "move" | "delete";
     title: string;
     attendees: number;
+    /** The new and the old time of a move or a change of length (card ux-114). */
+    change?: { now: string; was: string } | null;
     /** `true`: send the update or cancellation; `false`: change only the user's calendar. */
     onchoose: (notify: boolean) => void;
     oncancel: () => void;
@@ -37,8 +40,14 @@
       {:else}
         “{title || "(No title)"}” is a meeting you organise. Send the new time to {who}?
       {/if}
-      Works offline: sent when you reconnect.
     </p>
+    {#if change && action === "move"}
+      <div class="was">
+        <span>New</span><b>{change.now}</b>
+        <span>Was</span><s>{change.was}</s>
+      </div>
+    {/if}
+    <p class="muted">Works offline: sent when you reconnect.</p>
     <div class="buttons">
       <button type="button" onclick={oncancel}>{action === "delete" ? "Keep the meeting" : "Cancel"}</button>
       <button type="button" onclick={() => onchoose(false)}>{action === "delete" ? "Delete without sending" : "Don't send"}</button>
@@ -53,6 +62,19 @@
   p {
     margin: 0;
     font-size: var(--text-md);
+  }
+  .was {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-2) var(--space-5);
+    margin: var(--space-4) 0;
+    font-size: var(--text-sm);
+  }
+  .was span {
+    color: var(--text-tertiary);
+  }
+  .was s {
+    color: var(--text-tertiary);
   }
   .buttons {
     display: flex;
