@@ -1,11 +1,31 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import type { Occurrence } from "../bridge";
   import { autoScrollSpeed } from "../lib/dragSelect";
   import { IS_MAC } from "../lib/shortcuts";
   import { addDays, isAllDayLike, layoutDay, minutesInto, onDay, sameDay, type WorkHours } from "./dates";
-  import { DAY_SECONDS, columnAt, createRange, daysText, extendRange, lengthText, passedThreshold, pixelsToMinutes, resizeRange, shiftText, spanLabel, spanRange } from "./direct";
+  import { DAY_SECONDS, columnAt, createRange, daysText, extendRange, lengthText, passedThreshold, pixelsToMinutes, resizeRange, shiftMs, shiftText, spanLabel, spanRange } from "./direct";
+  import {
+    COMMIT_AFTER_MS,
+    NO_EDIT,
+    applyStep,
+    dayBounds,
+    editSeconds,
+    eventKeyStep,
+    firstSlot,
+    isNoEdit,
+    isPlainArrow,
+    moveSlot,
+    nextInOrder,
+    nextStop,
+    timedBounds,
+    type KeyBounds,
+    type KeyEdit,
+    type KeyStep,
+    type Slot,
+  } from "./directKeys";
   import DragTip from "./DragTip.svelte";
+  import KeyHint from "./KeyHint.svelte";
   import QuickStrip from "./QuickStrip.svelte";
 
   /**
@@ -236,6 +256,12 @@
 
   /** The columns of the bar being made, moved or extended, from the pointer. */
   const liveAd = $derived.by(() => {
+    if (!g && kb?.ad) {
+      // Keys: the bar where the pending change puts it.
+      const was = { first: kb.first, last: kb.last };
+      const shift = kb.edit.days;
+      return { kind: kb.edit.length !== 0 ? ("adright" as const) : ("admove" as const), first: kb.first + shift, last: kb.last + shift + kb.edit.length, shift, copying: false, denied: false, was };
+    }
     if (!g || !g.moved || !isAd(g.kind) || !adEl) return null;
     const here = adDayAt(g.x);
     const copying = g.kind === "admove" && g.copy && canCopy && g.o !== null;
@@ -321,6 +347,8 @@
 
   /** The two times being chosen, marked in the hour gutter. */
   const marks = $derived.by(() => {
+    const k = kbLive;
+    if (k) return [k.start, k.end].map((v) => ({ top: (v / 60) * HOUR, text: time(at(k.day, v)) }));
     const l = live;
     if (!l || !g || g.outside || l.denied) return [];
     const m: { top: number; text: string }[] = [];
@@ -331,6 +359,8 @@
   function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, day: number, el: HTMLElement | null, first = 0, last = 0) {
     if (e.button !== 0) return;
     quick = null;
+    slot = null;
+    fromKeys = false;
     g = { kind, o, key: o ? keyOf(o) : "", el, day, first, last, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -519,6 +549,7 @@
     const q = quick;
     if (!q || q.title.trim() === "") return;
     quick = null;
+    backToGrid();
     const [s, e] = quickDates(q);
     onquickcreate?.(s, e, q.title.trim(), q.calendarId, q.ad !== null);
   }
@@ -536,6 +567,7 @@
       e.preventDefault();
       e.stopPropagation();
       quick = null;
+      backToGrid();
     } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       saveQuick();
@@ -561,7 +593,216 @@
     quick = null;
   });
 
-  onDestroy(end);
+  onDestroy(() => {
+    end();
+    commitKb(false);
+  });
+
+  // ---- keys (card ux-114, slice 3) -------------------------------------------------
+  //
+  // Option+Up and Down move the focused event 15 minutes, Cmd+Option+Left and
+  // Right a day (Ctrl+Alt elsewhere; Option+Left and Right already change the
+  // period), Shift+Option+Up and Down change its end. A run of key presses is
+  // one pending change, drawn on the grid at once and saved once, after
+  // COMMIT_AFTER_MS without a key or when the focus leaves the event: one
+  // queued change and one Undo. Escape puts the event back. The arrow keys move
+  // the focus between events and, on the grid itself, a cursor over free time.
+
+  interface KeyMove {
+    key: string;
+    o: Occurrence;
+    /** The column of a timed event. */
+    day: number;
+    ad: boolean;
+    /** The columns of an all-day bar. */
+    first: number;
+    last: number;
+    edit: KeyEdit;
+    bounds: KeyBounds;
+  }
+  let kb = $state<KeyMove | null>(null);
+  let kbTimer = 0;
+  /** The cursor over free time, drawn after the first arrow key on the grid. */
+  let slot = $state<Slot | null>(null);
+  /** What a screen reader hears after each key. */
+  let announced = $state("");
+  /** The event to give the focus back after its change was saved and the grid redrawn. */
+  let refocus: string | null = null;
+  let refocusTimer = 0;
+  /** The title block was opened with the keys: Esc or Enter gives the focus back to the grid. */
+  let fromKeys = false;
+
+  const title = (o: Occurrence) => o.title || "(No title)";
+
+  /** The pending change as the times it would give, for the label and the announcement. */
+  const kbTimes = $derived.by(() => {
+    if (!kb) return null;
+    const { startBy, endBy } = editSeconds(kb.edit, kb.ad ? "allday" : "timed");
+    return { start: shiftMs(kb.o.start, startBy), end: shiftMs(kb.o.end, endBy) };
+  });
+
+  function kbText(k: KeyMove, t: { start: number; end: number }): string {
+    if (k.ad) return `${title(k.o)}, ${spanLabel(new Date(t.start), new Date(t.end - 1))}`;
+    return `${title(k.o)}, ${new Date(t.start).toLocaleDateString(undefined, { weekday: "long" })} ${time(t.start)} to ${time(t.end)}`;
+  }
+
+  /** The pending change of a timed event as a column and minutes, for drawing. */
+  const kbLive = $derived.by(() => {
+    if (!kb || kb.ad) return null;
+    const start = kb.bounds.start + kb.edit.minutes;
+    return { day: kb.day + kb.edit.days, start, end: kb.bounds.end + kb.edit.minutes + kb.edit.length };
+  });
+
+  function keyStep(step: KeyStep, o: Occurrence, day: number, bar: { first: number; last: number } | null) {
+    const key = keyOf(o);
+    if (!canMove(o)) {
+      announced = `Can't move: ${readOnlyName?.(o) ?? "this calendar"} is read-only.`;
+      return;
+    }
+    if (kb && kb.key !== key) commitKb(false);
+    quick = null;
+    let cur = kb;
+    if (!cur) {
+      const d = days[day] ?? days[0]!;
+      const s = minutesInto(o.start, d);
+      const e = minutesInto(o.end, d);
+      const bounds = bar ? dayBounds(bar.last - bar.first + 1) : { ...timedBounds(s, e), max: s >= 0 && e <= 1440 ? 1440 : Infinity };
+      cur = { key, o, day, ad: bar !== null, first: bar?.first ?? 0, last: bar?.last ?? 0, edit: NO_EDIT, bounds };
+    }
+    const edit = applyStep(cur.edit, step, cur.bounds);
+    window.clearTimeout(kbTimer);
+    if (isNoEdit(edit)) {
+      kb = null;
+      announced = `${title(o)}, back where it was`;
+      return;
+    }
+    kb = { ...cur, edit };
+    kbTimer = window.setTimeout(() => commitKb(true), COMMIT_AFTER_MS);
+    const t = kbTimes;
+    if (t) announced = kbText(kb, t);
+  }
+
+  /** Saves the pending change: one move, or one change of length when the end moved too. */
+  function commitKb(restoreFocus: boolean) {
+    window.clearTimeout(kbTimer);
+    const k = kb;
+    kb = null;
+    if (!k || isNoEdit(k.edit)) return;
+    const { startBy, endBy } = editSeconds(k.edit, k.ad ? "allday" : "timed");
+    if (restoreFocus) {
+      refocus = k.key;
+      window.clearTimeout(refocusTimer);
+      refocusTimer = window.setTimeout(() => (refocus = null), 8000);
+    }
+    if (k.edit.length !== 0 && onresize) onresize(k.o, startBy, endBy);
+    else onmove(k.o, startBy);
+  }
+
+  function cancelKb(o: Occurrence) {
+    window.clearTimeout(kbTimer);
+    kb = null;
+    announced = `${title(o)}, put back`;
+  }
+
+  /** After the change was saved the event may be drawn in another column: the focus follows it. */
+  $effect(() => {
+    void occurrences;
+    const key = refocus;
+    if (!key) return;
+    void tick().then(() => {
+      const now = document.activeElement;
+      if (refocus !== key || (now && now !== document.body && !gridEl?.contains(now))) return;
+      const el = gridEl?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+      if (el) {
+        refocus = null;
+        el.focus();
+      }
+    });
+  });
+
+  // The period changed under a pending change: save it for the event it belongs to.
+  $effect(() => {
+    void days;
+    untrack(() => {
+      commitKb(false);
+      slot = null;
+    });
+  });
+
+  function focusKey(key: string) {
+    gridEl?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  /** Keys on a focused event: the move and length keys, Escape, and the arrow keys between events. */
+  function eventKey(e: KeyboardEvent, o: Occurrence, day: number, bar: { first: number; last: number } | null) {
+    if (e.key === "Escape" && kb?.key === keyOf(o)) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelKb(o);
+      return;
+    }
+    const step = eventKeyStep(e, IS_MAC, bar ? "allday" : "timed");
+    if (step) {
+      e.preventDefault();
+      e.stopPropagation();
+      keyStep(step, o, day, bar);
+    } else if (isPlainArrow(e)) {
+      e.preventDefault();
+      const key = keyOf(o);
+      const to = bar
+        ? nextInOrder(allDay.map((a) => keyOf(a.o)), key, e.key)
+        : nextStop(perDay.flatMap((list, i) => list.map((p) => ({ key: keyOf(p.item), day: i, start: p.top }))), key, e.key);
+      if (to) focusKey(to);
+    }
+  }
+
+  function slotText(s: Slot): string {
+    return `${dayLabel(at(s.day, s.start))}, ${time(at(s.day, s.start))} to ${time(at(s.day, s.end))}, free`;
+  }
+
+  /** Keys on the grid itself: the cursor over free time, Enter or a character to start an event on it. */
+  function gridKey(e: KeyboardEvent) {
+    if (e.target !== scroller || quick) return;
+    if (e.key === "Escape") {
+      slot = null;
+      return;
+    }
+    const base = slot ?? firstSlot(todayIndex >= 0 ? todayIndex : 0, workHours.start);
+    const next = moveSlot(base, e, days.length);
+    if (next) {
+      e.preventDefault();
+      e.stopPropagation();
+      slot = next;
+      announced = slotText(next);
+      void tick().then(() => gridEl?.querySelector(".slotcur")?.scrollIntoView({ block: "nearest" }));
+    } else if (slot && (e.key === "Enter" || (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey))) {
+      e.preventDefault();
+      e.stopPropagation();
+      void createFromSlot(slot, e.key === "Enter" ? "" : e.key);
+    }
+  }
+
+  async function createFromSlot(s: Slot, first: string) {
+    slot = null;
+    if (!canCreate) {
+      oncreate(new Date(at(s.day, s.start)), new Date(at(s.day, s.end)), false);
+      return;
+    }
+    fromKeys = true;
+    await openQuick(s.day, s.start, s.end);
+    if (quick && first) {
+      quick.title = first;
+      await tick();
+      quickInput?.setSelectionRange(first.length, first.length);
+    }
+  }
+
+  /** Back to the grid after a title typed on a slot was saved or dropped. */
+  function backToGrid() {
+    if (!fromKeys) return;
+    fromKeys = false;
+    void tick().then(() => scroller?.focus());
+  }
 
   function slotCreate(e: MouseEvent, day: Date) {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -619,10 +860,10 @@
     >
       {#each allDay as a (keyOf(a.o))}
         {@const key = keyOf(a.o)}
-        {@const mine = g?.key === key && g.moved && liveAd}
+        {@const mine = (g ? g.key === key && g.moved : kb?.key === key) && liveAd}
         {@const lifted = !!mine && mine.kind !== "adcreate" && !mine.copying && !mine.denied}
-        {@const lo = mine && lifted ? Math.max(0, mine.first) : a.first}
-        {@const hi = mine && lifted ? Math.min(days.length - 1, mine.last) : a.last}
+        {@const lo = mine && lifted ? Math.min(days.length - 1, Math.max(0, mine.first)) : a.first}
+        {@const hi = mine && lifted ? Math.max(lo, Math.min(days.length - 1, mine.last)) : a.last}
         {@const writable = canMove(a.o)}
         {@const startsHere = a.o.start >= (days[a.first]?.getTime() ?? 0)}
         {@const endsHere = a.o.end <= addDays(days[a.last] ?? new Date(0), 1).getTime()}
@@ -640,10 +881,15 @@
           style={styleOf(a.o)}
           style:grid-column="{lo + 1} / {hi + 2}"
           title={a.o.title}
+          data-key={key}
           onpointerdown={(e) => adDown(e, a)}
           onclick={(e) => e.detail === 0 && onselect(a.o, e.currentTarget)}
           oncontextmenu={(e) => menuAt(e, a.o)}
-          onkeydown={(e) => menuKey(e) && menuAt(e, a.o)}
+          onkeydown={(e) => {
+            if (menuKey(e)) menuAt(e, a.o);
+            else eventKey(e, a.o, a.first, a);
+          }}
+          onfocusout={() => kb?.key === key && commitKb(false)}
           ondblclick={() => onopen(a.o)}
         >
           {#if writable && startsHere}<span class="hdl l" data-edge="left" onpointerdown={(e) => adEdge(e, "adleft", a)} aria-hidden="true"></span>{/if}
@@ -672,7 +918,17 @@
       <QuickStrip calendars={quickCalendars} bind:calendarId={quick.calendarId} style="left:{quick.left}px;top:{(alldayEl?.clientHeight ?? 30) + 6}px" onmore={moreOptions} onkeydown={quickKey} />
     {/if}
   </div>
-  <div class="scroll" bind:this={scroller} onscroll={() => scrollTick++}>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="scroll"
+    bind:this={scroller}
+    onscroll={() => scrollTick++}
+    onkeydown={gridKey}
+    onblur={() => (slot = null)}
+    tabindex="0"
+    role="application"
+    aria-label="Time grid. Arrow keys choose a time; Enter or typing adds an event."
+  >
     <div class="body" style:height="{24 * HOUR}px">
       <div class="gutter hours">
         {#each hours as h (h)}
@@ -703,17 +959,18 @@
               {@const mine = g?.key === key && g.moved}
               {@const dragging = mine && live?.kind === "move" && !live.copying && !live.denied}
               {@const resize = resizing?.key === key && live ? live : null}
-              {@const top = resize ? (resize.start / 60) * HOUR : (p.top / 60) * HOUR}
-              {@const height = resize ? ((resize.end - resize.start) / 60) * HOUR : ((p.bottom - p.top) / 60) * HOUR}
+              {@const keyed = kb?.key === key ? kbLive : null}
+              {@const top = keyed ? (keyed.start / 60) * HOUR : resize ? (resize.start / 60) * HOUR : (p.top / 60) * HOUR}
+              {@const height = keyed ? ((keyed.end - keyed.start) / 60) * HOUR : resize ? ((resize.end - resize.start) / 60) * HOUR : ((p.bottom - p.top) / 60) * HOUR}
               {@const writable = canMove(o)}
               {@const startsHere = minutesInto(o.start, day) >= 0}
               {@const endsHere = minutesInto(o.end, day) <= 1440}
-              {#if dragging}
+              {#if dragging || keyed}
                 <span
                   class="ghost"
                   style={styleOf(o)}
-                  style:top="{top}px"
-                  style:height="{height - 2}px"
+                  style:top="{(p.top / 60) * HOUR}px"
+                  style:height="{((p.bottom - p.top) / 60) * HOUR - 2}px"
                   style:left="calc({(p.column / p.columns) * 100}% + 2px)"
                   style:width="calc({100 / p.columns}% - 4px)"
                   aria-hidden="true"
@@ -734,7 +991,7 @@
                 class="event timed"
                 class:selected={selectedKey === key}
                 class:dragging
-                class:lifted={dragging || !!resize}
+                class:lifted={dragging || !!resize || !!keyed}
                 class:writable
                 class:tentative={o.myStatus === "tentative" || o.showAs === "tentative"}
                 class:free={o.showAs === "free"}
@@ -745,15 +1002,18 @@
                 style:height="{height - 2}px"
                 style:left="calc({(p.column / p.columns) * 100}% + 2px)"
                 style:width="calc({100 / p.columns}% - 4px)"
-                style:transform={dragging && liftOffset ? `translate(${liftOffset.x}px, ${liftOffset.y}px)` : undefined}
+                style:transform={dragging && liftOffset ? `translate(${liftOffset.x}px, ${liftOffset.y}px)` : keyed ? `translateX(${(keyed.day - i) * ((columnsEl?.clientWidth ?? 0) / days.length)}px)` : undefined}
                 title="{o.title} · {time(o.start)}–{time(o.end)}{o.location ? ` · ${o.location}` : ''}"
+                data-key={key}
                 onpointerdown={(e) => down(e, o, i)}
                 ondblclick={() => onopen(o)}
                 oncontextmenu={(e) => menuAt(e, o)}
                 onkeydown={(e) => {
                   if (e.key === "Enter") onopen(o);
                   else if (menuKey(e)) menuAt(e, o);
+                  else eventKey(e, o, i, null);
                 }}
+                onfocusout={() => kb?.key === key && commitKb(false)}
               >
                 {#if writable && startsHere && height >= 24}
                   <span class="edge top" data-edge="top" onpointerdown={(e) => edge(e, "top", o, i)} aria-hidden="true"></span>
@@ -803,6 +1063,9 @@
                 <small>{time(at(i, quick.start))} – {time(at(i, quick.end))}</small>
               </div>
             {/if}
+            {#if slot && slot.day === i && !quick}
+              <span class="slotcur" data-slot style:top="{(slot.start / 60) * HOUR}px" style:height="{((slot.end - slot.start) / 60) * HOUR - 2}px" aria-hidden="true"></span>
+            {/if}
             {#if i === todayIndex}
               <span class="now" style:top="{(minutesInto(now, day) / 60) * HOUR}px" aria-hidden="true"></span>
             {/if}
@@ -811,16 +1074,28 @@
         {#if tipText && labelAt}
           <DragTip a={tipText.a} b={tipText.b} left={labelAt.left} top={labelAt.top} flip={labelAt.flip} />
         {/if}
+        {#if kbLive && kbTimes}
+          {@const colW = (columnsEl?.clientWidth ?? 0) / days.length}
+          <DragTip
+            a="{dayLabel(kbTimes.start)} · {time(kbTimes.start)} – {time(kbTimes.end)}"
+            b="Saved when you stop"
+            left={Math.max(0, Math.min(kbLive.day * colW + 8, (columnsEl?.clientWidth ?? 0) - 200))}
+            top={(kbLive.end / 60) * HOUR + 4}
+          />
+        {/if}
         {#if quick && !quick.ad}
           <QuickStrip calendars={quickCalendars} bind:calendarId={quick.calendarId} style="left:{quick.left}px;top:{quick.top}px" onmore={moreOptions} onkeydown={quickKey} />
         {/if}
       </div>
     </div>
   </div>
+  {#if kb}<KeyHint title={kb.o.title} mode={kb.ad ? "allday" : "timed"} />{/if}
+  <div class="sr-only" role="status" aria-live="polite" data-key-status>{announced}</div>
 </div>
 
 <style>
   .grid {
+    position: relative;
     display: grid;
     grid-template-rows: auto auto 1fr;
     height: 100%;
@@ -883,6 +1158,36 @@
   .scroll {
     overflow-y: auto;
     min-height: 0;
+  }
+  .scroll:focus {
+    outline: none;
+  }
+  .scroll:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  /* The cursor over free time, moved with the arrow keys. */
+  .slotcur {
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    z-index: 4;
+    box-sizing: border-box;
+    border: 2px solid var(--focus);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    pointer-events: none;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
   .body {
     display: grid;
