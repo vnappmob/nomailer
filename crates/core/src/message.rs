@@ -610,8 +610,16 @@ fn sanitize_message(
     // The tracker pass reads the same input as the main pass, so a source
     // value is the same string in both (qa review, card ux-105).
     let input = separate_removed_elements(html);
+    let (styles, removed, sheet_trackers) = if contains_ignore_case(html, "<style") {
+        style_blocks(html, allow_images)
+    } else {
+        (String::new(), 0, crate::trackers::TrackerReport::default())
+    };
+    // An image hidden or tiny by its own markup is not a pixel when a
+    // mobile-width media rule of the sanitized style sheet can show it
+    // (card ux-105, D101).
     let pixels = if contains_ignore_case(&input, "<im") {
-        crate::trackers::pixel_sources(&input)
+        crate::trackers::pixel_sources(&input, crate::trackers::mobile_reveals(&styles))
     } else {
         HashSet::new()
     };
@@ -713,11 +721,6 @@ fn sanitize_message(
     let (body, links) = match links {
         Some(place) if contains_ignore_case(&body, "href") => crate::links::rewrite(&body, place),
         _ => (body, Vec::new()),
-    };
-    let (styles, removed, sheet_trackers) = if contains_ignore_case(html, "<style") {
-        style_blocks(html, allow_images)
-    } else {
-        (String::new(), 0, crate::trackers::TrackerReport::default())
     };
     let html = if styles.is_empty() {
         body
@@ -988,6 +991,61 @@ mod tests {
         <img src=\"https://t.yesware.com/t/abc.png\" width=\"300\" height=\"100\">\
         <img src=\"https://open.example.test/o2.gif\" width=1>\
         <image src=\"https://open.example.test/o3.gif\" width=1 height=1>";
+
+    /// Mobile-only images (card ux-105, D101): hidden by their own style,
+    /// shown by a `max-width` media rule of the message's style sheet.
+    const MOBILE_ONLY: &str = "<html><head><style>\
+        @media screen and (max-width:480px){\
+          .em_mobile{display:block !important}\
+          .em_wrapper{width:100% !important}}\
+        </style></head><body>\
+        <img class=\"em_mobile em_wrapper\" src=\"https://images.example.test/m.png\" \
+          style=\"display:none\" width=\"0\" alt=\"Mobile banner\">\
+        <img class=\"em_mobile em_wrapper\" src=\"https://mailtrack.io/m.png\" \
+          style=\"display:none\" width=\"0\">\
+        <img class=\"em_mobile\" src=\"https://images.example.test/p.gif\" \
+          style=\"display:none\" width=\"1\" height=\"1\">\
+        </body></html>";
+
+    #[test]
+    fn mobile_only_images_follow_the_remote_image_policy() {
+        let (clean, blocked, trackers) = sanitize_html_reporting(MOBILE_ONLY, true);
+        assert!(
+            clean.contains("src=\"https://images.example.test/m.png\""),
+            "{clean}"
+        );
+        // The known tracking host and the pixel whose size is never reset
+        // stay trackers, also with images allowed.
+        assert!(!clean.contains("mailtrack.io"), "{clean}");
+        assert!(!clean.contains("p.gif"), "{clean}");
+        assert_eq!(trackers.count, 2);
+        assert_eq!(blocked, 0);
+        // With images blocked, the mobile image is blocked remote content,
+        // so Show images is offered for it.
+        let (clean, blocked, trackers) = sanitize_html_reporting(MOBILE_ONLY, false);
+        assert!(!clean.contains("images.example.test/m.png"), "{clean}");
+        assert_eq!(blocked, 1);
+        assert_eq!(trackers.count, 2);
+    }
+
+    #[test]
+    fn mobile_rules_are_read_from_the_sanitized_style_sheet() {
+        // A rule in a comment, one nested in a second `@media` level and one
+        // with a selector the CSS sanitizer does not keep show nothing.
+        for sheet in [
+            "/* @media (max-width:480px){.m{display:block !important}} */",
+            "@media screen{@media (max-width:480px){.m{display:block !important}}}",
+            "@media (max-width:480px){.m\\,x{display:block !important}}",
+        ] {
+            let html = format!(
+                "<style>{sheet}</style><img class=\"m\" \
+                 src=\"https://images.example.test/h.gif\" style=\"display:none\">"
+            );
+            let (clean, _, trackers) = sanitize_html_reporting(&html, true);
+            assert!(!clean.contains("h.gif"), "{sheet}: {clean}");
+            assert_eq!(trackers.count, 1, "{sheet}");
+        }
+    }
 
     #[test]
     fn trackers_are_removed_in_every_mode_and_counted_apart() {

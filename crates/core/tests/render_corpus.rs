@@ -89,6 +89,28 @@ fn a_documents_title_words_do_not_appear_in_the_result() {
     );
 }
 
+/// Mobile-only images keep their source under the remote-image policy, and
+/// a pixel whose size no mobile rule resets stays a tracker (card ux-105,
+/// D101).
+#[test]
+fn mobile_only_images_keep_their_source() {
+    let raw = std::fs::read(corpus_dir().join("syn-mobile-only-images.eml")).unwrap();
+    let allowed = nomailer_core::message::render_with(&raw, true);
+    let html = allowed.html.unwrap();
+    for kept in [
+        "mobile-banner.png",
+        "mobile-photo.png",
+        "desktop-banner.png",
+    ] {
+        assert!(html.contains(kept), "{kept} lost its source");
+    }
+    assert!(!html.contains("open.gif"), "the pixel was loaded");
+    assert_eq!(allowed.trackers.count, 1);
+    let blocked = nomailer_core::message::render_with(&raw, false);
+    assert_eq!(blocked.blocked_remote, 3);
+    assert_eq!(blocked.trackers.count, 1);
+}
+
 /// Layer 2, step one: for each `.eml` in `NOMAILER_RENDER_DIR`, writes the
 /// original HTML part, the rendered document (images allowed, so the comparison can treat pictures alike) and the
 /// results of the invariants into `NOMAILER_RENDER_OUT`, named by index.

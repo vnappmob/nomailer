@@ -1,0 +1,33 @@
+From: Sender <sender@example.test>
+To: Reader <reader@example.test>
+Subject: Synthetic mobile-only-images
+Date: Tue, 08 Dec 2026 09:00:00 +0000
+Message-ID: <syn-mobile-only-images@example.test>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Mobile only</title>
+<style type="text/css">
+.em_main_table { width: 640px; }
+@media only screen and (max-width:480px) {
+  .em_main_table { width: 100% !important; }
+  .em_wrapper { width: 100% !important; height: auto !important; }
+  .em_hide { display: none !important; }
+  .em_mobile { display: block !important; }
+}
+</style></head>
+<body>
+<table class="em_main_table" width="640" cellpadding="0" cellspacing="0" border="0" align="center">
+<tr><td>
+<img class="em_hide" src="https://images.example.test/desktop-banner.png" width="640" alt="Desktop banner" style="display:block;border:0">
+<img class="em_mobile em_wrapper" src="https://images.example.test/mobile-banner.png" width="0" alt="Mobile banner" style="display:none;outline:0 !important;border-width:0">
+<img class="em_mobile em_img" src="https://images.example.test/mobile-photo.png" width="100%" alt="Mobile photo" style="max-width:640px;display:none;width:100%">
+</td></tr>
+<tr><td><p>Spring offers for every screen size.</p></td></tr>
+<tr><td>
+<img class="em_mobile" src="https://images.example.test/open.gif" width="1" height="1" style="display:none">
+</td></tr>
+</table>
+</body></html>
