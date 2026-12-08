@@ -9,6 +9,7 @@
     addDays,
     civilAdd,
     colourIndex,
+    isAllDayLike,
     localText,
     sameDay,
     startOfDay,
@@ -18,6 +19,7 @@
     type View,
     setWeekStart,
   } from "./dates";
+  import { shiftMs, spanLabel } from "./direct";
   import CalendarColourMenu from "./CalendarColourMenu.svelte";
   import { colourStyle } from "./colours";
   import { categoryStyle } from "../lib/categories";
@@ -915,6 +917,12 @@
   const clockText = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const fullSpan = (start: number, end: number) =>
     `${new Date(start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${clockText(start)} – ${clockText(end)}`;
+  /** The time of an occurrence for the "Send the update?" lines: the days for an all-day or multi-day one, else the day and times. */
+  const spanText = (o: Occurrence, start: number, end: number) =>
+    isAllDayLike(o) ? spanLabel(new Date(start), new Date(end - 1)) : fullSpan(start, end);
+  /** The words for where an occurrence went: the day for an all-day one, else the weekday and time. */
+  const whereText = (o: Occurrence, start: number) =>
+    isAllDayLike(o) ? new Date(start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : dayTime(start);
   const quoted = (o: Occurrence) => `“${o.title || "(No title)"}”`;
 
   /** Shows the result with Undo, which Cmd/Ctrl+Z repeats for a minute. */
@@ -959,23 +967,24 @@
             }
             await refresh();
           };
-          if (notify) void askOrRun("move", o.eventId, o.title, back, { now: fullSpan(was.start, was.end), was: fullSpan(now.start, now.end) });
+          if (notify) void askOrRun("move", o.eventId, o.title, back, { now: spanText(o, was.start, was.end), was: spanText(o, now.start, now.end) });
           else void back(false);
         });
       },
-      { now: fullSpan(now.start, now.end), was: fullSpan(was.start, was.end) },
+      { now: spanText(o, now.start, now.end), was: spanText(o, was.start, was.end) },
     );
   }
 
   async function moved(o: Occurrence, delta: number) {
-    const now = { start: o.start + delta * 1000, end: o.end + delta * 1000 };
+    // Whole days keep the time of day across a change to or from summer time.
+    const now = { start: shiftMs(o.start, delta), end: shiftMs(o.end, delta) };
     await retime(
       o,
       now,
       (foreign) =>
         o.recurring
           ? `Moved this ${quoted(o)} only`
-          : `Moved ${quoted(o)} to ${dayTime(now.start)}${foreign ? ". Only your calendar changed" : ""}`,
+          : `Moved ${quoted(o)} to ${whereText(o, now.start)}${foreign ? ". Only your calendar changed" : ""}`,
       (notify) => calendar.moveEvent(o.eventId, o.recurrenceId, delta, notify),
       (notify) => calendar.moveEvent(o.eventId, o.recurrenceId, -delta, notify),
     );
@@ -989,11 +998,11 @@
   }
 
   async function resized(o: Occurrence, startBy: number, endBy: number) {
-    const now = { start: o.start + startBy * 1000, end: o.end + endBy * 1000 };
+    const now = { start: shiftMs(o.start, startBy), end: shiftMs(o.end, endBy) };
     await retime(
       o,
       now,
-      () => (o.recurring ? `Changed this ${quoted(o)} only` : `Changed ${quoted(o)} to ${clockText(now.start)} – ${clockText(now.end)}`),
+      () => (o.recurring ? `Changed this ${quoted(o)} only` : `Changed ${quoted(o)} to ${isAllDayLike(o) ? spanText(o, now.start, now.end) : `${clockText(now.start)} – ${clockText(now.end)}`}`),
       (notify) => shiftTimes(o, startBy, endBy, notify),
       (notify) => shiftTimes(o, -startBy, -endBy, notify),
     );
@@ -1031,8 +1040,8 @@
           location: ev.location,
           start: civilAdd(ev.start, delta),
           end: civilAdd(ev.end, delta),
-          timeZone: ev.timeZone,
-          allDay: false,
+          timeZone: ev.allDay ? null : ev.timeZone,
+          allDay: ev.allDay,
           repeatChanged: false,
           repeat: null,
           reminderChanged: true,
@@ -1048,7 +1057,7 @@
       return;
     }
     await refresh();
-    offerUndo(`Copied ${quoted(o)} to ${dayTime(o.start + delta * 1000)}`, () => void removeCreated(id));
+    offerUndo(`Copied ${quoted(o)} to ${whereText(o, shiftMs(o.start, delta))}`, () => void removeCreated(id));
   }
 
   async function removeCreated(eventId: number) {
@@ -1061,7 +1070,7 @@
   }
 
   /** Enter in the title field of a block made by dragging: saved to the chosen calendar, like Save in the editor. */
-  async function quickCreate(start: Date, end: Date, title: string, calendarId: number) {
+  async function quickCreate(start: Date, end: Date, title: string, calendarId: number, allDay = false) {
     const account = accountOf(calendarId);
     if (!account) return;
     let id: number;
@@ -1075,8 +1084,8 @@
           location: null,
           start: localText(start),
           end: localText(end),
-          timeZone: ZONE,
-          allDay: false,
+          timeZone: allDay ? null : ZONE,
+          allDay,
           repeatChanged: false,
           repeat: null,
           reminderChanged: true,
@@ -1394,6 +1403,15 @@
             s.setHours(9);
             newEvent(s, new Date(s.getTime() + 30 * 60_000));
           }}
+          canMove={mayWrite}
+          canCopy={quickCalendars.length > 0}
+          readOnlyName={calendarName}
+          {quickCalendars}
+          {quickCalendarId}
+          onmove={moved}
+          oncopy={copied}
+          onquickcreate={quickCreate}
+          onmorecreate={(start, end, title, calendarId) => newEvent(start, end, true, title, calendarId)}
         />
       {:else}
         {#key view}

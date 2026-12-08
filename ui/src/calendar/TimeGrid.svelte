@@ -3,8 +3,10 @@
   import type { Occurrence } from "../bridge";
   import { autoScrollSpeed } from "../lib/dragSelect";
   import { IS_MAC } from "../lib/shortcuts";
-  import { DAY_MS, isAllDayLike, layoutDay, minutesInto, onDay, sameDay, type WorkHours } from "./dates";
-  import { columnAt, createRange, lengthText, passedThreshold, pixelsToMinutes, resizeRange, shiftText } from "./direct";
+  import { addDays, isAllDayLike, layoutDay, minutesInto, onDay, sameDay, type WorkHours } from "./dates";
+  import { DAY_SECONDS, columnAt, createRange, daysText, extendRange, lengthText, passedThreshold, pixelsToMinutes, resizeRange, shiftText, spanLabel, spanRange } from "./direct";
+  import DragTip from "./DragTip.svelte";
+  import QuickStrip from "./QuickStrip.svelte";
 
   /**
    * The day, work week and week views: an all-day row over a time grid with
@@ -13,7 +15,10 @@
    * minutes, and to another day; Option (Ctrl outside macOS) copies it; its top
    * and bottom edges change its length; dragging on empty time makes a new
    * event with its title typed in place; a double-click on an empty slot opens
-   * the editor (card ux-114, "Rules for every drag on the calendar").
+   * the editor (card ux-114, "Rules for every drag on the calendar"). The
+   * all-day row takes the same drags by whole days: dragging on empty space
+   * makes an all-day event, the left and right edges of a bar extend or
+   * shorten it, and dragging the bar moves it (slice 2).
    */
   let {
     days,
@@ -66,8 +71,8 @@
     oncopy?: (o: Occurrence, deltaSeconds: number) => void;
     /** A change of length: how far the start and the end moved, in seconds. */
     onresize?: (o: Occurrence, startDeltaSeconds: number, endDeltaSeconds: number) => void;
-    /** Enter in the title field of a block made by dragging. */
-    onquickcreate?: (start: Date, end: Date, title: string, calendarId: number) => void;
+    /** Enter in the title field of a block made by dragging; `allDay` for a bar made in the all-day row (`end` is midnight after the last day). */
+    onquickcreate?: (start: Date, end: Date, title: string, calendarId: number, allDay: boolean) => void;
     /** Opens the event's context menu at a point (right-click, Shift+F10 or the Menu key; card ux-112). */
     onmenu?: (o: Occurrence, x: number, y: number) => void;
   } = $props();
@@ -85,6 +90,9 @@
   const HOUR = 48;
   const SNAP = 15;
   let scroller = $state<HTMLDivElement | null>(null);
+  let gridEl = $state<HTMLDivElement | null>(null);
+  let alldayEl = $state<HTMLDivElement | null>(null);
+  let adEl = $state<HTMLDivElement | null>(null);
   let columnsEl = $state<HTMLDivElement | null>(null);
 
   const timed = $derived(occurrences.filter((o) => !isAllDayLike(o)));
@@ -125,7 +133,8 @@
   // grid keeps them right. Nothing is written until the pointer is released
   // inside the grid.
 
-  type Kind = "move" | "top" | "bottom" | "create";
+  type Kind = "move" | "top" | "bottom" | "create" | "admove" | "adleft" | "adright" | "adcreate";
+  const isAd = (k: Kind): k is "admove" | "adleft" | "adright" | "adcreate" => k.startsWith("ad");
   interface Gesture {
     kind: Kind;
     /** The event, for every kind but create. */
@@ -135,6 +144,9 @@
     el: HTMLElement | null;
     /** The column the press was in. */
     day: number;
+    /** An all-day bar's first and last column in the view. */
+    first: number;
+    last: number;
     /** Client position at the press and now. */
     x0: number;
     y0: number;
@@ -153,7 +165,17 @@
   let raf = 0;
 
   /** The block made by dragging on empty time, with its title field, until Enter, Esc or a click elsewhere. */
-  let quick = $state<{ day: number; start: number; end: number; title: string; calendarId: number; left: number; top: number } | null>(null);
+  let quick = $state<{
+    day: number;
+    start: number;
+    end: number;
+    title: string;
+    calendarId: number;
+    left: number;
+    top: number;
+    /** The columns of a bar made in the all-day row; null for a block in the time grid. */
+    ad: { first: number; last: number } | null;
+  } | null>(null);
   let quickInput = $state<HTMLInputElement | null>(null);
 
   const canCreate = $derived(quickCalendars.length > 0);
@@ -174,7 +196,7 @@
   /** The time axis of one gesture, derived from the pointer and the grid's box. */
   const live = $derived.by(() => {
     void scrollTick;
-    if (!g || !g.moved || !columnsEl) return null;
+    if (!g || !g.moved || !columnsEl || isAd(g.kind)) return null;
     const box = columnsEl.getBoundingClientRect();
     const colW = box.width / days.length;
     const day = days[g.day];
@@ -202,6 +224,61 @@
 
   /** What the lifted block of a moving event is shifted by, in pixels. */
   const liftOffset = $derived(live && live.kind === "move" ? { x: live.shiftDays * live.colW, y: (live.shiftMin / 60) * HOUR } : null);
+
+  // ---- the all-day row: the same gestures by whole days ------------------------
+
+  function adDayAt(clientX: number): number {
+    const box = adEl?.getBoundingClientRect();
+    return box ? columnAt(clientX - box.left, adEl?.clientWidth ?? box.width, days.length) : 0;
+  }
+
+  const dayOf = (i: number) => addDays(days[0] ?? new Date(), i);
+
+  /** The columns of the bar being made, moved or extended, from the pointer. */
+  const liveAd = $derived.by(() => {
+    if (!g || !g.moved || !isAd(g.kind) || !adEl) return null;
+    const here = adDayAt(g.x);
+    const copying = g.kind === "admove" && g.copy && canCopy && g.o !== null;
+    const denied = g.kind === "admove" && g.o !== null && !canMove(g.o) && !copying;
+    const was = { first: g.first, last: g.last };
+    if (g.kind === "adcreate") return { kind: g.kind, ...spanRange(g.day, here), shift: 0, copying, denied, was };
+    if (g.kind === "admove") {
+      const shift = here - g.day;
+      return { kind: g.kind, first: g.first + shift, last: g.last + shift, shift, copying, denied, was };
+    }
+    const r = extendRange(g.kind === "adleft" ? "left" : "right", g.first, g.last, here, 0, days.length - 1);
+    return { kind: g.kind, ...r, shift: 0, copying, denied, was };
+  });
+
+  /** What the drag in progress is doing, for the pointer: either row. */
+  const lv = $derived(live ?? liveAd);
+
+  /** The live label of the all-day row. */
+  const adTip = $derived.by((): { a: string; b?: string } | null => {
+    const l = liveAd;
+    if (!l || !g) return null;
+    if (g.outside) return { a: "Release to cancel" };
+    if (l.denied && g.o) {
+      return { a: `Can't move: ${readOnlyName?.(g.o) ?? "this calendar"} is read-only.`, b: canCopy ? `${copyName}-drag makes a copy in your calendar.` : undefined };
+    }
+    const n = l.last - l.first + 1;
+    const span = spanLabel(dayOf(l.first), dayOf(l.last));
+    if (l.kind === "adcreate") return { a: span, b: `${daysText(n)} · all day` };
+    if (l.kind === "adleft" || l.kind === "adright") {
+      const wasN = l.was.last - l.was.first + 1;
+      return { a: span, b: `${daysText(n)}${n !== wasN ? ` (was ${wasN})` : ""}` };
+    }
+    if (l.copying) return { a: `Copy · ${span}` };
+    return { a: span, b: l.shift !== 0 ? `Same length, ${shiftText(l.shift, 0)}` : undefined };
+  });
+
+  const adTipAt = $derived.by(() => {
+    if (!adTip || !g || !alldayEl) return null;
+    const box = alldayEl.getBoundingClientRect();
+    const x = g.x - box.left;
+    const flip = x > box.width - 220;
+    return { left: flip ? x - 14 : x + 14, flip };
+  });
 
   function at(day: number, minutes: number): number {
     const d = new Date(days[Math.min(Math.max(day, 0), days.length - 1)] ?? days[0]!);
@@ -251,10 +328,10 @@
     return m;
   });
 
-  function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, day: number, el: HTMLElement | null) {
+  function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, day: number, el: HTMLElement | null, first = 0, last = 0) {
     if (e.button !== 0) return;
     quick = null;
-    g = { kind, o, key: o ? keyOf(o) : "", el, day, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
+    g = { kind, o, key: o ? keyOf(o) : "", el, day, first, last, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -279,7 +356,7 @@
   }
 
   function inside(x: number, y: number): boolean {
-    const r = scroller?.getBoundingClientRect();
+    const r = (g && isAd(g.kind) ? gridEl : scroller)?.getBoundingClientRect();
     return !r || (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
   }
 
@@ -307,7 +384,7 @@
   function autoscroll() {
     if (!g) return;
     const r = scroller?.getBoundingClientRect();
-    if (r && scroller && g.moved && inside(g.x, g.y)) {
+    if (r && scroller && g.moved && !isAd(g.kind) && inside(g.x, g.y)) {
       const v = autoScrollSpeed(g.y, r.top, r.bottom);
       if (v !== 0) scroller.scrollTop += v;
     }
@@ -317,10 +394,15 @@
   function finish(e: PointerEvent) {
     const cur = g;
     const l = live;
+    const la = liveAd;
     end();
     if (!cur) return;
     if (!cur.moved) {
       if (cur.o && cur.el) onselect(cur.o, cur.el);
+      return;
+    }
+    if (isAd(cur.kind)) {
+      finishAd(cur, la);
       return;
     }
     if (cur.outside || !l || l.denied) return;
@@ -340,6 +422,58 @@
     const s = (l.start - was.start) * 60;
     const d = (l.end - was.end) * 60;
     if (s !== 0 || d !== 0) onresize?.(o, s, d);
+  }
+
+  /** Releases a drag in the all-day row. */
+  function finishAd(cur: Gesture, l: typeof liveAd) {
+    if (cur.outside || !l || l.denied) return;
+    // A drag inside one day makes nothing; the double-click makes a one-day event.
+    if (cur.kind === "adcreate") {
+      if (l.last > l.first) openQuickAd(l.first, l.last);
+      return;
+    }
+    const o = cur.o!;
+    if (cur.kind === "admove") {
+      if (l.shift === 0) return;
+      if (l.copying) oncopy?.(o, l.shift * DAY_SECONDS);
+      else onmove(o, l.shift * DAY_SECONDS);
+      return;
+    }
+    const s = (l.first - l.was.first) * DAY_SECONDS;
+    const d = (l.last - l.was.last) * DAY_SECONDS;
+    if (s !== 0 || d !== 0) onresize?.(o, s, d);
+  }
+
+  function adDown(e: PointerEvent, a: { o: Occurrence; first: number; last: number }) {
+    begin("admove", e, a.o, adDayAt(e.clientX), e.currentTarget as HTMLElement, a.first, a.last);
+  }
+
+  function adEdge(e: PointerEvent, which: "adleft" | "adright", a: { o: Occurrence; first: number; last: number }) {
+    e.stopPropagation();
+    begin(which, e, a.o, which === "adleft" ? a.first : a.last, e.currentTarget as HTMLElement, a.first, a.last);
+  }
+
+  function pressAdEmpty(e: PointerEvent) {
+    if (e.target !== e.currentTarget || !canCreate) return;
+    begin("adcreate", e, null, adDayAt(e.clientX), null);
+  }
+
+  async function openQuickAd(first: number, last: number) {
+    const STRIP = 316;
+    const width = adEl?.clientWidth ?? 0;
+    const left = (first / days.length) * width + (alldayEl && adEl ? adEl.getBoundingClientRect().left - alldayEl.getBoundingClientRect().left : 0);
+    quick = {
+      day: first,
+      start: 0,
+      end: 0,
+      title: "",
+      calendarId: quickCalendarId ?? quickCalendars[0]?.id ?? 0,
+      left: Math.max(0, Math.min(left, (alldayEl?.clientWidth ?? width) - STRIP)),
+      top: 0,
+      ad: { first, last },
+    };
+    await tick();
+    quickInput?.focus();
   }
 
   function down(e: PointerEvent, o: Occurrence, day: number) {
@@ -370,12 +504,14 @@
       calendarId: quickCalendarId ?? quickCalendars[0]?.id ?? 0,
       left: Math.max(0, Math.min(colLeft, width - STRIP)),
       top: box && top + 84 > 24 * HOUR ? (start / 60) * HOUR - 90 : top,
+      ad: null,
     };
     await tick();
     quickInput?.focus();
   }
 
   function quickDates(q: NonNullable<typeof quick>): [Date, Date] {
+    if (q.ad) return [new Date(at(q.ad.first, 0)), addDays(new Date(at(q.ad.last, 0)), 1)];
     return [new Date(at(q.day, q.start)), new Date(at(q.day, q.end))];
   }
 
@@ -384,7 +520,7 @@
     if (!q || q.title.trim() === "") return;
     quick = null;
     const [s, e] = quickDates(q);
-    onquickcreate?.(s, e, q.title.trim(), q.calendarId);
+    onquickcreate?.(s, e, q.title.trim(), q.calendarId, q.ad !== null);
   }
 
   function moreOptions() {
@@ -392,7 +528,7 @@
     if (!q) return;
     quick = null;
     const [s, e] = quickDates(q);
-    oncreate(s, e, false, q.title.trim(), q.calendarId);
+    oncreate(s, e, q.ad !== null, q.title.trim(), q.calendarId);
   }
 
   function quickKey(e: KeyboardEvent) {
@@ -439,7 +575,7 @@
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const i = Math.min(days.length - 1, Math.max(0, Math.floor(((e.clientX - box.left) / box.width) * days.length)));
     const day = days[i];
-    if (day) oncreate(day, new Date(day.getTime() + DAY_MS), true);
+    if (day) oncreate(day, addDays(day, 1), true);
   }
 
   function offHours(day: Date): { top: number; height: number }[] {
@@ -453,11 +589,13 @@
 
 <div
   class="grid"
-  class:g-move={g?.moved && live?.kind === "move" && !live.denied && !live.copying && !g.outside}
-  class:g-copy={g?.moved && live?.copying && !g.outside}
-  class:g-denied={g?.moved && (live?.denied || g.outside)}
-  class:g-resize={g?.moved && (live?.kind === "top" || live?.kind === "bottom") && !g.outside}
-  class:g-create={g?.moved && live?.kind === "create" && !g.outside}
+  bind:this={gridEl}
+  class:g-move={g?.moved && (lv?.kind === "move" || lv?.kind === "admove") && !lv.denied && !lv.copying && !g.outside}
+  class:g-copy={g?.moved && lv?.copying && !g.outside}
+  class:g-denied={g?.moved && (lv?.denied || g.outside)}
+  class:g-resize={g?.moved && (lv?.kind === "top" || lv?.kind === "bottom") && !g.outside}
+  class:g-hresize={g?.moved && (lv?.kind === "adleft" || lv?.kind === "adright") && !g.outside}
+  class:g-create={g?.moved && (lv?.kind === "create" || lv?.kind === "adcreate") && !g.outside}
   style:--days={days.length}
 >
   <div class="head">
@@ -469,27 +607,70 @@
       >
     {/each}
   </div>
-  <div class="allday">
+  <div class="allday" bind:this={alldayEl}>
     <span class="gutter label">all day</span>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="allday-items" ondblclick={(e) => e.target === e.currentTarget && allDayCreate(e)}>
+    <div
+      class="allday-items"
+      class:creatable={canCreate}
+      bind:this={adEl}
+      onpointerdown={pressAdEmpty}
+      ondblclick={(e) => e.target === e.currentTarget && allDayCreate(e)}
+    >
       {#each allDay as a (keyOf(a.o))}
+        {@const key = keyOf(a.o)}
+        {@const mine = g?.key === key && g.moved && liveAd}
+        {@const lifted = !!mine && mine.kind !== "adcreate" && !mine.copying && !mine.denied}
+        {@const lo = mine && lifted ? Math.max(0, mine.first) : a.first}
+        {@const hi = mine && lifted ? Math.min(days.length - 1, mine.last) : a.last}
+        {@const writable = canMove(a.o)}
+        {@const startsHere = a.o.start >= (days[a.first]?.getTime() ?? 0)}
+        {@const endsHere = a.o.end <= addDays(days[a.last] ?? new Date(0), 1).getTime()}
+        {#if lifted}
+          <span class="ad-ghost" style={styleOf(a.o)} style:grid-column="{a.first + 1} / {a.last + 2}" aria-hidden="true"></span>
+        {/if}
         <button
           class="event allday-event"
-          class:selected={selectedKey === keyOf(a.o)}
+          class:writable
+          class:lifted
+          class:selected={selectedKey === key}
           class:tentative={a.o.myStatus === "tentative" || a.o.showAs === "tentative"}
           class:free={a.o.showAs === "free"}
           class:cancelled={a.o.status === "cancelled"}
           style={styleOf(a.o)}
-          style:grid-column="{a.first + 1} / {a.last + 2}"
+          style:grid-column="{lo + 1} / {hi + 2}"
           title={a.o.title}
-          onclick={(e) => onselect(a.o, e.currentTarget)}
+          onpointerdown={(e) => adDown(e, a)}
+          onclick={(e) => e.detail === 0 && onselect(a.o, e.currentTarget)}
           oncontextmenu={(e) => menuAt(e, a.o)}
           onkeydown={(e) => menuKey(e) && menuAt(e, a.o)}
-          ondblclick={() => onopen(a.o)}><span class="title">{#if a.o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{a.o.title || "(No title)"}</span></button
+          ondblclick={() => onopen(a.o)}
         >
+          {#if writable && startsHere}<span class="hdl l" data-edge="left" onpointerdown={(e) => adEdge(e, "adleft", a)} aria-hidden="true"></span>{/if}
+          <span class="title">{#if a.o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{a.o.title || "(No title)"}</span>
+          {#if writable && endsHere}<span class="hdl r" data-edge="right" onpointerdown={(e) => adEdge(e, "adright", a)} aria-hidden="true"></span>{/if}
+        </button>
+        {#if mine && mine.copying}
+          <span class="event allday-event copy-clone lifted" style={styleOf(a.o)} style:grid-column="{Math.max(0, mine.first) + 1} / {Math.min(days.length - 1, mine.last) + 2}" aria-hidden="true"
+            ><span class="title">{a.o.title || "(No title)"}</span></span
+          >
+        {/if}
       {/each}
+      {#if g?.moved && liveAd?.kind === "adcreate" && !g.outside}
+        <div class="adnew" data-new-block style:grid-column="{liveAd.first + 1} / {liveAd.last + 2}"><span class="in ph">New all-day event</span></div>
+      {/if}
+      {#if quick?.ad}
+        <div class="adnew" data-quick data-new-block style:grid-column="{quick.ad.first + 1} / {quick.ad.last + 2}">
+          <input class="in" bind:this={quickInput} bind:value={quick.title} placeholder="New all-day event" aria-label="Event title" onkeydown={quickKey} />
+        </div>
+      {/if}
     </div>
+    {#if adTip && adTipAt}
+      <DragTip a={adTip.a} b={adTip.b} left={adTipAt.left} top={alldayEl?.clientHeight ?? 30} flip={adTipAt.flip} />
+    {/if}
+    {#if quick?.ad}
+      <QuickStrip calendars={quickCalendars} bind:calendarId={quick.calendarId} style="left:{quick.left}px;top:{(alldayEl?.clientHeight ?? 30) + 6}px" onmore={moreOptions} onkeydown={quickKey} />
+    {/if}
   </div>
   <div class="scroll" bind:this={scroller} onscroll={() => scrollTick++}>
     <div class="body" style:height="{24 * HOUR}px">
@@ -609,7 +790,7 @@
                 <small>{time(at(i, live.start))} – {time(at(i, live.end))}</small>
               </div>
             {/if}
-            {#if quick && quick.day === i}
+            {#if quick && !quick.ad && quick.day === i}
               <div class="newblock" data-quick data-new-block style:top="{(quick.start / 60) * HOUR}px" style:height="{((quick.end - quick.start) / 60) * HOUR - 2}px">
                 <input
                   class="in"
@@ -628,33 +809,10 @@
           </div>
         {/each}
         {#if tipText && labelAt}
-          <div
-            class="drag-tip"
-            class:flip={labelAt.flip}
-            style:left="{labelAt.left}px"
-            style:top="{labelAt.top}px"
-            role="status"
-          >
-            {tipText.a}{#if tipText.b}<small>{tipText.b}</small>{/if}
-          </div>
+          <DragTip a={tipText.a} b={tipText.b} left={labelAt.left} top={labelAt.top} flip={labelAt.flip} />
         {/if}
-        {#if quick}
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="strip" data-quick style:left="{quick.left}px" style:top="{quick.top}px" onkeydown={quickKey}>
-            <select aria-label="Calendar" bind:value={quick.calendarId}>
-              {#each [...new Set(quickCalendars.map((c) => c.group))] as group (group)}
-                {#if group}
-                  <optgroup label={group}>
-                    {#each quickCalendars.filter((c) => c.group === group) as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
-                  </optgroup>
-                {:else}
-                  {#each quickCalendars.filter((c) => c.group === null) as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
-                {/if}
-              {/each}
-            </select>
-            <button type="button" class="more" onclick={moreOptions}>More options</button>
-            <span class="keys"><kbd>Enter</kbd> Save <kbd>Esc</kbd> Cancel</span>
-          </div>
+        {#if quick && !quick.ad}
+          <QuickStrip calendars={quickCalendars} bind:calendarId={quick.calendarId} style="left:{quick.left}px;top:{quick.top}px" onmore={moreOptions} onkeydown={quickKey} />
         {/if}
       </div>
     </div>
@@ -963,75 +1121,6 @@
     color: var(--text-secondary);
     font-variant-numeric: tabular-nums;
   }
-  .strip {
-    position: absolute;
-    z-index: 11;
-    box-sizing: border-box;
-    width: 316px;
-    max-width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3) var(--space-5);
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-md);
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-2);
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
-  .strip select {
-    min-width: 0;
-    max-width: 180px;
-  }
-  .strip .more {
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--accent);
-    font-weight: var(--weight-strong);
-    min-height: 0;
-  }
-  .strip .keys {
-    margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--text-xs);
-    color: var(--text-tertiary);
-  }
-  .strip kbd {
-    font: inherit;
-    padding: 0 var(--space-2);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
-  }
-  /* The live label: tooltip style, beside the pointer. */
-  .drag-tip {
-    position: absolute;
-    z-index: 12;
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
-    background: var(--text);
-    color: var(--surface);
-    box-shadow: var(--shadow-2);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    line-height: 1.35;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    pointer-events: none;
-  }
-  .drag-tip.flip {
-    transform: translateX(-100%);
-  }
-  .drag-tip small {
-    display: block;
-    font-weight: 500;
-    opacity: 0.8;
-  }
   /* The two times being chosen, in the hour gutter. */
   .mark {
     position: absolute;
@@ -1065,10 +1154,107 @@
   .g-resize :global(*) {
     cursor: ns-resize !important;
   }
+  .g-hresize,
+  .g-hresize :global(*) {
+    cursor: ew-resize !important;
+  }
+  .allday {
+    position: relative;
+  }
   .allday-event {
+    position: relative;
     margin: 2px;
     justify-content: center;
     min-height: 22px;
+    touch-action: none;
+  }
+  .allday-event.writable {
+    cursor: move;
+  }
+  .allday-event.lifted {
+    z-index: 5;
+    box-shadow: 0 0 0 2px var(--c), var(--shadow-2);
+    opacity: 0.92;
+  }
+  /* Where the bar was: dashed, in the calendar's colour. */
+  .ad-ghost {
+    margin: 2px;
+    box-sizing: border-box;
+    min-height: 22px;
+    border: 1.5px dashed var(--c);
+    border-radius: calc(var(--radius-sm) + 1px);
+    background: color-mix(in srgb, var(--c) 7%, transparent);
+    pointer-events: none;
+  }
+  /* The bar made by dragging on the row, then holding the title field. */
+  .adnew {
+    margin: 2px;
+    box-sizing: border-box;
+    min-height: 22px;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--space-3);
+    border-radius: calc(var(--radius-sm) + 1px);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+    font-size: var(--text-sm);
+    color: var(--text);
+    z-index: 3;
+  }
+  .adnew .in {
+    width: 100%;
+    min-height: 20px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: var(--weight-strong);
+    box-shadow: none;
+  }
+  .adnew .in.ph,
+  .adnew .in::placeholder {
+    color: var(--text-tertiary);
+    font-weight: 500;
+  }
+  /* The left and right edges of an all-day bar: a 6 px grab area; the 4 x 14 px handle shows on hover and while it is selected. */
+  .hdl {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: ew-resize;
+    z-index: 1;
+  }
+  .hdl.l {
+    left: 0;
+  }
+  .hdl.r {
+    right: 0;
+  }
+  .hdl::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    width: 4px;
+    height: 14px;
+    margin-top: -7px;
+    border-radius: 2px;
+    background: var(--c);
+    box-shadow: 0 0 0 1.5px var(--surface);
+    opacity: 0;
+  }
+  .hdl.l::after {
+    left: -1px;
+  }
+  .hdl.r::after {
+    right: -1px;
+  }
+  .allday-event:hover .hdl::after,
+  .allday-event.selected .hdl::after,
+  .allday-event.lifted .hdl::after {
+    opacity: 1;
   }
   .now {
     position: absolute;

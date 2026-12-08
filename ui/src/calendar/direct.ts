@@ -1,10 +1,11 @@
 /**
- * The arithmetic of direct manipulation in the time grid (card ux-114, "Rules
- * for every drag on the calendar" in the Design Reference): 15-minute steps,
- * the shortest event, the create and resize ranges, and the words of the live
- * label and the Undo notices. Pure functions; the grid reads the pointer and
- * draws, these decide.
+ * The arithmetic of direct manipulation on the calendar (card ux-114, "Rules
+ * for every drag on the calendar" in the Design Reference): 15-minute steps in
+ * the time grid, whole days in Month and the all-day row, the shortest event,
+ * the create and resize ranges, and the words of the live label and the Undo
+ * notices. Pure functions; the views read the pointer and draw, these decide.
  */
+import { addDays } from "./dates.ts";
 
 /** Minutes per step: the move's step, and the create and resize steps. */
 export const SNAP = 15;
@@ -84,4 +85,71 @@ export function shiftText(days: number, minutes: number): string {
 
 function clamp(n: number, lo: number, hi: number): number {
   return Math.min(Math.max(n, lo), hi);
+}
+
+// ---- whole days: Month and the all-day row (slice 2) ---------------------------
+
+/** Seconds in a civil day, the unit of a move by days. */
+export const DAY_SECONDS = 86_400;
+
+/**
+ * The cell of a grid of equal cells under a point, as an index into the cells
+ * in reading order, kept inside the grid: a point above, below or beside it
+ * counts as the nearest cell. `grid` is the box of the cells (the header row
+ * and a week-number column excluded) and `cellHeight` the height of one row.
+ */
+export function cellAt(
+  x: number,
+  y: number,
+  grid: { left: number; top: number; width: number; cellHeight: number },
+  columns: number,
+  rows: number,
+): number {
+  if (columns <= 0 || rows <= 0 || grid.width <= 0 || grid.cellHeight <= 0) return 0;
+  const col = columnAt(x - grid.left, grid.width, columns);
+  const row = clamp(Math.floor((y - grid.top) / grid.cellHeight), 0, rows - 1);
+  return row * columns + col;
+}
+
+/** The days from `a` to `b` as calendar days, whole across a change to or from summer time. */
+export function daysBetween(a: Date, b: Date): number {
+  return Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 86_400_000);
+}
+
+/**
+ * `ms` moved by `seconds` on the viewer's wall clock: whole days keep the time
+ * of day across a change to or from summer time, the rest is added as it is.
+ */
+export function shiftMs(ms: number, seconds: number): number {
+  const days = Math.trunc(seconds / DAY_SECONDS);
+  return addDays(new Date(ms), days).getTime() + (seconds - days * DAY_SECONDS) * 1000;
+}
+
+/** The days from the pressed one to the one under the pointer, first to last, in either direction. */
+export function spanRange(anchor: number, current: number): { first: number; last: number } {
+  return { first: Math.min(anchor, current), last: Math.max(anchor, current) };
+}
+
+/**
+ * The days after dragging one end of a bar of days to `pointer` (a day index):
+ * the other end stays and the bar keeps at least one day. `lo` and `hi` are the
+ * first and last day the view shows.
+ */
+export function extendRange(edge: "left" | "right", first: number, last: number, pointer: number, lo: number, hi: number): { first: number; last: number } {
+  if (edge === "right") return { first, last: clamp(pointer, first, Math.max(hi, last)) };
+  return { first: clamp(pointer, Math.min(lo, first), last), last };
+}
+
+/** "1 day", "3 days". */
+export function daysText(n: number): string {
+  return Math.abs(n) === 1 ? "1 day" : `${Math.abs(n)} days`;
+}
+
+const dayFormat = (d: Date, month: boolean): string =>
+  d.toLocaleDateString(undefined, month ? { weekday: "short", day: "numeric", month: "short" } : { weekday: "short", day: "numeric" });
+
+/** "Thu 26 Nov", or "Mon 9 – Wed 11 Nov" over several days (the month on both ends when it differs). */
+export function spanLabel(first: Date, last: Date): string {
+  if (daysBetween(first, last) <= 0) return dayFormat(first, true);
+  return `${dayFormat(first, first.getMonth() !== last.getMonth())} – ${dayFormat(last, true)}`;
 }

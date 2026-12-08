@@ -1,11 +1,19 @@
 <script lang="ts">
+  import { onDestroy, tick } from "svelte";
   import type { Occurrence } from "../bridge";
-  import { isAllDayLike, onDay, rowWeek, sameDay } from "./dates";
+  import { IS_MAC } from "../lib/shortcuts";
+  import { addDays, isAllDayLike, onDay, rowWeek, sameDay } from "./dates";
+  import { DAY_SECONDS, cellAt, daysText, passedThreshold, shiftText, spanLabel, spanRange } from "./direct";
+  import DragTip from "./DragTip.svelte";
+  import QuickStrip from "./QuickStrip.svelte";
 
   /**
    * The month view: whole weeks, each day listing its events (all-day ones
    * first). The day number opens the day; a double-click on a day creates an
-   * event on it.
+   * event on it. Dragging an event to another day moves it, keeping its time
+   * of day and, for an all-day or multi-day event, its length; Option (Ctrl
+   * outside macOS) copies it; dragging on empty space across days makes an
+   * all-day event with its title typed in place (card ux-114, slice 2).
    */
   let {
     days,
@@ -16,11 +24,20 @@
     keyOf,
     styleOf,
     weekNumbers = false,
+    canMove,
+    canCopy = false,
+    readOnlyName,
+    quickCalendars = [],
+    quickCalendarId = null,
     onselect,
     onopen,
     onmenu,
     onday,
     oncreate,
+    onmove,
+    oncopy,
+    onquickcreate,
+    onmorecreate,
   }: {
     days: Date[];
     month: number;
@@ -32,24 +49,44 @@
     styleOf: (o: Occurrence) => string;
     /** A column with the ISO week number of each row. */
     weekNumbers?: boolean;
+    canMove?: (o: Occurrence) => boolean;
+    /** Some calendar takes a copy: Option-drag copies out of a read-only calendar. */
+    canCopy?: boolean;
+    /** The name of the event's calendar, for "Can't move: … is read-only". */
+    readOnlyName?: (o: Occurrence) => string;
+    /** The calendars a new event may go to; none: dragging on empty space does nothing. */
+    quickCalendars?: { id: number; name: string; group: string | null }[];
+    /** The calendar a new event goes to first (card ux-89). */
+    quickCalendarId?: number | null;
     onselect: (o: Occurrence, anchor: HTMLElement) => void;
     onopen: (o: Occurrence) => void;
     /** Opens the event's context menu at a point (card ux-112). */
     onmenu?: (o: Occurrence, x: number, y: number) => void;
     onday: (day: Date) => void;
     oncreate: (day: Date) => void;
+    /** The event moved `deltaSeconds` (whole days, on its own clock). */
+    onmove?: (o: Occurrence, deltaSeconds: number) => void;
+    /** A copy of the event, `deltaSeconds` later (negative: earlier). */
+    oncopy?: (o: Occurrence, deltaSeconds: number) => void;
+    /** Enter in the title field of a bar made by dragging: an all-day event from `start` to `end` (midnight after the last day). */
+    onquickcreate?: (start: Date, end: Date, title: string, calendarId: number, allDay: boolean) => void;
+    /** More options in the strip: the editor, with the days, the title and the calendar chosen. */
+    onmorecreate?: (start: Date, end: Date, title: string, calendarId: number) => void;
   } = $props();
 
   function menuAt(e: MouseEvent | KeyboardEvent, o: Occurrence) {
     if (!onmenu) return;
     e.preventDefault();
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    if (e instanceof MouseEvent) onmenu(o, e.clientX, e.clientY);
+    if (e instanceof MouseEvent && e.type === "contextmenu") onmenu(o, e.clientX, e.clientY);
     else onmenu(o, box.left, box.bottom);
   }
 
   const MAX = 3;
+  const COLUMNS = 7;
   const head = $derived(days.slice(0, 7).map((d) => d.toLocaleDateString(undefined, { weekday: "short" })));
+  const rows = $derived(Math.max(1, days.length / COLUMNS));
+  const offset = $derived(weekNumbers ? 1 : 0);
   const perDay = $derived(
     days.map((d) =>
       occurrences
@@ -62,22 +99,292 @@
     return new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   }
 
+  // ---- direct manipulation (card ux-114, slice 2) -----------------------------------
+  //
+  // One gesture at a time, tracked from the window's pointer events so it
+  // survives leaving the cell it began in. The unit is a day: the cell under
+  // the pointer, as an index into `days`. Nothing is written until the pointer
+  // is released inside the grid.
+
+  type Kind = "move" | "create";
+  interface Gesture {
+    kind: Kind;
+    o: Occurrence | null;
+    key: string;
+    /** The element a click selects from. */
+    el: HTMLElement | null;
+    /** The cell the press was in. */
+    idx: number;
+    /** The cells the event covers in this view. */
+    first: number;
+    last: number;
+    x0: number;
+    y0: number;
+    x: number;
+    y: number;
+    moved: boolean;
+    copy: boolean;
+    /** The pointer is outside the grid: release cancels. */
+    outside: boolean;
+  }
+
+  let g = $state<Gesture | null>(null);
+  let monthEl = $state<HTMLDivElement | null>(null);
+  let cellEls = $state<(HTMLElement | undefined)[]>([]);
+  let quickInput = $state<HTMLInputElement | null>(null);
+  /** The bar made by dragging across days, with its title field, until Enter, Esc or a click elsewhere. */
+  let quick = $state<{ first: number; last: number; title: string; calendarId: number } | null>(null);
+
+  const canCreate = $derived(quickCalendars.length > 0);
+  const copyKey = (e: { altKey: boolean; ctrlKey: boolean }) => (IS_MAC ? e.altKey : e.ctrlKey);
+  const copyName = IS_MAC ? "Option" : "Ctrl";
+
+  /** The cell under a client point, kept inside the grid. */
+  function cellIndex(x: number, y: number): number {
+    const a = cellEls[0]?.getBoundingClientRect();
+    const b = cellEls[COLUMNS - 1]?.getBoundingClientRect();
+    if (!a || !b) return 0;
+    return cellAt(x, y, { left: a.left, top: a.top, width: b.right - a.left, cellHeight: a.height }, COLUMNS, rows);
+  }
+
+  /** The cells an occurrence covers in this view. */
+  function cellsOf(o: Occurrence): { first: number; last: number } {
+    let first = -1;
+    let last = -1;
+    days.forEach((d, i) => {
+      if (onDay(o, d)) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    });
+    return { first: Math.max(first, 0), last: Math.max(last, 0) };
+  }
+
+  const live = $derived.by(() => {
+    if (!g || !g.moved) return null;
+    const here = cellIndex(g.x, g.y);
+    if (g.kind === "create") return { kind: "create" as const, ...spanRange(g.idx, here), shift: 0, copying: false, denied: false };
+    const shift = here - g.idx;
+    const copying = g.copy && canCopy && g.o !== null;
+    const denied = g.o !== null && !(canMove?.(g.o) ?? true) && !copying;
+    return { kind: "move" as const, first: g.first + shift, last: g.last + shift, shift, copying, denied };
+  });
+
+  const clampCell = (i: number) => Math.min(Math.max(i, 0), days.length - 1);
+  const dayAtCell = (i: number) => days[clampCell(i)] ?? days[0] ?? new Date();
+
+  const tipText = $derived.by((): { a: string; b?: string } | null => {
+    const l = live;
+    if (!l || !g) return null;
+    if (g.outside) return { a: "Release to cancel" };
+    if (l.denied && g.o) {
+      return { a: `Can't move: ${readOnlyName?.(g.o) ?? "this calendar"} is read-only.`, b: canCopy ? `${copyName}-drag makes a copy in your calendar.` : undefined };
+    }
+    const n = l.last - l.first + 1;
+    if (l.kind === "create") return n > 1 ? { a: spanLabel(dayAtCell(l.first), dayAtCell(l.last)), b: `${daysText(n)} · all day` } : null;
+    if (l.shift === 0 || !g.o) return null;
+    const whole = isAllDayLike(g.o);
+    const where = whole
+      ? spanLabel(dayAtCell(l.first), dayAtCell(l.last))
+      : `${dayAtCell(l.first).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} · ${time(g.o.start)} – ${time(g.o.end)}`;
+    const how = `${whole ? "Same length" : "Same time"}, ${shiftText(l.shift, 0)}`;
+    return l.copying ? { a: `Copy · ${where}`, b: how } : { a: where, b: how };
+  });
+
+  const tipAt = $derived.by(() => {
+    if (!tipText || !g || !monthEl) return null;
+    const box = monthEl.getBoundingClientRect();
+    const x = g.x - box.left;
+    const flip = x > box.width - 240;
+    return { left: flip ? x - 14 : x + 14, top: Math.max(0, g.y - box.top + 14), flip };
+  });
+
+  /** The bar being made, one piece for each week it covers. */
+  const bar = $derived.by(() => {
+    const r = quick ?? (live?.kind === "create" && !g?.outside && live.last > live.first ? live : null);
+    if (!r) return [];
+    const out: { row: number; c0: number; n: number; head: boolean }[] = [];
+    for (let w = Math.floor(r.first / COLUMNS); w <= Math.floor(r.last / COLUMNS); w++) {
+      const c0 = w === Math.floor(r.first / COLUMNS) ? r.first % COLUMNS : 0;
+      const c1 = w === Math.floor(r.last / COLUMNS) ? r.last % COLUMNS : COLUMNS - 1;
+      out.push({ row: w, c0, n: c1 - c0 + 1, head: w === Math.floor(r.first / COLUMNS) });
+    }
+    return out;
+  });
+
+  const moving = $derived(live && live.kind === "move" && !live.denied && !g?.outside && live.shift !== 0 ? live : null);
+
+  function inCells(i: number): "drop" | "pick" | "" {
+    if (!live || g?.outside || live.denied) return "";
+    if (live.kind === "create") return live.last > live.first && i >= live.first && i <= live.last ? "pick" : "";
+    return live.shift !== 0 && i >= live.first && i <= live.last ? "drop" : "";
+  }
+
+  function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, idx: number, el: HTMLElement | null) {
+    if (e.button !== 0) return;
+    quick = null;
+    const span = o ? cellsOf(o) : { first: idx, last: idx };
+    g = { kind, o, key: o ? keyOf(o) : "", el, idx, ...span, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // A pointer the browser no longer tracks; the window's listeners still end the gesture.
+    }
+    window.addEventListener("pointermove", track);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", end);
+    window.addEventListener("keydown", gestureKey, true);
+    window.addEventListener("keyup", gestureKey, true);
+  }
+
+  function end() {
+    g = null;
+    window.removeEventListener("pointermove", track);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("keydown", gestureKey, true);
+    window.removeEventListener("keyup", gestureKey, true);
+  }
+
+  function inside(x: number, y: number): boolean {
+    const r = monthEl?.getBoundingClientRect();
+    return !r || (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  }
+
+  function track(e: PointerEvent) {
+    if (!g) return;
+    const moved = g.moved || passedThreshold(e.clientX - g.x0, e.clientY - g.y0);
+    g = { ...g, x: e.clientX, y: e.clientY, moved, copy: copyKey(e), outside: moved && !inside(e.clientX, e.clientY) };
+  }
+
+  function gestureKey(e: KeyboardEvent) {
+    if (!g) return;
+    if (e.key === "Escape" && e.type === "keydown") {
+      e.stopPropagation();
+      end();
+    } else if (e.key === (IS_MAC ? "Alt" : "Control")) {
+      g = { ...g, copy: e.type === "keydown" };
+    }
+  }
+
+  function finish() {
+    const cur = g;
+    const l = live;
+    end();
+    if (!cur) return;
+    if (!cur.moved) {
+      if (cur.o && cur.el) onselect(cur.o, cur.el);
+      return;
+    }
+    if (cur.outside || !l || l.denied) return;
+    // A drag inside one cell makes nothing; the double-click makes an event.
+    if (cur.kind === "create") {
+      if (l.last > l.first) void openQuick(l.first, l.last);
+      return;
+    }
+    if (l.shift === 0 || !cur.o) return;
+    if (l.copying) oncopy?.(cur.o, l.shift * DAY_SECONDS);
+    else onmove?.(cur.o, l.shift * DAY_SECONDS);
+  }
+
+  function down(e: PointerEvent, o: Occurrence, i: number) {
+    begin("move", e, o, i, e.currentTarget as HTMLElement);
+  }
+
+  function pressCell(e: PointerEvent, i: number) {
+    if (e.target !== e.currentTarget || !canCreate) return;
+    begin("create", e, null, i, null);
+  }
+
+  async function openQuick(first: number, last: number) {
+    quick = { first, last, title: "", calendarId: quickCalendarId ?? quickCalendars[0]?.id ?? 0 };
+    await tick();
+    quickInput?.focus();
+  }
+
+  function quickDates(q: NonNullable<typeof quick>): [Date, Date] {
+    return [new Date(dayAtCell(q.first)), addDays(dayAtCell(q.last), 1)];
+  }
+
+  function saveQuick() {
+    const q = quick;
+    if (!q || q.title.trim() === "") return;
+    quick = null;
+    const [s, e] = quickDates(q);
+    onquickcreate?.(s, e, q.title.trim(), q.calendarId, true);
+  }
+
+  function moreOptions() {
+    const q = quick;
+    if (!q) return;
+    quick = null;
+    const [s, e] = quickDates(q);
+    onmorecreate?.(s, e, q.title.trim(), q.calendarId);
+  }
+
+  function quickKey(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      quick = null;
+    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+      e.preventDefault();
+      saveQuick();
+    }
+  }
+
+  /** A press outside the bar and its strip: a typed title is saved (as Apple Calendar does), an empty one is dropped. */
+  function pressElsewhere(e: PointerEvent) {
+    if (!quick || (e.target instanceof Element && e.target.closest("[data-quick]"))) return;
+    if (quick.title.trim() !== "") saveQuick();
+    else quick = null;
+  }
+
+  $effect(() => {
+    if (!quick) return;
+    window.addEventListener("pointerdown", pressElsewhere, true);
+    return () => window.removeEventListener("pointerdown", pressElsewhere, true);
+  });
+
+  // The period changed: a bar that was waiting for its title belongs to the old one.
+  $effect(() => {
+    void days;
+    quick = null;
+  });
+
+  onDestroy(end);
 </script>
 
-<div class="month" class:numbered={weekNumbers} style:--weeks={days.length / 7}>
-  {#if weekNumbers}<span class="dow wk" title="Week number">Wk</span>{/if}
-  {#each head as h (h)}<span class="dow">{h}</span>{/each}
+<div
+  class="month"
+  class:numbered={weekNumbers}
+  class:g-move={g?.moved && live?.kind === "move" && !live.denied && !live.copying && !g.outside}
+  class:g-copy={g?.moved && live?.copying && !g.outside}
+  class:g-denied={g?.moved && (live?.denied || g.outside)}
+  bind:this={monthEl}
+  style:--weeks={rows}
+>
+  {#if weekNumbers}<span class="dow wk" title="Week number" style:grid-row="1" style:grid-column="1">Wk</span>{/if}
+  {#each head as h, c (h)}<span class="dow" style:grid-row="1" style:grid-column={c + 1 + offset}>{h}</span>{/each}
   {#each days as day, i (day.getTime())}
     {@const list = perDay[i] ?? []}
+    {@const mark = inCells(i)}
     {#if weekNumbers && i % 7 === 0}
       {@const w = rowWeek(days.slice(i, i + 7))}
-      <span class="weekno" title="Week {w.week}, {w.year}">{w.week}</span>
+      <span class="weekno" title="Week {w.week}, {w.year}" style:grid-row={i / 7 + 2} style:grid-column="1">{w.week}</span>
     {/if}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="cell"
       class:other={day.getMonth() !== month}
       class:weekend={day.getDay() === 0 || day.getDay() === 6}
+      class:drop={mark === "drop"}
+      class:pick={mark === "pick"}
+      class:creatable={canCreate}
+      bind:this={cellEls[i]}
+      style:grid-row={Math.floor(i / 7) + 2}
+      style:grid-column={(i % 7) + 1 + offset}
+      onpointerdown={(e) => pressCell(e, i)}
       ondblclick={(e) => e.target === e.currentTarget && oncreate(day)}
     >
       <button class="num" class:today={sameDay(day, new Date(now))} onclick={() => onday(day)} aria-label="Open {day.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}"
@@ -85,15 +392,19 @@
       >
       {#each list.slice(0, MAX) as o (keyOf(o))}
         {@const whole = isAllDayLike(o)}
+        {@const writable = canMove?.(o) ?? true}
         <button
           class="event"
           class:whole
+          class:writable
+          class:ghosted={!!moving && !moving.copying && g?.key === keyOf(o)}
           class:selected={selectedKey === keyOf(o)}
           class:tentative={o.myStatus === "tentative" || o.showAs === "tentative"}
           class:free={o.showAs === "free"}
           style={styleOf(o)}
           title={o.title}
-          onclick={(e) => onselect(o, e.currentTarget)}
+          onpointerdown={(e) => down(e, o, i)}
+          onclick={(e) => e.detail === 0 && onselect(o, e.currentTarget)}
           oncontextmenu={(e) => menuAt(e, o)}
           onkeydown={(e) => (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && menuAt(e, o)}
           ondblclick={() => onopen(o)}
@@ -103,12 +414,47 @@
       {#if list.length > MAX}
         <button class="more link" onclick={() => onday(day)}>{list.length - MAX} more</button>
       {/if}
+      {#if moving && g?.o && i >= moving.first && i <= moving.last}
+        {@const o = g.o}
+        {@const whole = isAllDayLike(o)}
+        <span class="event landing" class:whole style={styleOf(o)} aria-hidden="true"
+          >{#if !whole}<span class="time">{time(o.start)}</span>{/if}<span class="title">{o.title || "(No title)"}</span></span
+        >
+      {/if}
     </div>
   {/each}
+  {#each bar as seg (seg.row)}
+    <div class="nbar" class:head={seg.head} data-new-block style:grid-row={seg.row + 2} style:grid-column="{seg.c0 + 1 + offset} / span {seg.n}" class:quick={!!quick} data-quick={quick ? "" : undefined}>
+      {#if seg.head}
+        {#if quick}
+          <input class="in" bind:this={quickInput} bind:value={quick.title} placeholder="New all-day event" aria-label="Event title" onkeydown={quickKey} />
+        {:else}
+          <span class="in ph">New all-day event</span>
+        {/if}
+      {/if}
+    </div>
+  {/each}
+  {#if quick}
+    {@const row = Math.floor(quick.first / COLUMNS)}
+    {@const col = Math.min(quick.first % COLUMNS, COLUMNS - 3)}
+    <QuickStrip
+      calendars={quickCalendars}
+      bind:calendarId={quick.calendarId}
+      style="grid-row:{row + 2};grid-column:{col + 1 + offset};left:4px;{row >= rows - 2 ? 'bottom:calc(100% - 26px)' : 'top:54px'}"
+      onmore={moreOptions}
+      onkeydown={quickKey}
+    />
+  {/if}
+  {#if tipText && tipAt}
+    <DragTip a={tipText.a} b={tipText.b} left={tipAt.left} top={tipAt.top} flip={tipAt.flip} />
+  {/if}
 </div>
 
 <style>
   .month {
+    position: relative;
+    user-select: none;
+    -webkit-user-select: none;
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
     grid-template-rows: auto repeat(var(--weeks), minmax(0, 1fr));
@@ -223,6 +569,89 @@
   }
   .event.selected {
     outline: 2px solid var(--c);
+  }
+  .event {
+    touch-action: none;
+  }
+  .event.writable {
+    cursor: move;
+  }
+  /* Where the event was, while it is dragged away: dashed, in the calendar's colour. */
+  .event.ghosted {
+    box-shadow: inset 0 0 0 1.5px var(--c);
+    background: color-mix(in srgb, var(--c) 7%, transparent);
+    color: var(--text-secondary);
+    border-left-color: transparent;
+    opacity: 0.8;
+  }
+  .event.ghosted::before {
+    display: none;
+  }
+  /* The event in the cell it would land in: lifted, in its calendar's colour. */
+  .event.landing {
+    background: var(--c-soft);
+    color: var(--c-text);
+    box-shadow: 0 0 0 2px var(--c), var(--shadow-2);
+    pointer-events: none;
+  }
+  .event.landing::before {
+    display: none;
+  }
+  .cell.drop {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .cell.pick {
+    background: var(--accent-soft);
+  }
+  .g-move,
+  .g-move :global(*) {
+    cursor: move !important;
+  }
+  .g-copy,
+  .g-copy :global(*) {
+    cursor: copy !important;
+  }
+  .g-denied,
+  .g-denied :global(*) {
+    cursor: not-allowed !important;
+  }
+  /* The all-day bar made by dragging across days, one piece for each week, then holding the title field. */
+  .nbar {
+    align-self: start;
+    z-index: 4;
+    height: 20px;
+    margin: 28px 3px 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+    color: var(--text);
+    font-size: var(--text-xs);
+    pointer-events: none;
+  }
+  .nbar.quick {
+    pointer-events: auto;
+  }
+  .nbar .in {
+    width: 100%;
+    min-height: 16px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-weight: var(--weight-strong);
+    box-shadow: none;
+  }
+  .nbar .in.ph,
+  .nbar .in::placeholder {
+    color: var(--text-tertiary);
+    font-weight: 500;
   }
   .time {
     color: var(--text-tertiary);
