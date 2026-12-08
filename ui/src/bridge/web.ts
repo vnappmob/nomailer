@@ -738,6 +738,7 @@ export const bridge: CoreBridge = {
   // The browser has no menu bar of ours.
   onMenuCommand: () => Promise.resolve(() => {}),
   setMenuState: () => Promise.resolve(),
+  windowReady: () => Promise.resolve(),
   openLicences: notYet("The licence notices"),
   openLink: (url) => {
     // Only secure addresses, in a new tab without a way back to this one.

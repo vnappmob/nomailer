@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Fixed
 
+- **NoMailer no longer shows an empty window while it starts.** The main window now appears once your folders and message list are drawn, in the app's own background colour, instead of first showing a blank page.
 - **The window no longer slides in when NoMailer starts maximized.** On macOS a window remembered as maximized was shown at its smaller size and then grew to the screen with an animation. It now appears at once in its final size.
 - **Text in some messages no longer shows wrong characters.** Messages that claim to be plain ASCII but contain accented or non-Latin letters, and messages whose character set is named only inside the message's HTML, now show their letters correctly.
 - **Hidden parts of a message stay hidden.** Content a sender marked as hidden, and fallback content meant for browsers without scripts, no longer appears in the message, so the code of tracking pictures no longer shows as text.

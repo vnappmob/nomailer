@@ -1640,6 +1640,7 @@
       const first = accounts.find((a) => a.isDefault) ?? accounts[0];
       // Start-up brings every account up to date, as Sync does.
       if (first) await openAccount(first, null, true);
+      void announceFirstView();
       void loadFolderSets();
       void loadOfflineMail();
       void watchUpdates(b);
@@ -1696,6 +1697,7 @@
       if ((await b.importJobs()).some((j) => j.state !== "done" && !j.active)) await b.openSettings("import");
     } catch (e) {
       startError = errorText(e);
+      void announceFirstView();
     }
   });
 
@@ -2095,6 +2097,9 @@
     foldersOpen = false;
     clearSearch();
     await refresh();
+    // The folders and the list are drawn: the window can be shown before a
+    // message opens, which may need the server.
+    void announceFirstView();
     await openOnArrival();
     void loadCategories();
     // The outbox and refused changes show at once, not on the first poll (ux-03).
@@ -2103,6 +2108,24 @@
     void loadRules();
     if (syncAll) void sync();
     else void syncOpened(a);
+  }
+
+  let firstViewAnnounced = false;
+
+  /**
+   * Tells the shell, once, that the window's first view is drawn, so the
+   * main window, built hidden, is shown with the UI already painted.
+   */
+  async function announceFirstView() {
+    if (firstViewAnnounced) return;
+    firstViewAnnounced = true;
+    await tick();
+    const dark = document.documentElement.dataset.theme === "dark";
+    try {
+      await (bridge ?? (await getBridge())).windowReady(dark);
+    } catch {
+      // Without a shell the window is shown after the shell's own timeout.
+    }
   }
 
   /**
