@@ -9,6 +9,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 - **Text in some messages no longer shows wrong characters.** Messages that claim to be plain ASCII but contain accented or non-Latin letters, and messages whose character set is named only inside the message's HTML, now show their letters correctly.
 - **Hidden parts of a message stay hidden.** Content a sender marked as hidden, and fallback content meant for browsers without scripts, no longer appears in the message, so the code of tracking pictures no longer shows as text.
 - **Words no longer run together** where a message contained form fields, scrolling text or other elements NoMailer removes.
+- **Pictures meant for phones show in a narrow reading pane.** Newsletters that show some pictures only on small screens no longer show their description text in place of the picture. These pictures load like any other picture from the internet, after Show images or for senders you trust; known tracking addresses stay blocked.
 
 ## [0.1.25] - 2026-12-07
 

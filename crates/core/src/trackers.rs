@@ -5,9 +5,11 @@
 //! (hidden, or with every declared size at most 2 pixels) and images from a
 //! short list of known open-tracking addresses. Trackers are removed in every
 //! mode, also when the reader allowed the message's images, and reported
-//! apart from other blocked remote content.
+//! apart from other blocked remote content. An image that a mobile-width
+//! media rule of the message's style sheet shows is not a pixel (card
+//! ux-105, D101); such an image loads only under the remote-image policy.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The most tracker hosts reported for one message.
@@ -278,6 +280,331 @@ fn pixels(value: &str) -> Option<f64> {
     v.parse().ok()
 }
 
+/// How strongly a declaration applies: a normal one, or `!important`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Weight {
+    Normal,
+    Important,
+}
+
+/// A declaration value without its `!important` (also written `! important`),
+/// lower case, and its weight.
+fn weighed(value: &str) -> (String, Weight) {
+    let lower = value.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_suffix("important")
+        && let Some(rest) = rest.trim_end().strip_suffix('!')
+    {
+        return (rest.trim_end().to_owned(), Weight::Important);
+    }
+    (lower, Weight::Normal)
+}
+
+/// Removes CSS comments from a `style` attribute, as the browser does
+/// before reading it; an unterminated comment ends it.
+fn without_comments(style: &str) -> String {
+    let mut out = String::with_capacity(style.len());
+    let mut rest = style;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The size properties that can make an image tiny, in the order of
+/// [`ClassReveal::sizes`]; a mobile rule must reset each one that does.
+const SIZE_PROPERTIES: [&str; 4] = ["width", "height", "max-width", "max-height"];
+
+/// `display` values that show an image (D101). `contents` is not one: it
+/// computes to `none` on an image.
+const SHOWING_DISPLAY: &[&str] = &[
+    "block",
+    "inline",
+    "inline-block",
+    "table",
+    "table-cell",
+    "table-row",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "list-item",
+];
+
+/// Whether `value` (lower case, without `!important`) of the size property
+/// at `property` gives an image a visible size: more than 2 pixels, a
+/// positive percentage, `auto` for `width` and `height`, `none` for the
+/// `max-` properties. Anything else, also an invalid value, does not.
+fn resets_size(property: usize, value: &str) -> bool {
+    if let Some(p) = pixels(value) {
+        return p > PIXEL_MAX;
+    }
+    if let Some(number) = value.strip_suffix('%') {
+        return number.parse::<f64>().is_ok_and(|n| n > 0.0);
+    }
+    if property < 2 {
+        value == "auto"
+    } else {
+        value == "none"
+    }
+}
+
+/// What the rules of one class do, in the order of the style sheet (card
+/// ux-105, D101): the weight of the `display` that shows it, and of each
+/// size property set to a visible size, by the mobile rules; a later rule
+/// at the top level or in a mobile block that hides it or makes it tiny
+/// again at the same or a higher weight takes them back. Hiding by
+/// `visibility` or `opacity`, or a tiny size no later mobile rule resets,
+/// takes everything back.
+#[derive(Debug, Default, Clone, Copy)]
+struct ClassReveal {
+    display: Option<Weight>,
+    sizes: [Option<Weight>; 4],
+    /// The weight of each size property set to a tiny value and not reset
+    /// since.
+    tiny: [Option<Weight>; 4],
+    hidden_for_good: bool,
+}
+
+impl ClassReveal {
+    fn merge(&mut self, other: ClassReveal) {
+        self.display = self.display.max(other.display);
+        for (slot, size) in self.sizes.iter_mut().zip(other.sizes) {
+            *slot = (*slot).max(size);
+        }
+        for (slot, size) in self.tiny.iter_mut().zip(other.tiny) {
+            *slot = (*slot).max(size);
+        }
+        self.hidden_for_good |= other.hidden_for_good;
+    }
+
+    /// Applies one declaration of a rule; `mobile` when the rule is in a
+    /// mobile block, so it may show or resize.
+    fn apply(&mut self, name: &str, value: &str, weight: Weight, mobile: bool) {
+        let takes_back = |slot: &mut Option<Weight>| {
+            if slot.is_some_and(|w| w <= weight) {
+                *slot = None;
+            }
+        };
+        match name {
+            "display" if value == "none" => takes_back(&mut self.display),
+            "display" if mobile && SHOWING_DISPLAY.contains(&value) => {
+                self.display = self.display.max(Some(weight));
+            }
+            "visibility" if value != "visible" => self.hidden_for_good = true,
+            "opacity" if value.parse::<f64>().map_or(true, |o| o <= 0.0) => {
+                self.hidden_for_good = true;
+            }
+            _ => {
+                let Some(at) = SIZE_PROPERTIES.iter().position(|p| *p == name) else {
+                    return;
+                };
+                if mobile && resets_size(at, value) {
+                    self.sizes[at] = self.sizes[at].max(Some(weight));
+                    takes_back(&mut self.tiny[at]);
+                } else if pixels(value).is_some_and(|p| p <= PIXEL_MAX) {
+                    // A tiny `max-width` also undoes a `width` reset.
+                    self.tiny[at] = self.tiny[at].max(Some(weight));
+                    takes_back(&mut self.sizes[at]);
+                    if at >= 2 {
+                        takes_back(&mut self.sizes[at - 2]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The classes that a rule inside a mobile-width media block of the
+/// message's style sheet shows or resizes (card ux-105, D101). A mobile
+/// block is an `@media` whose condition has a `max-width` or
+/// `max-device-width` of more than 2 pixels and neither `not` nor `print`;
+/// only single-class selectors (`.name` or `img.name`) count.
+#[derive(Debug, Default)]
+pub(crate) struct MobileReveals {
+    classes: HashMap<String, ClassReveal>,
+}
+
+impl MobileReveals {
+    /// The strongest reveal among `classes`; none when one of them is
+    /// hidden for good.
+    fn combined<'a>(&self, classes: impl Iterator<Item = &'a str>) -> ClassReveal {
+        let mut out = ClassReveal::default();
+        for class in classes {
+            if let Some(one) = self.classes.get(class) {
+                out.merge(*one);
+            }
+        }
+        // A class that stays hidden, or tiny by a rule, shows nothing.
+        if out.hidden_for_good || out.tiny.iter().any(Option::is_some) {
+            return ClassReveal::default();
+        }
+        out
+    }
+
+    /// Applies a rule at the top level (`mobile` false) or in a mobile
+    /// block, in style sheet order.
+    fn add_rule(&mut self, selectors: &str, declarations: &str, mobile: bool) {
+        let scope = format!(".{} ", crate::css::SCOPE_CLASS);
+        let classes: Vec<&str> = top_level_list(selectors)
+            .into_iter()
+            .filter_map(|one| single_class(one.trim().strip_prefix(scope.as_str())?))
+            .collect();
+        if classes.is_empty() {
+            return;
+        }
+        for declaration in declarations.split(';') {
+            let Some((name, value)) = declaration.split_once(':') else {
+                continue;
+            };
+            let name = name.trim().to_ascii_lowercase();
+            let (value, weight) = weighed(value);
+            for class in &classes {
+                self.classes
+                    .entry((*class).to_owned())
+                    .or_default()
+                    .apply(&name, &value, weight, mobile);
+            }
+        }
+    }
+}
+
+/// The items of a selector list, split at commas outside brackets and
+/// parentheses (`:not(.a, .b)` is one item).
+fn top_level_list(selectors: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (at, c) in selectors.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(&selectors[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&selectors[start..]);
+    items
+}
+
+/// The class of a compound selector that is `.name` or `img.name`.
+fn single_class(compound: &str) -> Option<&str> {
+    let compound = match compound.get(..3) {
+        Some(tag) if tag.eq_ignore_ascii_case("img") => &compound[3..],
+        _ => compound,
+    };
+    let class = compound.strip_prefix('.')?;
+    (!class.is_empty()
+        && class
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then_some(class)
+}
+
+/// Whether a media condition (lower case) is a mobile-width one: it has no
+/// `not` and no `print`, and a `max-width` or `max-device-width` of more
+/// than 2 pixels.
+fn is_mobile_query(query: &str) -> bool {
+    let words: Vec<&str> = query
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .collect();
+    if words.iter().any(|w| matches!(*w, "not" | "print")) {
+        return false;
+    }
+    ["max-width:", "max-device-width:"].iter().any(|feature| {
+        query.match_indices(feature).any(|(at, _)| {
+            let value = &query[at + feature.len()..];
+            let value = &value[..value.find(')').unwrap_or(value.len())];
+            pixels(value).is_some_and(|p| p > PIXEL_MAX)
+        })
+    })
+}
+
+/// Reads the mobile reveals from a style sheet written by
+/// [`crate::css::sanitize_style_sheet_reporting`], never a raw one: that
+/// output is a flat list of `selectors{declarations}` and
+/// `@media query{...}` with no brace anywhere else, so a brace always
+/// starts or ends a block. Anything else stops the reading, which only
+/// drops reveals. Rules are applied in order: top-level rules and rules in
+/// mobile blocks can take a reveal back; rules in other media blocks are
+/// ignored.
+pub(crate) fn mobile_reveals(sheet: &str) -> MobileReveals {
+    let mut reveals = MobileReveals::default();
+    let mut rest = sheet;
+    while !rest.is_empty() {
+        let Some(after) = rest.strip_prefix("@media ") else {
+            let (Some(open), Some(close)) = (rest.find('{'), rest.find('}')) else {
+                break;
+            };
+            if close < open {
+                break;
+            }
+            reveals.add_rule(&rest[..open], &rest[open + 1..close], false);
+            rest = &rest[close + 1..];
+            continue;
+        };
+        let Some(open) = after.find('{') else {
+            break;
+        };
+        let mobile = is_mobile_query(&after[..open].to_ascii_lowercase());
+        let mut inner = &after[open + 1..];
+        loop {
+            if let Some(next) = inner.strip_prefix('}') {
+                inner = next;
+                break;
+            }
+            let (Some(open), Some(close)) = (inner.find('{'), inner.find('}')) else {
+                return reveals;
+            };
+            if close < open {
+                return reveals;
+            }
+            if mobile {
+                reveals.add_rule(&inner[..open], &inner[open + 1..close], true);
+            }
+            inner = &inner[close + 1..];
+        }
+        rest = inner;
+    }
+    reveals
+}
+
+/// Where a size of an image comes from: an attribute (a presentational
+/// hint, below every style sheet rule) or its `style`, with a weight.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    Attribute,
+    Style(Weight),
+}
+
+/// One declared size of an image: the index of its property in
+/// [`SIZE_PROPERTIES`], its origin and its value in pixels when known.
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    property: usize,
+    origin: Origin,
+    value: Option<f64>,
+}
+
+/// Whether a style sheet declaration of weight `rule` wins over a
+/// declaration from `origin`: any rule wins over an attribute, an
+/// `!important` rule over a normal inline declaration, and nothing over an
+/// inline `!important` one.
+fn overrides(rule: Option<Weight>, origin: Origin) -> bool {
+    match (rule, origin) {
+        (None, _) | (_, Origin::Style(Weight::Important)) => false,
+        (Some(_), Origin::Attribute) => true,
+        (Some(rule), Origin::Style(Weight::Normal)) => rule == Weight::Important,
+    }
+}
+
 /// The attributes of one `img` that decide whether it is a pixel.
 #[derive(Default)]
 struct ImageAttributes {
@@ -285,47 +612,87 @@ struct ImageAttributes {
     width: Option<String>,
     height: Option<String>,
     style: Option<String>,
+    class: Option<String>,
 }
 
 impl ImageAttributes {
     /// Whether the image is hidden by its own style or tiny: it declares a
     /// width or a height and every declared one is at most 2 pixels.
-    fn is_pixel(&self) -> bool {
-        let mut width = self.width.as_deref().map(pixels);
-        let mut height = self.height.as_deref().map(pixels);
+    ///
+    /// Since D101 (card ux-105), an image hidden by `display:none` or tiny
+    /// is not a pixel when the mobile rules of its classes show it and, if
+    /// it is tiny, reset every size property that makes it tiny, each
+    /// strongly enough to win over the image's own declaration. Hiding by
+    /// `visibility` or `opacity` is never undone.
+    fn is_pixel(&self, reveals: &MobileReveals) -> bool {
+        // `width` and `height`: the attribute, replaced by the style's.
+        let mut width = self.width.as_deref().map(|v| Size {
+            property: 0,
+            origin: Origin::Attribute,
+            value: pixels(v),
+        });
+        let mut height = self.height.as_deref().map(|v| Size {
+            property: 1,
+            origin: Origin::Attribute,
+            value: pixels(v),
+        });
+        let mut hidden: Option<Weight> = None;
         if let Some(style) = &self.style {
-            for declaration in style.split(';') {
+            for declaration in without_comments(style).split(';') {
                 let Some((name, value)) = declaration.split_once(':') else {
                     continue;
                 };
                 let name = name.trim().to_ascii_lowercase();
-                let value_lower = value.trim().to_ascii_lowercase();
-                let value_lower = value_lower
-                    .strip_suffix("!important")
-                    .map_or(value_lower.as_str(), str::trim_end);
+                let (value_lower, weight) = weighed(value);
+                let origin = Origin::Style(weight);
+                let size = |property| Size {
+                    property,
+                    origin,
+                    value: pixels(value),
+                };
                 match name.as_str() {
-                    "display" if value_lower == "none" => return true,
+                    "display" if value_lower == "none" => hidden = hidden.max(Some(weight)),
                     "visibility" if value_lower == "hidden" || value_lower == "collapse" => {
                         return true;
                     }
                     "opacity" if value_lower.parse::<f64>().is_ok_and(|o| o <= 0.0) => return true,
-                    "width" => width = Some(pixels(value)),
-                    "height" => height = Some(pixels(value)),
+                    "width" => width = Some(size(0)),
+                    "height" => height = Some(size(1)),
                     "max-width" if pixels(value).is_some_and(|p| p <= PIXEL_MAX) => {
-                        width = Some(pixels(value));
+                        width = Some(size(2));
                     }
                     "max-height" if pixels(value).is_some_and(|p| p <= PIXEL_MAX) => {
-                        height = Some(pixels(value));
+                        height = Some(size(3));
                     }
                     _ => {}
                 }
             }
         }
-        let declared: Vec<Option<f64>> = [width, height].into_iter().flatten().collect();
-        !declared.is_empty()
+        let declared: Vec<Size> = [width, height].into_iter().flatten().collect();
+        let tiny = !declared.is_empty()
             && declared
                 .iter()
-                .all(|size| size.is_some_and(|p| p <= PIXEL_MAX))
+                .all(|size| size.value.is_some_and(|p| p <= PIXEL_MAX));
+        if hidden.is_none() && !tiny {
+            return false;
+        }
+        let reveal = reveals.combined(
+            self.class
+                .as_deref()
+                .unwrap_or_default()
+                .split_ascii_whitespace(),
+        );
+        // A mobile rule must set some `display` even for an image that is
+        // only tiny, and win over an inline `display:none` (D101).
+        let shown = match hidden {
+            Some(weight) => overrides(reveal.display, Origin::Style(weight)),
+            None => reveal.display.is_some(),
+        };
+        let resized = !tiny
+            || declared
+                .iter()
+                .all(|size| overrides(reveal.sizes[size.property], size.origin));
+        !(shown && resized)
     }
 }
 
@@ -337,13 +704,14 @@ const END_MARKER: &str = "data-nomailer-end";
 /// The remote sources of the message's tracking pixels, trimmed. A first
 /// pass of `ammonia` keeps only `img` elements with the attributes that
 /// decide; its filter sees the attributes of one element in order, followed
-/// by the marker that `ammonia` appends after them.
-pub(crate) fn pixel_sources(html: &str) -> HashSet<String> {
+/// by the marker that `ammonia` appends after them. `reveals` holds the
+/// mobile rules of the message's sanitized style sheet (D101).
+pub(crate) fn pixel_sources(html: &str, reveals: MobileReveals) -> HashSet<String> {
     let found = Arc::new(Mutex::new((ImageAttributes::default(), HashSet::new())));
     let in_filter = Arc::clone(&found);
     ammonia::Builder::empty()
         .tags(HashSet::from(["img"]))
-        .add_tag_attributes("img", ["src", "width", "height", "style"])
+        .add_tag_attributes("img", ["src", "width", "height", "style", "class"])
         .set_tag_attribute_value("img", END_MARKER, "1")
         .url_relative(ammonia::UrlRelative::PassThrough)
         .url_schemes(HashSet::from(["http", "https"]))
@@ -358,11 +726,12 @@ pub(crate) fn pixel_sources(html: &str) -> HashSet<String> {
                 "width" => current.width = Some(value.to_owned()),
                 "height" => current.height = Some(value.to_owned()),
                 "style" => current.style = Some(value.to_owned()),
+                "class" => current.class = Some(value.to_owned()),
                 END_MARKER => {
                     let done = std::mem::take(current);
                     if let Some(src) = done.src.as_deref()
                         && is_remote(src)
-                        && done.is_pixel()
+                        && done.is_pixel(&reveals)
                     {
                         sources.insert(src.trim().to_owned());
                     }
@@ -381,7 +750,16 @@ mod tests {
     use super::*;
 
     fn pixels_of(html: &str) -> Vec<String> {
-        let mut v: Vec<String> = pixel_sources(html).into_iter().collect();
+        pixels_with_sheet(html, "")
+    }
+
+    /// The pixels of `html` with `sheet` as the message's raw style sheet,
+    /// sanitized as the caller does before the tracker pass.
+    fn pixels_with_sheet(html: &str, sheet: &str) -> Vec<String> {
+        let (clean, _, _) = crate::css::sanitize_style_sheet_reporting(sheet, false);
+        let mut v: Vec<String> = pixel_sources(html, mobile_reveals(&clean))
+            .into_iter()
+            .collect();
         v.sort();
         v
     }
@@ -422,7 +800,271 @@ mod tests {
             <img src=\"https://a.example.test/auto.png\" width=\"auto\" height=\"auto\">\
             <img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" width=\"1\" height=\"1\">\
             <img src=\"cid:x@example.test\" width=\"1\" height=\"1\">";
-        assert!(pixel_sources(html).is_empty(), "{:?}", pixel_sources(html));
+        assert!(pixels_of(html).is_empty(), "{:?}", pixels_of(html));
+    }
+
+    /// The mobile-only pattern of email templates (card ux-105, D101): an
+    /// image hidden by its own style, sometimes with `width="0"`, shown by a
+    /// rule for one of its classes inside a `max-width` media block.
+    const MOBILE_SHEET: &str = "@media screen and (max-width:480px) {\
+        .em_mobile { display: block !important; }\
+        .em_wrapper { width: 100% !important; height: auto !important; }\
+        }";
+
+    #[test]
+    fn mobile_only_images_are_not_pixels() {
+        let html = "<img class=\"em_mobile em_wrapper\" src=\"https://images.example.test/m1.png\" \
+                style=\"display: none; outline: 0 !important\" width=\"0\" alt=\"m1\">\
+            <img class=\"em_mobile\" src=\"https://images.example.test/m2.png\" \
+                style=\"max-width: 640px; display: none; width: 100%\" width=\"100%\">\
+            <img class=\"x em_mobile\" src=\"https://images.example.test/m3.png\" style=\"display:none\">";
+        assert!(
+            pixels_with_sheet(html, MOBILE_SHEET).is_empty(),
+            "{:?}",
+            pixels_with_sheet(html, MOBILE_SHEET)
+        );
+        // The same images are pixels without the style sheet.
+        assert_eq!(pixels_of(html).len(), 3);
+    }
+
+    #[test]
+    fn hidden_images_without_a_mobile_rule_are_still_pixels() {
+        let html = "<img class=\"em_mobile\" src=\"https://a.example.test/1.gif\" style=\"display:none\">\
+            <img class=\"other\" src=\"https://a.example.test/2.gif\" style=\"display:none\">\
+            <img src=\"https://a.example.test/3.gif\" style=\"display:none\">";
+        // No style sheet, a sheet for another class, a rule outside media.
+        assert_eq!(pixels_of(html).len(), 3);
+        assert_eq!(pixels_with_sheet(html, MOBILE_SHEET).len(), 2);
+        assert_eq!(
+            pixels_with_sheet(html, ".other{display:block !important}").len(),
+            3
+        );
+        // A rule that keeps it hidden, or hides it, does not count.
+        assert_eq!(
+            pixels_with_sheet(
+                html,
+                "@media (max-width:480px){.other{display:none !important}}"
+            )
+            .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn min_width_media_rules_do_not_count() {
+        let html =
+            "<img class=\"em_mobile\" src=\"https://a.example.test/1.gif\" style=\"display:none\">";
+        for sheet in [
+            "@media screen and (min-width:600px){.em_mobile{display:block !important}}",
+            "@media screen{.em_mobile{display:block !important}}",
+            "@media (prefers-color-scheme: dark){.em_mobile{display:block !important}}",
+        ] {
+            assert_eq!(pixels_with_sheet(html, sheet).len(), 1, "{sheet}");
+        }
+    }
+
+    #[test]
+    fn tiny_images_whose_size_is_never_reset_are_still_pixels() {
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" width=\"1\" height=\"1\" style=\"display:none\">\
+            <img class=\"m\" src=\"https://a.example.test/2.gif\" width=\"0\">";
+        for sheet in [
+            // Shown, never resized.
+            "@media (max-width:480px){.m{display:block !important}}",
+            // Resized to another tiny size.
+            "@media (max-width:480px){.m{display:block !important;width:1px !important;height:1px !important}}",
+            // Resized outside the media block.
+            ".m{width:100% !important;height:auto !important}\
+             @media (max-width:480px){.m{display:block !important}}",
+            // Only one of two tiny dimensions reset.
+            "@media (max-width:480px){.m{display:block !important;width:100% !important}}",
+        ] {
+            assert!(
+                pixels_with_sheet(html, sheet).contains(&"https://a.example.test/1.gif".to_owned()),
+                "{sheet}"
+            );
+        }
+        // Resized in the media block: no longer pixels.
+        assert!(
+            pixels_with_sheet(
+                html,
+                "@media (max-width:480px){.m{display:block !important;width:100% !important;height:auto !important}}"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn inline_important_hiding_cannot_be_undone_by_the_sheet() {
+        // An inline `!important` declaration wins over every style sheet
+        // rule, and a normal one over a normal rule: the image never shows.
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"display:none !important\">\
+            <img class=\"m\" src=\"https://a.example.test/2.gif\" style=\"display:none\">\
+            <img class=\"m\" src=\"https://a.example.test/3.gif\" style=\"visibility:hidden\">\
+            <img class=\"m\" src=\"https://a.example.test/4.gif\" style=\"opacity:0\">";
+        assert_eq!(
+            pixels_with_sheet(html, "@media (max-width:480px){.m{display:block}}").len(),
+            4
+        );
+        assert_eq!(
+            pixels_with_sheet(
+                html,
+                "@media (max-width:480px){.m{display:block !important}}"
+            ),
+            vec![
+                "https://a.example.test/1.gif",
+                "https://a.example.test/3.gif",
+                "https://a.example.test/4.gif",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_single_class_selectors_count() {
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"display:none\">";
+        for sheet in [
+            "@media (max-width:480px){td .m{display:block !important}}",
+            "@media (max-width:480px){.m.n{display:block !important}}",
+            "@media (max-width:480px){.m:hover{display:block !important}}",
+            "@media (max-width:480px){#m{display:block !important}}",
+            "@media (max-width:480px){:is(.x, .m){display:block !important}}",
+        ] {
+            assert_eq!(pixels_with_sheet(html, sheet).len(), 1, "{sheet}");
+        }
+        for sheet in [
+            "@media (max-width:480px){img.m{display:block !important}}",
+            "@media (max-width:480px){.x, .m{display:block !important}}",
+            "@media only screen and (max-device-width:480px){.m{display:block !important}}",
+        ] {
+            assert!(pixels_with_sheet(html, sheet).is_empty(), "{sheet}");
+        }
+    }
+
+    #[test]
+    fn later_rules_take_a_reveal_back() {
+        // Found by the qa review of card ux-105: only the cascade's result
+        // counts, not the strongest rule seen.
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"display:none\">";
+        let sized = "<img class=\"m n\" src=\"https://a.example.test/2.gif\" width=\"1\" style=\"display:none\">";
+        for (img, sheet) in [
+            (
+                html,
+                "@media (max-width:480px){.m{display:block !important}.m{display:none !important}}",
+            ),
+            (
+                html,
+                "@media (max-width:480px){.m{display:block !important}}.m{display:none !important}",
+            ),
+            (
+                html,
+                "@media (max-width:480px){.m{display:block !important;opacity:0 !important}}",
+            ),
+            (
+                html,
+                "@media (max-width:480px){.m{display:block !important;visibility:hidden}}",
+            ),
+            (
+                html,
+                ".m{opacity:0}@media (max-width:480px){.m{display:block !important}}",
+            ),
+            (
+                sized,
+                "@media (max-width:480px){.m{display:block !important;width:100% !important;max-width:0 !important}}",
+            ),
+            (
+                sized,
+                "@media (max-width:480px){.m{display:block !important;width:100% !important}.n{width:1px !important}}",
+            ),
+        ] {
+            assert_eq!(pixels_with_sheet(img, sheet).len(), 1, "{sheet}");
+        }
+        // A desktop default before the mobile block, or a weaker hide
+        // after it, does not take it back.
+        for sheet in [
+            ".m{display:none}@media (max-width:480px){.m{display:block !important}}",
+            "@media (max-width:480px){.m{display:block !important}}.m{display:none}",
+            "@media (max-width:480px){.m{display:block !important}}@media (min-width:481px){.m{display:none !important}}",
+        ] {
+            assert!(pixels_with_sheet(html, sheet).is_empty(), "{sheet}");
+        }
+    }
+
+    #[test]
+    fn values_that_do_not_show_an_image_do_not_count() {
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" width=\"1\" style=\"display:none\">";
+        for rule in [
+            "display:contents !important;width:100% !important",
+            "display:x !important;width:100% !important",
+            "display:block !important;width:x !important",
+            "display:block !important;width:0 !important",
+            "display:block !important;width:-5% !important",
+        ] {
+            let sheet = format!("@media (max-width:480px){{.m{{{rule}}}}}");
+            assert_eq!(pixels_with_sheet(html, &sheet).len(), 1, "{rule}");
+        }
+        for rule in [
+            "display:block !important;width:100% !important",
+            "display:inline-block !important;width:300px !important",
+            "display:table !important;width:auto !important",
+        ] {
+            let sheet = format!("@media (max-width:480px){{.m{{{rule}}}}}");
+            assert!(pixels_with_sheet(html, &sheet).is_empty(), "{rule}");
+        }
+    }
+
+    #[test]
+    fn only_mobile_width_conditions_count() {
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"display:none\">";
+        for query in [
+            "not all and (max-width:480px)",
+            "print and (max-width:480px)",
+            "(max-width:0)",
+            "(max-width:2px)",
+            "(max-width:30em)",
+        ] {
+            let sheet = format!("@media {query}{{.m{{display:block !important}}}}");
+            assert_eq!(pixels_with_sheet(html, &sheet).len(), 1, "{query}");
+        }
+        let sheet = "@media only screen and (min-width:300px) and (max-width:599px){.m{display:block !important}}";
+        assert!(pixels_with_sheet(html, sheet).is_empty());
+    }
+
+    #[test]
+    fn selector_lists_split_only_at_the_top_level() {
+        let html = "<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"display:none\">";
+        for selectors in [":not(.x, .m, .y)", ".q[x=a, .m, b]"] {
+            let sheet =
+                format!("@media (max-width:480px){{{selectors}{{display:block !important}}}}");
+            assert_eq!(pixels_with_sheet(html, &sheet).len(), 1, "{selectors}");
+        }
+    }
+
+    #[test]
+    fn inline_hiding_is_read_as_the_browser_reads_it() {
+        // `! important` with a space, and comments, found by the qa review.
+        let sheet = "@media (max-width:480px){.m{display:block !important}}";
+        for style in [
+            "display:none ! important",
+            "display:none;display:none ! important",
+            "display:/**/none",
+        ] {
+            let html =
+                format!("<img class=\"m\" src=\"https://a.example.test/1.gif\" style=\"{style}\">");
+            assert_eq!(pixels_of(&html).len(), 1, "{style}");
+            if style.contains("important") {
+                assert_eq!(pixels_with_sheet(&html, sheet).len(), 1, "{style}");
+            }
+        }
+    }
+
+    #[test]
+    fn mobile_rules_do_not_exempt_known_trackers() {
+        // The tracker list is checked apart from pixels; this only checks
+        // the pixel side does not mark it as one, as the caller removes it
+        // by the list either way (see `message` tests).
+        let html =
+            "<img class=\"em_mobile\" src=\"https://mailtrack.io/t.png\" style=\"display:none\">";
+        assert!(pixels_with_sheet(html, MOBILE_SHEET).is_empty());
+        assert!(is_known_tracker("https://mailtrack.io/t.png"));
     }
 
     #[test]

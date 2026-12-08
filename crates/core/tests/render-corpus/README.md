@@ -14,7 +14,8 @@ nested tables ten deep, `bgcolor` and `background` attributes, `<center>` and
 `<font>`, `cid:` pictures, base64 and broken quoted-printable bodies, legacy
 charsets, `multipart/related` inside `multipart/alternative`, text-only mail,
 very long lines, bidirectional text, `<base href>`, `<noscript>`,
-`<template>`, `<svg>`, forms, hostile markup, entities, tracking pixels).
+`<template>`, `<svg>`, forms, hostile markup, entities, tracking pixels,
+mobile-only images).
 Licence: Apache-2.0, like the repository.
 
 ## `ext-*.eml`: converted from open-source templates
