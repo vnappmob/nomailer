@@ -4,6 +4,15 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Press and drag to select messages.** Press on a message and move the pointer up or down to select every message from there to the pointer; the list scrolls when you reach its top or bottom edge. Moving sideways still drags the message to a folder. Hold Cmd (Ctrl) to add the range to the selection, or to take it out when you start on a selected message; hold Shift to extend from where the selection started; press Escape to keep the selection you had. The reading pane changes only when you let go.
+- **More keys to extend a selection.** In the message list, Shift+Home and Shift+End extend the selection to the first or last loaded message, and Shift+Page Up and Shift+Page Down by a page, alongside Shift+Up and Shift+Down.
+
+### Changed
+
+- **Selected messages are easier to tell apart.** Messages selected next to each other now form one block with rounded ends and a thin line between them, instead of running together. A selected message you point at turns a shade darker.
+
 ### Fixed
 
 - **Rows in the message list no longer stay highlighted after the pointer leaves them.** After dragging messages onto a folder, cancelling a drag, scrolling or pressing on the list, a row could keep its hover background and quick actions. Now only the row under the pointer shows them, none does while messages are dragged, and the highlight follows the rows when the list scrolls under a resting pointer.

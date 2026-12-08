@@ -11,6 +11,8 @@
   import { layout, visibleRange } from "./listLayout";
   import Marked from "./Marked.svelte";
   import { startsRowDrag } from "./rowDrag";
+  import { autoScrollSpeed, rangeEndAt, type DragKeys } from "./dragSelect";
+  import { followsSelected, runEdge } from "./selectionRuns";
   import { personLine, type ListContext } from "./rowPerson";
 
   /** Rows rendered above and below the visible ones, so fast scrolling shows no blanks. */
@@ -36,6 +38,8 @@
     oncontext,
     onrowdrag,
     dragging = false,
+    liveIds = null,
+    onselectdrag,
     onwindow,
     ondragout,
     onquick,
@@ -92,8 +96,24 @@
     onmore: () => void;
     /** The row was right-clicked at these window coordinates. */
     oncontext: (row: EmailRow, x: number, y: number) => void;
-    /** The main button was pressed on the row; the parent tracks a drag from here (`trackRowDrag`). */
-    onrowdrag: (row: EmailRow, e: PointerEvent) => void;
+    /**
+     * The main button was pressed on the row; the parent tracks a drag from
+     * here (`trackRowDrag`), passing `vertical` on as its hook so that a press
+     * that moves mostly vertically selects a range instead (card ux-109).
+     */
+    onrowdrag: (row: EmailRow, e: PointerEvent, vertical?: (move: PointerEvent | MouseEvent) => void) => void;
+    /**
+     * The rows of a press-and-drag selection in progress (card ux-109), shown
+     * selected instead of the selection; null when no range is dragged.
+     */
+    liveIds?: number[] | null;
+    /**
+     * Press and drag to select (card ux-109): the range started on a row, its
+     * end moved to another row, the button was released, or Escape (or a
+     * cancelled pointer) dropped it. `row` is the pressed row at the start,
+     * else the row the range ends on.
+     */
+    onselectdrag?: (e: { phase: "start"; row: number; keys: DragKeys } | { phase: "move" | "end" | "cancel"; row: number }) => void;
     /** Rows are being dragged onto a folder: no row shows hover meanwhile (card ux-108). */
     dragging?: boolean;
     /** Double-click or Enter: the message in a window of its own (card p4-20). */
@@ -103,6 +123,18 @@
   } = $props();
 
   const multi = $derived(new Set(selectedIds));
+  /**
+   * The rows drawn selected: a range being dragged, the multiple selection,
+   * else the open row. Contiguous ones form one block (card ux-109).
+   */
+  const shownSelected = $derived(
+    liveIds !== null ? new Set(liveIds) : multi.size >= 2 ? multi : new Set(selectedId !== null ? [selectedId] : []),
+  );
+  const isShownSelected = (row: EmailRow) => shownSelected.has(row.id);
+  /** A press-and-drag selection is being made: hover and quick actions pause. */
+  let selecting = $state(false);
+  /** Read once by screen readers when a dragged range is released with two rows or more. */
+  let announce = $state("");
   /** The one row in the Tab order (a roving tab stop): the open row, else the first. WebKit
    * on macOS leaves buttons out of the Tab order unless they set a tabindex (ux-01). */
   const focusId = $derived(rows.some((r) => r.id === selectedId) ? selectedId : (rows[0]?.id ?? null));
@@ -141,7 +173,7 @@
         box: { left: box.left, top: box.top, right: box.left + viewport.clientWidth, bottom: box.top + viewport.clientHeight },
         scrollTop: viewport.scrollTop,
         items: placed.items,
-        paused: keyed || dragging,
+        paused: keyed || dragging || selecting,
       })?.id ?? null;
   }
 
@@ -183,6 +215,91 @@
     void dragging;
     untrack(rehover);
   });
+
+  /** How many rows fit in the list: the step of Shift+Page Up and Page Down (card ux-109). */
+  export function pageRows(): number {
+    return Math.max(1, Math.floor((viewport?.clientHeight ?? 0) / rowHeight));
+  }
+
+  /**
+   * Press and drag to select (card ux-109), from the first move past the
+   * threshold that was mostly vertical. The range runs from the pressed row
+   * to the row under the pointer (headers excluded), the list scrolls in a
+   * band at its top and bottom edges, Escape drops the range, and the click
+   * that follows the release is swallowed. The parent keeps the selection.
+   */
+  function selectDrag(row: EmailRow, press: PointerEvent | MouseEvent, first: PointerEvent | MouseEvent) {
+    const vp = viewport;
+    if (!vp || !onselectdrag) return;
+    const report = onselectdrag;
+    const anchorIndex = rows.findIndex((r) => r.id === row.id);
+    selecting = true;
+    hoverId = null;
+    announce = "";
+    report({ phase: "start", row: row.id, keys: { toggle: press.metaKey || press.ctrlKey, shift: press.shiftKey } });
+    let y = first.clientY;
+    let end = row.id;
+    const update = () => {
+      const box = vp.getBoundingClientRect();
+      const at = rangeEndAt(placed.items, y - box.top + vp.scrollTop, anchorIndex);
+      if (at && at.id !== end) {
+        end = at.id;
+        report({ phase: "move", row: end });
+      }
+    };
+    let frame = 0;
+    const scroll = () => {
+      const box = vp.getBoundingClientRect();
+      const by = autoScrollSpeed(y, box.top, box.top + vp.clientHeight);
+      if (by !== 0) {
+        const before = vp.scrollTop;
+        vp.scrollTop += by;
+        if (vp.scrollTop !== before) {
+          scrollTop = vp.scrollTop;
+          update();
+        }
+      }
+      frame = requestAnimationFrame(scroll);
+    };
+    const move = (e: PointerEvent) => {
+      e.preventDefault();
+      y = e.clientY;
+      update();
+    };
+    const finish = (phase: "end" | "cancel") => {
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", up, true);
+      document.removeEventListener("pointercancel", cancel, true);
+      document.removeEventListener("keydown", key, true);
+      cancelAnimationFrame(frame);
+      selecting = false;
+      // The release ends in a click on the row or a common ancestor; it must not select a row again.
+      const swallow = (c: Event) => {
+        c.stopPropagation();
+        c.preventDefault();
+      };
+      document.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", swallow, true), 0);
+      const n = liveIds?.length ?? 0;
+      report({ phase, row: end });
+      if (phase === "end" && n >= 2) announce = `${n} messages selected`;
+      rehover();
+    };
+    const up = () => finish("end");
+    const cancel = () => finish("cancel");
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish("cancel");
+    };
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", up, true);
+    document.addEventListener("pointercancel", cancel, true);
+    document.addEventListener("keydown", key, true);
+    update();
+    frame = requestAnimationFrame(scroll);
+  }
 
   /** Scrolls the row with this id into view, if it is not already. */
   export function reveal(id: number) {
@@ -240,7 +357,7 @@
   }}
 >
   <ul style:height="{placed.height}px" class:images={senderImages}>
-    {#each visible as item (item.kind === "row" ? item.row.id : `h:${item.label}`)}
+    {#each visible as item, k (item.kind === "row" ? item.row.id : `h:${item.label}`)}
       {#if item.kind === "header"}
         <li class="group" role="presentation" style:top="{item.top}px" style:height="{item.height}px">{item.label}</li>
       {:else}
@@ -251,14 +368,19 @@
         {@const due = row.flagged && row.due ? dueText(row.due, new Date()) : null}
         {@const snoozed = row.snoozedUntil != null ? snoozedText(row.snoozedUntil, new Date()) : null}
         {@const acct = accountOf?.(row) ?? null}
+        {@const edge = runEdge(placed.items, range[0] + k, isShownSelected)}
         <li class:hovered={row.id === hoverId} style:top="{item.top}px" style:height="{item.height}px" aria-setsize={rows.length} aria-posinset={item.index + 1}>
           <button
             id="row-{row.id}"
             class="row"
             tabindex={row.id === focusId ? 0 : -1}
             class:hovered={row.id === hoverId}
-            class:active={row.id === selectedId && multi.size < 2}
-            class:multi={multi.has(row.id)}
+            class:active={liveIds === null && row.id === selectedId && multi.size < 2}
+            class:multi={liveIds !== null ? shownSelected.has(row.id) : multi.has(row.id)}
+            class:run-start={edge?.start}
+            class:run-end={edge?.end}
+            class:after-sel={followsSelected(placed.items, range[0] + k, isShownSelected)}
+            class:after-hover={hoverId !== null && !shownSelected.has(hoverId) && followsSelected(placed.items, range[0] + k, (r) => r.id === hoverId)}
             aria-pressed={multi.size > 1 ? multi.has(row.id) : undefined}
             class:unread={row.unread || (row.unreadCount ?? 0) > 0}
             class:in-view={acct !== null}
@@ -272,7 +394,9 @@
               const el = e.currentTarget;
               el.draggable = e.altKey && ondragout !== undefined;
               if (!startsRowDrag(e)) return;
-              onrowdrag(row, e);
+              // Touch: a vertical swipe scrolls the list; no range is dragged (card ux-109).
+              const press = e;
+              onrowdrag(row, e, e.pointerType === "touch" || !onselectdrag ? undefined : (m) => selectDrag(row, press, m));
               document.addEventListener("pointerup", () => (el.draggable = true), { once: true, capture: true });
               document.addEventListener("pointercancel", () => (el.draggable = true), { once: true, capture: true });
             }}
@@ -322,7 +446,7 @@
               </span>
             </span>
           </button>
-          {#if multi.size < 2}
+          {#if multi.size < 2 && liveIds === null}
           <span class="quick" role="toolbar" aria-label="Quick actions">
             <button type="button" tabindex="-1" title="Delete" aria-label="Delete" onclick={() => onquick(row, "delete")}><Icon name="trash" size={14} /></button>
             {#if canArchive}
@@ -352,6 +476,7 @@
     {/each}
   </ul>
   {@render footer?.()}
+  <span class="sr" role="status" aria-live="polite">{announce}</span>
 </div>
 
 <style>
@@ -412,17 +537,44 @@
     border-top: 1px solid var(--line);
   }
   /* The hovered row is tracked by the list (card ux-108), not by `:hover`. */
-  .row.hovered,
-  .row.hovered::before {
+  .row.hovered {
     background: var(--surface-hover);
-    border-color: transparent;
   }
   .row.active,
-  .row.active::before,
-  .row.multi,
-  .row.multi::before {
+  .row.multi {
     background: var(--surface-selected);
+  }
+  /* The hairline's states. Each selector repeats the one that draws the
+     hairline, so it wins: the hairline is hidden above and below the hovered
+     row and the open row and at the edges of a selected block, and drawn in
+     --line-selected inside a block (card ux-109), also on a hovered row. */
+  li:not(.group) + li:not(.group) .row.hovered::before,
+  li:not(.group) + li:not(.group) .row.active::before,
+  li:not(.group) + li:not(.group) .row.multi.run-start::before,
+  li:not(.group) + li:not(.group) .row.after-sel::before,
+  li:not(.group) + li:not(.group) .row.after-hover::before {
     border-color: transparent;
+  }
+  li:not(.group) + li:not(.group) .row.multi:not(.run-start)::before {
+    border-color: var(--line-selected);
+  }
+  /* A multiple selection (card ux-109, option C): contiguous selected rows are
+     one block, rounded only at its first and last row, with the hairline in
+     --line-selected inside it; the hairline below a block is hidden. Hovering
+     a selected row darkens it and keeps the hairlines. */
+  .row.multi {
+    border-radius: 0;
+  }
+  .row.multi.run-start {
+    border-top-left-radius: var(--radius-md);
+    border-top-right-radius: var(--radius-md);
+  }
+  .row.multi.run-end {
+    border-bottom-left-radius: var(--radius-md);
+    border-bottom-right-radius: var(--radius-md);
+  }
+  .row.multi.hovered {
+    background: var(--surface-pressed);
   }
   /* Quick actions: over the right end of the first line while the pointer or focus is on the row (D28 mockup). */
   .quick {
@@ -472,7 +624,8 @@
     inset: 0;
     box-sizing: border-box;
     border: 2px solid var(--focus);
-    border-radius: inherit;
+    /* Always rounded, also in the middle of a selected block (card ux-109). */
+    border-radius: var(--radius-md);
     pointer-events: none;
     z-index: 1;
   }
@@ -714,8 +867,12 @@
   .images .row.hovered .mark {
     box-shadow: 0 0 0 2px var(--surface-hover);
   }
-  .images .row.active .mark {
+  .images .row.active .mark,
+  .images .row.multi .mark {
     box-shadow: 0 0 0 2px var(--surface-selected);
+  }
+  .images .row.multi.hovered .mark {
+    box-shadow: 0 0 0 2px var(--surface-pressed);
   }
   :global(:root[data-density="comfortable"]) .preview {
     font-size: var(--text-sm);

@@ -481,6 +481,13 @@ mod mac {
         );
         check(
             handle,
+            "list: a vertical drag selects a range drawn as one block, Escape gives the selection back, a sideways drag still moves (ux-109)",
+            "index.html",
+            include_str!("shell_ui/drag-select.init.js"),
+            include_str!("shell_ui/drag-select.js"),
+        );
+        check(
+            handle,
             "reader: text zoom with Cmd+= reaches the message frame and Cmd+0 resets it",
             "index.html",
             "",

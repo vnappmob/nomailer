@@ -117,3 +117,32 @@ test("trackRowDrag: Escape cancels without a drop, a press that never moves does
   fire("pointerup", { clientX: 5, clientY: 5 });
   assert.deepEqual(log, []);
 });
+
+test("trackRowDrag with a vertical hook: a mostly vertical first move hands over, a sideways one drags (ux-109)", () => {
+  const run = (dx, dy) => {
+    const { doc, fire, ghosts, listeners } = trackDoc();
+    const log = [];
+    trackRowDrag(
+      { clientX: 5, clientY: 85 },
+      {
+        label: () => "Row",
+        begin: () => log.push("begin"),
+        over: () => {},
+        drop: () => log.push("drop"),
+        end: () => log.push("end"),
+        vertical: (e) => log.push(["vertical", e.clientY]),
+      },
+      doc,
+    );
+    fire("pointermove", { clientX: 5 + dx, clientY: 85 + dy });
+    const left = Object.values(listeners).reduce((n, l) => n + l.length, 0);
+    return { log, ghosts: ghosts.length, left };
+  };
+  // Below the threshold nothing happens.
+  assert.deepEqual(run(1, 2).log, []);
+  // Vertical: no drag, every listener removed, the hook gets the move.
+  assert.deepEqual(run(1, -DRAG_THRESHOLD - 1), { log: [["vertical", 85 - DRAG_THRESHOLD - 1]], ghosts: 0, left: 0 });
+  // Sideways (and exactly diagonal): the drag to a folder starts as before.
+  assert.deepEqual(run(DRAG_THRESHOLD + 1, 1).log, ["begin"]);
+  assert.deepEqual(run(4, 4).log, ["begin"]);
+});

@@ -45,6 +45,10 @@ export type ShortcutAction =
   | "selectAll"
   | "extendDown"
   | "extendUp"
+  | "extendPageDown"
+  | "extendPageUp"
+  | "extendToEnd"
+  | "extendToStart"
   | "undo"
   | "deletePermanently"
   | "followUp"
@@ -332,6 +336,38 @@ export const SHORTCUTS: Shortcut[] = [
     verifiedAgainstOutlook: true,
   },
   {
+    action: "extendPageDown",
+    label: "Extend the selection down by a page (in the message list)",
+    mac: [{ key: "PageDown", shift: true }],
+    other: [{ key: "PageDown", shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "The common list key of macOS and Windows (card ux-109); not checked against Outlook.",
+  },
+  {
+    action: "extendPageUp",
+    label: "Extend the selection up by a page (in the message list)",
+    mac: [{ key: "PageUp", shift: true }],
+    other: [{ key: "PageUp", shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "The common list key of macOS and Windows (card ux-109); not checked against Outlook.",
+  },
+  {
+    action: "extendToEnd",
+    label: "Extend the selection to the last loaded message (in the message list)",
+    mac: [{ key: "End", shift: true }],
+    other: [{ key: "End", shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "The common list key of macOS and Windows (card ux-109); not checked against Outlook. Rows not loaded yet are not selected.",
+  },
+  {
+    action: "extendToStart",
+    label: "Extend the selection to the first message (in the message list)",
+    mac: [{ key: "Home", shift: true }],
+    other: [{ key: "Home", shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "The common list key of macOS and Windows (card ux-109); not checked against Outlook.",
+  },
+  {
     action: "undo",
     label: "Undo the last move, delete, flag or read change",
     mac: [{ key: "z", mod: true }],
@@ -489,6 +525,10 @@ const MAC_KEYS: Record<string, string> = {
   ArrowUp: "↑",
   ArrowLeft: "←",
   ArrowRight: "→",
+  Home: "↖",
+  End: "↘",
+  PageUp: "⇞",
+  PageDown: "⇟",
   Escape: "⎋",
 };
 

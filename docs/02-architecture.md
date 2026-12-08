@@ -749,6 +749,7 @@ All bindings are one table in `ui/src/lib/shortcuts.ts`. The window handler in `
 | Next, previous message | Down, Up, or Ctrl+] and Ctrl+[ (ux-22) | Down, Up, or Ctrl+. and Ctrl+, (ux-23) |
 | Select all messages, with the focus in the list (ux-16) | Cmd+A | Ctrl+A |
 | Extend the selection down, up (ux-16) | Shift+Down, Shift+Up | Shift+Down, Shift+Up |
+| Extend the selection by a page, to the first or last loaded message, in the message list (ux-109) | Shift+Page Down, Shift+Page Up, Shift+Home, Shift+End | Shift+Page Down, Shift+Page Up, Shift+Home, Shift+End |
 | Undo the last move, delete, flag or read change (ux-17) | Cmd+Z | Ctrl+Z |
 | Go to folder (ux-23) | not bound | Ctrl+Y |
 | Go to the Inbox (ux-23) | not bound | Ctrl+Shift+I |

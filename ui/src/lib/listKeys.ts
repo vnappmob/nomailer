@@ -25,12 +25,17 @@ export function selectAllRows(order: readonly number[], selection: Selection, cu
  * open row, which becomes the anchor. Returns the new selection and the row
  * the moving end is now on (to scroll to), or `null` at the end of the list
  * or with no row to start from. A range of one row means: open that row.
+ *
+ * `steps` moves the end further: a page of rows for Shift+Page Up and Page
+ * Down, `Infinity` for Shift+Home and End (card ux-109); it stops at the
+ * first or last loaded row.
  */
 export function extendSelection(
   order: readonly number[],
   selection: Selection,
   current: number | null,
   dir: 1 | -1,
+  steps = 1,
 ): { selection: Selection; lead: number } | null {
   let anchor: number | null;
   let lead: number | null;
@@ -47,8 +52,8 @@ export function extendSelection(
   const from = order.indexOf(anchor);
   const at = order.indexOf(lead);
   if (from < 0 || at < 0) return null;
-  const to = at + dir;
-  if (to < 0 || to >= order.length) return null;
+  const to = Math.min(Math.max(at + dir * Math.max(1, steps), 0), order.length - 1);
+  if (to === at) return null;
   const [a, b] = [Math.min(from, to), Math.max(from, to)];
   return { selection: { ids: order.slice(a, b + 1), anchor, last: order[to]! }, lead: order[to]! };
 }

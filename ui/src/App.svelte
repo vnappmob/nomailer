@@ -240,6 +240,7 @@
   import { isMenuAction, menuState, type MenuAction } from "./lib/menuState";
   import { cycleRegions, regionKey } from "./lib/regions";
   import { STEP_OPEN_MS, extendSelection, nextAfterRemoval, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
+  import { beginDragSelect, cancelDragSelect, dragTo, finishDragSelect, type DragKeys, type DragSession } from "./lib/dragSelect";
   import { visiblePoll } from "./lib/visiblePoll";
 
   const PAGE = 200;
@@ -662,6 +663,13 @@
   let pimSerial = 0;
   /** Rows chosen with Cmd/Ctrl or Shift; two or more replace the reading pane with a summary. */
   let selection = $state<Selection>({ ids: [], anchor: null });
+  /**
+   * Press and drag to select (card ux-109): the range being dragged and its
+   * rows. The selection itself changes only on release, so the reading pane
+   * stays and Escape needs nothing to undo.
+   */
+  let dragSel: DragSession | null = null;
+  let dragIds = $state<number[] | null>(null);
   /** Single-pane layouts: the reading pane is showing, behind a Back button. */
   let viewing = $state(false);
   /** The follow-up keys of macOS (Ctrl+1 to Ctrl+5, Ctrl+0) and the quick choice each sets. */
@@ -1319,6 +1327,8 @@
   /** Window breakpoints and the reading-pane position; see lib/mailview.ts. */
   const mode = $derived(viewMode(shellWidth, prefs.readingPane));
   const multi = $derived(isMulti(selection));
+  /** The list's header counts a dragged range while it is made (card ux-109). */
+  const listMulti = $derived(dragIds !== null ? dragIds.length >= 2 : multi);
   const showReader = $derived(!mode.single || composing !== null || (viewing && selected !== null));
   const shellColumns = $derived.by(() => {
     const folders = mode.flyout ? "" : `${shownWidths.folders}px `;
@@ -3581,9 +3591,18 @@
         return true;
       }
       case "extendDown":
-      case "extendUp": {
+      case "extendUp":
+      case "extendPageDown":
+      case "extendPageUp":
+      case "extendToEnd":
+      case "extendToStart": {
+        // Shift+Home, End, Page Up and Page Down (card ux-109) only in the list; elsewhere they select text.
+        const far = action !== "extendDown" && action !== "extendUp";
+        if (far && !listHasFocus()) return false;
         e.preventDefault();
-        const next = extendSelection(emails.map((r) => r.id), selection, selected?.id ?? null, action === "extendDown" ? 1 : -1);
+        const dir = action === "extendDown" || action === "extendPageDown" || action === "extendToEnd" ? 1 : -1;
+        const steps = action === "extendToEnd" || action === "extendToStart" ? Infinity : far ? (list?.pageRows() ?? 1) : 1;
+        const next = extendSelection(emails.map((r) => r.id), selection, selected?.id ?? null, dir, steps);
         if (!next) return true;
         if (next.selection.ids.length === 1) {
           // Back to one row: that row is open, as after a Shift-click on it.
@@ -3794,9 +3813,14 @@
     return multi && selection.ids.includes(row.id) ? selectedRows : [row];
   }
 
-  /** A press on a row: a drag onto a folder follows if the pointer moves (`lib/rowDrag.ts`). */
-  function rowDragPress(row: EmailRow, e: PointerEvent) {
+  /**
+   * A press on a row: a drag onto a folder follows if the pointer moves
+   * sideways (`lib/rowDrag.ts`); a mostly vertical move hands over to the
+   * list's press-and-drag selection (`vertical`, card ux-109).
+   */
+  function rowDragPress(row: EmailRow, e: PointerEvent, vertical?: (move: PointerEvent | MouseEvent) => void) {
     trackRowDrag(e, {
+      vertical,
       label: () => {
         const n = dragRows(row).length;
         return n > 1 ? `${n} messages` : (row.subject ?? "(no subject)");
@@ -3821,6 +3845,37 @@
         dropTarget = null;
       },
     });
+  }
+
+  /** Press and drag to select (card ux-109): the list reports the range; the selection changes on release. */
+  function selectDrag(e: { phase: "start"; row: number; keys: DragKeys } | { phase: "move" | "end" | "cancel"; row: number }) {
+    if (e.phase === "start") {
+      dragSel = beginDragSelect(emails.map((r) => r.id), selection, selected?.id ?? null, e.row, e.keys);
+      dragIds = dragTo(dragSel, e.row);
+      return;
+    }
+    const s = dragSel;
+    if (!s) return;
+    if (e.phase === "move") {
+      dragIds = dragTo(s, e.row);
+      return;
+    }
+    dragSel = null;
+    dragIds = null;
+    if (e.phase === "cancel") {
+      selection = cancelDragSelect(s);
+      return;
+    }
+    const done = finishDragSelect(s, e.row);
+    selection = done.selection;
+    if (done.open !== null) {
+      const only = emails.find((r) => r.id === done.open);
+      if (only && only.id !== selected?.id) void open(only);
+    } else if (done.selection.ids.length >= 2) {
+      composing = null;
+      clearTimeout(readTimer);
+    }
+    document.getElementById(`row-${e.row}`)?.focus({ preventScroll: true });
   }
 
   /** The folder list, under the Move to command when it is shown, otherwise beside the row. */
@@ -5044,9 +5099,9 @@
           ></div>
           {/if}
           <section class="list" class:hidden={mode.single && showReader} id="pane-list" aria-label="Messages">
-            {#if multi}
+            {#if listMulti}
               <div class="list-head selecting">
-                <h1>{selection.ids.length} selected</h1>
+                <h1>{(dragIds ?? selection.ids).length} selected</h1>
                 <button class="link" onclick={() => (selection = { ids: emails.map((e) => e.id), anchor: selection.anchor })}>Select all</button>
                 <button class="quiet icon-only" title="Clear selection (Esc)" aria-label="Clear selection" onclick={() => (selection = { ids: [], anchor: null })}><Icon name="close" /></button>
               </div>
@@ -5205,6 +5260,8 @@
                 oncontext={openMenu}
                 onrowdrag={rowDragPress}
                 dragging={dragging !== null}
+                liveIds={dragIds}
+                onselectdrag={selectDrag}
               >
                 {#snippet footer()}
                   {#if progressRow && currentMailbox}
