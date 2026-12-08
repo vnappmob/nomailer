@@ -5,8 +5,51 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>NoMailer</title>
+    <!-- Launch splash (card ux-106): plain CSS and markup, no script, because the
+         content security policy blocks inline scripts. The colours repeat --canvas, --text,
+         --text-tertiary, --line and --accent of app.css; ui/src/lib/splash.ts removes it. -->
+    <style>
+      html { background: #f3f6f6; }
+      #splash { --bg: #f3f6f6; --fg: #13201e; --fg3: #566663; --track: #dde5e4; --acc: #0f766e;
+        position: fixed; inset: 0; z-index: 2147483000; background: var(--bg); cursor: default; user-select: none; -webkit-user-select: none;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+        transition: opacity 150ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+      @media (prefers-color-scheme: dark) {
+        html { background: #0c1312; }
+        #splash { --bg: #0c1312; --fg: #e5eeec; --fg3: #8fa19d; --track: #233130; --acc: #2dd4bf; }
+      }
+      #splash.done { opacity: 0; pointer-events: none; }
+      #splash .drag { position: absolute; left: 0; right: 0; top: 0; height: 40px; }
+      #splash .c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding-bottom: 4%;
+        opacity: 0; animation: sp-in 200ms 200ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+      #splash svg { width: 64px; height: 64px; display: block; }
+      #splash .name { margin-top: 14px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+      #splash .bar { position: relative; width: 120px; height: 3px; margin-top: 22px; border-radius: 2px; background: var(--track); overflow: hidden; }
+      #splash .bar i { position: absolute; top: 0; bottom: 0; left: -40px; width: 40px; border-radius: 2px; background: var(--acc); animation: sp-slide 1.4s cubic-bezier(.45, 0, .55, 1) infinite; }
+      #splash .lbl { margin-top: 14px; height: 18px; font-size: 13px; color: var(--fg3); opacity: 0; animation: sp-in 200ms 3s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+      @media (max-width: 859px), (max-height: 559px) {
+        #splash svg { width: 56px; height: 56px; } #splash .name { font-size: 17px; margin-top: 12px; } #splash .bar { width: 96px; margin-top: 18px; }
+      }
+      @keyframes sp-in { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes sp-slide { from { left: -40px; } to { left: 100%; } }
+      @keyframes sp-breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        #splash { transition: none; }
+        #splash .c, #splash .lbl { animation-timing-function: step-end; }
+        #splash .bar i { left: calc(50% - 20px); animation: sp-breathe 2s ease-in-out infinite; }
+      }
+    </style>
   </head>
   <body>
+    <div id="splash">
+      <div class="drag" data-tauri-drag-region></div>
+      <div class="c">
+        <svg viewBox="100 100 824 824" aria-hidden="true"><defs><linearGradient id="splash-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#0f766e"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#splash-g)"/><path d="M330 700V400M330 520C330 440 400 380 500 380S694 440 694 540V700" fill="none" stroke="#fff" stroke-width="96" stroke-linecap="round" stroke-linejoin="round"/><circle cx="716" cy="330" r="52" fill="#fde68a"/></svg>
+        <div class="name">NoMailer</div>
+        <div class="bar" role="progressbar" aria-label="Opening NoMailer"><i></i></div>
+        <div class="lbl">Opening…</div>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

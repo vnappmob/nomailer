@@ -361,6 +361,21 @@ pub struct Until {
 /// Set once the main window's UI has drawn its first view.
 pub struct MainPainted(pub Arc<AtomicBool>);
 
+/// A page-load handler for a window built hidden: once the page has loaded
+/// (`PageLoadEvent::Finished`), the launch splash of `index.html` is drawn
+/// and the window may be shown, without waiting for the UI's first view
+/// (card ux-106). `window_ready` still sets the flag, and the colour.
+pub fn show_on_page_load<R: Runtime>(
+    painted: &Arc<AtomicBool>,
+) -> impl Fn(WebviewWindow<R>, tauri::webview::PageLoadPayload<'_>) + Send + Sync + 'static {
+    let painted = Arc::clone(painted);
+    move |_, payload| {
+        if payload.event() == tauri::webview::PageLoadEvent::Finished {
+            painted.store(true, Ordering::Release);
+        }
+    }
+}
+
 /// The main window's UI has drawn its first view, in the dark or light
 /// theme it resolved: the window takes that theme's canvas colour and
 /// [`reveal`] shows it. Other windows are ignored.
