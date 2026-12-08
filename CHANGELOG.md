@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rows in the message list no longer stay highlighted after the pointer leaves them.** After dragging messages onto a folder, cancelling a drag, scrolling or pressing on the list, a row could keep its hover background and quick actions. Now only the row under the pointer shows them, none does while messages are dragged, and the highlight follows the rows when the list scrolls under a resting pointer.
+
 ## [0.1.26] - 2026-12-08
 
 ### Added

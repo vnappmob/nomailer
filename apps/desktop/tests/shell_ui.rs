@@ -474,6 +474,13 @@ mod mac {
         );
         check(
             handle,
+            "list: one row shows hover, none while dragging or after a drop, and it follows a scroll (ux-108)",
+            "index.html",
+            include_str!("shell_ui/row-hover.init.js"),
+            include_str!("shell_ui/row-hover.js"),
+        );
+        check(
+            handle,
             "reader: text zoom with Cmd+= reaches the message frame and Cmd+0 resets it",
             "index.html",
             "",
