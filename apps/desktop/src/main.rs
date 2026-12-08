@@ -154,6 +154,9 @@ mod oauth_sign_in;
 mod os_notify;
 mod platform;
 mod push;
+mod quit;
+#[cfg(target_os = "macos")]
+mod quit_guard;
 mod receipts;
 #[cfg(target_os = "macos")]
 mod relaunch;
@@ -376,6 +379,14 @@ fn main() {
             app.manage(reminders::Announced::default());
             snooze::start(Arc::clone(&state));
             tray::start(app.handle(), Arc::clone(&state));
+            // Quit in the Dock menu asks first, as Cmd+Q does (card ux-107).
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                if !quit_guard::install(move || quit::request(&handle)) {
+                    logging::warn("app", "Quit in the Dock menu will not ask before quitting");
+                }
+            }
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));

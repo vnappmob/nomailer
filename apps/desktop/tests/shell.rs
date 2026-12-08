@@ -60,6 +60,16 @@ mod windows {
     }
 }
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod quit {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Quits the user asked for (the app's own `quit::request`).
+    pub static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    pub fn request(_: &tauri::AppHandle) {
+        REQUESTS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 #[path = "../src/chrome.rs"]
 mod chrome;
@@ -71,6 +81,9 @@ mod menu;
 #[allow(dead_code)]
 #[path = "../src/native.rs"]
 mod native;
+#[cfg(target_os = "macos")]
+#[path = "../src/quit_guard.rs"]
+mod quit_guard;
 #[cfg(target_os = "macos")]
 // Their unit tests are not run here (`harness = false`).
 #[allow(dead_code, unused_imports)]
@@ -113,7 +126,7 @@ mod mac {
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::{AppHandle, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
-    use crate::{chrome, menu, native, tray_menu, tray_model, window_state};
+    use crate::{chrome, menu, native, quit, quit_guard, tray_menu, tray_model, window_state};
 
     /// Warnings the shell logged.
     pub static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -898,6 +911,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
 
         menu_bar(handle);
         tray_menu_built(handle);
+        quit_asks_first(handle);
         filter_installed(check);
         filter_on_synthetic_menus(check);
         let replaced = on_main(handle, replace_menu_presentation);
@@ -1047,6 +1061,97 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                     native.iter().map(|i| i.id().0.clone()).collect::<Vec<_>>()
                 )
             },
+        );
+    }
+
+    /// Quit NoMailer and Cmd+Q are the app's own item, and AppKit's own quit
+    /// (the Dock menu's Quit) is held back for the app to ask first, except
+    /// when the system quits the app (card ux-107).
+    fn quit_asks_first(handle: &AppHandle) {
+        use std::sync::atomic::Ordering;
+        let bar = handle.menu().expect("a menu bar is set");
+        let own = bar
+            .items()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i.as_submenu().cloned())
+            .take(1)
+            .any(|app| {
+                app.items().unwrap().iter().any(|i| {
+                    matches!(i, tauri::menu::MenuItemKind::MenuItem(m)
+                    if m.id().as_ref() == "app-quit"
+                        && m.text().unwrap() == format!("Quit {}", handle.package_info().name))
+                })
+            });
+        verify(
+            "quit: Quit <app name> is the app's own item in the app menu",
+            own,
+            || "no item app-quit titled Quit NoMailer".to_owned(),
+        );
+        let before = quit::REQUESTS.load(Ordering::SeqCst);
+        menu::on_menu_event(handle, "app-quit");
+        verify(
+            "quit: Quit NoMailer asks the app",
+            quit::REQUESTS.load(Ordering::SeqCst) == before + 1,
+            || "quit::request was not called".to_owned(),
+        );
+        let installed = quit_guard::install(|| {
+            quit::REQUESTS.fetch_add(1, Ordering::SeqCst);
+        });
+        verify(
+            "quit: applicationShouldTerminate: added to the app delegate",
+            installed,
+            || "class_addMethod refused".to_owned(),
+        );
+        // SAFETY: plain getters; on the main thread. The added method takes
+        // the application and returns an `NSUInteger`.
+        let reply: usize = unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let delegate: Retained<AnyObject> = msg_send![&*app, delegate];
+            msg_send![&*delegate, applicationShouldTerminate: &*app]
+        };
+        verify(
+            "quit: a quit with no system reason is cancelled and handed to the app",
+            reply == quit_guard::TERMINATE_CANCEL
+                && quit::REQUESTS.load(Ordering::SeqCst) == before + 2,
+            || format!("reply {reply}"),
+        );
+        let code = |c: &[u8; 4]| u32::from_be_bytes(*c);
+        // SAFETY: the class methods build Apple event descriptors from
+        // 32-bit codes; a nil target is allowed.
+        let event = |reason: Option<&[u8; 4]>| -> Retained<AnyObject> {
+            unsafe {
+                let event: Retained<AnyObject> = msg_send![
+                    class!(NSAppleEventDescriptor),
+                    appleEventWithEventClass: code(b"aevt"),
+                    eventID: code(b"quit"),
+                    targetDescriptor: None::<&AnyObject>,
+                    returnID: -1i16,
+                    transactionID: 0i32
+                ];
+                if let Some(reason) = reason {
+                    let why: Retained<AnyObject> = msg_send![
+                        class!(NSAppleEventDescriptor),
+                        descriptorWithEnumCode: code(reason)
+                    ];
+                    let _: () = msg_send![&*event, setAttributeDescriptor: &*why, forKeyword: code(b"why?")];
+                }
+                event
+            }
+        };
+        let system = [b"logo", b"rlgo", b"rrst", b"rsdn", b"rest", b"shut"]
+            .iter()
+            .all(|r| quit_guard::is_system_reason(&event(Some(r))));
+        verify(
+            "quit: log out, restart and shut down quit without asking",
+            system,
+            || "a system reason was not recognised".to_owned(),
+        );
+        verify(
+            "quit: a quit event with no reason or another reason asks",
+            !quit_guard::is_system_reason(&event(None))
+                && !quit_guard::is_system_reason(&event(Some(b"xxxx"))),
+            || "taken for a system quit".to_owned(),
         );
     }
 

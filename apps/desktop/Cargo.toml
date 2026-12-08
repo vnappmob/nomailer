@@ -101,6 +101,10 @@ xattr = "1.7.0"
 # WebView2 settings and the context menu filter (`native/platform_win.rs`);
 # the same versions wry uses, already in the tree (MIT, and MIT OR Apache-2.0).
 [target.'cfg(target_os = "windows")'.dependencies]
+# The quit dialog's own button titles ("Cancel", "Quit anyway") need the task
+# dialog of Common Controls 6, which Tauri's application manifest declares;
+# no new crate (card ux-107).
+rfd = { version = "0.16.0", default-features = false, features = ["common-controls-v6"] }
 webview2-com = "0.39.1"
 windows = { version = "0.62.2", default-features = false }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
