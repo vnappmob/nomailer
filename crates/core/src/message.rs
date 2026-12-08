@@ -1583,6 +1583,94 @@ mod tests {
         assert!(!clean.contains("id="), "{clean}");
     }
 
+    /// Card ux-110: background pictures whose address has a query string
+    /// with `&`, as social network notifications place post thumbnails.
+    #[test]
+    fn background_address_with_ampersand_shows_after_show_images() {
+        for (html, kept) in [
+            (
+                "<div style=\"width:130px;;background:url(https://cdn.example.test/p.jpg?a=1&amp;b=2) no-repeat center / cover\">x</div>",
+                "style=\"width:130px;background:url(https://cdn.example.test/p.jpg?a=1&amp;b=2) no-repeat center / cover\"",
+            ),
+            (
+                "<div style=\"background-image:url('https://cdn.example.test/p.jpg?a=1&b=2')\">x</div>",
+                "style=\"background-image:url('https://cdn.example.test/p.jpg?a=1&amp;b=2')\"",
+            ),
+            (
+                "<div style='background:url(&quot;https://cdn.example.test/p.jpg?a=1&#38;b=2&quot;)'>x</div>",
+                "style=\"background:url(&quot;https://cdn.example.test/p.jpg?a=1&amp;b=2&quot;)\"",
+            ),
+        ] {
+            let (clean, blocked, trackers) = sanitize_html_reporting(html, true);
+            assert!(clean.contains(kept), "{html}: {clean}");
+            assert_eq!(blocked, 0, "{html}");
+            assert_eq!(trackers.count, 0, "{html}");
+            let (clean, blocked) = sanitize_html_with(html, false);
+            assert!(!clean.contains("url("), "{html}: {clean}");
+            assert_eq!(blocked, 1, "{html}: {clean}");
+        }
+        // In a `<style>` block the text is raw: written as it came.
+        let html = "<style>td{background:url(https://cdn.example.test/p.jpg?a=1&b=2)}\
+                    .t{background-image:url(\"https://cdn.example.test/q.jpg?a&b\")}</style>\
+                    <table><tr><td class=\"t\">x</td></tr></table>";
+        let (clean, blocked) = sanitize_html_with(html, true);
+        assert_eq!(blocked, 0);
+        assert!(
+            clean.starts_with(
+                "<style>.nm-mail td{background:url(https://cdn.example.test/p.jpg?a=1&b=2)}\
+                 .nm-mail .t{background-image:url(\"https://cdn.example.test/q.jpg?a&b\")}</style>"
+            ),
+            "{clean}"
+        );
+        let (clean, blocked) = sanitize_html_with(html, false);
+        assert!(!clean.contains("url("), "{clean}");
+        assert_eq!(blocked, 2);
+        // A known tracker is removed in every mode, counted as a tracker.
+        for allow in [true, false] {
+            let (clean, blocked, trackers) = sanitize_html_reporting(
+                "<p style=\"background:url(https://u1.ct.sendgrid.net/wf/open?upn=a&amp;b=c)\">x</p>\
+                 <style>p{background:url(https://mailtrack.io/s.png?a&b)}</style>",
+                allow,
+            );
+            assert!(!clean.contains("url("), "{clean}");
+            assert_eq!(blocked, 0);
+            assert_eq!(trackers.count, 2, "{allow}");
+        }
+    }
+
+    #[test]
+    fn entities_in_background_addresses_cannot_break_out() {
+        for html in [
+            // Decoded in the attribute to `<`: removed.
+            "<p style=\"background:url(https://x.example.test/a?&lt;/style&gt;&lt;script&gt;)\">x</p>",
+            "<p style=\"background:url(https://x.example.test/a?&#60;/style&#62;)\">x</p>",
+            "<p style=\"background:url(https://x.example.test/a?b&#x3c;script)\">x</p>",
+            // Raw in a `<style>` block: kept as text, never decoded.
+            "<style>p{background:url(https://x.example.test/a?&lt;/style&gt;&lt;script&gt;alert(1)&lt;/script&gt;)}</style><p>x</p>",
+            "<style>p{background:url(https://x.example.test/a?&#60;/style&#62;)}</style><p>x</p>",
+            "<style>p{background:url(https://x.example.test/a?&amp;lt;/style&amp;gt;)}</style><p>x</p>",
+            "<style>p{background:url(https://x.example.test/a?b&</style><script>alert(1)</script>)}</style>",
+        ] {
+            for allow in [true, false] {
+                let (clean, _) = sanitize_html_with(html, allow);
+                let lower = clean.to_ascii_lowercase();
+                assert!(!lower.contains("<script"), "{html}: {clean}");
+                assert_eq!(
+                    lower.matches("<style").count(),
+                    lower.matches("</style>").count(),
+                    "{html}: {clean}"
+                );
+                if let Some(start) = lower.find("<style>") {
+                    let end = lower.find("</style>").unwrap();
+                    assert!(!clean[start + 7..end].contains('<'), "{html}: {clean}");
+                }
+                // Sanitizing the output again changes nothing more.
+                let (again, _) = sanitize_html_with(&clean, allow);
+                assert!(!again.to_ascii_lowercase().contains("<script"), "{again}");
+            }
+        }
+    }
+
     #[test]
     fn hostile_style_blocks_cannot_break_out() {
         for html in [

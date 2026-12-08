@@ -234,6 +234,30 @@ const CSS: &[&str] = &[
     "u\\0072l(https://tracker.example.test/x)",
     "background:URL(https://tracker.example.test/x)",
     "background:url(  https://tracker.example.test/x  )",
+    // `&` in the address of a `url()` (card ux-110), and entity tricks
+    // around it.
+    "background:url(https://tracker.example.test/p.jpg?a=1&b=2) no-repeat center / cover",
+    "background:url(https://tracker.example.test/p.jpg?a=1&amp;b=2)",
+    "background-image:url('https://tracker.example.test/p?a&amp;b')",
+    "background:url(\"https://tracker.example.test/p?a&#38;b\")",
+    "background:url(https://tracker.example.test/p?&lt;/style&gt;&lt;script&gt;alert(1)&lt;/script&gt;)",
+    "background:url(https://tracker.example.test/p?&#60;/style&#62;)",
+    "background:url(https://tracker.example.test/p?&amp;lt;/style&amp;gt;)",
+    "background:url(https://tracker.example.test/p?a&</style><script>alert(1)</script>)",
+    "background:url(https://tracker.example.test/p?a&quot;);color:red",
+    "background:url(https://tracker.example.test/p) &lt;",
+    "background:url(https://u1.ct.sendgrid.net/wf/open?upn=a&amp;b=c)",
+    "font-family:\"A&amp;B\"",
+    "background:url(http://&#60/style)",
+    "background:url(https://tracker.example.test/p?&lt/style)",
+    // The same inside a rule, so a `<style>` block keeps them as
+    // declarations (qa review of card ux-110).
+    "p{background:url(https://tracker.example.test/p?a=1&b=2)}",
+    "p{background:url(https://tracker.example.test/p?&lt;/style&gt;)}",
+    "p{background:url(https://tracker.example.test/p?&#60;/style&#62;)}",
+    "p{background:url(http://&#60/style)}",
+    "p{background:url(https://tracker.example.test/p?&amplt/style)}",
+    "p{background:url(https://tracker.example.test/p?&amp;lt;/style)}",
 ];
 
 const FRAGMENTS: &[&str] = &[

@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Fixed
 
+- **Background pictures whose address has a query string now show after Show images.** Pictures such as post thumbnails in social network notifications, placed as backgrounds with addresses that contain `&`, were removed from the message even after Show images. Known tracking addresses stay blocked.
 - **Rows in the message list no longer stay highlighted after the pointer leaves them.** After dragging messages onto a folder, cancelling a drag, scrolling or pressing on the list, a row could keep its hover background and quick actions. Now only the row under the pointer shows them, none does while messages are dragged, and the highlight follows the rows when the list scrolls under a resting pointer.
 
 ## [0.1.26] - 2026-12-08

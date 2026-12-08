@@ -449,10 +449,16 @@ fn declaration(raw: &str, state: &mut State) -> Option<String> {
         }
         return None;
     }
-    if value.contains(['<', '&', '{', '}'])
-        || !balanced_quotes(&value)
-        || !brackets_balanced(&value)
-    {
+    if value.contains(['<', '{', '}']) || !balanced_quotes(&value) || !brackets_balanced(&value) {
+        return None;
+    }
+    // `&` has no meaning in a CSS value. It is kept only inside the address
+    // of a `url()`, where it separates the parameters of a query string
+    // (card ux-110); that `url()` must still pass every check below. A
+    // `<style>` block is raw text and an attribute is escaped when it is
+    // written, so no `&` is decoded after this check.
+    let stray_ampersand = value.contains('&') && outside_url_addresses(&value).contains('&');
+    if stray_ampersand && !FETCHING.iter().any(|f| lower.contains(f)) {
         return None;
     }
     // What is written out must read as this one declaration again.
@@ -472,6 +478,11 @@ fn declaration(raw: &str, state: &mut State) -> Option<String> {
             .find(|a| crate::trackers::is_remote(a) && crate::trackers::is_known_tracker(a))
         {
             state.trackers.add(&address);
+            return None;
+        }
+        // Removed, and counted as any other image that is not allowed.
+        if stray_ampersand {
+            state.blocked += 1;
             return None;
         }
         if state.allow_images {
@@ -588,6 +599,22 @@ fn upgraded(value: &str) -> String {
     }
 }
 
+/// A declaration value without what lies between each `url(` and the next
+/// `)`, as [`url_addresses`] reads them.
+fn outside_url_addresses(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("url(") {
+        let start = from + at + 4;
+        out.push_str(&value[from..start]);
+        let end = lower[start..].find(')').map_or(lower.len(), |e| start + e);
+        from = end;
+    }
+    out.push_str(&value[from..]);
+    out
+}
+
 /// The addresses of every `url(` in a declaration value, unquoted.
 fn url_addresses(value: &str) -> Vec<String> {
     let lower = value.to_ascii_lowercase();
@@ -641,6 +668,31 @@ fn allowed_image(name: &str, lower: &str) -> bool {
         && !address
             .chars()
             .any(|c| c.is_whitespace() || "\"'()".contains(c))
+        && !character_reference(address)
+}
+
+/// Whether an `&` of `address` (lower case) could start a character
+/// reference: `&#`, a name ended by `;`, or `&lt`, which HTML decodes to
+/// `<` even without the `;` (card ux-110). Nothing decodes the address
+/// after the sanitizer (a `<style>` block is raw text, and the serializer
+/// escapes every `&` of an attribute), but a reader that decoded it once
+/// more must still find no `<`. A query string's `&name=value` passes.
+fn character_reference(address: &str) -> bool {
+    address.match_indices('&').any(|(at, _)| {
+        let rest = &address[at + 1..];
+        let name = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .map_or(rest, |end| &rest[..end]);
+        // `&amp` decodes to `&` without the `;` too, so a chain of them
+        // can spell a reference after more decoding.
+        let mut after = rest;
+        while let Some(more) = after.strip_prefix("amp") {
+            after = more;
+        }
+        after.starts_with('#')
+            || after.starts_with("lt")
+            || (!name.is_empty() && rest[name.len()..].starts_with(';'))
+    })
 }
 
 #[cfg(test)]
@@ -675,6 +727,134 @@ mod tests {
         let (out, blocked) = sanitize_declarations("background:url(ftp://x.example.test/a)", true);
         assert_eq!(out, None);
         assert_eq!(blocked, 1);
+    }
+
+    /// Card ux-110: `&` in the address of a kept `url()`, the query
+    /// separator of most image CDNs.
+    #[test]
+    fn ampersand_in_a_kept_image_address() {
+        for input in [
+            "background:url(https://cdn.example.test/p.jpg?a=1&b=2) no-repeat center / cover",
+            "background-image:url(\"https://cdn.example.test/p.jpg?a=1&b=2\")",
+            "background:url('https://cdn.example.test/p.jpg?a=1&b=2&c')",
+            "background:url(https://cdn.example.test/p.jpg?a=1&gtin=2&amount=3)",
+            "list-style-image:url(https://cdn.example.test/dot.png?x=1&y=2)",
+        ] {
+            let (out, blocked) = sanitize_declarations(input, true);
+            assert_eq!(out.as_deref(), Some(input), "{input}");
+            assert_eq!(blocked, 0, "{input}");
+            // Blocked, it is removed and counted, so Show images appears.
+            let (out, blocked) = sanitize_declarations(input, false);
+            assert_eq!(out, None, "{input}");
+            assert_eq!(blocked, 1, "{input}");
+        }
+        // Upgraded from http as any other address.
+        let (out, _) = sanitize_declarations("background:url(http://cdn.example.test/p?a&b)", true);
+        assert_eq!(
+            out.as_deref(),
+            Some("background:url(https://cdn.example.test/p?a&b)")
+        );
+        // In a style sheet too, and inside `@media`.
+        let css = "td{background:url(https://cdn.example.test/p.jpg?a=1&b=2)}\
+                   @media (max-width:480px){td{background-image:url(\"https://cdn.example.test/m.jpg?a&b\")}}";
+        let (out, blocked) = sanitize_style_sheet(css, true);
+        assert_eq!(blocked, 0);
+        assert_eq!(
+            out,
+            ".nm-mail td{background:url(https://cdn.example.test/p.jpg?a=1&b=2)}\
+             @media (max-width:480px){.nm-mail td{background-image:url(\"https://cdn.example.test/m.jpg?a&b\")}}"
+        );
+        let (out, blocked) = sanitize_style_sheet(css, false);
+        assert_eq!(out, "");
+        assert_eq!(blocked, 2);
+    }
+
+    #[test]
+    fn ampersand_elsewhere_is_still_removed() {
+        for input in [
+            "color:red&",
+            "font-family:\"A&B\", Arial",
+            "content:\"&lt;\"",
+            // Outside the address of the `url()`.
+            "background:url(https://cdn.example.test/p.jpg) &x",
+            "background:url(https://cdn.example.test/p.jpg) no-repeat, url(https://cdn.example.test/q?a&b)",
+            "background:url(\"https://cdn.example.test/p.jpg\"&)",
+            // Not an image property: removed and counted, as without `&`.
+            "cursor:url(https://cdn.example.test/c.cur?a&b), auto",
+        ] {
+            for allow in [true, false] {
+                let (out, _) = sanitize_declarations(input, allow);
+                assert_eq!(out, None, "{input} {allow}");
+            }
+        }
+        // A `<` in any form never reaches the output.
+        for input in [
+            "background:url(https://cdn.example.test/p?a&</style>)",
+            "background:url(https://cdn.example.test/p?a&<b)",
+        ] {
+            let (out, _) = sanitize_declarations(input, true);
+            assert_eq!(out, None, "{input}");
+        }
+    }
+
+    /// An `&` that could start a character reference is never written,
+    /// so decoding the output once more cannot make a `<` (card ux-110,
+    /// found by the fuzz test). Such an image counts as blocked.
+    #[test]
+    fn character_references_in_an_image_address_are_removed() {
+        for input in [
+            "background:url(https://cdn.example.test/p.jpg?a=1&amp;b=2)",
+            "background:url(http://&#60/style)",
+            "background:url(https://x.example.test/a?&#60;/style&#62;)",
+            "background:url(https://x.example.test/a?&#x3c;/style)",
+            "background:url(https://x.example.test/a?&lt;/style&gt;)",
+            "background:url(https://x.example.test/a?&lt/style)",
+            "background:url(https://x.example.test/a?&LT/style)",
+            "background:url(https://x.example.test/a?&amp;lt;/style)",
+            "background:url(https://x.example.test/a?&lpar;)",
+            "background:url(https://x.example.test/a?&amplt/style)",
+            "background:url(https://x.example.test/a?&ampamp#60/style)",
+        ] {
+            for allow in [true, false] {
+                let (out, blocked) = sanitize_declarations(input, allow);
+                assert_eq!(out, None, "{input} {allow}");
+                assert_eq!(blocked, 1, "{input} {allow}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_ampersand_beside_a_url_is_still_counted() {
+        for allow in [true, false] {
+            let (out, blocked, trackers) = sanitize_declarations_reporting(
+                "background:url(https://cdn.example.test/p?a&b) &",
+                allow,
+            );
+            assert_eq!((out, blocked, trackers.count), (None, 1, 0), "{allow}");
+            let (out, blocked, trackers) = sanitize_declarations_reporting(
+                "background:url(https://mailtrack.io/s.png?a&b) &",
+                allow,
+            );
+            assert_eq!((out, blocked, trackers.count), (None, 0, 1), "{allow}");
+        }
+    }
+
+    #[test]
+    fn tracker_address_with_ampersand_is_removed_in_every_mode() {
+        let input = "background-image:url('https://u1.ct.sendgrid.net/wf/open?upn=a&b=c')";
+        for allow in [true, false] {
+            let (out, blocked, trackers) = sanitize_declarations_reporting(input, allow);
+            assert_eq!(out, None);
+            assert_eq!(blocked, 0);
+            assert_eq!(trackers.count, 1, "{allow}");
+        }
+        let (out, blocked, trackers) = sanitize_style_sheet_reporting(
+            "p{background:url(https://mailtrack.io/s.png?a=1&amp;b=2)}",
+            true,
+        );
+        assert_eq!(out, "");
+        assert_eq!(blocked, 0);
+        assert_eq!(trackers.count, 1);
     }
 
     fn sheet(css: &str) -> (String, usize) {

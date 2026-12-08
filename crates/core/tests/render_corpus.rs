@@ -111,6 +111,27 @@ fn mobile_only_images_keep_their_source() {
     assert_eq!(blocked.trackers.count, 1);
 }
 
+/// Background pictures whose address has a query string with `&` show
+/// after Show images, and are counted as blocked before (card ux-110).
+#[test]
+fn background_addresses_with_query_strings() {
+    let raw = std::fs::read(corpus_dir().join("syn-css-background-query.eml")).unwrap();
+    let allowed = nomailer_core::message::render_with(&raw, true);
+    let html = allowed.html.unwrap();
+    for kept in [
+        "post-1.jpg?stp=c0.5&amp;ccb=1-7&amp;oh=00_ab&amp;oe=6789",
+        "post-2.jpg?a=1&amp;b=2",
+        "hero.jpg?w=600&h=200&sig=abc",
+        "paper.png?u=1&amp;m=2",
+    ] {
+        assert!(html.contains(kept), "{kept} lost its address");
+    }
+    assert_eq!(allowed.blocked_remote, 0);
+    let blocked = nomailer_core::message::render_with(&raw, false);
+    assert!(!blocked.html.unwrap().contains("images.example.test"));
+    assert_eq!(blocked.blocked_remote, 4);
+}
+
 /// Layer 2, step one: for each `.eml` in `NOMAILER_RENDER_DIR`, writes the
 /// original HTML part, the rendered document (images allowed, so the comparison can treat pictures alike) and the
 /// results of the invariants into `NOMAILER_RENDER_OUT`, named by index.
