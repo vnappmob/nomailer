@@ -163,6 +163,36 @@ pub fn badge_count(enabled: bool, inbox_unread: &[u32]) -> Option<i64> {
     (total > 0).then_some(total)
 }
 
+/// Whether to ask the system for the notification permission now (card
+/// ux-111): when either feature that needs it is on and the user has a mail
+/// account, so a fresh install with an empty account list stays quiet until
+/// the first account is added.
+fn should_ask_permission(notifications: bool, dock_badge: bool, mail_accounts: usize) -> bool {
+    (notifications || dock_badge) && mail_accounts > 0
+}
+
+/// Asks for the notification permission when [`should_ask_permission`]
+/// says so. Called at start-up, after an account is added and when the user
+/// turns notifications or the Dock badge on; only the first call of a run
+/// reaches the system (`os_notify`).
+pub fn ask_permission_if_wanted(app: &crate::mail::App) {
+    use nomailer_core::shell::Store;
+    let Some(handle) = app.handle.get() else {
+        return;
+    };
+    let Ok(accounts) = app.store.accounts() else {
+        return;
+    };
+    let count = crate::mail::mail_accounts(accounts)
+        .iter()
+        .filter(|a| !a.is_linked())
+        .count();
+    let settings = app.settings.get();
+    if should_ask_permission(app.settings.notifications(), settings.dock_badge, count) {
+        crate::os_notify::request_permission(handle);
+    }
+}
+
 /// Sets or clears the Dock badge from the stored Inbox counts. Failures are
 /// ignored: a platform without badges must not break a sync.
 pub fn refresh_badge(app: &crate::mail::App) {
@@ -221,6 +251,15 @@ pub fn show(handle: &tauri::AppHandle, items: &[Shown]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn permission_is_asked_only_with_a_setting_on_and_an_account() {
+        assert!(super::should_ask_permission(true, false, 1));
+        assert!(super::should_ask_permission(false, true, 2));
+        assert!(super::should_ask_permission(true, true, 1));
+        assert!(!super::should_ask_permission(false, false, 3));
+        assert!(!super::should_ask_permission(true, true, 0));
+    }
+
     use std::collections::BTreeSet;
 
     use nomailer_core::backend::mail::{EmailAddress, Keyword};

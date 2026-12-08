@@ -920,6 +920,9 @@ pub fn set_dock_badge(
     enabled: bool,
 ) -> Result<(), String> {
     app.settings.update(|s| s.dock_badge = enabled)?;
+    if enabled {
+        crate::notify::ask_permission_if_wanted(&app);
+    }
     crate::notify::refresh_badge(&app);
     crate::windows::notify(&handle, "notifications");
     Ok(())
@@ -1010,6 +1013,7 @@ pub async fn add_account(
     username: String,
     password: String,
 ) -> Result<AccountDto, FailureDto> {
+    let app_for_permission = Arc::clone(&app);
     let app = Arc::clone(&app);
     let account = blocking_checked(move || {
         block_on(mail::add_account_checked(
@@ -1018,6 +1022,7 @@ pub async fn add_account(
     })
     .await?;
     push.watch(account.id);
+    crate::notify::ask_permission_if_wanted(&app_for_permission);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
 }
@@ -1090,6 +1095,7 @@ pub async fn add_imap_account(
     } else {
         username.trim().to_owned()
     };
+    let app_for_permission = Arc::clone(&app);
     let app = Arc::clone(&app);
     let account = blocking_checked(move || {
         block_on(mail::add_imap_account_checked(
@@ -1098,6 +1104,7 @@ pub async fn add_imap_account(
     })
     .await?;
     push.watch(account.id);
+    crate::notify::ask_permission_if_wanted(&app_for_permission);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
 }
@@ -1191,6 +1198,7 @@ pub async fn finish_oauth_sign_in(
     options: crate::oauth_sign_in::FinishOptions,
 ) -> Result<OAuthStepDto, String> {
     use crate::oauth_sign_in::Finished;
+    let app_for_permission = Arc::clone(&app);
     let app = Arc::clone(&app);
     let finished = blocking(move || {
         let result = block_on(crate::oauth_sign_in::finish(&app, &options));
@@ -1204,6 +1212,7 @@ pub async fn finish_oauth_sign_in(
         Ok((id, account)) => {
             if account.is_some() {
                 push.watch(id);
+                crate::notify::ask_permission_if_wanted(&app_for_permission);
             } else {
                 push.enable(id);
             }
@@ -1533,6 +1542,7 @@ pub async fn add_pop3_account(
     } else {
         username.trim().to_owned()
     };
+    let app_for_permission = Arc::clone(&app);
     let app = Arc::clone(&app);
     let account = blocking_checked(move || {
         block_on(mail::add_pop3_account_checked(
@@ -1541,6 +1551,7 @@ pub async fn add_pop3_account(
     })
     .await?;
     push.watch(account.id);
+    crate::notify::ask_permission_if_wanted(&app_for_permission);
     crate::windows::notify(&handle, "accounts");
     Ok(AccountDto::from(account))
 }
@@ -1588,7 +1599,11 @@ pub fn get_notifications(app: AppState<'_>) -> bool {
 
 #[tauri::command]
 pub fn set_notifications(app: AppState<'_>, enabled: bool) -> Result<(), String> {
-    app.settings.set_notifications(enabled)
+    app.settings.set_notifications(enabled)?;
+    if enabled {
+        crate::notify::ask_permission_if_wanted(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]
