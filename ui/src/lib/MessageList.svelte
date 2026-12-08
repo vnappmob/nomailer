@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { safeImageSrc } from "./safeImage";
   import type { CategoryDef, EmailRow } from "../bridge";
   import { categoryStyle, shownAll } from "./categories";
@@ -7,6 +7,7 @@
   import { snoozedText } from "./snooze";
   import Icon from "./Icon.svelte";
   import { initials, longDate, senderTint, shortDate } from "./format";
+  import { hoveredRow } from "./listHover";
   import { layout, visibleRange } from "./listLayout";
   import Marked from "./Marked.svelte";
   import { startsRowDrag } from "./rowDrag";
@@ -34,6 +35,7 @@
     onmore,
     oncontext,
     onrowdrag,
+    dragging = false,
     onwindow,
     ondragout,
     onquick,
@@ -92,6 +94,8 @@
     oncontext: (row: EmailRow, x: number, y: number) => void;
     /** The main button was pressed on the row; the parent tracks a drag from here (`trackRowDrag`). */
     onrowdrag: (row: EmailRow, e: PointerEvent) => void;
+    /** Rows are being dragged onto a folder: no row shows hover meanwhile (card ux-108). */
+    dragging?: boolean;
     /** Double-click or Enter: the message in a window of its own (card p4-20). */
     onwindow?: (row: EmailRow) => void;
     /** Dragging with Option or Alt held: the message goes out of the window as a file (desktop only). */
@@ -107,11 +111,46 @@
   let scrollTop = $state(0);
   /**
    * True from a list key until the pointer really moves: the row under a
-   * resting pointer keeps `:hover` while the arrow keys move the selection,
-   * which looked like a second selected row. Hover effects pause meanwhile.
+   * resting pointer stayed hovered while the arrow keys moved the selection,
+   * which looked like a second selected row. Hover pauses meanwhile.
    */
   let keyed = $state(false);
+  /** The pointer in window coordinates; null when it left the window or a native drag took it. */
   let pointerAt: { x: number; y: number } | null = null;
+  /** The topmost element under the pointer was in the list when it last moved. */
+  let pointerOver = false;
+  /**
+   * The row shown hovered (card ux-108). Not `:hover`: WebKit updates that
+   * only when the mouse moves, and in the desktop app it stayed on rows the
+   * pointer had left (`lib/listHover.ts`). It is worked out again whenever
+   * the pointer moves, the list scrolls, its rows change, a drag ends or a
+   * list key is pressed, and cleared when the pointer leaves the window.
+   */
+  let hoverId = $state<number | null>(null);
+
+  function rehover() {
+    if (!viewport) {
+      hoverId = null;
+      return;
+    }
+    const box = viewport.getBoundingClientRect();
+    hoverId =
+      hoveredRow({
+        pointer: pointerAt,
+        over: pointerOver,
+        box: { left: box.left, top: box.top, right: box.left + viewport.clientWidth, bottom: box.top + viewport.clientHeight },
+        scrollTop: viewport.scrollTop,
+        items: placed.items,
+        paused: keyed || dragging,
+      })?.id ?? null;
+  }
+
+  /** The pointer is somewhere else than the list knows: no row is hovered until it moves again. */
+  function pointerGone() {
+    pointerAt = null;
+    pointerOver = false;
+    hoverId = null;
+  }
   const LIST_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
   let height = $state(0);
 
@@ -138,6 +177,13 @@
     if (hasMore && !loading && last >= rows.length - NEAR_END) onmore();
   });
 
+  // Rows that change under a resting pointer (a delete, a sync) and the end of a drag move the hover.
+  $effect(() => {
+    void placed;
+    void dragging;
+    untrack(rehover);
+  });
+
   /** Scrolls the row with this id into view, if it is not already. */
   export function reveal(id: number) {
     const i = rows.findIndex((r) => r.id === id);
@@ -154,7 +200,10 @@
   onkeydown={(e) => {
     const t = e.target as HTMLElement | null;
     const typing = t?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
-    if (LIST_KEYS.has(e.key) && !typing) keyed = true;
+    if (LIST_KEYS.has(e.key) && !typing) {
+      keyed = true;
+      hoverId = null;
+    }
   }}
   onpointermove={(e) => {
     // WebKit can report a move when content scrolls under a resting pointer;
@@ -162,15 +211,33 @@
     const moved = pointerAt === null || pointerAt.x !== e.clientX || pointerAt.y !== e.clientY;
     pointerAt = { x: e.clientX, y: e.clientY };
     if (moved) keyed = false;
+    // The element really under the pointer, not the event's target: a pressed
+    // pointer keeps targeting the row it was pressed on. The drag ghost takes
+    // no pointer events, so it is never the one found.
+    const top = document.elementFromPoint(e.clientX, e.clientY);
+    pointerOver = top !== null && viewport !== null && viewport.contains(top);
+    rehover();
   }}
+  onpointerup={(e) => {
+    pointerAt = { x: e.clientX, y: e.clientY };
+    rehover();
+  }}
+  onmouseout={(e) => {
+    // To no element: the pointer left the window.
+    if (e.relatedTarget === null) pointerGone();
+  }}
+  onblur={pointerGone}
 />
 
 <div
   class="viewport"
-  class:keyed
   bind:this={viewport}
   bind:clientHeight={height}
-  onscroll={() => viewport && (scrollTop = viewport.scrollTop)}
+  onscroll={() => {
+    if (!viewport) return;
+    scrollTop = viewport.scrollTop;
+    rehover();
+  }}
 >
   <ul style:height="{placed.height}px" class:images={senderImages}>
     {#each visible as item (item.kind === "row" ? item.row.id : `h:${item.label}`)}
@@ -184,11 +251,12 @@
         {@const due = row.flagged && row.due ? dueText(row.due, new Date()) : null}
         {@const snoozed = row.snoozedUntil != null ? snoozedText(row.snoozedUntil, new Date()) : null}
         {@const acct = accountOf?.(row) ?? null}
-        <li style:top="{item.top}px" style:height="{item.height}px" aria-setsize={rows.length} aria-posinset={item.index + 1}>
+        <li class:hovered={row.id === hoverId} style:top="{item.top}px" style:height="{item.height}px" aria-setsize={rows.length} aria-posinset={item.index + 1}>
           <button
             id="row-{row.id}"
             class="row"
             tabindex={row.id === focusId ? 0 : -1}
+            class:hovered={row.id === hoverId}
             class:active={row.id === selectedId && multi.size < 2}
             class:multi={multi.has(row.id)}
             aria-pressed={multi.size > 1 ? multi.has(row.id) : undefined}
@@ -223,10 +291,13 @@
             }}
             ondragstart={(e) => {
               if (!e.altKey || !ondragout) return;
-              // Out of the window as files: the shell starts the drag.
+              // Out of the window as files: the shell starts the drag. Pointer
+              // events stop meanwhile, so the list no longer knows where it is.
               e.preventDefault();
+              pointerGone();
               ondragout(row);
             }}
+            ondragend={pointerGone}
           >
             {#if senderImages}
               {@const photo = sender ? photos[sender.email.toLowerCase()] : undefined}
@@ -340,8 +411,9 @@
     right: var(--space-3);
     border-top: 1px solid var(--line);
   }
-  :where(.viewport:not(.keyed)) .row:hover,
-  :where(.viewport:not(.keyed)) .row:hover::before {
+  /* The hovered row is tracked by the list (card ux-108), not by `:hover`. */
+  .row.hovered,
+  .row.hovered::before {
     background: var(--surface-hover);
     border-color: transparent;
   }
@@ -365,7 +437,7 @@
     background: var(--surface);
     box-shadow: var(--shadow-1);
   }
-  :where(.viewport:not(.keyed)) li:hover .quick,
+  li.hovered .quick,
   li:focus-within .quick {
     display: flex;
   }
@@ -639,7 +711,7 @@
     margin-top: calc(var(--avatar) / -2 - 1px);
     box-shadow: 0 0 0 2px var(--surface);
   }
-  :where(.viewport:not(.keyed)) .images .row:hover .mark {
+  .images .row.hovered .mark {
     box-shadow: 0 0 0 2px var(--surface-hover);
   }
   .images .row.active .mark {

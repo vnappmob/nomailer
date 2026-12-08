@@ -5204,6 +5204,7 @@
                 onmore={() => void loadMore()}
                 oncontext={openMenu}
                 onrowdrag={rowDragPress}
+                dragging={dragging !== null}
               >
                 {#snippet footer()}
                   {#if progressRow && currentMailbox}
