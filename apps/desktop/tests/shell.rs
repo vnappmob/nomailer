@@ -69,6 +69,10 @@ mod menu;
 #[allow(dead_code)]
 #[path = "../src/native.rs"]
 mod native;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "../src/window_state.rs"]
+mod window_state;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -97,7 +101,7 @@ mod mac {
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::{AppHandle, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
-    use crate::{chrome, menu, native};
+    use crate::{chrome, menu, native, window_state};
 
     /// Warnings the shell logged.
     pub static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -900,6 +904,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         wide_frames(thread);
         window_buttons(handle);
         hidden_maximized(handle);
+        reveal_waits(handle);
         if let Some(ui) = ui {
             built_ui(ui);
         } else {
@@ -1735,6 +1740,167 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             || format!("maximized {maximized}, visible {visible}"),
         );
         let _ = window.destroy();
+    }
+
+    /// The main window is built hidden and shown by `window_state::reveal`
+    /// once its UI has drawn its first view (`window_ready`), and, when it
+    /// is restored maximized, once it is maximized; or after a timeout, so
+    /// that it is never lost. The act of showing is replaced here by a
+    /// record of when it would happen, so no window is ever shown.
+    fn reveal_waits(handle: &AppHandle) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let shown = |window: &WebviewWindow,
+                     until: window_state::Until,
+                     timeout: Duration|
+         -> mpsc::Receiver<Instant> {
+            let (tx, rx) = mpsc::channel();
+            window_state::reveal_with(window, until, timeout, move |_| {
+                let _ = tx.send(Instant::now());
+            });
+            rx
+        };
+
+        // The first view, then the window.
+        let Ok(window) = hidden(handle, "reveal-painted", "check.html") else {
+            record("reveal waits for the first view", Err("no window".into()));
+            return;
+        };
+        let painted = Arc::new(AtomicBool::new(false));
+        let rx = shown(
+            &window,
+            window_state::Until {
+                maximized: false,
+                painted: Some(Arc::clone(&painted)),
+            },
+            Duration::from_secs(10),
+        );
+        let early = rx.recv_timeout(Duration::from_millis(300)).is_ok();
+        let set = Instant::now();
+        painted.store(true, Ordering::Release);
+        let after = rx
+            .recv_timeout(Duration::from_secs(2))
+            .ok()
+            .map(|at| at - set);
+        verify(
+            "reveal waits for the first view and follows it at once",
+            !early && after.is_some_and(|d| d < Duration::from_millis(100)),
+            || format!("shown early {early}, after the first view {after:?}"),
+        );
+        let visible = window.is_visible().unwrap_or(true);
+        verify("the reveal check showed no window", !visible, || {
+            "the window is visible".into()
+        });
+        let _ = window.destroy();
+
+        // Nothing comes: the timeout shows it.
+        let Ok(window) = hidden(handle, "reveal-timeout", "check.html") else {
+            record("reveal shows after the timeout", Err("no window".into()));
+            return;
+        };
+        let started = Instant::now();
+        let rx = shown(
+            &window,
+            window_state::Until {
+                maximized: false,
+                painted: Some(Arc::new(AtomicBool::new(false))),
+            },
+            Duration::from_millis(600),
+        );
+        let at = rx
+            .recv_timeout(Duration::from_secs(3))
+            .ok()
+            .map(|at| at - started);
+        verify(
+            "reveal shows a window whose UI never says it is drawn after the timeout",
+            at.is_some_and(|d| d >= Duration::from_millis(600) && d < Duration::from_millis(900)),
+            || format!("shown after {at:?}"),
+        );
+        let _ = window.destroy();
+
+        // Restored maximized: both the first view and the maximized frame.
+        let window = WebviewWindowBuilder::new(
+            handle,
+            "reveal-maximized",
+            WebviewUrl::App("check.html".into()),
+        )
+        .visible(false)
+        .focused(false)
+        .focusable(false)
+        .maximized(true)
+        .inner_size(800.0, 600.0)
+        .build();
+        let Ok(window) = window else {
+            record("reveal waits for both", Err("no window".into()));
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        window_state::reveal_with(
+            &window,
+            window_state::Until {
+                maximized: true,
+                painted: Some(Arc::new(AtomicBool::new(true))),
+            },
+            Duration::from_secs(10),
+            move |w| {
+                let _ = tx.send(w.is_maximized());
+            },
+        );
+        // A hidden window can take seconds to reach its maximized frame on a
+        // busy machine (seen under the load of `scripts/ci.sh`).
+        let at_show = rx.recv_timeout(Duration::from_secs(9));
+        verify(
+            "reveal shows a window restored maximized once it is maximized and drawn",
+            matches!(at_show, Ok(Ok(true))),
+            || format!("maximized when shown: {at_show:?}"),
+        );
+        let _ = window.destroy();
+
+        // The canvas colour is the window's background before the page paints.
+        let Ok(window) = hidden(handle, "reveal-canvas", "check.html") else {
+            return;
+        };
+        let _ = window.set_background_color(Some(chrome::canvas(true)));
+        let rgb = window_background(&window);
+        let want = chrome::canvas(true);
+        let close = |a: f64, b: u8| (a * 255.0 - f64::from(b)).abs() < 1.5;
+        verify(
+            "the window takes the canvas colour as its background",
+            rgb.is_some_and(|(r, g, b)| close(r, want.0) && close(g, want.1) && close(b, want.2)),
+            || format!("background {rgb:?}"),
+        );
+        let _ = window.destroy();
+    }
+
+    /// The sRGB components of a window's background colour.
+    fn window_background(window: &WebviewWindow) -> Option<(f64, f64, f64)> {
+        let (tx, rx) = mpsc::channel();
+        let ns = window.ns_window().ok()? as usize;
+        window
+            .run_on_main_thread(move || {
+                // SAFETY: `ns` is the window's live `NSWindow`, read on the
+                // main thread while the window exists; the messages are
+                // AppKit's public `backgroundColor`, `sRGBColorSpace`,
+                // `colorUsingColorSpace:` and component getters.
+                let rgb = unsafe {
+                    let window = ns as *mut AnyObject;
+                    let color: *mut AnyObject = msg_send![window, backgroundColor];
+                    let space: *mut AnyObject = msg_send![class!(NSColorSpace), sRGBColorSpace];
+                    let srgb: *mut AnyObject = msg_send![color, colorUsingColorSpace: space];
+                    if srgb.is_null() {
+                        None
+                    } else {
+                        let r: f64 = msg_send![srgb, redComponent];
+                        let g: f64 = msg_send![srgb, greenComponent];
+                        let b: f64 = msg_send![srgb, blueComponent];
+                        Some((r, g, b))
+                    }
+                };
+                let _ = tx.send(rgb);
+            })
+            .ok()?;
+        rx.recv_timeout(Duration::from_secs(3)).ok().flatten()
     }
 
     fn frame_hover(check: &WebviewWindow) {

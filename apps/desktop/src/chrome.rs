@@ -48,6 +48,16 @@ pub const TRAFFIC_LIGHT_OFFSET: f64 = 2.0;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const TRAFFIC_LIGHT_Y: f64 = TITLE_BAR_CENTRE + TRAFFIC_LIGHT_OFFSET;
 
+/// The canvas colour of the UI (`--canvas` in `ui/src/app.css`), light and
+/// dark: the background of a window until its page has painted.
+pub fn canvas(dark: bool) -> tauri::window::Color {
+    if dark {
+        tauri::window::Color(0x0c, 0x13, 0x12, 0xff)
+    } else {
+        tauri::window::Color(0xf3, 0xf6, 0xf6, 0xff)
+    }
+}
+
 /// Gives a window the overlay title bar with the window buttons in place.
 #[cfg(target_os = "macos")]
 pub fn overlay<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
@@ -73,6 +83,15 @@ pub fn overlay<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_canvas_colours_are_the_ui_tokens() {
+        let css = include_str!("../../../ui/src/app.css");
+        let hex =
+            |c: tauri::window::Color| format!("--canvas: #{:02x}{:02x}{:02x};", c.0, c.1, c.2);
+        assert!(css.contains(&hex(canvas(false))), "light --canvas changed");
+        assert!(css.contains(&hex(canvas(true))), "dark --canvas changed");
+    }
 
     #[test]
     fn the_buttons_are_centred_on_the_title_bar_row() {

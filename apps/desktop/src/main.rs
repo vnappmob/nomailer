@@ -308,13 +308,25 @@ fn main() {
             // `create: false` and built here, so that it gets the same
             // download handler ("Save Image…") and title bar as the windows
             // opened later.
+            let painted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            app.manage(window_state::MainPainted(Arc::clone(&painted)));
             if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") {
                 let min = (
                     config.min_width.unwrap_or(0.0),
                     config.min_height.unwrap_or(0.0),
                 );
+                // Built hidden and shown once the UI has drawn its first view
+                // (`window_ready`), so the window never appears blank; the
+                // canvas colour covers any frame before the page paints.
                 let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
-                    .on_download(native::on_download);
+                    .on_download(native::on_download)
+                    .visible(false)
+                    .background_color(chrome::canvas(false));
+                let maximized = window_state::waits_for_maximized(
+                    app.handle(),
+                    "main",
+                    window_state::Scope::Full,
+                );
                 let builder = window_state::restore(
                     app.handle(),
                     builder,
@@ -323,8 +335,17 @@ fn main() {
                     window_state::Scope::Full,
                 );
                 let window = chrome::overlay(builder).build()?;
+                if window.theme().is_ok_and(|t| t == tauri::Theme::Dark) {
+                    let _ = window.set_background_color(Some(chrome::canvas(true)));
+                }
                 window_state::track(&window, "main", window_state::Scope::Full);
-                window_state::reveal(&window);
+                window_state::reveal(
+                    &window,
+                    window_state::Until {
+                        maximized,
+                        painted: Some(painted),
+                    },
+                );
             }
             let _ = state.handle.set(app.handle().clone());
             // A password change interrupted by a stop is finished before
@@ -556,6 +577,7 @@ fn main() {
             native::open_devtools,
             native::show_character_palette,
             menu::set_menu_state,
+            window_state::window_ready,
             receipts::receipt_state,
             receipts::answer_receipt,
             receipts::report_summary,

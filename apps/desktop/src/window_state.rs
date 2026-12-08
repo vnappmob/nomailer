@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -334,28 +335,98 @@ fn opens_hidden(maximized: bool, fullscreen: bool, scope: Scope, zoom_animates: 
     zoom_animates && scope == Scope::Full && maximized && !fullscreen
 }
 
-/// How long [`reveal`] waits for the maximized frame before showing anyway.
-const REVEAL_TIMEOUT: Duration = Duration::from_millis(1500);
-const REVEAL_POLL: Duration = Duration::from_millis(10);
+/// Whether [`restore`] builds the window of `key` hidden to wait for its
+/// maximized frame.
+pub fn waits_for_maximized<R: Runtime>(handle: &AppHandle<R>, key: &str, scope: Scope) -> bool {
+    handle
+        .try_state::<WindowStates>()
+        .and_then(|s| s.get(key))
+        .is_some_and(|saved| opens_hidden(saved.maximized, saved.fullscreen, scope, ZOOM_ANIMATES))
+}
 
-/// Shows a window built hidden by [`restore`], as soon as it is maximized, or
-/// after a short wait if it never is, so that a window is never lost. Does
-/// nothing for a window that is already visible.
-pub fn reveal<R: Runtime>(window: &WebviewWindow<R>) {
+/// How long [`reveal`] waits before showing the window anyway, so that a
+/// window is never lost: a UI that fails to start, or a window that never
+/// reaches its maximized frame, is shown after this.
+const REVEAL_TIMEOUT: Duration = Duration::from_millis(2000);
+const REVEAL_POLL: Duration = Duration::from_millis(5);
+
+/// What a window built hidden waits for before [`reveal`] shows it.
+pub struct Until {
+    /// Its maximized frame (see [`waits_for_maximized`]).
+    pub maximized: bool,
+    /// The UI's first view: set by the UI through `window_ready`.
+    pub painted: Option<Arc<AtomicBool>>,
+}
+
+/// Set once the main window's UI has drawn its first view.
+pub struct MainPainted(pub Arc<AtomicBool>);
+
+/// The main window's UI has drawn its first view, in the dark or light
+/// theme it resolved: the window takes that theme's canvas colour and
+/// [`reveal`] shows it. Other windows are ignored.
+#[tauri::command]
+pub fn window_ready(
+    window: tauri::WebviewWindow,
+    painted: tauri::State<'_, MainPainted>,
+    dark: bool,
+) {
+    if window.label() != "main" {
+        return;
+    }
+    let _ = window.set_background_color(Some(crate::chrome::canvas(dark)));
+    painted.0.store(true, Ordering::Release);
+}
+
+/// Whether a window built hidden is shown now.
+fn shows_now(until: (bool, bool), now: (bool, bool), timed_out: bool) -> bool {
+    let (wants_maximized, wants_painted) = until;
+    let (maximized, painted) = now;
+    timed_out || ((!wants_maximized || maximized) && (!wants_painted || painted))
+}
+
+/// Shows a window built hidden once it has what `until` names, or after
+/// [`REVEAL_TIMEOUT`] if it never does. Does nothing for a window that is
+/// already visible.
+pub fn reveal<R: Runtime>(window: &WebviewWindow<R>, until: Until) {
     if window.is_visible().unwrap_or(true) {
         return;
     }
-    let window = window.clone();
+    reveal_with(window, until, REVEAL_TIMEOUT, |w| {
+        let _ = w.show();
+    });
+}
+
+/// [`reveal`] with the timeout and the act of showing given, so that the
+/// shell checks run it on a window that is never shown.
+pub fn reveal_with<R: Runtime>(
+    window: &WebviewWindow<R>,
+    until: Until,
+    timeout: Duration,
+    show: impl FnOnce(&WebviewWindow<R>) + Send + 'static,
+) {
+    let wants = (until.maximized, until.painted.is_some());
     let started = std::thread::Builder::new()
         .name("window-reveal".to_owned())
         .spawn({
             let window = window.clone();
             move || {
-                let deadline = Instant::now() + REVEAL_TIMEOUT;
-                while Instant::now() < deadline && !window.is_maximized().unwrap_or(true) {
+                let deadline = Instant::now() + timeout;
+                loop {
+                    let painted = until
+                        .painted
+                        .as_ref()
+                        .is_some_and(|p| p.load(Ordering::Acquire));
+                    // Asked only when it matters: the answer comes from the
+                    // main thread. A window the event loop does not know yet
+                    // gives an error, which counts as not maximized (seen in
+                    // the shell checks for a window built off the main thread).
+                    let maximized = until.maximized && window.is_maximized().unwrap_or(false);
+                    if shows_now(wants, (maximized, painted), Instant::now() >= deadline) {
+                        break;
+                    }
                     std::thread::sleep(REVEAL_POLL);
                 }
-                let _ = window.show();
+                show(&window);
             }
         });
     if started.is_err() {
@@ -490,6 +561,24 @@ mod tests {
         assert!(!opens_hidden(false, false, Scope::Full, true));
         assert!(!opens_hidden(true, true, Scope::Full, true));
         assert!(!opens_hidden(true, false, Scope::SizeOnly, true));
+    }
+
+    #[test]
+    fn a_hidden_window_waits_for_what_it_needs_or_the_timeout() {
+        // Nothing to wait for.
+        assert!(shows_now((false, false), (false, false), false));
+        // The first view of the UI.
+        assert!(!shows_now((false, true), (false, false), false));
+        assert!(shows_now((false, true), (false, true), false));
+        // The maximized frame.
+        assert!(!shows_now((true, false), (false, false), false));
+        assert!(shows_now((true, false), (true, false), false));
+        // Both, whichever comes last.
+        assert!(!shows_now((true, true), (true, false), false));
+        assert!(!shows_now((true, true), (false, true), false));
+        assert!(shows_now((true, true), (true, true), false));
+        // The timeout shows it whatever is missing.
+        assert!(shows_now((true, true), (false, false), true));
     }
 
     const MIN: (f64, f64) = (760.0, 480.0);

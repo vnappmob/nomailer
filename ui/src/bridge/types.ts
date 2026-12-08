@@ -595,6 +595,12 @@ export interface CoreBridge {
   /** Tells the menu bar which mail commands apply now; the rest are disabled. A no-op without a menu bar. */
   setMenuState(enabled: string[]): Promise<void>;
   /**
+   * Tells the shell that the main window has drawn its first view, in the
+   * dark or light theme, so a window built hidden is shown (start-up). A
+   * no-op where the page is already shown (the web client).
+   */
+  windowReady(dark: boolean): Promise<void>;
+  /**
    * Calls `handler` after a sync the shell started by itself (push or the
    * periodic fallback, on the desktop and on the web) failed, or succeeded
    * again after a failure (`error` is null then), and when push stops

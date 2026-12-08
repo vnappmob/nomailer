@@ -213,6 +213,7 @@ fn main() {
             "open_devtools",
             "show_character_palette",
             "set_menu_state",
+            "window_ready",
             "list_reminders",
             "dismiss_reminders",
             "snooze_reminders",

@@ -292,6 +292,7 @@ export const nativeBridge: CoreBridge = {
   onPimChanged: (handler) => listen<PimChangedEvent>("pim-changed", (event) => handler(event.payload)),
   onMenuCommand: (handler) => windowListen<string>("menu-command", (event) => handler(event.payload)),
   setMenuState: (enabled) => invoke<void>("set_menu_state", { enabled }),
+  windowReady: (dark) => invoke<void>("window_ready", { dark }),
   onSyncError: (handler) => listen<SyncErrorEvent>("sync-error", (event) => handler(event.payload)),
   saveAttachment: (emailId, index, open) =>
     invoke<string | null>("save_attachment", { emailId, index, open }),
