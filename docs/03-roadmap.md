@@ -123,7 +123,7 @@ Work:
 - A third-party notices file shipped with every release, with licence texts and source links for all dependencies, including the MPL-2.0 ones (D19).
 - Obtain a Windows code-signing certificate before P3 starts.
 - Logging and an exportable diagnostic report. Early implementation: a rotating log and an exportable problem report.
-- A tray icon (the menu bar on macOS, the notification area on Windows, the system tray on Linux) with unread mail, today's meetings and quick commands, and the app kept running when the main window closes (card ux-107, D102). Early implementation on 2026-12-08: built on macOS, Windows and Linux, not yet run in the real app on any of them; Open at login is not planned.
+- A tray icon (the menu bar on macOS, the notification area on Windows, the system tray on Linux) with unread mail, today's meetings and quick commands, and the app kept running when the main window closes (card ux-107, D102); quitting asks first while the app holds unsent mail (D103). Early implementation on 2026-12-08: built on macOS, Windows and Linux, not yet run in the real app on any of them; Open at login is not planned.
 
 Exit criteria:
 - One real PST file and the public sample files used in the PST library spike import correctly, verified by per-folder message counts; a second real file, ideally ANSI, is verified when one becomes available (D26).
