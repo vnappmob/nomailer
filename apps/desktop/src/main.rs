@@ -168,6 +168,9 @@ mod side_steps;
 mod snooze;
 mod subscription;
 mod templates;
+mod tray;
+mod tray_menu;
+mod tray_model;
 mod unsubscribe;
 mod updates;
 mod upload;
@@ -342,6 +345,9 @@ fn main() {
                     let _ = window.set_background_color(Some(chrome::canvas(true)));
                 }
                 window_state::track(&window, "main", window_state::Scope::Full);
+                // Closing hides the window while the tray icon is shown
+                // (card ux-107, D102).
+                tray::keep_running(&window);
                 window_state::reveal(
                     &window,
                     window_state::Until {
@@ -369,6 +375,7 @@ fn main() {
             app.manage(push);
             app.manage(reminders::Announced::default());
             snooze::start(Arc::clone(&state));
+            tray::start(app.handle(), Arc::clone(&state));
             reminders::start(app.handle().clone(), state);
             app.manage(Arc::new(import::Imports::default()));
             app.manage(Arc::new(eml::EmlFiles::default()));
@@ -377,7 +384,15 @@ fn main() {
             app.manage(updates::Pending::default());
             Ok(())
         })
-        .on_menu_event(|app, event| menu::on_menu_event(app, event.id().as_ref()))
+        .on_menu_event(|app, event| {
+            // Tray menu clicks reach the same handler (card ux-107).
+            let id = event.id().as_ref();
+            if id.starts_with(tray_model::PREFIX) {
+                tray::on_menu_event(app, id);
+            } else {
+                menu::on_menu_event(app, id);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             core_version,
             commands::list_accounts,
@@ -618,10 +633,19 @@ fn main() {
             updates::set_update_channel,
             updates::check_for_update,
             updates::install_update,
+            tray::get_tray_settings,
+            tray::set_tray_settings,
+            tray::set_tray_status,
         ])
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|handle, event| {
+            // A click on the Dock icon brings back the main window, which
+            // is hidden while the tray keeps the app running (card ux-107).
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                tray::show_main(handle);
+            }
             // Windows that are still open when the app quits are not closed
             // one by one, so their state is written here as well.
             if matches!(

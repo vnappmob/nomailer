@@ -114,6 +114,7 @@ pub fn post(handle: &AppHandle, post: Post) {
 pub fn respond(handle: &AppHandle, action: &str, extra: &HashMap<String, Value>) {
     crate::notify::on_response(handle, action, extra);
     crate::reminders::on_response(handle, action, extra);
+    crate::tray::on_response(handle, action, extra);
 }
 
 /// The `extra` data as it travels in a notification's `userInfo` on macOS:

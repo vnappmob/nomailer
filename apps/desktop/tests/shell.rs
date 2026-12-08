@@ -7,6 +7,8 @@
 //! checks, in the system's WKWebView:
 //!
 //! - the menu bar the shell builds;
+//! - the tray menu (card ux-107) built from a synthetic snapshot, as a
+//!   menu only: no tray icon is created;
 //! - that the context-menu filter is installed on the webview's class, and
 //!   what it does to menus made of WebKit's real item identifiers;
 //! - the menus WebKit itself builds for a right-click on plain text, a text
@@ -70,6 +72,16 @@ mod menu;
 #[path = "../src/native.rs"]
 mod native;
 #[cfg(target_os = "macos")]
+// Their unit tests are not run here (`harness = false`).
+#[allow(dead_code, unused_imports)]
+#[path = "../src/tray_menu.rs"]
+mod tray_menu;
+#[cfg(target_os = "macos")]
+// Their unit tests are not run here (`harness = false`).
+#[allow(dead_code, unused_imports)]
+#[path = "../src/tray_model.rs"]
+mod tray_model;
+#[cfg(target_os = "macos")]
 #[allow(dead_code)]
 #[path = "../src/window_state.rs"]
 mod window_state;
@@ -101,7 +113,7 @@ mod mac {
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::{AppHandle, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
-    use crate::{chrome, menu, native, window_state};
+    use crate::{chrome, menu, native, tray_menu, tray_model, window_state};
 
     /// Warnings the shell logged.
     pub static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -885,6 +897,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         let marker = eval(check, "window.marker");
 
         menu_bar(handle);
+        tray_menu_built(handle);
         filter_installed(check);
         filter_on_synthetic_menus(check);
         let replaced = on_main(handle, replace_menu_presentation);
@@ -938,6 +951,105 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
     }
 
     /// The menu bar: the items of `menu.rs`, no Reload, no Cmd+R.
+    /// The tray menu of a synthetic snapshot with two accounts, built from
+    /// this (non-main) thread as the shell's tray worker builds it; no icon
+    /// is created, so nothing shows in the menu bar.
+    fn tray_menu_built(handle: &AppHandle) {
+        use tauri::menu::MenuItemKind;
+        use tray_model::{AccountLine, Meeting, MessageLine, Snapshot};
+        let snapshot = Snapshot {
+            accounts: vec![
+                AccountLine {
+                    id: 1,
+                    inbox: Some(10),
+                    name: "Work".into(),
+                    unread: 6,
+                    colour: [0x0f, 0x76, 0x6e],
+                },
+                AccountLine {
+                    id: 2,
+                    inbox: Some(20),
+                    name: "Personal".into(),
+                    unread: 1,
+                    colour: [0x4f, 0x5b, 0xd5],
+                },
+            ],
+            messages: vec![MessageLine {
+                account: 2,
+                inbox: 20,
+                email: 5,
+                sender: "Thu Ha".into(),
+                subject: Some("Cuối tuần này đi ăn phở không?".into()),
+            }],
+            meetings: Some(vec![Meeting {
+                event_id: 7,
+                recurrence_id: Some("2026-11-25T15:00:00".into()),
+                title: "Dentist".into(),
+                start_local: 15 * 3600,
+                end_local: 16 * 3600,
+                in_progress: false,
+                tentative: false,
+                colour: [0xb4, 0x53, 0x09],
+            }]),
+            can_create_event: true,
+            ..Snapshot::default()
+        };
+        let items = tray_model::model(&snapshot, true);
+        let built = tray_menu::native_menu(handle, &items);
+        verify("tray menu: built from a snapshot", built.is_ok(), || {
+            format!("{:?}", built.as_ref().err())
+        });
+        let Ok(menu) = built else {
+            return;
+        };
+        let native = menu.items().unwrap_or_default();
+        verify(
+            "tray menu: one native item per model item",
+            native.len() == items.len(),
+            || format!("{} native, {} in the model", native.len(), items.len()),
+        );
+        let mut seen = Vec::new();
+        for item in &native {
+            let entry = match item {
+                MenuItemKind::MenuItem(i) => (i.text().unwrap(), i.is_enabled().unwrap(), "text"),
+                MenuItemKind::Icon(i) => (i.text().unwrap(), i.is_enabled().unwrap(), "dot"),
+                MenuItemKind::Predefined(_) => ("─".to_owned(), false, "separator"),
+                _ => ("?".to_owned(), false, "other"),
+            };
+            seen.push(entry);
+        }
+        let has = |text: &str, enabled: bool, kind: &str| {
+            seen.iter()
+                .any(|(t, e, k)| t == text && *e == enabled && *k == kind)
+        };
+        verify(
+            "tray menu: headings disabled, lines with a dot, commands enabled",
+            has("Unread mail (7)", false, "text")
+                && has("Thu Ha — Cuối tuần này đi ăn phở không?", true, "dot")
+                && has("15:00 · Dentist", true, "dot")
+                && has("Show all in All Inboxes", true, "text")
+                && has("New event", true, "text")
+                && has("Quit NoMailer", true, "text"),
+            || format!("{seen:?}"),
+        );
+        let ids_parse = native.iter().all(|i| {
+            let id = i.id().as_ref().to_owned();
+            id.starts_with(&format!("{}label:", tray_model::PREFIX))
+                || matches!(i, MenuItemKind::Predefined(_))
+                || tray_model::Action::parse(&id).is_some()
+        });
+        verify(
+            "tray menu: every item id is a tray action",
+            ids_parse,
+            || {
+                format!(
+                    "{:?}",
+                    native.iter().map(|i| i.id().0.clone()).collect::<Vec<_>>()
+                )
+            },
+        );
+    }
+
     fn menu_bar(handle: &AppHandle) {
         let bar = handle.menu().expect("a menu bar is set");
         let mut titles = Vec::new();

@@ -41,10 +41,18 @@ tokio-native-tls = "0.3.1"
 # TCP keepalive on IMAP and SMTP sockets; already in the tree through tokio
 # (MIT OR Apache-2.0).
 socket2 = { version = "0.6.5", features = ["all"] }
-tauri = { version = "2", features = [] }
+# `tray-icon` for the menu bar and tray icon (card ux-107, D102): the
+# `tray-icon` crate, MIT OR Apache-2.0; `image-png` reads its pictures.
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 # System notifications for new mail, called from Rust only (Apache-2.0 OR MIT).
 tauri-plugin-notification = "2.8.1"
 serde_json = "1.0.154"
+# Menu text of the tray (card ux-107): truncation by grapheme cluster after
+# NFC normalisation, so accented letters are never split from their marks.
+# Both MIT OR Apache-2.0; `unicode-segmentation` is already in the tree
+# through Tauri.
+unicode-segmentation = "1.13.3"
+unicode-normalization = "0.1.24"
 # The system time zone, for placing floating and all-day events when a
 # reminder is due (MIT OR Apache-2.0; already in the tree through Tauri).
 iana-time-zone = "0.1.65"

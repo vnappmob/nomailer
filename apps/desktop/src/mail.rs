@@ -1439,8 +1439,21 @@ pub async fn sync(app: &App, id: AccountId) -> Result<SyncReport, String> {
 /// templates, quota, fingerprint, sharing, directory, calendars and
 /// contacts) all run when `all` is set, and otherwise as
 /// `crate::side_steps` schedules them (card p2-35, D79).
-#[allow(clippy::await_holding_lock)]
 pub async fn sync_checked(app: &App, id: AccountId, all: bool) -> Result<SyncReport, Failure> {
+    // The tray shows "Syncing…" and accounts refused at sign-in (card
+    // ux-107).
+    let running = crate::tray::SyncRunning::start();
+    let result = sync_checked_inner(app, id, all).await;
+    match &result {
+        Ok(_) => crate::tray::note_sign_in(id, false),
+        Err(f) => crate::tray::note_sign_in(id, f.kind == ErrorKind::Auth),
+    }
+    drop(running);
+    result
+}
+
+#[allow(clippy::await_holding_lock)]
+async fn sync_checked_inner(app: &App, id: AccountId, all: bool) -> Result<SyncReport, Failure> {
     let _guard = app
         .sync_lock
         .lock()

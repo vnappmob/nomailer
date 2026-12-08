@@ -39,6 +39,10 @@ exceptions = [
   { allow = ["MPL-2.0"], crate = "dtoa-short" },
   { allow = ["MPL-2.0"], crate = "option-ext" },
   { allow = ["MPL-2.0"], crate = "selectors" },
+  # ISC is permissive (like MIT). `libloading` is loaded on Linux only, by
+  # `libappindicator` for the tray icon (card ux-107, D102); reviewed for this
+  # crate alone, so another ISC dependency still fails until reviewed.
+  { allow = ["ISC"], crate = "libloading" },
 ]
 
 [licenses.private]
