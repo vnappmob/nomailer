@@ -6,6 +6,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Added
 
+- **Drag to create, resize, move and copy in the calendar's time grid.** In Day, Work week and Week, drag on empty time to make an event and type its title in place (Enter saves, Esc cancels, More options opens the editor); drag an event's top or bottom edge to change its length; move it with a dashed ghost where it was and a label with the new time; hold Option (Ctrl on Windows and Linux) to copy it, also out of a read-only calendar into your own. All steps are 15 minutes. A read-only event says why it can't move. A meeting you organise asks "Send the update?" with the new and old time. Every change has an Undo notice and Cmd (Ctrl)+Z for a minute.
 - **Right-click menus for calendar events and contacts.** Right-click an event (or press Shift+F10) for Open, your answer to an invitation, Show as, Categorize, Private, Email attendees and Delete. Right-click a contact for New message, Edit, Add to group, Export card and Delete.
 
 ### Changed
