@@ -119,14 +119,6 @@ export function groupByOffer<T extends Listed>(accounts: readonly T[], offers: (
   return { shown: ordered.filter(offers), without: ordered.filter((a) => !offers(a)) };
 }
 
-/** "Personal has no calendars on its server." / "Personal and Shop have no …" / "A, B and C have no …". */
-export function withoutText(names: readonly string[], what: "calendars" | "address books"): string | null {
-  if (names.length === 0) return null;
-  const list =
-    names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return names.length === 1 ? `${list} has no ${what} on its server.` : `${list} have no ${what} on their server.`;
-}
-
 /**
  * A new order of the own accounts after the icon of `moved` was dropped
  * before the icon of `before` (null: at the end). Returns the ids in order.

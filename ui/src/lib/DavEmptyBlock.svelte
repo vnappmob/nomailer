@@ -24,6 +24,7 @@
     onaction: (action: EmptyAction) => void;
     onretry: (r: RefusedCreate) => void;
   } = $props();
+  const descId = `dav-empty-${Math.random().toString(36).slice(2, 8)}`;
 </script>
 
 <div class="ve-blk" role="group" aria-label={label} data-dav-empty={accountId} data-tone={block.tone}>
@@ -33,15 +34,23 @@
     <div role="alert">
       <p class="err"><Icon name="info" size={13} /><span>{block.text}</span></p>
     </div>
-  {:else}
-    <p>{block.text}</p>
   {/if}
-  {#if block.actions.length > 0}
+  {#if block.tone === "plain"}
+    <!-- Card ux-113: the sentence is the row's tooltip and description, not a line of the list. -->
+    {#each block.actions as a (a.action)}
+      <button
+        class="add"
+        data-empty-action={a.action}
+        title={block.text}
+        aria-describedby="{descId}-{accountId}"
+        onclick={() => onaction(a.action)}><Icon name="plus" size={13} />{a.label}</button
+      >
+    {/each}
+    <span id="{descId}-{accountId}" class="sr">{block.text}</span>
+  {:else if block.actions.length > 0}
     <div class="acts">
       {#each block.actions as a (a.action)}
-        <button class="act" data-empty-action={a.action} onclick={() => onaction(a.action)}
-          >{#if a.action === "create"}<Icon name="plus" size={13} />{/if}{a.label}</button
-        >
+        <button class="act" data-empty-action={a.action} onclick={() => onaction(a.action)}>{a.label}</button>
       {/each}
     </div>
   {/if}
@@ -64,6 +73,41 @@
     font-size: var(--text-sm);
     color: var(--text-secondary);
     line-height: 1.4;
+  }
+  /* One row in the place of a collection: 30 px, accent text, a plus (card ux-113). */
+  .add {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: calc(100% + 30px);
+    height: 30px;
+    min-height: 0;
+    margin: 0 0 0 -30px;
+    padding: 0 6px 0 3px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    font-size: var(--text-md);
+    font-weight: 550;
+    color: var(--accent);
+    cursor: pointer;
+    text-align: left;
+  }
+  .add:hover {
+    background: var(--surface-hover);
+  }
+  .add:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .err {
     display: flex;

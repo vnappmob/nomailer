@@ -32,7 +32,7 @@
   import TimeGrid from "./TimeGrid.svelte";
   import ShareDialog from "../lib/ShareDialog.svelte";
   import { isLinked, paneOrder, shareMenuLabel } from "../lib/sharing";
-  import { accountColour, accountColourStyle, withoutText } from "../lib/accounts";
+  import { accountColour, accountColourStyle } from "../lib/accounts";
   import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
   import { eventMenu as buildEventMenu } from "../lib/contextMenus";
   import { showAsChoices } from "./rooms";
@@ -42,6 +42,8 @@
   import DavEmptyBlock from "../lib/DavEmptyBlock.svelte";
   import CreateCollectionDialog from "../lib/CreateCollectionDialog.svelte";
   import { blockLabel, creatingText, emptyBlock, nextColour, type EmptyAction } from "../lib/davEmpty";
+  import PaneInfo from "../lib/PaneInfo.svelte";
+  import { paneNotes } from "../lib/paneNotes";
   import { SWATCHES } from "./colours";
   import type { RefusedCreate } from "../bridge";
   import { printDocument } from "../lib/print";
@@ -400,10 +402,18 @@
   const subscriptionGroups = $derived(shownGroups.filter((g) => calendarOnly(g.account)));
   /** The Subscriptions group is collapsed; kept with the account groups under id 0. */
   const SUBSCRIPTIONS = 0;
-  /** Accounts without calendars, named in one line under the list. */
-  const withoutLine = $derived(
-    withoutText(
-      paneOrder(accounts)
+  /**
+   * What the info button at the foot of the list says (card ux-113): accounts
+   * with a Create row, and accounts without a group (their server has none
+   * and cannot create one).
+   */
+  const info = $derived(
+    paneNotes("calendar", {
+      empty: accountGroups.flatMap((g) => {
+        const b = blockOf(g);
+        return b?.tone === "plain" && g.account.host ? [{ id: g.account.id, name: groupHead(g.account, accounts).name, host: g.account.host }] : [];
+      }),
+      hidden: paneOrder(accounts)
         // Shared mailboxes are not named: they belong to their parent; nor is
         // a mail account whose paired calendars are shown under its name.
         .filter(
@@ -411,9 +421,8 @@
             !isLinked(a) &&
             !shownGroups.some((g) => g.account.id === a.id || g.account.pairedWith === a.id),
         )
-        .map((a) => a.name),
-      "calendars",
-    ),
+        .map((a) => ({ id: a.id, name: a.name })),
+    }),
   );
   const groupOfCalendar = $derived(new Map(groups.flatMap((g) => g.calendars.map((c) => [c.id, g] as const))));
   function accountOf(calendarId: number | null | undefined): Account | null {
@@ -980,7 +989,7 @@
 
 <CommandBar label="Calendar commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
 <div class="calendar">
-  <aside class="side" aria-label="Calendars">
+  <aside class="side" aria-label="Calendars" aria-describedby={loaded && info.notes.length > 0 ? "cal-info-desc" : undefined}>
     <MiniMonth
       month={miniMonth}
       shown={view === "month" ? [] : days}
@@ -1030,8 +1039,9 @@
           <label class="pick">
             <input type="checkbox" checked={isShown(c)} onchange={() => toggle(c)} />
             <span class="name">{c.name}</span>
-            {#if !c.mayWrite}<span class="ro" title="Read-only">read-only</span>{/if}
+            {#if !c.mayWrite}<span class="ro" role="img" aria-label="Read-only" title="Read-only"><Icon name="lock" size={12} /></span>{/if}
             {#if c.creating && !c.waiting}<span class="ro" data-creating={c.id}>{creatingText(c, account.host)}</span>{/if}
+            {#if c.waiting}<span class="ro" data-waiting={c.id} title={creatingText(c, account.host)}>Waiting</span>{/if}
           </label>
           {#if c.canShare}
             <button
@@ -1052,7 +1062,6 @@
             >
           {/if}
         </div>
-        {#if c.waiting}<p class="waiting" data-waiting={c.id}>{creatingText(c, account.host)}</p>{/if}
       {/each}
         {/if}
       {/each}
@@ -1107,9 +1116,11 @@
           }}><Icon name="plus" size={14} />Add calendar</button
         >
       {/if}
-      {#if loaded && withoutLine}<p class="muted none">{withoutLine}</p>{/if}
     </div>
     <div class="couldnt"><FailedChanges count={refused.length} onshow={() => void showRefused()} /></div>
+    {#if loaded && info.notes.length > 0}
+      <PaneInfo id="cal-info" label={info.label} notes={info.notes} accent={info.accent} onsettings={onaccountserver} />
+    {/if}
   </aside>
   <section class="main" aria-label="Calendar">
     <div class="nav">
@@ -1464,9 +1475,6 @@
     margin-top: var(--space-3);
     font-size: var(--text-md);
   }
-  .none {
-    font-size: var(--text-sm);
-  }
   .main {
     display: grid;
     grid-template-rows: auto auto auto auto 1fr;
@@ -1537,11 +1545,5 @@
     color: var(--danger);
     cursor: pointer;
     text-decoration: underline;
-  }
-  .waiting {
-    margin: 0;
-    padding: 0 8px 4px 30px;
-    font-size: var(--text-sm);
-    color: var(--text-tertiary);
   }
 </style>

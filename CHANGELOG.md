@@ -11,6 +11,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Changed
 
 - **Right-click menus are grouped.** The menus of messages, folders, accounts, attachments and recipients now put related commands together between thin lines, with Delete last and in red, and rarely used commands under More. Follow up, Move to, Categorize, Snooze, Junk and an account's colours open beside the menu instead of replacing it, and an account's eight colours sit in one Colour submenu. Archive is now in the menu of a single message, Junk has Block sender beside it, and the menu of several messages starts with a line such as "4 messages".
+- **Quieter Calendar, Contacts and Favourites panes.** The explanation lines are gone from the side lists. "Create a calendar…" and "Create an address book…" are one row under their account, a read-only calendar shows a lock instead of the word, and what the faint lines at the foot of the list said is behind an info button stuck to the foot of the pane, which takes the accent colour while an account is hidden from the list. An empty Favourites shows only its header with a [?] that explains how to add a folder. Sync errors and progress stay where they were.
 
 ## [0.1.27] - 2026-12-08
 
