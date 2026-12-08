@@ -130,7 +130,8 @@ test("while dragging mail, a closed folder opens after about a second", async ({
   const t = await folder(page, 10).boundingBox();
   await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(a!.x + a!.width / 2 + 3, a!.y + a!.height / 2 - 8, { steps: 3 });
+  // Sideways first: a mostly vertical move would select a range (card ux-109).
+  await page.mouse.move(a!.x + a!.width / 2 - 8, a!.y + a!.height / 2 - 3, { steps: 3 });
   await page.mouse.move(t!.x + t!.width / 2, t!.y + t!.height / 2, { steps: 12 });
   expect(await names(page)).not.toContain("Alpha");
   await page.waitForTimeout(500);
@@ -148,7 +149,8 @@ test("a quick pass over a closed folder does not open it", async ({ page }) => {
   const t = await folder(page, 10).boundingBox();
   await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(a!.x + a!.width / 2 + 3, a!.y + a!.height / 2 - 8, { steps: 3 });
+  // Sideways first: a mostly vertical move would select a range (card ux-109).
+  await page.mouse.move(a!.x + a!.width / 2 - 8, a!.y + a!.height / 2 - 3, { steps: 3 });
   await page.mouse.move(t!.x + t!.width / 2, t!.y + t!.height / 2, { steps: 6 });
   await page.mouse.move(t!.x + t!.width / 2, t!.y + t!.height * 3, { steps: 4 });
   await page.waitForTimeout(1300);

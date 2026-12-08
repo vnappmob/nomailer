@@ -33,6 +33,12 @@ export interface RowDragHooks<T = number> {
   at?: (doc: Document, x: number, y: number) => T | null;
   /** The drag ended, dropped or not. */
   end: () => void;
+  /**
+   * Press and drag to select (card ux-109): when set, a press whose first
+   * move past the threshold is mostly vertical is not a drag. Tracking stops
+   * without `begin` or `end`, and this takes over from that move.
+   */
+  vertical?: (move: PointerEvent | MouseEvent) => void;
 }
 
 /** The folder row under a point, by its `data-folder` attribute. */
@@ -103,7 +109,14 @@ export function trackRowDrag<T = number>(
 
   const move = (e: MouseEvent) => {
     if (!dragging) {
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) < DRAG_THRESHOLD) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      if (hooks.vertical && Math.abs(dy) > Math.abs(dx)) {
+        finish(false);
+        hooks.vertical(e);
+        return;
+      }
       dragging = true;
       const source = hooks.ghostOf?.() ?? null;
       if (source) {

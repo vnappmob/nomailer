@@ -72,6 +72,7 @@
   --surface-pressed: #c4e2dc;
   --line: #dde5e4;
   --line-strong: #c3cfcd;
+  --line-selected: #a8cfc7;
   --backdrop: rgba(12, 24, 22, 0.32);
 
   /* Colour: text */
@@ -179,6 +180,7 @@
   --surface-pressed: #1d4a44;
   --line: #233130;
   --line-strong: #344644;
+  --line-selected: #2f5d56;
   --backdrop: rgba(0, 0, 0, 0.55);
 
   --text: #e5eeec;

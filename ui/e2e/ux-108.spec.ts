@@ -110,6 +110,8 @@ test("no row shows hover while rows are dragged, nor after the drop on a folder"
   const from = await centre(page, ROW(1));
   await page.mouse.move(from.x, from.y, { steps: 3 });
   await page.mouse.down();
+  // Sideways first, so the press becomes a drag to a folder and not a range (card ux-109).
+  await page.mouse.move(from.x - 12, from.y + 2, { steps: 3 });
   // Across the other rows, then onto the folder.
   const over = await centre(page, ROW(3));
   await page.mouse.move(over.x, over.y, { steps: 8 });
@@ -127,6 +129,8 @@ test("a drag cancelled with Escape over the list leaves hover on the row under t
   const from = await centre(page, ROW(0));
   await page.mouse.move(from.x, from.y, { steps: 3 });
   await page.mouse.down();
+  // Sideways first, so the press becomes a drag to a folder and not a range (card ux-109).
+  await page.mouse.move(from.x - 12, from.y + 2, { steps: 3 });
   const to = await centre(page, ROW(3));
   await page.mouse.move(to.x, to.y, { steps: 10 });
   await expect(page.locator(".drag-ghost")).toHaveCount(1);
