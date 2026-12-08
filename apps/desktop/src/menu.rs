@@ -20,6 +20,9 @@ use crate::{notices, windows};
 
 /// Id of "Settings…" in the app menu.
 const SETTINGS_ID: &str = "open-settings";
+/// Id of "Quit NoMailer" in the app menu: the app's own item rather than
+/// AppKit's, so it can ask before quitting while mail waits (card ux-107).
+const QUIT_ID: &str = "app-quit";
 /// Id of "Developer Tools" in the View menu (debug builds only).
 const DEVTOOLS_ID: &str = "open-devtools";
 
@@ -118,6 +121,13 @@ pub fn menu(handle: &AppHandle) -> tauri::Result<Option<Menu<tauri::Wry>>> {
     };
     let sep = || PredefinedMenuItem::separator(handle);
     let settings = MenuItem::with_id(handle, SETTINGS_ID, "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let quit = MenuItem::with_id(
+        handle,
+        QUIT_ID,
+        format!("Quit {}", info.name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
     let app_menu = Submenu::with_items(
         handle,
         info.name.clone(),
@@ -133,7 +143,7 @@ pub fn menu(handle: &AppHandle) -> tauri::Result<Option<Menu<tauri::Wry>>> {
             &PredefinedMenuItem::hide_others(handle, None)?,
             &PredefinedMenuItem::show_all(handle, None)?,
             &sep()?,
-            &PredefinedMenuItem::quit(handle, None)?,
+            &quit,
         ],
     )?;
     let file = command_menu(handle, "File", FILE_MENU)?;
@@ -208,6 +218,7 @@ pub fn on_menu_event(handle: &AppHandle, id: &str) {
             });
         }
         DEVTOOLS_ID => open_devtools(handle),
+        QUIT_ID => crate::quit::request(handle),
         _ => match command_action(id) {
             Some(action) => send_command(handle, action),
             None => notices::on_menu_event(handle, id),

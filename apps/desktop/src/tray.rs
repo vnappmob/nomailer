@@ -543,9 +543,9 @@ fn inbox_of(handle: &AppHandle, account: AccountId) -> Option<i64> {
         .map(|m| m.id.0)
 }
 
-/// Quits the app, as Cmd+Q does.
+/// Quits the app, as Cmd+Q does: asks first while mail waits to be sent.
 fn quit(handle: &AppHandle) {
-    handle.exit(0);
+    crate::quit::request(handle);
 }
 
 // ---- background running --------------------------------------------------------
@@ -563,6 +563,12 @@ pub fn keep_running(window: &WebviewWindow) {
             return;
         };
         if !app.settings.get().tray || !is_shown() {
+            // Closing the last window quits the app, which asks first while
+            // mail waits to be sent.
+            if handle.webview_windows().len() == 1 {
+                api.prevent_close();
+                crate::quit::request_close(&hidden);
+            }
             return;
         }
         api.prevent_close();
@@ -663,6 +669,11 @@ pub fn set_tray_settings(
     }
     nudge();
     Ok(())
+}
+
+/// Whether the system uses a 12-hour clock, as the main window last said.
+pub fn hour12() -> bool {
+    lock(&UI).1
 }
 
 /// What the main window knows and the shell does not: whether the app is

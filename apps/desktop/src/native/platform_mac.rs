@@ -12,7 +12,7 @@
 //!
 //! The workspace denies `unsafe_code`; it is allowed in this module, with
 //! the reason at each use, and otherwise only in the macOS part of
-//! `conditions.rs` (card ux-35).
+//! `conditions.rs` (card ux-35) and in `quit_guard.rs` (card ux-107).
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
