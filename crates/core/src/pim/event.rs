@@ -452,6 +452,38 @@ impl ViewerZone {
         self.zone.is_some()
     }
 
+    /// The civil time this zone's clock shows at `instant`, as seconds read
+    /// as UTC (the inverse of [`Self::instant_of`]); a shell uses it to
+    /// label times and find the local day (card ux-107). In an hour the
+    /// clock repeats, the later reading may be given.
+    #[must_use]
+    pub fn wall_clock(&self, instant: i64) -> i64 {
+        // `place` subtracts the offset in force at the civil time it is
+        // given. Offsets change at most once in a day here, so the one in
+        // force is that of a day before or a day after: the one whose
+        // reading leads back to `instant`.
+        let offset = |at: i64| at.saturating_sub(self.place(at));
+        let candidates = [
+            offset(instant),
+            offset(instant.saturating_sub(86_400)),
+            offset(instant.saturating_add(86_400)),
+        ];
+        let reading = |o: i64| instant.saturating_add(o);
+        candidates
+            .iter()
+            .rev()
+            .map(|o| reading(*o))
+            .find(|w| self.place(*w) == instant)
+            .unwrap_or_else(|| reading(candidates[0]))
+    }
+
+    /// The instant at which this zone's clock shows the civil time that
+    /// `floating` names when read as UTC.
+    #[must_use]
+    pub fn instant_of(&self, floating: i64) -> i64 {
+        self.place(floating)
+    }
+
     /// The instant at which this zone's clock shows the civil time that
     /// `floating` names when read as UTC.
     fn place(&self, floating: i64) -> i64 {
@@ -980,6 +1012,29 @@ mod tests {
         assert_eq!(i[0].start, utc("2027-03-11T23:00:00Z"));
         assert_eq!(i[0].end - i[0].start, 86_400);
         assert!(!ViewerZone::named("Nowhere/Unknown", 2030).is_known());
+    }
+
+    #[test]
+    fn wall_clock_reads_the_zone_and_inverts_instant_of() {
+        let saigon = ViewerZone::named("Asia/Ho_Chi_Minh", 2030);
+        let t = utc("2026-11-25T03:40:00Z");
+        assert_eq!(saigon.wall_clock(t), utc("2026-11-25T10:40:00Z"));
+        assert_eq!(saigon.instant_of(utc("2026-11-25T10:40:00Z")), t);
+        let berlin = ViewerZone::named("Europe/Berlin", 2030);
+        // Winter (+1) and summer (+2), and the hour after the spring change.
+        assert_eq!(
+            berlin.wall_clock(utc("2027-01-10T12:00:00Z")),
+            utc("2027-01-10T13:00:00Z")
+        );
+        assert_eq!(
+            berlin.wall_clock(utc("2027-07-10T12:00:00Z")),
+            utc("2027-07-10T14:00:00Z")
+        );
+        assert_eq!(
+            berlin.wall_clock(utc("2027-03-28T01:30:00Z")),
+            utc("2027-03-28T03:30:00Z")
+        );
+        assert_eq!(ViewerZone::utc().wall_clock(t), t);
     }
 
     #[test]
