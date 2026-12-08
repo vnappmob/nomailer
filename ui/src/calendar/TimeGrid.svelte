@@ -21,6 +21,7 @@
     canMove,
     onselect,
     onopen,
+    onmenu,
     oncreate,
     onmove,
   }: {
@@ -39,7 +40,19 @@
     onopen: (o: Occurrence) => void;
     oncreate: (start: Date, end: Date, allDay: boolean) => void;
     onmove: (o: Occurrence, deltaSeconds: number) => void;
+    /** Opens the event's context menu at a point (right-click, Shift+F10 or the Menu key; card ux-112). */
+    onmenu?: (o: Occurrence, x: number, y: number) => void;
   } = $props();
+
+  /** The context menu of an event: at the pointer, or under the event when a key opened it. */
+  function menuAt(e: MouseEvent | KeyboardEvent, o: Occurrence) {
+    if (!onmenu) return;
+    e.preventDefault();
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (e instanceof MouseEvent && e.type === "contextmenu") onmenu(o, e.clientX, e.clientY);
+    else onmenu(o, box.left, box.bottom);
+  }
+  const menuKey = (e: KeyboardEvent) => e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
 
   const HOUR = 48;
   const SNAP = 15;
@@ -169,6 +182,8 @@
           style:grid-column="{a.first + 1} / {a.last + 2}"
           title={a.o.title}
           onclick={(e) => onselect(a.o, e.currentTarget)}
+          oncontextmenu={(e) => menuAt(e, a.o)}
+          onkeydown={(e) => menuKey(e) && menuAt(e, a.o)}
           ondblclick={() => onopen(a.o)}><span class="title">{#if a.o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{a.o.title || "(No title)"}</span></button
         >
       {/each}
@@ -216,8 +231,10 @@
                 onpointerup={(e) => up(e, o)}
                 onpointercancel={() => (drag = null)}
                 ondblclick={() => onopen(o)}
+                oncontextmenu={(e) => menuAt(e, o)}
                 onkeydown={(e) => {
                   if (e.key === "Enter") onopen(o);
+                  else if (menuKey(e)) menuAt(e, o);
                 }}
               >
                 <span class="title">{#if o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{o.title || "(No title)"}</span>

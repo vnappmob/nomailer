@@ -26,6 +26,7 @@
   import { overflowItems } from "./commandFit";
   import ContactForm from "./ContactForm.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import { contactMenu } from "./contextMenus";
   import ShareDialog from "./ShareDialog.svelte";
   import DirectoryPane from "./DirectoryPane.svelte";
   import { isLinked, shareMenuLabel } from "./sharing";
@@ -641,24 +642,65 @@
     const items: MenuItem[] =
       groups.length === 0
         ? [{ label: "No groups yet: use New contact group", disabled: true, onselect: () => {} }]
-        : groups.map((g) => ({
-            label: g.name,
-            onselect: () => {
-              menu = null;
-              void (async () => {
-                try {
-                  const full = await bridge.getContact(g.id);
-                  const ids = full.members.map((m) => m.id);
-                  if (!ids.includes(c.id)) await bridge.setGroupMembers(g.id, [...ids, c.id]);
-                  await loadTree();
-                  say(`${c.displayName} added to ${g.name}.`);
-                } catch (e) {
-                  error = fail(e);
-                }
-              })();
-            },
-          }));
+        : groupChoices(c);
     menu = { x: box.left, y: box.bottom, items };
+  }
+
+  /** One item per group of the book; choosing one adds the contact to it. */
+  function groupChoices(c: Contact): MenuItem[] {
+    return groups.map((g) => ({
+      label: g.name,
+      onselect: () => {
+        menu = null;
+        void (async () => {
+          try {
+            const full = await bridge.getContact(g.id);
+            const ids = full.members.map((m) => m.id);
+            if (!ids.includes(c.id)) await bridge.setGroupMembers(g.id, [...ids, c.id]);
+            await loadTree();
+            say(`${c.displayName} added to ${g.name}.`);
+          } catch (e) {
+            error = fail(e);
+          }
+        })();
+      },
+    }));
+  }
+
+  /** The menu of a contact row (card ux-112): the contact opens first, so the menu acts on what the pane shows. */
+  async function openRowMenu(r: ContactRow, x: number, y: number) {
+    await openContact(r.id, false);
+    const c = detail;
+    if (!c || c.id !== r.id) return;
+    const done = (work: () => void) => () => {
+      menu = null;
+      work();
+    };
+    menu = {
+      x,
+      y,
+      label: `Actions for ${c.displayName}`,
+      items: contactMenu({
+        readOnly: !c.mayWrite,
+        isGroup: c.isGroup,
+        hasEmail: c.isGroup ? c.members.some((m) => groupEmails.has(m.id)) : c.emails.length > 0,
+        canAdd: false,
+        groups: groupChoices(c),
+        run: {
+          message: done(() => emailTo(c)),
+          edit: done(() => {
+            if (c.isGroup) renaming = c.displayName;
+            else {
+              formError = null;
+              mode = "edit";
+            }
+          }),
+          exportCard: done(() => void exportCards([c.id])),
+          add: done(() => {}),
+          remove: done(() => (confirmDelete = true)),
+        },
+      }),
+    };
   }
 
   const canWrite = $derived(book?.mayWrite ?? false);
@@ -1013,7 +1055,7 @@
                 <li class="letter" id="letter-{s.letter}" role="presentation">{s.letter}</li>
                 {#each s.rows as r (r.id)}
                   <li>
-                    <button id="contact-{r.id}" class="person" class:active={r.id === selectedId} aria-current={r.id === selectedId ? "true" : undefined} onclick={() => void openContact(r.id)}>
+                    <button id="contact-{r.id}" class="person" class:active={r.id === selectedId} aria-current={r.id === selectedId ? "true" : undefined} onclick={() => void openContact(r.id)} oncontextmenu={(e) => { e.preventDefault(); void openRowMenu(r, e.clientX, e.clientY); }} onkeydown={(e) => { if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); const b = e.currentTarget.getBoundingClientRect(); void openRowMenu(r, b.left, b.bottom); } }}>
                       <span class="n">{r.name}</span>
                       {#if r.subtitle}<span class="s">{r.subtitle}</span>{/if}
                     </button>

@@ -28,6 +28,8 @@
     preview?: string;
     /** A colour shown as a swatch; a submenu of swatches is drawn as a palette (Cell shading, card ux-97). */
     swatch?: string;
+    /** A heading row ("4 messages", card ux-112): shown in small capitals, never selectable, skipped by the keys. */
+    heading?: boolean;
     onselect: () => void;
   }
 
@@ -65,6 +67,13 @@
     return menu ? [...menu.querySelectorAll<HTMLButtonElement>(":scope > li > button:not(:disabled)")] : [];
   }
 
+  /** The position in `items` of a top-level button (headings have none, so the DOM index is not it). */
+  const indexOf = (button: Element | null): number => Number((button as HTMLElement | null)?.dataset.i ?? -1);
+
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
+  /** How long the pointer rests on a row with a submenu before it opens (card ux-112). */
+  const HOVER_OPEN_MS = 150;
+
   function subButtons(): HTMLButtonElement[] {
     return sub ? [...sub.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")] : [];
   }
@@ -79,7 +88,8 @@
     const row = from.getBoundingClientRect();
     const box = menu.getBoundingClientRect();
     const width = sub.offsetWidth;
-    subLeft = box.right + width + 4 <= window.innerWidth ? box.right - 2 : Math.max(0, box.left - width + 2);
+    // Beside the menu, overlapping its edge by 4 px; to the left when there is no room on the right.
+    subLeft = box.right + width - 4 <= window.innerWidth ? box.right - 4 : Math.max(0, box.left - width + 4);
     subTop = Math.max(0, Math.min(row.top - 5, window.innerHeight - sub.offsetHeight - 4));
     if (focusFirst) subButtons()[0]?.focus();
   }
@@ -87,7 +97,7 @@
   function closeSubmenu() {
     const i = openSub;
     openSub = null;
-    if (i !== null) menu?.querySelectorAll<HTMLButtonElement>(":scope > li > button")[i]?.focus();
+    if (i !== null) menu?.querySelector<HTMLButtonElement>(`:scope > li > button[data-i="${i}"]`)?.focus();
   }
 
   /** Keeps the menu inside the window, then focuses its first item. Runs again
@@ -122,7 +132,7 @@
     const i = list.indexOf(document.activeElement as HTMLButtonElement);
     if (!inSub && e.key === "ArrowRight") {
       const active = document.activeElement as HTMLButtonElement | null;
-      const index = active ? [...(menu?.querySelectorAll(":scope > li > button") ?? [])].indexOf(active) : -1;
+      const index = menu?.contains(active) ? indexOf(active) : -1;
       if (index >= 0 && items[index]?.submenu) {
         e.preventDefault();
         void openSubmenu(index, active as HTMLElement, true);
@@ -160,6 +170,7 @@
     window.addEventListener("resize", onclose);
     window.addEventListener("wheel", onclose, { passive: true, capture: true });
     return () => {
+      clearTimeout(hoverTimer);
       window.removeEventListener("pointerdown", away, true);
       window.removeEventListener("blur", onclose);
       window.removeEventListener("resize", onclose);
@@ -182,8 +193,12 @@
   <!-- Keyed by position: folder names repeat across subfolders, and the list is replaced as a whole. -->
   {#each items as item, i (i)}
     {#if item.separator}<li role="separator" class="sep"></li>{/if}
+    {#if item.heading}
+      <li role="presentation" class="heading">{item.label}</li>
+    {:else}
     <li role="none">
       <button
+        data-i={i}
         role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
         aria-checked={item.checked}
         disabled={item.disabled}
@@ -195,9 +210,14 @@
         onclick={(e) => (item.submenu ? void openSubmenu(i, e.currentTarget, true) : item.onselect())}
         onmouseenter={(e) => {
           // The keys go on from the item under the pointer, and only one row is lit.
-          if (!item.disabled) e.currentTarget.focus();
-          if (item.submenu && !item.disabled) void openSubmenu(i, e.currentTarget, false);
-          else if (openSub !== null) openSub = null;
+          const row = e.currentTarget;
+          if (!item.disabled) row.focus();
+          clearTimeout(hoverTimer);
+          if (item.submenu && !item.disabled) {
+            // The row that is already open stays; another opens once the pointer rests on it.
+            if (openSub === i) return;
+            hoverTimer = setTimeout(() => void openSubmenu(i, row, false), openSub === null ? HOVER_OPEN_MS : 0);
+          } else if (openSub !== null) openSub = null;
         }}
       >
         <span class="text"
@@ -252,6 +272,7 @@
         </ul>
       {/if}
     </li>
+    {/if}
   {/each}
 </ul>
 
@@ -402,6 +423,15 @@
     background: var(--c);
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+  .heading {
+    padding: var(--space-3) var(--space-4) var(--space-2);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+    user-select: none;
   }
   .sep {
     height: 1px;

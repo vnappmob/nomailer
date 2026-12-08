@@ -107,6 +107,9 @@
     paste: "<rect x='3' y='3' width='10' height='11' rx='1.5'/><path d='M6 1.75h4v2.5H6z'/>",
     altText: "<rect x='2' y='3' width='12' height='10' rx='1.5'/><path d='M4.6 10.5l1.6-5 1.6 5M5.2 9h2.2M9.8 5.5v5h2'/>",
     resize: "<path d='M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9'/>",
+    copy: "<rect x='5.25' y='5.25' width='8.5' height='8.5' rx='1.5'/><path d='M10.75 5.25V3.5a1.25 1.25 0 0 0-1.25-1.25h-6A1.25 1.25 0 0 0 2.25 3.5v6a1.25 1.25 0 0 0 1.25 1.25h1.75'/>",
+    ban: "<circle cx='8' cy='8' r='5.75'/><path d='M3.9 3.9l8.2 8.2'/>",
+    eye: "<path d='M1.5 8S3.75 3.5 8 3.5 14.5 8 14.5 8 12.25 12.5 8 12.5 1.5 8 1.5 8z'/><circle cx='8' cy='8' r='2'/>",
   } as const;
 
   export type IconName = keyof typeof ICONS;

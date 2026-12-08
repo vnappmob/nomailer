@@ -167,6 +167,8 @@ test("a folder is exported from its menu, with progress, Cancel and a result", a
 test("a message can be saved as .eml from its menu", async ({ page }) => {
   await start(page);
   await page.locator("button.row").first().click({ button: "right" });
+  // Save as .eml… is under More › (card ux-112).
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Save as .eml…" }).click();
   await expect.poll(() => count(page, "saveEml")).toBe(1);
 });

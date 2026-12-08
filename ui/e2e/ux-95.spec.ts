@@ -137,7 +137,7 @@ test("the chip menu edits, copies, removes and moves; Move to Cc shows a hidden 
 
   await page.locator('[data-rcpt-box="to"] [data-chip]').nth(1).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Recipient" });
-  await expect(menu.getByRole("menuitem")).toHaveText([/^Edit\s*↩\s*$/, /^Copy\s*⌘C\s*$/, /^Remove\s*⌫\s*$/, /^Move to Cc\s*$/, /^Move to Bcc\s*$/, /^Check names\s*$/]);
+  await expect(menu.getByRole("menuitem")).toHaveText([/^Edit\s*↩\s*$/, /^Copy\s*⌘C\s*$/, /^Move to Cc\s*$/, /^Move to Bcc\s*$/, /^Check names\s*$/, /^Remove\s*⌫\s*$/]);
   await menu.getByRole("menuitem", { name: /Move to Cc/ }).click();
   await expect(page.locator("#compose-cc")).toBeVisible();
   expect(await chips(page, "to")).toEqual(["a@example.test"]);

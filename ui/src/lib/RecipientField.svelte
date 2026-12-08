@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import type { CoreBridge, Suggestion } from "../bridge";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import { grouped } from "./contextMenus";
   import Icon from "./Icon.svelte";
   import { suggestionRecipients } from "./checkNames";
   import { initials, senderTint } from "./format";
@@ -467,23 +468,21 @@
   function menuItems(index: number, contact: number | null | undefined): MenuItem[] {
     const r = list[index];
     if (!r) return [];
-    const items: MenuItem[] = [
-      { label: "Edit", hint: "↩", onselect: () => void startEdit(index) },
-      { label: "Copy", hint: "⌘C", onselect: () => copyChip(index) },
-      { label: "Remove", hint: "⌫", onselect: () => remove(index) },
-    ];
-    BOXES.filter((b) => b !== box).forEach((b, i) =>
-      items.push({ label: `Move to ${BOX_NAME[b]}`, separator: i === 0, onselect: () => void moveChip(index, b, false) }),
+    return grouped(
+      [
+        { label: "Edit", hint: "↩", onselect: () => void startEdit(index) },
+        { label: "Copy", hint: "⌘C", onselect: () => copyChip(index) },
+      ],
+      BOXES.filter((b) => b !== box).map((b) => ({ label: `Move to ${BOX_NAME[b]}`, onselect: () => void moveChip(index, b, false) })),
+      [
+        !!oncontact && r.valid && contact !== undefined && {
+          label: contact === null ? "Add to contacts" : "Open contact",
+          onselect: () => oncontact(r.name, r.email, contact),
+        },
+      ],
+      [!!oncheck && { label: "Check names", onselect: () => oncheck() }],
+      [{ label: "Remove", hint: "⌫", danger: true, onselect: () => remove(index) }],
     );
-    if (oncontact && r.valid && contact !== undefined) {
-      items.push({
-        label: contact === null ? "Add to contacts" : "Open contact",
-        separator: true,
-        onselect: () => oncontact(r.name, r.email, contact),
-      });
-    }
-    if (oncheck) items.push({ label: "Check names", separator: !(oncontact && r.valid && contact !== undefined), onselect: () => oncheck() });
-    return items;
   }
 
   function closeMenu() {

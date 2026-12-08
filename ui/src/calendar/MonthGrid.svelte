@@ -18,6 +18,7 @@
     weekNumbers = false,
     onselect,
     onopen,
+    onmenu,
     onday,
     oncreate,
   }: {
@@ -33,9 +34,19 @@
     weekNumbers?: boolean;
     onselect: (o: Occurrence, anchor: HTMLElement) => void;
     onopen: (o: Occurrence) => void;
+    /** Opens the event's context menu at a point (card ux-112). */
+    onmenu?: (o: Occurrence, x: number, y: number) => void;
     onday: (day: Date) => void;
     oncreate: (day: Date) => void;
   } = $props();
+
+  function menuAt(e: MouseEvent | KeyboardEvent, o: Occurrence) {
+    if (!onmenu) return;
+    e.preventDefault();
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (e instanceof MouseEvent) onmenu(o, e.clientX, e.clientY);
+    else onmenu(o, box.left, box.bottom);
+  }
 
   const MAX = 3;
   const head = $derived(days.slice(0, 7).map((d) => d.toLocaleDateString(undefined, { weekday: "short" })));
@@ -83,6 +94,8 @@
           style={styleOf(o)}
           title={o.title}
           onclick={(e) => onselect(o, e.currentTarget)}
+          oncontextmenu={(e) => menuAt(e, o)}
+          onkeydown={(e) => (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && menuAt(e, o)}
           ondblclick={() => onopen(o)}
           >{#if !whole}<span class="time">{time(o.start)}</span>{/if}<span class="title">{#if o.private}<span class="lock" aria-label="Private" title="Private">🔒︎</span>{/if}{o.title || "(No title)"}</span></button
         >

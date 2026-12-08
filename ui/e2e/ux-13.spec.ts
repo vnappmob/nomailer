@@ -131,7 +131,7 @@ test("context menu: on a row of a selection it acts on all selected messages", a
   }
   expect(labels.filter((l) => /^Mark as (read|unread)$/.test(l))).toHaveLength(1);
   expect(labels.filter((l) => /^(Flag|Clear flag)$/.test(l))).toHaveLength(1);
-  for (const name of ["Follow up", "Categorize", "Mute conversation", "Move to…", "Archive", "Delete"]) {
+  for (const name of ["Follow up", "Categorize", "Mute conversations", "Move to", "Archive", "Delete"]) {
     expect(labels).toContain(name);
   }
   await menu.getByRole("menuitem").filter({ hasText: /^(Flag|Clear flag)/ }).click();
@@ -144,7 +144,7 @@ test("context menu: Delete and Move to on a selection reach every message", asyn
   await openInbox(page);
   await selectThree(page);
   await page.locator("button.row").nth(0).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Move to…" }).click();
+  await page.getByRole("menuitem", { name: /^Move to/ }).click();
   await page.getByRole("menuitem", { name: "Projects" }).click();
   await expect.poll(async () => (await calls(page, MOVES)).length).toBe(3);
   expect((await calls(page, MOVES)).map((a) => a[2])).toEqual([6, 6, 6]);
