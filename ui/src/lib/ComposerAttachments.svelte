@@ -10,6 +10,7 @@
   import type { CoreBridge, DraftAttachment } from "../bridge";
   import AttachmentPreview from "./AttachmentPreview.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
+  import { grouped } from "./contextMenus";
   import Icon from "./Icon.svelte";
   import { fileSize } from "./format";
   import { safeImageSrc } from "./safeImage";
@@ -47,16 +48,16 @@
   const shown = $derived(previewing === null ? null : (attachments.find((f) => f.id === previewing) ?? null));
 
   function items(file: DraftAttachment): MenuItem[] {
-    const list: MenuItem[] = [];
-    if (canShowInMessage(file.contentType, file.name)) {
-      list.push({ label: "Show in message", icon: "image", checked: false, radio: true, onselect: () => { menu = null; onshow(file); } });
-      list.push({ label: "Attach as file", icon: "attach", checked: true, radio: true, onselect: () => (menu = null) });
-    }
-    if (previewKind(file.name, file.contentType) !== null) {
-      list.push({ label: "Preview", separator: list.length > 0, onselect: () => { menu = null; previewing = file.id; } });
-    }
-    list.push({ label: "Remove", separator: list.length === 0 ? false : previewKind(file.name, file.contentType) === null, onselect: () => { menu = null; onremove(file.id); } });
-    return list;
+    return grouped(
+      canShowInMessage(file.contentType, file.name)
+        ? [
+            { label: "Show in message", icon: "image", checked: false, radio: true, onselect: () => { menu = null; onshow(file); } },
+            { label: "Attach as file", icon: "attach", checked: true, radio: true, onselect: () => (menu = null) },
+          ]
+        : [],
+      [previewKind(file.name, file.contentType) !== null && { label: "Preview", onselect: () => { menu = null; previewing = file.id; } }],
+      [{ label: "Remove", danger: true, onselect: () => { menu = null; onremove(file.id); } }],
+    );
   }
 
   const kindLabel = (name: string) => (name.split(".").pop() ?? "").slice(0, 4).toUpperCase();

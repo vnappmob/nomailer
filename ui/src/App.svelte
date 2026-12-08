@@ -60,6 +60,7 @@
   import { loadFromGroups, type FromGroup } from "./lib/fromAccounts";
   import ContactsView, { type ContactsTarget } from "./lib/ContactsView.svelte";
   import ContextMenu, { type MenuItem } from "./lib/ContextMenu.svelte";
+  import { accountMenu as buildAccountMenu, grouped as groupItems, bulkMenu, folderMenu as buildFolderMenu, messageMenu } from "./lib/contextMenus";
   import EmptyState from "./lib/EmptyState.svelte";
   import Calendar from "./calendar/Calendar.svelte";
   import FailedChanges from "./lib/FailedChanges.svelte";
@@ -1003,13 +1004,11 @@
           : []),
       ];
     }
-    return [
-      ...expandCollapseItems(),
-      ...(hidden.length > 0
-        ? [{ label: "Show hidden accounts ›", separator: true, onselect: () => (paneMenu = { ...m, hidden: true }) }]
-        : []),
-      { label: "Account settings…", separator: hidden.length === 0, onselect: done(() => openSettings("accounts")) },
-    ];
+    return groupItems(
+      expandCollapseItems(),
+      [hidden.length > 0 && { label: "Show hidden accounts ›", onselect: () => (paneMenu = { ...m, hidden: true }) }],
+      [{ label: "Account settings…", onselect: done(() => openSettings("accounts")) }],
+    );
   });
 
   /** Collapses or expands an account's section and remembers it. */
@@ -1069,64 +1068,55 @@
     const own = ownAccounts(accounts).map((x) => x.id);
     const place = own.indexOf(a.id);
     const current = accountColour(accounts, a.id);
-    return [
-      ...(place < 0 || own.length < 2
-        ? []
-        : [
-            {
-              label: "Move up",
-              disabled: place === 0,
-              onselect: done(() => void reorderAccounts(moveAccount(own, a.id, -1))),
-            },
-            {
-              label: "Move down",
-              disabled: place === own.length - 1,
-              onselect: done(() => void reorderAccounts(moveAccount(own, a.id, 1))),
-            },
-          ]),
-      ...(accounts.length < 2 ? [] : ACCOUNT_COLOURS.map((c, i) => ({
-        label: COLOUR_NAMES[i] ?? `Colour ${c}`,
-        // Colour is local to this device (D50): no queue, no server write.
-        checked: current === c,
-        dot: `--c: var(--cal-${c});`,
-        separator: i === 0,
-        onselect: done(() => void setColour(a.id, c)),
-      }))),
-      ...(sectionShown(accounts, a) && filter === null
-        ? expandCollapseItems(true).map((i) => ({ ...i, onselect: done(i.onselect) }))
-        : []),
-      {
-        label: "Collapse other accounts",
-        separator: !(sectionShown(accounts, a) && filter === null),
-        onselect: done(() => {
-          sections = collapseOthers(sections, accounts, a.id);
-          saveSections(() => localStorage, sections);
-        }),
-      },
-      {
-        label: "Mark all as read",
-        disabled: (unreadByAccount[a.id] ?? 0) === 0,
-        onselect: done(() => askMarkAccountRead(a)),
-      },
+    return buildAccountMenu({
+      expandCollapse:
+        sectionShown(accounts, a) && filter === null
+          ? expandCollapseItems().map((i) => ({ ...i, onselect: done(i.onselect) }))
+          : [],
+      markReadDisabled: (unreadByAccount[a.id] ?? 0) === 0,
+      canNewFolder: canCreateTopLevel(a),
+      newHint: shortcutLabel("newFolder", IS_MAC),
       // Switch the account off in the folder pane, or on again from its rail icon (card ux-42, D88).
-      ...(a.inPane === false
-        ? [{ label: "Show in folder pane", onselect: done(() => void setInPane(a.id, true)) }]
-        : filter === null && canHideAccount(accounts, a.id)
-          ? [{ label: "Hide from folder pane", onselect: done(() => void hideAccount(a)) }]
-          : []),
-      // Folders can be created on the account (cards p6-03 and ux-74).
-      ...(canCreateTopLevel(a)
-        ? [{ label: "New folder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: done(() => void openNewFolder(a, null)) }]
-        : []),
-      {
-        label: "Show mailbox space in the folder pane",
-        separator: true,
+      pane:
+        a.inPane === false
+          ? { label: "Show in folder pane", onselect: done(() => void setInPane(a.id, true)) }
+          : filter === null && canHideAccount(accounts, a.id)
+            ? { label: "Hide from folder pane", onselect: done(() => void hideAccount(a)) }
+            : null,
+      quota: {
         checked: quotas[a.id] !== undefined && quotaLineOn[a.id] !== false,
         disabled: quotas[a.id] === undefined,
         onselect: done(() => setQuotaLine(a.id, quotaLineOn[a.id] === false)),
       },
-      { label: "Account settings…", onselect: done(() => openSettings("accounts")) },
-    ];
+      colours:
+        accounts.length < 2
+          ? null
+          : ACCOUNT_COLOURS.map((c, i) => ({
+              label: COLOUR_NAMES[i] ?? `Colour ${c}`,
+              // Colour is local to this device (D50): no queue, no server write.
+              checked: current === c,
+              dot: `--c: var(--cal-${c});`,
+              onselect: done(() => void setColour(a.id, c)),
+            })),
+      place:
+        place < 0 || own.length < 2
+          ? null
+          : {
+              first: place === 0,
+              last: place === own.length - 1,
+              up: done(() => void reorderAccounts(moveAccount(own, a.id, -1))),
+              down: done(() => void reorderAccounts(moveAccount(own, a.id, 1))),
+            },
+      run: {
+        markRead: done(() => askMarkAccountRead(a)),
+        newFolder: done(() => void openNewFolder(a, null)),
+        collapseOthers: done(() => {
+          sections = collapseOthers(sections, accounts, a.id);
+          saveSections(() => localStorage, sections);
+        }),
+        settings: done(() => openSettings("accounts")),
+      },
+    });
   });
 
   /**
@@ -4099,147 +4089,166 @@
     return action ? hint(action) : "";
   };
 
+  /** Runs a menu choice: the menu closes first. */
+  const chooseMenu = (work: () => void) => () => {
+    closeMenu();
+    work();
+  };
+
+  /** The Categorize list for these rows (card p4-23); a submenu of the row menu, or alone under a button. */
+  function categorizeItems(row: EmailRow): MenuItem[] {
+    const rows = menuRows(row);
+    const has = (name: string) => rows.every((r) => (r.categories ?? []).some((c) => keyOf(c) === keyOf(name)));
+    // The master list, then the categories found on the messages that are not in it.
+    const onRows = shownAll([...categoryList.map((c) => c.name), ...rows.flatMap((r) => r.categories ?? [])], categoryList);
+    return [
+      ...onRows.map((c) => ({
+        label: c.name,
+        checked: has(c.name),
+        dot: categoryStyle(c.colour),
+        onselect: chooseMenu(() => void changeCategory(rows, c.name, !has(c.name))),
+      })),
+      {
+        label: "All categories…",
+        separator: onRows.length > 0,
+        onselect: chooseMenu(() => (categoriesDialog = true)),
+      },
+    ];
+  }
+
+  /** The Snooze list for these rows (card ux-56). */
+  function snoozeItems(row: EmailRow): MenuItem[] {
+    const rows = menuRows(row);
+    const now = new Date();
+    return snoozeChoices(now).map((c): MenuItem => {
+      const at = c.at;
+      return {
+        label: c.label,
+        ...(at === null ? {} : { hint: choiceHint(at, now) }),
+        separator: at === null,
+        onselect: chooseMenu(() => (at === null ? (snoozeDialog = rows) : void snoozeRows(rows, at))),
+      };
+    });
+  }
+
+  /** The Follow up list for these rows (cards p4-23 and ux-22). */
+  function followUpItems(row: EmailRow): MenuItem[] {
+    const rows = menuRows(row);
+    return FOLLOW_UP_CHOICES.flatMap((c, i): MenuItem[] => {
+      if (c === null) return [];
+      const separator = FOLLOW_UP_CHOICES[i - 1] === null;
+      const target = c.target;
+      return [
+        {
+          label: c.label,
+          separator,
+          ...(followHint(target) ? { hint: followHint(target) } : {}),
+          onselect: chooseMenu(() => (target === "custom" ? (followUpDialog = rows) : void changeFollowUp(rows, target))),
+        },
+        // Outlook for Mac's Ctrl+= (card ux-22): the same box with the reminder on.
+        ...(IS_MAC && target === "custom"
+          ? [{ label: "Add reminder…", hint: hint("followReminder"), onselect: chooseMenu(() => { followReminder = true; followUpDialog = rows; }) }]
+          : []),
+      ];
+    });
+  }
+
+  /** The folders a message or the selection can be moved to, as a list. */
+  function moveItems(row: EmailRow, isBulk: boolean): MenuItem[] {
+    const here = searched === null ? mailboxId : null;
+    return [
+      ...tree.map((node) => ({
+        label: node.mailbox.name,
+        depth: node.depth,
+        disabled: node.mailbox.id === here,
+        onselect: chooseMenu(() => (isBulk ? void bulk("move", null, node.mailbox.id) : void moveRow(row, node.mailbox.id))),
+      })),
+      ...(isBulk ? [] : [{ label: "Search all folders…", hint: hint("moveTo"), onselect: chooseMenu(() => (moveDialog = row)) }]),
+    ];
+  }
+
   const menuItems = $derived.by((): MenuItem[] => {
     if (!menu) return [];
     const row = menu.row;
-    const unread = row.unread || (row.unreadCount ?? 0) > 0;
-    const choose = (work: () => void) => () => {
-      closeMenu();
-      work();
+    // From a button of the reading pane or the command bar one list opens alone, below the button.
+    if (menu.sub === "categorize") return categorizeItems(row);
+    if (menu.sub === "snooze") return snoozeItems(row);
+    if (menu.sub === "followup") return followUpItems(row);
+    if (menu.moving) return moveItems(row, menu.bulk === true);
+    const sub = {
+      followUp: followUpItems(row),
+      move: moveItems(row, menu.bulk === true),
+      categorize: categorizeItems(row),
+      snooze: snoozeItems(row),
     };
-    if (menu.sub === "categorize") {
-      const rows = menuRows(row);
-      const has = (name: string) => rows.every((r) => (r.categories ?? []).some((c) => keyOf(c) === keyOf(name)));
-      // The master list, then the categories found on the messages that are not in it.
-      const onRows = shownAll([...categoryList.map((c) => c.name), ...rows.flatMap((r) => r.categories ?? [])], categoryList);
-      return [
-        ...onRows.map((c) => ({
-          label: c.name,
-          checked: has(c.name),
-          dot: categoryStyle(c.colour),
-          onselect: choose(() => void changeCategory(rows, c.name, !has(c.name))),
-        })),
-        {
-          label: "All categories…",
-          separator: onRows.length > 0,
-          onselect: choose(() => (categoriesDialog = true)),
-        },
-      ];
-    }
-    if (menu.sub === "snooze") {
-      const rows = menuRows(row);
-      const now = new Date();
-      return snoozeChoices(now).map((c): MenuItem => {
-        const at = c.at;
-        return {
-          label: c.label,
-          ...(at === null ? {} : { hint: choiceHint(at, now) }),
-          separator: at === null,
-          onselect: choose(() => (at === null ? (snoozeDialog = rows) : void snoozeRows(rows, at))),
-        };
-      });
-    }
-    if (menu.sub === "followup") {
-      const rows = menuRows(row);
-      return FOLLOW_UP_CHOICES.flatMap((c, i): MenuItem[] => {
-        if (c === null) return [];
-        const separator = FOLLOW_UP_CHOICES[i - 1] === null;
-        const target = c.target;
-        return [
-          {
-            label: c.label,
-            separator,
-            ...(followHint(target) ? { hint: followHint(target) } : {}),
-            onselect: choose(() => (target === "custom" ? (followUpDialog = rows) : void changeFollowUp(rows, target))),
-          },
-          // Outlook for Mac's Ctrl+= (card ux-22): the same box with the reminder on.
-          ...(IS_MAC && target === "custom"
-            ? [{ label: "Add reminder…", hint: hint("followReminder"), onselect: choose(() => { followReminder = true; followUpDialog = rows; }) }]
-            : []),
-        ];
-      });
-    }
-    if (menu.moving) {
-      const here = searched === null ? mailboxId : null;
-      const isBulk = menu.bulk === true;
-      return [
-        ...tree.map((node) => ({
-          label: node.mailbox.name,
-          depth: node.depth,
-          disabled: node.mailbox.id === here,
-          onselect: choose(() => (isBulk ? void bulk("move", null, node.mailbox.id) : void moveRow(row, node.mailbox.id))),
-        })),
-        ...(isBulk ? [] : [{ label: "Search all folders…", hint: hint("moveTo"), onselect: choose(() => (moveDialog = row)) }]),
-      ];
-    }
     if (menu.bulk) {
       // A multiple selection: what makes sense for several messages at once.
       const rows = selectedRows;
-      const anyUnread = rows.some((r) => r.unread || (r.unreadCount ?? 0) > 0);
       const allFlagged = rows.every((r) => r.flagged);
       const allMuted = rows.every((r) => r.muted);
       const allPinned = rows.every((r) => r.pinned);
-      const canDelete = currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts";
-      return [
-        {
-          label: anyUnread ? "Mark as read" : "Mark as unread",
-          hint: hint(anyUnread ? "markRead" : "markUnread"),
-          onselect: choose(() => void bulk("read")),
-        },
-        { label: allFlagged ? "Clear flag" : "Flag", hint: flagHint(allFlagged), onselect: choose(() => void bulk("flag")) },
-        { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
-        { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
-        ...(readOnlyHere ? [] : [{ label: "Snooze", onselect: () => { if (menu) menu = { ...menu, sub: "snooze" as const }; } }]),
-        ...(rows.some((r) => r.snoozedUntil != null) || inSnoozed ? [{ label: "Unsnooze", onselect: choose(() => void unsnoozeRows(rows)) }] : []),
-        { label: allPinned ? "Unpin" : "Pin", onselect: choose(() => void pinRows(rows, !allPinned)) },
-        {
-          label: allMuted ? "Unmute conversation" : "Mute conversation",
-          onselect: choose(async () => {
+      return bulkMenu({
+        count: rows.length,
+        anyUnread: rows.some((r) => r.unread || (r.unreadCount ?? 0) > 0),
+        allFlagged,
+        allPinned,
+        allMuted,
+        anySnoozed: rows.some((r) => r.snoozedUntil != null) || inSnoozed,
+        readOnly: readOnlyHere,
+        canArchive,
+        oneAccount: accountsOf(rows).length <= 1,
+        canDelete: currentMailbox?.role !== "trash" && currentMailbox?.role !== "drafts",
+        hint,
+        flagHint: flagHint(allFlagged),
+        sub,
+        run: {
+          read: chooseMenu(() => void bulk("read")),
+          flag: chooseMenu(() => void bulk("flag")),
+          pin: chooseMenu(() => void pinRows(rows, !allPinned)),
+          mute: chooseMenu(async () => {
             for (const r of rows) await changeMute(r, !allMuted);
           }),
+          unsnooze: chooseMenu(() => void unsnoozeRows(rows)),
+          archive: chooseMenu(() => void bulk("archive")),
+          remove: chooseMenu(() => void bulk("delete")),
         },
-        ...(accountsOf(rows).length > 1
-          ? []
-          : [{ label: "Move to…", hint: hint("moveTo"), onselect: () => { if (menu) menu = { ...menu, moving: true }; } }]),
-        ...(canArchive ? [{ label: "Archive", onselect: choose(() => void bulk("archive")) }] : []),
-        ...(canDelete ? [{ label: "Delete", hint: hint("delete"), onselect: choose(() => void bulk("delete")) }] : []),
-      ];
+      });
     }
-    return [
-      { label: "Reply", hint: hint("reply"), onselect: choose(() => reply("reply", row)) },
-      { label: "Reply all", hint: hint("replyAll"), onselect: choose(() => reply("replyAll", row)) },
-      { label: "Forward", hint: hint("forward"), onselect: choose(() => reply("forward", row)) },
-      { label: "Forward as attachment", onselect: choose(() => reply("forwardAttachment", row)) },
-      {
-        label: unread ? "Mark as read" : "Mark as unread",
-        hint: hint(unread ? "markRead" : "markUnread"),
-        onselect: choose(() => void readRows([row], unread)),
+    const unread = row.unread || (row.unreadCount ?? 0) > 0;
+    return messageMenu({
+      unread,
+      flagged: row.flagged,
+      pinned: !!row.pinned,
+      muted: !!row.muted,
+      snoozed: row.snoozedUntil != null || inSnoozed,
+      readOnly: readOnlyHere,
+      canArchive,
+      hasJunk: junkFolder !== null,
+      inJunk: junkFolder !== null && searched === null && mailboxId === junkFolder.id,
+      canBlock: junkFolder !== null && !!rulesState?.supported && !!row.from[0],
+      canRule: !!rulesState?.supported,
+      hint,
+      flagHint: flagHint(row.flagged),
+      sub,
+      run: {
+        reply: chooseMenu(() => reply("reply", row)),
+        replyAll: chooseMenu(() => reply("replyAll", row)),
+        forward: chooseMenu(() => reply("forward", row)),
+        forwardAttachment: chooseMenu(() => reply("forwardAttachment", row)),
+        read: chooseMenu(() => void readRows([row], unread)),
+        flag: chooseMenu(() => void flagRows([row], !row.flagged)),
+        pin: chooseMenu(() => void pinRows([row], !row.pinned)),
+        mute: chooseMenu(() => void changeMute(row, !row.muted)),
+        unsnooze: chooseMenu(() => void unsnoozeRows([row])),
+        archive: chooseMenu(() => archiveRow(row)),
+        newWindow: chooseMenu(() => openInWindow(row)),
+        saveEml: chooseMenu(() => void saveAsEml(row)),
+        rule: chooseMenu(() => (ruleDialog = row)),
+        junk: chooseMenu(() => void junkRow(row, !(junkFolder !== null && searched === null && mailboxId === junkFolder.id))),
+        block: chooseMenu(() => void blockRow(row)),
+        remove: chooseMenu(() => void deleteRow(row)),
       },
-      {
-        label: row.flagged ? "Clear flag" : "Flag",
-        hint: flagHint(row.flagged),
-        onselect: choose(() => void flagRows([row], !row.flagged)),
-      },
-      { label: "Follow up", onselect: () => { if (menu) menu = { ...menu, sub: "followup" }; } },
-      { label: "Categorize", onselect: () => { if (menu) menu = { ...menu, sub: "categorize" }; } },
-      ...(readOnlyHere ? [] : [{ label: "Snooze", onselect: () => { if (menu) menu = { ...menu, sub: "snooze" as const }; } }]),
-      ...(row.snoozedUntil != null || inSnoozed ? [{ label: "Unsnooze", onselect: choose(() => void unsnoozeRows([row])) }] : []),
-      { label: row.pinned ? "Unpin" : "Pin", onselect: choose(() => void pinRows([row], !row.pinned)) },
-      { label: row.muted ? "Unmute conversation" : "Mute conversation", onselect: choose(() => void changeMute(row, !row.muted)) },
-      { label: "Move to…", hint: hint("moveTo"), onselect: () => { if (menu) menu = { ...menu, moving: true }; } },
-      { label: "Open in new window", onselect: choose(() => openInWindow(row)) },
-      { label: "Save as .eml…", onselect: choose(() => void saveAsEml(row)) },
-      ...(rulesState?.supported ? [{ label: "Create rule…", onselect: choose(() => (ruleDialog = row)) }] : []),
-      ...(junkFolder === null
-        ? []
-        : searched === null && mailboxId === junkFolder.id
-          ? [{ label: "Not junk", onselect: choose(() => void junkRow(row, false)) }]
-          : [{ label: "Junk", onselect: choose(() => void junkRow(row, true)) }]),
-      ...(junkFolder !== null && rulesState?.supported && row.from[0]
-        ? [{ label: "Block sender", onselect: choose(() => void blockRow(row)) }]
-        : []),
-      { label: "Delete", hint: hint("delete"), onselect: choose(() => void deleteRow(row)) },
-    ];
+    });
   });
 
   const folderMenuItems = $derived.by((): MenuItem[] => {
@@ -4250,37 +4259,36 @@
       folderMenu = null;
       work();
     };
-    // Folders the user makes (cards p6-03 and ux-74).
-    const canNew = !!account && canCreateSubfolder(account, m);
+    const acc = account;
     // The keys and hints of folders on this computer stay with POP accounts (card p6-03).
-    const here = !!account?.downloadsMail && !m.local;
-    return [
-      ...(canNew && account
-        ? [{ label: "New subfolder…", hint: shortcutLabel("newFolder", IS_MAC), onselect: choose(() => void openNewFolder(account!, m.id)) }]
-        : []),
-      {
-        label: pinned ? "Remove from Favourites" : "Add to Favourites",
-        separator: canNew,
-        onselect: choose(() => toggleFolderFavourite(m.id)),
+    const here = !!acc?.downloadsMail && !m.local;
+    return buildFolderMenu({
+      pinned,
+      // Folders the user makes (cards p6-03 and ux-74).
+      canNew: !!acc && canCreateSubfolder(acc, m),
+      canEdit: canEditFolder(m),
+      canShare: !!m.canShare,
+      shareLabel: shareMenuLabel("folder"),
+      canCopy: !!acc && !!bridge?.copyFolders && canCopyFolder(accounts, acc) && !(m.local && m.parentId === null),
+      canEmpty: canEmpty(m),
+      canUpload: !!m.local && m.parentId !== null && (m.total ?? 0) > 0,
+      keys: here,
+      newHint: shortcutLabel("newFolder", IS_MAC),
+      deleteHint: here ? (IS_MAC ? "⌫" : "Delete") : undefined,
+      run: {
+        markRead: choose(() => void markAllRead(m)),
+        favourite: choose(() => toggleFolderFavourite(m.id)),
+        newFolder: choose(() => acc && void openNewFolder(acc, m.id)),
+        rename: choose(() => askRename(m)),
+        move: choose(() => (folderMoveDialog = m)),
+        share: choose(() => openShare("folder", m.id, m.name)),
+        copy: choose(() => acc && openCopy(m, acc.id, null, null)),
+        exportMbox: choose(() => void exportFolder(m)),
+        upload: choose(() => (uploadDialog = m)),
+        empty: choose(() => askEmpty(m)),
+        remove: choose(() => void askDelete(m)),
       },
-      { label: "Mark all as read", onselect: choose(() => void markAllRead(m)) },
-      { label: "Export as .mbox…", onselect: choose(() => void exportFolder(m)) },
-      ...(account && bridge?.copyFolders && canCopyFolder(accounts, account) && !(m.local && m.parentId === null)
-        ? [{ label: "Copy to account…", onselect: choose(() => openCopy(m, account!.id, null, null)) }]
-        : []),
-      ...(canEmpty(m) ? [{ label: "Empty folder…", onselect: choose(() => askEmpty(m)) }] : []),
-      ...(m.local && m.parentId !== null && (m.total ?? 0) > 0
-        ? [{ label: "Upload to server…", onselect: choose(() => (uploadDialog = m)) }]
-        : []),
-      ...(m.canShare ? [{ label: shareMenuLabel("folder"), onselect: choose(() => openShare("folder", m.id, m.name)) }] : []),
-      ...(canEditFolder(m)
-        ? [
-            { label: "Rename folder…", hint: "F2", separator: here, onselect: choose(() => askRename(m)) },
-            { label: "Move folder…", onselect: choose(() => (folderMoveDialog = m)) },
-            { label: "Delete folder…", hint: here ? (IS_MAC ? "⌫" : "Delete") : undefined, onselect: choose(() => void askDelete(m)) },
-          ]
-        : []),
-    ];
+    });
   });
 
   // ---- folder and list housekeeping (card p4-19) --------------------------------
@@ -4540,15 +4548,15 @@
     };
     if (s.id === UNREAD_MAIL.id) {
       const of = savedMenu.of;
-      return [
-        { label: "Open", onselect: choose(() => void openSaved(of, s)) },
-        { label: "Mark all as read", onselect: choose(() => askMarkUnreadMailRead(of)) },
-      ];
+      return groupItems(
+        [{ label: "Open", onselect: choose(() => void openSaved(of, s)) }],
+        [{ label: "Mark all as read", onselect: choose(() => askMarkUnreadMailRead(of)) }],
+      );
     }
     if (s.id === "flagged") return [{ label: "Open", onselect: choose(() => runSaved(s)) }];
-    return [
-      { label: "Open", onselect: choose(() => runSaved(s)) },
-      {
+    return groupItems(
+      [{ label: "Open", onselect: choose(() => runSaved(s)) }],
+      [{
         label: "Rename…",
         onselect: choose(() => {
           ask = {
@@ -4562,15 +4570,16 @@
             },
           };
         }),
-      },
-      {
+      }],
+      [{
         label: "Remove",
+        danger: true,
         onselect: choose(() => {
           storeSaved(savedSearches.filter((x) => x.id !== s.id));
           if (activeSaved === s.id) activeSaved = null;
         }),
-      },
-    ];
+      }],
+    );
   });
 
   const junkFolder = $derived(mailboxes.find((m) => m.role === "junk") ?? null);
@@ -5419,7 +5428,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onsync={() => sync()} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}

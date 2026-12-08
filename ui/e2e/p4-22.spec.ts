@@ -211,6 +211,8 @@ test("weeks start on the day chosen in Settings", async ({ page }) => {
 test("forward as attachment is offered in the context menu and the reading pane", async ({ page }) => {
   await page.goto("/");
   await page.locator("button.row", { hasText: "Build report" }).click({ button: "right" });
+  // Under More › in the context menu (card ux-112).
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Forward as attachment" }).click();
   await expect.poll(() => argsOf(page, "createReply")).toEqual([[13, "forwardAttachment"]]);
   await page.goto("/");
@@ -265,6 +267,7 @@ test("the composer checks spelling in the chosen language", async ({ page }) => 
 test("a conversation is muted from the context menu and the reading pane, and shows it", async ({ page }) => {
   await page.goto("/");
   await page.locator("button.row", { hasText: "Lunch on Friday" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Mute conversation" }).click();
   await expect.poll(() => argsOf(page, "muteConversation")).toEqual([[12, true]]);
   await expect(page.getByText("Conversation muted. New messages in it go to Archive.")).toBeVisible();
@@ -296,6 +299,7 @@ test("a muted conversation shows the bell-off mark and offers Unmute", async ({ 
   const row = page.locator("button.row", { hasText: "Lunch on Friday" });
   await expect(row.getByLabel("Muted")).toBeVisible();
   await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Unmute conversation" }).click();
   await expect.poll(() => argsOf(page, "muteConversation")).toEqual([[12, false]]);
 });

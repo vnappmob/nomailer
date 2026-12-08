@@ -2,6 +2,7 @@
   import type { Attachment, CoreBridge, SaveAllResult } from "../bridge";
   import AttachmentPreview from "./AttachmentPreview.svelte";
   import ContextMenu from "./ContextMenu.svelte";
+  import { grouped } from "./contextMenus";
   import Icon from "./Icon.svelte";
   import { bodyPictureCount, bodyPictureToggle, canSaveAll, listedAttachments, saveAllNotice, savingAllText } from "./attachmentList";
   import { fileKind, fileSize } from "./format";
@@ -54,16 +55,16 @@
 
   /** The items of an attachment's menu; `index` is captured, since the menu closes before an item runs. */
   function fileItems(index: number) {
-    return [
-      ...(!readOnly && previewable.includes(index)
-        ? [{ label: "Preview", onselect: () => { fileMenu = null; previewing = index; } }]
-        : []),
-      { label: "Open", onselect: () => { fileMenu = null; void handle(index, true); } },
-      { label: "Save…", onselect: () => { fileMenu = null; void handle(index, false); } },
-      ...(onsaveall && canSaveAll(files)
-        ? [{ label: "Save all…", onselect: () => { fileMenu = null; void saveAll(); } }]
-        : []),
-    ];
+    return grouped(
+      [
+        !readOnly && previewable.includes(index) && { label: "Preview", onselect: () => { fileMenu = null; previewing = index; } },
+        { label: "Open", onselect: () => { fileMenu = null; void handle(index, true); } },
+      ],
+      [
+        { label: "Save…", onselect: () => { fileMenu = null; void handle(index, false); } },
+        !!onsaveall && canSaveAll(files) && { label: "Save all…", onselect: () => { fileMenu = null; void saveAll(); } },
+      ],
+    );
   }
 
   async function handle(index: number, open: boolean) {

@@ -4,6 +4,14 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Right-click menus for calendar events and contacts.** Right-click an event (or press Shift+F10) for Open, your answer to an invitation, Show as, Categorize, Private, Email attendees and Delete. Right-click a contact for New message, Edit, Add to group, Export card and Delete.
+
+### Changed
+
+- **Right-click menus are grouped.** The menus of messages, folders, accounts, attachments and recipients now put related commands together between thin lines, with Delete last and in red, and rarely used commands under More. Follow up, Move to, Categorize, Snooze, Junk and an account's colours open beside the menu instead of replacing it, and an account's eight colours sit in one Colour submenu. Archive is now in the menu of a single message, Junk has Block sender beside it, and the menu of several messages starts with a line such as "4 messages".
+
 ## [0.1.27] - 2026-12-08
 
 ### Added

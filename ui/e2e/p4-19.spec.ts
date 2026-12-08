@@ -90,7 +90,9 @@ test("the list is sorted from its header and the order is kept", async ({ page }
 test("Junk moves a message from its menu", async ({ page }) => {
   await start(page);
   await page.locator("button.row").first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Junk", exact: true }).click();
+  // Junk › opens beside the menu (card ux-112).
+  await page.getByRole("menuitem", { name: /^Junk/ }).click();
+  await page.getByRole("menuitem", { name: "Mark as junk" }).click();
   await expect.poll(() => lastArgs(page, "markJunk")).toEqual([11, 1, true]);
 });
 

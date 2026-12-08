@@ -102,15 +102,16 @@ test("the keys do nothing while typing in the search box", async ({ page }) => {
 test("the context menu and the command bar show the Mac keys", async ({ page }) => {
   await start(page);
   await page.locator(ROWS).first().click({ button: "right" });
-  const menu = page.getByRole("menu");
+  const menu = page.getByRole("menu", { name: "Message actions" });
+  const sub = page.getByRole("menu", { name: "Follow up", exact: true });
   await expect(menu.getByRole("menuitem", { name: /^Mark as read/ })).toContainText("⌘T");
   await expect(menu.getByRole("menuitem", { name: /^Flag/ })).toContainText("⌃5");
-  await expect(menu.getByRole("menuitem", { name: /^Move to…/ })).toContainText("⇧⌘M");
+  await expect(menu.getByRole("menuitem", { name: /^Move to/ })).toContainText("⇧⌘M");
   await menu.getByRole("menuitem", { name: /^Follow up/ }).click();
-  await expect(menu.getByRole("menuitem", { name: /^Today/ })).toContainText("⌃1");
-  await expect(menu.getByRole("menuitem", { name: /^Custom…/ })).toContainText("⌃6");
-  await expect(menu.getByRole("menuitem", { name: /^Add reminder…/ })).toContainText("⌃=");
-  await expect(menu.getByRole("menuitem", { name: /^Mark complete/ })).toContainText("⌃0");
+  await expect(sub.getByRole("menuitem", { name: /^Today/ })).toContainText("⌃1");
+  await expect(sub.getByRole("menuitem", { name: /^Custom…/ })).toContainText("⌃6");
+  await expect(sub.getByRole("menuitem", { name: /^Add reminder…/ })).toContainText("⌃=");
+  await expect(sub.getByRole("menuitem", { name: /^Mark complete/ })).toContainText("⌃0");
   await page.keyboard.press("Escape");
   await expect(page.locator('button[data-command="read"]')).toHaveAttribute("title", /\(⇧?⌘T\)/);
   await expect(page.locator('button[title^="Flag ("]')).toHaveAttribute("title", "Flag (⌃5)");
@@ -124,10 +125,11 @@ test("Windows keeps its keys and shows no Mac keys", async ({ page }) => {
   expect(await argsOf(page, "setFollowUp")).toEqual([]);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.locator(ROWS).first().click({ button: "right" });
-  const menu = page.getByRole("menu");
+  const menu = page.getByRole("menu", { name: "Message actions" });
   await expect(menu.getByRole("menuitem", { name: /^Flag/ })).toContainText("Insert");
   await menu.getByRole("menuitem", { name: /^Follow up/ }).click();
-  await expect(menu.getByRole("menuitem", { name: /^Add reminder…/ })).toHaveCount(0);
+  await expect(page.getByRole("menu", { name: "Follow up", exact: true }).getByRole("menuitem", { name: /^Today/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /^Add reminder…/ })).toHaveCount(0);
 });
 
 test("Settings lists the shortcuts of both platforms, filters them and cannot change them", async ({ page }) => {

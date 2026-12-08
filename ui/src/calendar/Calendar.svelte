@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Account, CalendarEvent, CalendarInfo, CoreBridge, DavSyncState, Occurrence, Scope } from "../bridge";
+  import type { Account, CalendarEvent, CalendarInfo, CoreBridge, DavSyncState, EventInput, Occurrence, Scope, ShowAs } from "../bridge";
   import CommandBar, { type Command } from "../lib/CommandBar.svelte";
   import EmptyState from "../lib/EmptyState.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -34,6 +34,8 @@
   import { isLinked, paneOrder, shareMenuLabel } from "../lib/sharing";
   import { accountColour, accountColourStyle, withoutText } from "../lib/accounts";
   import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
+  import { eventMenu as buildEventMenu } from "../lib/contextMenus";
+  import { showAsChoices } from "./rooms";
   import SubscribeForm from "../lib/SubscribeForm.svelte";
   import { calendarOnly } from "../lib/subscriptions";
   import { groupHead, syncLine, withPairs } from "../lib/dav";
@@ -77,9 +79,12 @@
     onaccountpassword,
     onreportproblem,
     onsync,
+    oncompose,
     syncing = false,
   }: {
     bridge: CoreBridge;
+    /** Opens a new message to these addresses from the account (Email attendees in an event's menu). */
+    oncompose?: (accountId: number, to: string) => void;
     /** Every account, own and linked; those whose server offers calendars are read. */
     accounts: Account[];
     /** The account a new event goes to first (the default account for new messages). */
@@ -725,6 +730,108 @@
     else void removeWith(o, "series");
   }
 
+  // ---- the menu of an event (card ux-112) ----------------------------------------
+
+  /** The open event menu: where, for which occurrence, and the event as loaded (null when it could not be). */
+  let eventMenu = $state<{ o: Occurrence; x: number; y: number; event: CalendarEvent | null } | null>(null);
+
+  /** Opens the menu of an occurrence; the event is read first so the menu shows what applies to it. */
+  async function openEventMenu(o: Occurrence, x: number, y: number) {
+    popover = null;
+    selected = o;
+    let event: CalendarEvent | null = null;
+    try {
+      event = await calendar.loadEvent(o.eventId, o.recurrenceId);
+    } catch {
+      // The menu still offers Open and Delete.
+    }
+    eventMenu = { o, x, y, event };
+  }
+
+  /** The editor's input with nothing changed but `patch`: the unchanged parts are sent as "keep". */
+  function patched(ev: CalendarEvent, patch: Partial<EventInput>): EventInput {
+    return {
+      title: ev.title,
+      description: ev.description,
+      location: ev.location,
+      start: ev.start,
+      end: ev.end,
+      timeZone: ev.timeZone,
+      allDay: ev.allDay,
+      repeatChanged: false,
+      repeat: null,
+      reminderChanged: false,
+      reminderMinutes: ev.reminderMinutes,
+      ...patch,
+    };
+  }
+
+  async function changeEvent(ev: CalendarEvent, patch: Partial<EventInput>) {
+    try {
+      await calendar.updateEvent(ev.eventId, null, "series", patched(ev, patch), null, false);
+    } catch (e) {
+      notice = String(e);
+    }
+    await refresh();
+  }
+
+  const eventMenuItems = $derived.by((): MenuItem[] => {
+    const m = eventMenu;
+    if (!m) return [];
+    const { o, event: ev } = m;
+    const done = (work: () => void) => () => {
+      eventMenu = null;
+      work();
+    };
+    const writable = mayWrite(o);
+    const attendees = (ev?.attendees ?? []).map((a) => a.email);
+    const account = accountOf(o.calendarIds[0]);
+    const master = groups.find((g) => g.account.id === account?.id)?.categories ?? [];
+    const names = [...master.map((c) => c.name), ...(ev?.categories ?? []).filter((n) => !master.some((c) => c.name.toLowerCase() === n.toLowerCase()))];
+    const has = (n: string) => (ev?.categories ?? []).some((c) => c.toLowerCase() === n.toLowerCase());
+    const answer = (r: "accepted" | "tentative" | "declined") => () => {
+      void (async () => {
+        try {
+          await calendar.respondEvent?.(o.eventId, r);
+        } catch (e) {
+          notice = String(e);
+        }
+        await refresh();
+      })();
+    };
+    const showAs: ShowAs = ev?.showAs ?? "busy";
+    return buildEventMenu({
+      canAnswer: ev?.canRespond === true && calendar.respondEvent !== undefined,
+      answer: ev?.myStatus === "accepted" || ev?.myStatus === "tentative" || ev?.myStatus === "declined" ? ev.myStatus : null,
+      readOnly: !writable || ev === null,
+      hasAttendees: attendees.length > 0 && account !== null && oncompose !== undefined,
+      private: ev?.private === true,
+      canSetPrivate: ev?.isOrganizer === true,
+      organizer: ev?.isOrganizer === true && ev.canNotify === true,
+      showAs: showAsChoices(ev?.isOrganizer === true).map((c) => ({
+        label: c.label,
+        checked: showAs === c.value,
+        radio: true,
+        onselect: done(() => ev && void changeEvent(ev, { showAs: c.value })),
+      })),
+      categorize: names.map((n) => ({
+        label: n,
+        checked: has(n),
+        dot: categoryStyle(master.find((c) => c.name === n)?.colour ?? 1),
+        onselect: done(() => ev && void changeEvent(ev, { categories: has(n) ? (ev.categories ?? []).filter((c) => c.toLowerCase() !== n.toLowerCase()) : [...(ev.categories ?? []), n] })),
+      })),
+      run: {
+        open: done(() => edit(o)),
+        accept: done(answer("accepted")),
+        tentative: done(answer("tentative")),
+        decline: done(answer("declined")),
+        togglePrivate: done(() => ev && void changeEvent(ev, { private: !(ev.private === true) })),
+        email: done(() => account && oncompose?.(account.id, attendees.join(", "))),
+        remove: done(() => remove(o)),
+      },
+    });
+  });
+
   /** A move or deletion of a meeting the user organizes, waiting for "send or not". */
   let notifying = $state<{ action: "move" | "delete"; title: string; attendees: number; run: (notify: boolean) => Promise<void> } | null>(
     null,
@@ -1051,6 +1158,7 @@
           weekNumbers={prefs.weekNumbers}
           onselect={select}
           onopen={edit}
+          onmenu={openEventMenu}
           onday={(d) => {
             anchor = d;
             setView("day");
@@ -1075,6 +1183,7 @@
             canMove={mayWrite}
             onselect={select}
             onopen={edit}
+            onmenu={openEventMenu}
             oncreate={newEvent}
             onmove={moved}
           />
@@ -1110,6 +1219,9 @@
       void refresh();
     }}
   />
+{/if}
+{#if eventMenu}
+  <ContextMenu x={eventMenu.x} y={eventMenu.y} label="Event actions" items={eventMenuItems} onclose={() => (eventMenu = null)} />
 {/if}
 {#if subscriptionMenu}
   {@const m = subscriptionMenu}

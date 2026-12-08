@@ -118,6 +118,8 @@ test("a rule created from a message is saved and run now on the folder", async (
   });
   await page.goto("/");
   await page.locator("button.row").first().click({ button: "right" });
+  // Create rule… is under More › (card ux-112).
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Create rule…" }).click();
   const editor = page.getByRole("dialog", { name: /Create rule/ });
   await editor.getByLabel("Rule name").fill("Weekly report");

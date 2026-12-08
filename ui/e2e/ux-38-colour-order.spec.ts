@@ -82,8 +82,11 @@ test("the header's context menu sets the account's colour as a local preference"
   await expect(header(page, 2)).toHaveAttribute("style", /--cal-2\b/);
   await header(page, 2).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Account actions" });
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Indigo" })).toHaveAttribute("aria-checked", "true");
-  await menu.getByRole("menuitemcheckbox", { name: "Violet" }).click();
+  // The eight colours are one Colour › submenu (card ux-112).
+  await menu.getByRole("menuitem", { name: /^Colour/ }).click();
+  const colours = page.getByRole("menu", { name: "Colour", exact: true });
+  await expect(colours.getByRole("menuitemcheckbox", { name: "Indigo" })).toHaveAttribute("aria-checked", "true");
+  await colours.getByRole("menuitemcheckbox", { name: "Violet" }).click();
   await expect.poll(async () => argsOf(page, "setAccountColour")).toEqual([[2, 5]]);
   await expect(header(page, 2)).toHaveAttribute("style", /--cal-5\b/);
   // The rail icon follows, and the other accounts keep theirs.
@@ -108,6 +111,7 @@ test("Move up and Move down in the header menu reorder the own accounts", async 
   await page.keyboard.press("Escape");
   await header(page, 3).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Move up" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: /^Colour/ }).click();
   await expect(page.getByRole("menuitemcheckbox", { name: "Teal" })).toBeVisible();
 });
 
@@ -237,7 +241,7 @@ test("with one account there is no colour menu, no colour row and no order contr
   await page.goto("/");
   await pane(page).locator("[data-account]").first().click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Move up" })).toHaveCount(0);
-  await expect(page.getByRole("menuitemcheckbox", { name: "Teal" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: /^Colour/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await page.goto("/?window=settings&page=accounts");
   await expect(page.getByRole("button", { name: /^Colour of / })).toHaveCount(0);

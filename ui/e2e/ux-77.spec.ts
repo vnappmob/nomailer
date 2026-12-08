@@ -32,6 +32,8 @@ test("S: Move to folder is 440 px wide with 24 px padding", async ({ page }) => 
 test("M: Create rule is 560 px wide", async ({ page }) => {
   await page.goto("/");
   await page.locator("button.row").first().click({ button: "right" });
+  // Create rule… is under More › (card ux-112).
+  await page.getByRole("menuitem", { name: /^More/ }).click();
   await page.getByRole("menuitem", { name: "Create rule…" }).click();
   const dialog = page.getByRole("dialog", { name: /Create rule/ });
   expect(await widthOf(dialog)).toBe(560);

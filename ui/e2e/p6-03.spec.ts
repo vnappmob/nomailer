@@ -128,13 +128,14 @@ const folder = (page: Page, name: string) =>
 
 const isMac = (page: Page) => page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
 
-test("the folder menu of a POP folder starts with New subfolder and keeps the p4-19 items", async ({ page }) => {
+test("the folder menu of a POP folder offers New subfolder with its key and keeps the p4-19 items", async ({ page }) => {
   await start(page);
   await folder(page, "Orders").click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Folder actions" });
   const items = menu.getByRole("menuitem");
-  await expect(items.first()).toContainText("New subfolder…");
-  await expect(items.first()).toContainText((await isMac(page)) ? "⇧⌘N" : "Ctrl+Shift+E");
+  // New subfolder… is the first row of the second group since card ux-112 (Mark all as read and Favourites come first).
+  const newSub = items.filter({ hasText: "New subfolder…" });
+  await expect(newSub).toContainText((await isMac(page)) ? "⇧⌘N" : "Ctrl+Shift+E");
   for (const name of ["Add to Favourites", "Mark all as read", "Export as .mbox…", "Rename folder…", "Move folder…", "Delete folder…"]) {
     await expect(menu.getByRole("menuitem", { name: new RegExp(`^${name.replace(/[.…]/g, ".")}`) })).toBeVisible();
   }
