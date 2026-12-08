@@ -7,6 +7,7 @@
     type Account,
     type CoreBridge,
     type OpenTarget,
+    type TrayCommand,
     type Draft,
     type EmailRow,
     type LocalMailStatus,
@@ -682,6 +683,8 @@
   let dropOver = $state(false);
   /** Bumped to ask the Calendar module to print its view. */
   let calendarPrint = $state(0);
+  /** Counts New event requests from the tray menu (card ux-107). */
+  let newEventRequest = $state(0);
   let stopFileDrop: (() => void) | undefined;
   let stopExport: (() => void) | undefined;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
@@ -717,6 +720,7 @@
   let stopComposerClosed: (() => void) | undefined;
   let stopReminderOpen: (() => void) | undefined;
   let stopOpenMessage: (() => void) | undefined;
+  let stopTrayCommand: (() => void) | undefined;
   /** An event the Reminders window asked to show; `at` tells repeated requests apart. */
   let eventToShow = $state<{ eventId: number; recurrenceId: string | null; at: number } | null>(null);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1671,6 +1675,8 @@
       stopMenuCommand = await b.onMenuCommand((action) => menuCommand(action));
       // A new-mail notification was clicked (card ux-49).
       stopOpenMessage = (await b.onOpenMessage?.((t) => void openNotified(t))) ?? undefined;
+      // A command picked in the tray menu (card ux-107).
+      stopTrayCommand = (await b.onTrayCommand?.((a) => void trayCommand(a))) ?? undefined;
       stopFileDrop = await b.onFileDrop(fileDropped);
       stopExport = await b.onExportProgress(exportProgress);
       stopSyncError = await b.onSyncError(backgroundSync);
@@ -1728,6 +1734,35 @@
     }
   }
 
+  /** A command from the tray menu (card ux-107): the handlers of the app's own commands. */
+  async function trayCommand(action: TrayCommand) {
+    switch (action) {
+      case "allInboxes":
+        // All Inboxes with the Unread filter: the mail the menu left out.
+        module = "mail";
+        readFilter = "unread";
+        await selectView("inboxes", true);
+        return;
+      case "newMessage":
+        await newMessage();
+        return;
+      case "newEvent":
+        module = "calendar";
+        newEventRequest += 1;
+        return;
+      case "sync":
+        await sync();
+    }
+  }
+
+  /** The system writes times on a 12-hour clock: the tray's meeting times follow it. */
+  const hour12 = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === true;
+  $effect(() => {
+    const off = offline;
+    if (!bridge) return;
+    void bridge.setTrayStatus?.(off, hour12).catch(() => {});
+  });
+
   /** Shows the message of a follow-up reminder (card p4-23). */
   async function openFollowUp(emailId: number) {
     if (!bridge) return;
@@ -1764,6 +1799,7 @@
     stopComposerClosed?.();
     stopReminderOpen?.();
     stopOpenMessage?.();
+    stopTrayCommand?.();
     clearTimeout(stepTimer);
     stopOutboxPoll?.();
     stopQueueChanged?.();
@@ -5325,7 +5361,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} onnotice={(text) => (toast = { text })} onsync={() => sync()} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onsync={() => sync()} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}

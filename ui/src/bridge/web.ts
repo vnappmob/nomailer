@@ -241,6 +241,9 @@ export const bridge: CoreBridge = {
   getNotifySettings: () => Promise.resolve({ dockBadge: false, accounts: [] }),
   setNotifyFolders: notYet("Notifications"),
   setDockBadge: notYet("Notifications"),
+  // A browser has no tray (card ux-107).
+  getTraySettings: () => Promise.resolve({ shown: false, details: true, place: "systemTray" }),
+  setTraySettings: notYet("The tray icon"),
   previewProblemReport: () => call(() => core.previewProblemReport()),
   // The core redacts the text the user saw once more; the browser saves it
   // as a download, without asking where.

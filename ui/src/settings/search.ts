@@ -91,6 +91,8 @@ export const INDEX: readonly SearchEntry[] = [
   page("categories", "tags labels colours colors"),
   setting("general", "Read receipts", "return receipt notification read report mdn"),
   setting("general", "Follow-up reminders", "flag due date remind follow up"),
+  setting("general", "Show NoMailer in the menu bar", "tray menu bar notification area system tray icon background keep running close window quit"),
+  setting("general", "Show senders, subjects and meeting titles", "tray menu bar privacy hide details screen"),
   page("calendar", "work week hours days week numbers shading"),
   setting("calendar", "Work days", "monday friday weekend working week shaded"),
   setting("calendar", "Work hours", "start end time day shaded business"),

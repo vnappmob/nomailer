@@ -9,6 +9,8 @@ import type {
   OAuthFinish,
   OAuthStep,
   OpenTarget,
+  TrayCommand,
+  TraySettings,
   RepairReport,
   SettingsSaveOutcome,
   LocalMailStatus,
@@ -176,6 +178,8 @@ export const nativeBridge: CoreBridge = {
   getNotifySettings: () => invoke<NotifySettings>("get_notify_settings"),
   setNotifyFolders: (accountId, folderIds) => invoke<void>("set_notify_folders", { accountId, folderIds }),
   setDockBadge: (enabled) => invoke<void>("set_dock_badge", { enabled }),
+  getTraySettings: () => invoke<TraySettings>("get_tray_settings"),
+  setTraySettings: (shown, details) => invoke<void>("set_tray_settings", { shown, details }),
   previewProblemReport: () => invoke<string>("preview_problem_report"),
   saveProblemReport: (text) => invoke<string | null>("save_problem_report", { text }),
   listMailboxes: (accountId) => invoke<Mailbox[]>("list_mailboxes", { accountId }),
@@ -292,6 +296,9 @@ export const nativeBridge: CoreBridge = {
   onPimChanged: (handler) => listen<PimChangedEvent>("pim-changed", (event) => handler(event.payload)),
   onMenuCommand: (handler) => windowListen<string>("menu-command", (event) => handler(event.payload)),
   setMenuState: (enabled) => invoke<void>("set_menu_state", { enabled }),
+  setTrayStatus: (offline, hour12) => invoke<void>("set_tray_status", { offline, hour12 }),
+  onTrayCommand: (handler) =>
+    windowListen<{ action: TrayCommand }>("tray-command", (event) => handler(event.payload.action)),
   windowReady: (dark) => invoke<void>("window_ready", { dark }),
   onSyncError: (handler) => listen<SyncErrorEvent>("sync-error", (event) => handler(event.payload)),
   saveAttachment: (emailId, index, open) =>

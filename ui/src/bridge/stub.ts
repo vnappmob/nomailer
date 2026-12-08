@@ -700,6 +700,7 @@ const answers: Record<string, Answer> = {
   getNotifications: false,
   getPrivacy: { remoteImages: "ask", allowedSenders: [], allowedDomains: [] },
   getNotifySettings: { dockBadge: false, accounts: [] },
+  getTraySettings: { shown: true, details: true, place: "menuBar" },
   previewProblemReport: "Synthetic report",
   getAutoReplies: {
     supported: true,

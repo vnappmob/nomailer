@@ -248,6 +248,10 @@ export interface CoreBridge {
   getNotifySettings(): Promise<NotifySettings>;
   setNotifyFolders(accountId: number, folderIds: number[]): Promise<void>;
   setDockBadge(enabled: boolean): Promise<void>;
+  /** The tray icon's two switches (card ux-107, D102), and where the platform puts the icon. */
+  getTraySettings(): Promise<TraySettings>;
+  /** Changes them; the icon follows at once, and with `shown` off closing the window quits again. */
+  setTraySettings(shown: boolean, details: boolean): Promise<void>;
   /**
    * The problem report exactly as it would be saved: counts, versions and
    * recent log lines, with addresses, host names and secrets removed. Show it
@@ -594,6 +598,18 @@ export interface CoreBridge {
   onMenuCommand(handler: (action: string) => void): Promise<() => void>;
   /** Tells the menu bar which mail commands apply now; the rest are disabled. A no-op without a menu bar. */
   setMenuState(enabled: string[]): Promise<void>;
+  /**
+   * Tells the tray (card ux-107) what only the window knows: whether the app
+   * is offline and whether the system writes times on a 12-hour clock.
+   * Desktop only.
+   */
+  setTrayStatus?(offline: boolean, hour12: boolean): Promise<void>;
+  /**
+   * A command picked in the tray menu (card ux-107): Show all, New message,
+   * New event or Sync now. Desktop only; the shell has already brought the
+   * main window forward.
+   */
+  onTrayCommand?(handler: (action: TrayCommand) => void): Promise<() => void>;
   /**
    * Tells the shell that the main window has drawn its first view, in the
    * dark or light theme, so a window built hidden is shown (start-up). A
@@ -1126,6 +1142,19 @@ export interface NotifyFolder {
   name: string;
   role: MailboxRole | null;
   notify: boolean;
+}
+
+/** A tray menu command for the main window (card ux-107). */
+export type TrayCommand = "allInboxes" | "newMessage" | "newEvent" | "sync";
+
+/** The tray icon's settings (card ux-107, D102). */
+export interface TraySettings {
+  /** "Show NoMailer in the menu bar": the icon, and the app keeps running when the window closes. */
+  shown: boolean;
+  /** "Show senders, subjects and meeting titles" in its menu. */
+  details: boolean;
+  /** Where the platform puts the icon, for the wording of Settings. */
+  place: "menuBar" | "notificationArea" | "systemTray";
 }
 
 export interface NotifySettings {
