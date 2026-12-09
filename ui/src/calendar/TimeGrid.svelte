@@ -24,6 +24,7 @@
     type KeyStep,
     type Slot,
   } from "./directKeys";
+  import { PendingMarks } from "./pendingMark";
   import DragTip from "./DragTip.svelte";
   import KeyHint from "./KeyHint.svelte";
   import QuickStrip from "./QuickStrip.svelte";
@@ -114,6 +115,26 @@
   let alldayEl = $state<HTMLDivElement | null>(null);
   let adEl = $state<HTMLDivElement | null>(null);
   let columnsEl = $state<HTMLDivElement | null>(null);
+
+  // The pending mark shows only after a change has waited two seconds (card
+  // ux-116): one timer for the grid, and a redraw only when the set of marked
+  // events changes.
+  const pendingMarks = new PendingMarks();
+  let markedKeys = $state<string[]>([]);
+  let markTimer = 0;
+  $effect(() => {
+    const keys = occurrences.filter((o) => o.pending).map((o) => keyOf(o));
+    untrack(() => {
+      window.clearTimeout(markTimer);
+      const run = (list: string[]) => {
+        const { shown, nextIn } = pendingMarks.update(list, Date.now());
+        if (shown.length !== markedKeys.length || shown.some((k, i) => k !== markedKeys[i])) markedKeys = shown;
+        if (nextIn !== null) markTimer = window.setTimeout(() => run(list), nextIn);
+      };
+      run(keys);
+    });
+    return () => window.clearTimeout(markTimer);
+  });
 
   const timed = $derived(occurrences.filter((o) => !isAllDayLike(o)));
   const allDay = $derived(
@@ -991,7 +1012,7 @@
                 class:tentative={o.myStatus === "tentative" || o.showAs === "tentative"}
                 class:free={o.showAs === "free"}
                 class:cancelled={o.status === "cancelled"}
-                class:pending={o.pending}
+                class:pending={o.pending && markedKeys.includes(key)}
                 style={styleOf(o)}
                 style:top="{top}px"
                 style:height="{height - 2}px"
@@ -1376,7 +1397,7 @@
     pointer-events: none;
     opacity: 0.92;
   }
-  /* The top and bottom edges: a 6 px grab area; the 28 x 4 px handle shows on hover and while it is selected. */
+  /* The top and bottom edges: a 6 px grab area; the 28 x 4 px handle shows on hover and while the event is dragged or resized, not for a mere selection. */
   .edge {
     position: absolute;
     left: 0;
@@ -1410,7 +1431,6 @@
     bottom: -1px;
   }
   .event:hover .edge::after,
-  .event.selected .edge::after,
   .event.lifted .edge::after {
     opacity: 1;
   }
@@ -1551,7 +1571,7 @@
     color: var(--text-tertiary);
     font-weight: 500;
   }
-  /* The left and right edges of an all-day bar: a 6 px grab area; the 4 x 14 px handle shows on hover and while it is selected. */
+  /* The left and right edges of an all-day bar: a 6 px grab area; the 4 x 14 px handle shows on hover and while the bar is dragged or resized, not for a mere selection. */
   .hdl {
     position: absolute;
     top: 0;
@@ -1585,7 +1605,6 @@
     right: -1px;
   }
   .allday-event:hover .hdl::after,
-  .allday-event.selected .hdl::after,
   .allday-event.lifted .hdl::after {
     opacity: 1;
   }
