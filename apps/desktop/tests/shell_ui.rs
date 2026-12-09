@@ -655,6 +655,7 @@ mod mac {
             include_str!("shell_ui/account-server.init.js"),
             include_str!("shell_ui/account-server-signin.js"),
         );
+        calendar_grid(handle);
         images_policy();
         remote_images(handle);
 
@@ -829,6 +830,262 @@ mod mac {
             }
         });
         record(name, result);
+    }
+
+    /// The time grid through a drag on empty time and Escape (card ux-115):
+    /// the day columns stay where they were and under their headers, the
+    /// grid gets no sideways overflow, and the snapshot WebKit paints keeps
+    /// every column line and, after Escape, the same pixels as before the
+    /// drag. `NOMAILER_SHELL_UI_SNAPSHOTS=<dir>` keeps the snapshots.
+    fn calendar_grid(handle: &AppHandle) {
+        let name = "calendar: a drag on empty time and Escape keep the time grid's lines and layout (ux-115)";
+        let window = open(
+            handle,
+            "index.html",
+            include_str!("shell_ui/calendar-grid.init.js"),
+        );
+        let result = (|| -> Result<(), String> {
+            if !wait_for(
+                &window,
+                "document.readyState === 'complete' && !!window.__nomailerStub && !!document.querySelector('#app *, body > div *')",
+                Duration::from_secs(15),
+            ) {
+                return Err("the UI did not start".into());
+            }
+            scenario(
+                &window,
+                include_str!("shell_ui/calendar-grid.js"),
+                Duration::from_secs(10),
+            )?;
+            let keep = std::env::var_os("NOMAILER_SHELL_UI_SNAPSHOTS").map(PathBuf::from);
+            let mut problems = Vec::new();
+            let mut base: Option<(Value, Picture)> = None;
+            for step in [
+                "open",
+                "drag",
+                "release",
+                "escapeQuick",
+                "escapeDrag",
+                "allDay",
+                "move",
+            ] {
+                let seen = scenario(
+                    &window,
+                    &format!("return await window.__phase.{step}();"),
+                    Duration::from_secs(30),
+                )
+                .map_err(|e| format!("{step}: {e}"))?;
+                // The first snapshots of a new hidden window can come back blank.
+                let mut picture = snapshot(&window).map_err(|e| format!("{step}: {e}"))?;
+                for _ in 0..20 {
+                    if !picture.blank() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    picture = snapshot(&window).map_err(|e| format!("{step}: {e}"))?;
+                }
+                if let Some(dir) = &keep {
+                    let _ =
+                        std::fs::write(dir.join(format!("calendar-grid-{step}.png")), &picture.png);
+                }
+                let px = |v: &Value| v.as_f64().unwrap_or(0.0);
+                let dpr = px(&seen["dpr"]);
+                let device = |v: f64| (v * dpr).round() as usize;
+                if seen["allDay"] != Value::Bool(true) {
+                    problems.push(format!(
+                        "{step}: the all-day row is not over the day columns"
+                    ));
+                }
+                if seen["heads"] != seen["columns"] {
+                    problems.push(format!(
+                        "{step}: columns {} under headers {}",
+                        seen["columns"], seen["heads"]
+                    ));
+                }
+                // Up to a pixel of rounding at the last column.
+                if px(&seen["overflowX"]) > 1.0 {
+                    problems.push(format!(
+                        "{step}: the grid overflows sideways by {} px",
+                        seen["overflowX"]
+                    ));
+                }
+                // Every column line at 09:30, where nothing of the gesture is drawn.
+                let row = device(px(&seen["rows"][0]));
+                let missing: Vec<usize> = seen["columns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter(|(_, left)| {
+                        let x = device(px(left));
+                        x + 8 >= picture.width || picture.pixel(x, row) == picture.pixel(x + 8, row)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if !missing.is_empty() {
+                    problems.push(format!(
+                        "{step}: no line at the left of columns {missing:?}"
+                    ));
+                }
+                match &base {
+                    None => base = Some((seen.clone(), picture)),
+                    Some((before, first)) => {
+                        if seen["columns"] != before["columns"] {
+                            problems.push(format!(
+                                "{step}: columns at {} (were {})",
+                                seen["columns"], before["columns"]
+                            ));
+                        }
+                        let escaped = step != "drag" && step != "release";
+                        if escaped && px(&seen["leftovers"]) > 0.0 {
+                            problems.push(format!(
+                                "{step}: {} parts of the gesture left",
+                                seen["leftovers"]
+                            ));
+                        }
+                        if step == "escapeDrag"
+                            && (seen["capturedAfterEscape"] != Value::Bool(false)
+                                || px(&seen["leftoversAfterEscape"]) > 0.0)
+                        {
+                            problems.push(format!(
+                                "{step}: after Escape the pointer is {}captured and {} parts are left",
+                                if seen["capturedAfterEscape"] == Value::Bool(false) { "not " } else { "" },
+                                seen["leftoversAfterEscape"]
+                            ));
+                        }
+                        // The same pixels across the grid as before the drag: at 09:30
+                        // always, and after Escape also where the block was. Rows near
+                        // the current-time line are left out, since it moves.
+                        let rows = if escaped { 3 } else { 1 };
+                        for i in 0..rows {
+                            let y = px(&seen["rows"][i]);
+                            if seen["nowAt"]
+                                .as_f64()
+                                .is_some_and(|now| (now - y).abs() < 6.0)
+                            {
+                                continue;
+                            }
+                            let r = device(y);
+                            let (from, to) = (
+                                device(px(&seen["left"])),
+                                device(px(&seen["right"])).min(picture.width),
+                            );
+                            if let Some(x) =
+                                (from..to).find(|&x| picture.pixel(x, r) != first.pixel(x, r))
+                            {
+                                problems.push(format!("{step}: the row at {y:.0} px differs from before the drag from x {x}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if problems.is_empty() {
+                Ok(())
+            } else {
+                Err(problems.join("; "))
+            }
+        })();
+        let errors = eval(&window, "qa.errors");
+        let _ = window.destroy();
+        std::thread::sleep(Duration::from_millis(500));
+        let result = result.and_then(|()| match errors.as_array() {
+            Some(list) if !list.is_empty() => Err(format!("page errors {errors}")),
+            _ => Ok(()),
+        });
+        record(name, result);
+    }
+
+    /// A picture of the window's page as WebKit paints it (`takeSnapshot`
+    /// of the hidden WKWebView), as rows of RGBA pixels.
+    struct Picture {
+        width: usize,
+        rgba: Vec<u8>,
+        png: Vec<u8>,
+    }
+
+    impl Picture {
+        fn blank(&self) -> bool {
+            self.rgba.chunks(4).all(|p| p == &self.rgba[..4])
+        }
+
+        fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+            let i = (y * self.width + x) * 4;
+            [
+                self.rgba[i],
+                self.rgba[i + 1],
+                self.rgba[i + 2],
+                self.rgba[i + 3],
+            ]
+        }
+    }
+
+    fn snapshot(window: &WebviewWindow) -> Result<Picture, String> {
+        let (tx, rx) = mpsc::channel::<Result<Picture, String>>();
+        window
+            .with_webview(move |webview| {
+                let view = webview.inner().cast::<AnyObject>();
+                let tx = tx.clone();
+                let done = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+                    let _ = tx.send(picture(image));
+                });
+                // SAFETY: `view` is the window's WKWebView, alive while the
+                // window is; called on the main thread by `with_webview`.
+                unsafe {
+                    let none: *mut AnyObject = std::ptr::null_mut();
+                    let _: () = msg_send![&*view, takeSnapshotWithConfiguration: none, completionHandler: &*done];
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "no snapshot".to_string())?
+    }
+
+    /// The pixels of an `NSImage`, drawn into an RGBA bitmap at its own pixel size.
+    fn picture(image: *mut AnyObject) -> Result<Picture, String> {
+        if image.is_null() {
+            return Err("the snapshot failed".into());
+        }
+        // SAFETY: public AppKit API on the main thread (the snapshot's completion handler).
+        unsafe {
+            let tiff: *mut AnyObject = msg_send![&*image, TIFFRepresentation];
+            let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
+            if rep.is_null() {
+                return Err("no bitmap".into());
+            }
+            let width: isize = msg_send![&*rep, pixelsWide];
+            let height: isize = msg_send![&*rep, pixelsHigh];
+            let bpr: isize = msg_send![&*rep, bytesPerRow];
+            let spp: isize = msg_send![&*rep, samplesPerPixel];
+            let bps: isize = msg_send![&*rep, bitsPerSample];
+            let data: *const u8 = msg_send![&*rep, bitmapData];
+            if bps != 8 || !(3..=4).contains(&spp) || data.is_null() {
+                return Err(format!("bitmap format {bps} bits, {spp} samples"));
+            }
+            let (w, h) = (width as usize, height as usize);
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                let row = std::slice::from_raw_parts(data.add(y * bpr as usize), w * spp as usize);
+                for px in row.chunks(spp as usize) {
+                    rgba.extend_from_slice(&[
+                        px[0],
+                        px[1],
+                        px[2],
+                        if spp == 4 { px[3] } else { 255 },
+                    ]);
+                }
+            }
+            let props: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+            let png: *mut AnyObject =
+                msg_send![&*rep, representationUsingType: 4usize, properties: props];
+            let len: usize = msg_send![&*png, length];
+            let bytes: *const u8 = msg_send![&*png, bytes];
+            let png = std::slice::from_raw_parts(bytes, len).to_vec();
+            Ok(Picture {
+                width: w,
+                rgba,
+                png,
+            })
+        }
     }
 
     fn on_main<T: Send + 'static>(handle: &AppHandle, f: impl FnOnce() -> T + Send + 'static) -> T {

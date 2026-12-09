@@ -180,6 +180,8 @@
   }
 
   let g = $state<Gesture | null>(null);
+  /** The element holding the gesture's pointer capture, released when the gesture ends (Escape ends it before the button is up). */
+  let captured: { el: HTMLElement; id: number } | null = null;
   /** Bumped when the grid scrolls: the previews read the columns' box, which moves. */
   let scrollTick = $state(0);
   let raf = 0;
@@ -363,7 +365,9 @@
     fromKeys = false;
     g = { kind, o, key: o ? keyOf(o) : "", el, day, first, last, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
     try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const el = e.currentTarget as HTMLElement;
+      el.setPointerCapture(e.pointerId);
+      captured = { el, id: e.pointerId };
     } catch {
       // A pointer the browser no longer tracks; the window's listeners still end the gesture.
     }
@@ -377,6 +381,8 @@
 
   function end() {
     g = null;
+    if (captured?.el.hasPointerCapture(captured.id)) captured.el.releasePointerCapture(captured.id);
+    captured = null;
     cancelAnimationFrame(raf);
     window.removeEventListener("pointermove", track);
     window.removeEventListener("pointerup", finish);
@@ -828,17 +834,7 @@
   }
 </script>
 
-<div
-  class="grid"
-  bind:this={gridEl}
-  class:g-move={g?.moved && (lv?.kind === "move" || lv?.kind === "admove") && !lv.denied && !lv.copying && !g.outside}
-  class:g-copy={g?.moved && lv?.copying && !g.outside}
-  class:g-denied={g?.moved && (lv?.denied || g.outside)}
-  class:g-resize={g?.moved && (lv?.kind === "top" || lv?.kind === "bottom") && !g.outside}
-  class:g-hresize={g?.moved && (lv?.kind === "adleft" || lv?.kind === "adright") && !g.outside}
-  class:g-create={g?.moved && (lv?.kind === "create" || lv?.kind === "adcreate") && !g.outside}
-  style:--days={days.length}
->
+<div class="grid" bind:this={gridEl} style:--days={days.length} style:--hour="{HOUR}px">
   <div class="head">
     <span class="gutter"></span>
     {#each days as day, i (day.getTime())}
@@ -938,7 +934,9 @@
           <span class="mark" style:top="{m.top}px">{m.text}</span>
         {/each}
       </div>
+      <!-- A block, not a grid: the label and the strip below are placed over the day columns without taking part in their layout. -->
       <div class="columns" bind:this={columnsEl}>
+        <div class="days">
         {#each days as day, i (day.getTime())}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
@@ -949,9 +947,6 @@
           >
             {#each offHours(day) as band, b (b)}
               <span class="off" style:top="{band.top}px" style:height="{band.height}px"></span>
-            {/each}
-            {#each hours as h (h)}
-              <span class="line" style:top="{h * HOUR}px"></span>
             {/each}
             {#each perDay[i] as p (keyOf(p.item))}
               {@const o = p.item}
@@ -1071,6 +1066,8 @@
             {/if}
           </div>
         {/each}
+        </div>
+        <span class="lines" aria-hidden="true"></span>
         {#if tipText && labelAt}
           <DragTip a={tipText.a} b={tipText.b} left={labelAt.left} top={labelAt.top} flip={labelAt.flip} />
         {/if}
@@ -1089,6 +1086,18 @@
       </div>
     </div>
   </div>
+  {#if g?.moved}
+    <!-- The pointer of the drag in progress, over the whole grid: one element changes, not the style of every element under it. -->
+    <div
+      class="cursor"
+      class:g-move={(lv?.kind === "move" || lv?.kind === "admove") && !lv.denied && !lv.copying && !g.outside}
+      class:g-copy={lv?.copying && !g.outside}
+      class:g-denied={lv?.denied || g.outside}
+      class:g-resize={(lv?.kind === "top" || lv?.kind === "bottom") && !g.outside}
+      class:g-hresize={(lv?.kind === "adleft" || lv?.kind === "adright") && !g.outside}
+      aria-hidden="true"
+    ></div>
+  {/if}
   {#if kb}<KeyHint title={kb.o.title} mode={kb.ad ? "allday" : "timed"} />{/if}
   <div class="sr-only" role="status" aria-live="polite" data-key-status>{announced}</div>
 </div>
@@ -1097,7 +1106,8 @@
   .grid {
     position: relative;
     display: grid;
-    grid-template-rows: auto auto 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
     height: 100%;
     min-height: 0;
     background: var(--surface);
@@ -1109,8 +1119,12 @@
     grid-template-columns: var(--gutter) 1fr;
     border-bottom: 1px solid var(--line);
   }
+  /* Tracks of minmax(0, 1fr): no content, and no positioned label or strip, can widen a column (card ux-115). */
+  .allday {
+    grid-template-columns: var(--gutter) minmax(0, 1fr);
+  }
   .head {
-    grid-template-columns: var(--gutter) repeat(var(--days), 1fr);
+    grid-template-columns: var(--gutter) repeat(var(--days), minmax(0, 1fr));
   }
   .gutter {
     width: var(--gutter);
@@ -1146,7 +1160,7 @@
   }
   .allday-items {
     display: grid;
-    grid-template-columns: repeat(var(--days), 1fr);
+    grid-template-columns: repeat(var(--days), minmax(0, 1fr));
     grid-auto-flow: row dense;
     grid-auto-rows: minmax(24px, auto);
     min-height: 30px;
@@ -1191,7 +1205,7 @@
   }
   .body {
     display: grid;
-    grid-template-columns: var(--gutter) 1fr;
+    grid-template-columns: var(--gutter) minmax(0, 1fr);
     position: relative;
   }
   .hours {
@@ -1206,12 +1220,23 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* The day columns, the hour lines over their off-hours shading, and the drag label and title strip
+     placed over them. WebKit widened every column of the grid once an absolutely positioned label
+     was a child of it, hiding the column lines (card ux-115), so the label and strip sit in this
+     block, outside the grid. */
   .columns {
-    display: grid;
-    grid-template-columns: repeat(var(--days), 1fr);
     position: relative;
+    /* The grid area, stated: WebKit sized this grid item from its positioned children, as it did the
+       first day column (below), and left it as wide as the whole grid and no taller than nothing. */
+    width: 100%;
+    height: 100%;
     user-select: none;
     -webkit-user-select: none;
+  }
+  .days {
+    display: grid;
+    grid-template-columns: repeat(var(--days), minmax(0, 1fr));
+    height: 100%;
   }
   .column {
     position: relative;
@@ -1228,11 +1253,11 @@
     background: var(--off-hours);
     pointer-events: none;
   }
-  .line {
+  /* The hour lines of every day in one layer, above the off-hours shading and under the events. */
+  .lines {
     position: absolute;
-    left: 0;
-    right: 0;
-    border-top: 1px solid var(--line);
+    inset: 0;
+    background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--hour));
     pointer-events: none;
   }
   .event {
@@ -1254,6 +1279,8 @@
     line-height: 1.3;
     height: auto;
     cursor: default;
+    /* No fade from the app's button style: an event's background never changes, and a drag should repaint nothing it does not move. */
+    transition: none;
   }
   .event:hover:not(:disabled) {
     background: var(--c-soft);
@@ -1443,25 +1470,26 @@
   .column.creatable {
     cursor: default;
   }
-  .g-move,
-  .g-move :global(*) {
-    cursor: move !important;
+  /* Over the whole grid while a drag is going on, so the pointer is the drag's wherever it is. */
+  .cursor {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
   }
-  .g-copy,
-  .g-copy :global(*) {
-    cursor: copy !important;
+  .g-move {
+    cursor: move;
   }
-  .g-denied,
-  .g-denied :global(*) {
-    cursor: not-allowed !important;
+  .g-copy {
+    cursor: copy;
   }
-  .g-resize,
-  .g-resize :global(*) {
-    cursor: ns-resize !important;
+  .g-denied {
+    cursor: not-allowed;
   }
-  .g-hresize,
-  .g-hresize :global(*) {
-    cursor: ew-resize !important;
+  .g-resize {
+    cursor: ns-resize;
+  }
+  .g-hresize {
+    cursor: ew-resize;
   }
   .allday {
     position: relative;

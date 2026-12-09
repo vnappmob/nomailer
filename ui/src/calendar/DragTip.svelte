@@ -3,13 +3,16 @@
   let { a, b, left, top, flip = false }: { a: string; b?: string; left: number; top: number; flip?: boolean } = $props();
 </script>
 
-<div class="drag-tip" class:flip style:left="{left}px" style:top="{top}px" role="status">
+<!-- Placed by a transform, so following the pointer moves a layer and lays nothing out (card ux-115). -->
+<div class="drag-tip" style:transform="translate({left}px, {top}px){flip ? ' translateX(-100%)' : ''}" role="status">
   {a}{#if b}<small>{b}</small>{/if}
 </div>
 
 <style>
   .drag-tip {
     position: absolute;
+    left: 0;
+    top: 0;
     z-index: 12;
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
@@ -22,9 +25,6 @@
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
-  }
-  .flip {
-    transform: translateX(-100%);
   }
   small {
     display: block;
