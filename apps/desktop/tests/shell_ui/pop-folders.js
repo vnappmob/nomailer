@@ -3,8 +3,10 @@
 const row = (name) => qa.all("ul.account-folders button[data-folder]").find((b) => qa.name(b).startsWith(name));
 const orders = await qa.wait(() => row("Orders"), "Orders");
 qa.rightClick(orders);
-const first = await qa.wait(() => qa.all("[role=menuitem]")[0], "the folder menu");
-qa.expect(/^New subfolder…/.test(qa.name(first)), `first item ${qa.name(first)}`);
+// The folder menu is grouped (ux-112): New subfolder sits in the organize group, not first.
+await qa.wait(() => qa.all("[role=menuitem]").length > 0, "the folder menu");
+const items = qa.all("[role=menuitem]").map((b) => qa.name(b));
+qa.expect(items.some((n) => /^New subfolder…/.test(n)), `New subfolder in ${items.join(", ")}`);
 await qa.press(/^Delete folder…/);
 const ask = await qa.waitDialog("Delete folder “Orders”?");
 const notice = qa.q("[data-ask-notice]", ask);
