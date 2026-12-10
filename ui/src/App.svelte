@@ -1334,8 +1334,8 @@
 
   /** The user's choice: My Day is on (off by default). */
   let myDayOn = $state(readFlag(() => localStorage, MYDAY_KEY, false));
-  /** Opened over the content this time (a narrow window); closing it keeps the choice. */
-  let myDayOverlayOpen = $state(false);
+  /** Shown over the content in a narrow window while the choice is on; closing it there keeps the choice. */
+  let myDayOverlayOpen = $state(readFlag(() => localStorage, MYDAY_KEY, false));
   const myDayInputs = $derived({
     shell: shellWidth,
     folders: shownWidths.folders,
@@ -1379,8 +1379,9 @@
     if (foldersOpen && mode.flyout) myDayOverlayOpen = false;
   });
   $effect(() => {
-    // Docked again in a wider window: the next narrow window starts closed.
-    if (myDayWhere === "dock") myDayOverlayOpen = false;
+    // While docked, the overlay follows the choice: a window narrowed with My Day on opens it
+    // over the content, and one widened again re-arms it after it was closed there (card ux-121).
+    if (myDayWhere === "dock") myDayOverlayOpen = myDayOn;
   });
 
   /** Opens Calendar on a day (the peek's mini month and last line, My Day's foot line). */

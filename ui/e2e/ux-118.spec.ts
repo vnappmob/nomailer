@@ -202,6 +202,32 @@ test.describe("My Day", () => {
     await expect(myDay(page)).toHaveAttribute("data-myday", "dock");
   });
 
+  test("turned on and the window narrowed, it opens over the content; widened, it docks again (card ux-121)", async ({ page }) => {
+    await setup(page, 1440);
+    await myDayButton(page).click();
+    await expect(myDay(page)).toHaveAttribute("data-myday", "dock");
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await expect(myDay(page)).toHaveAttribute("data-myday", "overlay");
+    await expect(myDayButton(page)).toHaveAttribute("aria-pressed", "true");
+    await page.setViewportSize({ width: 900, height: 860 });
+    await expect(myDay(page)).toHaveAttribute("data-myday", "overlay");
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await expect(myDay(page)).toHaveAttribute("data-myday", "dock");
+    // Closed over the content, it stays closed while the window stays narrow, and docks again when wider.
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await expect(myDay(page)).toHaveAttribute("data-myday", "overlay");
+    await page.keyboard.press("Escape");
+    await expect(myDay(page)).toHaveCount(0);
+    await page.setViewportSize({ width: 1200, height: 860 });
+    await expect(myDay(page)).toHaveCount(0);
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await expect(myDay(page)).toHaveAttribute("data-myday", "dock");
+    // Turned off while docked, a narrow window shows nothing.
+    await myDayButton(page).click();
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await expect(myDay(page)).toHaveCount(0);
+  });
+
   test("at 900 px it opens over the content and the folder flyout never shows with it", async ({ page }) => {
     await setup(page, 900);
     await page.getByRole("button", { name: "Show folders" }).click();
