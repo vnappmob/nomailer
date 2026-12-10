@@ -63,6 +63,9 @@
   import { accountMenu as buildAccountMenu, grouped as groupItems, bulkMenu, folderMenu as buildFolderMenu, messageMenu } from "./lib/contextMenus";
   import EmptyState from "./lib/EmptyState.svelte";
   import Calendar from "./calendar/Calendar.svelte";
+  import CalendarPeek from "./calendar/CalendarPeek.svelte";
+  import MyDayPane from "./calendar/MyDayPane.svelte";
+  import { HoverIntent, MYDAY_KEY, dockedListWidth, myDayPlace, overlayWidth, readFlag, writeFlag, MYDAY_WIDTH } from "./calendar/myDay";
   import FailedChanges from "./lib/FailedChanges.svelte";
   import HelpTip from "./lib/HelpTip.svelte";
   import { refusedPim } from "./lib/refusedStore.svelte";
@@ -733,6 +736,10 @@
   let stopTrayCommand: (() => void) | undefined;
   /** An event the Reminders window asked to show; `at` tells repeated requests apart. */
   let eventToShow = $state<{ eventId: number; recurrenceId: string | null; at: number } | null>(null);
+  /** A day the calendar peek or My Day asked Calendar to show (card ux-118). */
+  let dayToShow = $state<{ day: number; at: number } | null>(null);
+  /** Bumped when a sync changed the store: the peek and My Day read again. */
+  let calendarVersion = $state(0);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   /** Increases with every search, so a late answer to an older one is dropped. */
   let searchSerial = 0;
@@ -1030,6 +1037,7 @@
 
   /** A module on the rail: Mail in Mail shows every account again; elsewhere Mail returns to the filter (D53). */
   function railModule(m: Module) {
+    closePeek(false);
     const next = railClick({ module, filter }, m);
     module = next.module;
     railFilter = next.filter;
@@ -1322,11 +1330,119 @@
   /** The list's header counts a dragged range while it is made (card ux-109). */
   const listMulti = $derived(dragIds !== null ? dragIds.length >= 2 : multi);
   const showReader = $derived(!mode.single || composing !== null || (viewing && selected !== null));
+  // ---- the My Day pane (card ux-118) -------------------------------------------
+
+  /** The user's choice: My Day is on (off by default). */
+  let myDayOn = $state(readFlag(() => localStorage, MYDAY_KEY, false));
+  /** Opened over the content this time (a narrow window); closing it keeps the choice. */
+  let myDayOverlayOpen = $state(false);
+  const myDayInputs = $derived({
+    shell: shellWidth,
+    folders: shownWidths.folders,
+    list: shownWidths.list,
+    flyout: mode.flyout,
+    single: mode.single,
+    reader: prefs.readingPane,
+  });
+  const myDayWhere = $derived(myDayPlace(myDayInputs));
+  const myDayDocked = $derived(module === "mail" && myDayOn && myDayWhere === "dock");
+  const myDayOverlay = $derived(module === "mail" && myDayOn && myDayWhere === "overlay" && myDayOverlayOpen);
+  /** The list as shown: narrower while My Day is docked beside a reading pane on the right. */
+  const listShown = $derived(myDayDocked && mode.reader === "right" ? dockedListWidth(myDayInputs) : shownWidths.list);
+
+  /** The My Day button, Shift+Cmd+Y and View > My Day. */
+  function toggleMyDay() {
+    if (myDayWhere === "dock") {
+      myDayOn = !myDayOn;
+      myDayOverlayOpen = false;
+    } else if (myDayOn && myDayOverlayOpen) {
+      myDayOverlayOpen = false;
+    } else {
+      myDayOn = true;
+      myDayOverlayOpen = true;
+      // The folder flyout and My Day are never open together.
+      foldersOpen = false;
+    }
+    writeFlag(() => localStorage, MYDAY_KEY, myDayOn);
+  }
+
+  /** The pane's close button: docked, the choice goes off; over the content, only this opening closes. */
+  function closeMyDay() {
+    if (myDayWhere === "dock") {
+      myDayOn = false;
+      writeFlag(() => localStorage, MYDAY_KEY, false);
+    }
+    myDayOverlayOpen = false;
+  }
+
+  $effect(() => {
+    if (foldersOpen && mode.flyout) myDayOverlayOpen = false;
+  });
+  $effect(() => {
+    // Docked again in a wider window: the next narrow window starts closed.
+    if (myDayWhere === "dock") myDayOverlayOpen = false;
+  });
+
+  /** Opens Calendar on a day (the peek's mini month and last line, My Day's foot line). */
+  function showCalendarDay(day: Date) {
+    closePeek(false);
+    myDayOverlayOpen = false;
+    module = "calendar";
+    dayToShow = { day: day.getTime(), at: Date.now() };
+  }
+
+  /** Opens Calendar on an event, with its popover. */
+  function showCalendarEvent(o: { eventId: number; recurrenceId: string | null }) {
+    closePeek(false);
+    myDayOverlayOpen = false;
+    module = "calendar";
+    eventToShow = { eventId: o.eventId, recurrenceId: o.recurrenceId, at: Date.now() };
+  }
+
+  // ---- the calendar peek on the rail (card ux-118) ------------------------------
+
+  let peek = $state<{ anchor: DOMRect; keyboard: boolean } | null>(null);
+  const railCalendar = () => document.querySelector<HTMLElement>('.rail [data-rail="calendar"]');
+  const peekHover = new HoverIntent(
+    () => {
+      const el = railCalendar();
+      if (el && module !== "calendar" && bridge?.calendar.available) peek = { anchor: el.getBoundingClientRect(), keyboard: false };
+      else peekHover.closed();
+    },
+    () => (peek = null),
+  );
+  onDestroy(() => peekHover.dispose());
+
+  $effect(() => {
+    if (module === "calendar") untrack(() => closePeek(false));
+  });
+
+  function openPeek(anchor: DOMRect) {
+    if (module === "calendar" || !bridge?.calendar.available) return;
+    peekHover.opened();
+    peek = { anchor, keyboard: true };
+  }
+
+  function closePeek(refocus: boolean) {
+    peekHover.closed();
+    if (peek === null) return;
+    peek = null;
+    if (refocus) railCalendar()?.focus();
+  }
+
+  /** A press outside the peek or an overlaid My Day closes it; the press still does its own work. */
+  function pressOutside(e: PointerEvent) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (peek && !t?.closest("[data-calendar-peek]") && !t?.closest('.rail [data-rail="calendar"]')) closePeek(false);
+    if (myDayOverlay && !t?.closest(".myday") && !t?.closest(".popover") && !t?.closest(".scrim") && !t?.closest('[data-command="myDay"]')) myDayOverlayOpen = false;
+  }
+
   const shellColumns = $derived.by(() => {
     const folders = mode.flyout ? "" : `${shownWidths.folders}px `;
-    if (mode.single || mode.reader === "bottom") return `${folders}minmax(0, 1fr)`;
-    const list = mode.flyout ? listWidthWithoutFolders(paneWidths, shellWidth) : shownWidths.list;
-    return `${folders}${list}px minmax(0, 1fr)`;
+    const dock = myDayDocked ? ` ${MYDAY_WIDTH}px` : "";
+    if (mode.single || mode.reader === "bottom") return `${folders}minmax(0, 1fr)${dock}`;
+    const list = mode.flyout ? listWidthWithoutFolders(paneWidths, shellWidth) : listShown;
+    return `${folders}${list}px minmax(0, 1fr)${dock}`;
   });
   const layout = $derived(mode.single ? "single" : mode.reader);
   const selectedRows = $derived.by(() => {
@@ -1856,6 +1972,7 @@
   /** The shell synced an account by itself (push or the periodic fallback). */
   async function mailChanged(id: number) {
     syncedAt.set(id, Date.now());
+    calendarVersion++;
     // A sync may have stored a new quota; the outbox poll no longer reads it every few seconds (card p2-37).
     void loadQuotas().catch(() => undefined);
     // The web client learns of shared accounts from the account list after
@@ -3321,6 +3438,10 @@
       printCurrent();
       return;
     }
+    if (action === "myDay") {
+      toggleMyDay();
+      return;
+    }
     if (action === "new" || action === "sync") {
       void run(action, null);
       return;
@@ -3532,6 +3653,21 @@
       updatePop = false;
       return;
     }
+    // The calendar peek (card ux-118): Escape closes it; Tab from the
+    // Calendar button goes into it.
+    if (peek && e.key === "Escape") {
+      e.preventDefault();
+      closePeek(document.activeElement === railCalendar());
+      return;
+    }
+    if (peek && e.key === "Tab" && !e.shiftKey && document.activeElement === railCalendar()) {
+      const into = document.querySelector<HTMLElement>('[data-calendar-peek] [data-agenda-row][tabindex="0"], [data-calendar-peek] button');
+      if (into) {
+        e.preventDefault();
+        into.focus();
+        return;
+      }
+    }
     // Esc stops a running sync after the account it is at.
     if (e.key === "Escape" && syncing) syncStop = true;
     // Cmd/Ctrl+Z undoes the last calendar change too (card ux-114); the notice is shared with Mail.
@@ -3554,6 +3690,15 @@
     }
     if (e.key === "Escape" && document.activeElement === searchBox && searched !== null) {
       backFromSearch();
+      return;
+    }
+    if (action === "myDay") {
+      e.preventDefault();
+      if (!e.repeat) toggleMyDay();
+      return;
+    }
+    if (e.key === "Escape" && myDayOverlay && !(e.target instanceof Element && e.target.closest(".myday, .popover"))) {
+      myDayOverlayOpen = false;
       return;
     }
     if (action === "newFolder" && !composing && !typing(e.target)) {
@@ -4018,6 +4163,15 @@
       ],
     ];
     const trailing: Command[] = [
+      {
+        id: "myDay",
+        label: "My Day",
+        icon: "calendar",
+        title: `My Day (${IS_MAC ? "⇧⌘Y" : "Ctrl+Shift+Y"})`,
+        pressed: myDayDocked || myDayOverlay,
+        keep: true,
+        run: () => toggleMyDay(),
+      },
       { id: "more", label: "More", icon: "more", title: "More commands", run: (a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] }) },
     ];
     return { primary, sync: syncCommand, groups, trailing };
@@ -4818,6 +4972,7 @@
 <svelte:window
   bind:innerWidth={windowWidth}
   onkeydown={keydown}
+  onpointerdowncapture={pressOutside}
   ononline={connectivity}
   onfocus={() => void updateSchedule?.nudge()}
   onoffline={connectivity}
@@ -4897,11 +5052,38 @@
       onaccount={(id) => void railAccount(id)}
       onaccountmenu={(id, x, y) => (accountMenu = { id, x, y })}
       onreorder={(ids) => void reorderAccounts(ids)}
+      onpeekenter={() => peekHover.enter()}
+      onpeekleave={() => peekHover.leave()}
+      onpeekopen={openPeek}
       {filter}
       onselect={railModule}
       onsettings={() => openSettings()}
       settingsTitle="Settings ({IS_MAC ? "⌘," : "Ctrl+,"})"
     />
+    {#if peek && module !== "calendar"}
+      <CalendarPeek
+        {bridge}
+        accounts={everyAccount}
+        anchor={peek.anchor}
+        keyboard={peek.keyboard}
+        version={calendarVersion}
+        {offline}
+        {lastSync}
+        onopenevent={showCalendarEvent}
+        onopenday={showCalendarDay}
+        onopencalendar={() => {
+          closePeek(false);
+          module = "calendar";
+        }}
+        onsettings={() => {
+          closePeek(false);
+          openSettings("accounts");
+        }}
+        onclose={closePeek}
+        onenter={() => peekHover.enter()}
+        onleave={() => peekHover.leave()}
+      />
+    {/if}
 
     <div class="work">
       {#if module === "mail"}
@@ -4913,7 +5095,8 @@
           data-flyout={mode.flyout}
           bind:clientWidth={shellWidth}
           style:--folders-w="{shownWidths.folders}px"
-          style:--list-w="{shownWidths.list}px"
+          style:--list-w="{listShown}px"
+          data-myday={myDayDocked ? "dock" : undefined}
           style:grid-template-columns={shellColumns}
         >
           {#if mode.flyout && foldersOpen}
@@ -5439,6 +5622,22 @@
               </div>
             {/if}
           </section>
+          {#if (myDayDocked || myDayOverlay) && bridge.calendar.available}
+            <MyDayPane
+              {bridge}
+              accounts={everyAccount}
+              overlay={!myDayDocked}
+              width={myDayDocked ? MYDAY_WIDTH : overlayWidth(shellWidth)}
+              version={calendarVersion}
+              onclose={closeMyDay}
+              onopenevent={showCalendarEvent}
+              onopenday={showCalendarDay}
+              onopencalendar={() => {
+                myDayOverlayOpen = false;
+                module = "calendar";
+              }}
+            />
+          {/if}
         </div>
       {:else if module === "calendar"}
         {#if bridge.calendar.available}
@@ -5451,7 +5650,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -5998,6 +6197,11 @@
   }
   .shell[data-layout="bottom"][data-flyout="false"] .folders {
     grid-row: 1 / span 2;
+  }
+  /* My Day docked beside a reading pane below the list: list and reader keep the column before it (card ux-118). */
+  .shell[data-myday="dock"][data-layout="bottom"] .list,
+  .shell[data-myday="dock"][data-layout="bottom"] .pane {
+    grid-column: -3 / -2;
   }
   .shell[data-layout="bottom"] .list {
     border-right: 0;

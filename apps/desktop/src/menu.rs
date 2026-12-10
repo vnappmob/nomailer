@@ -4,7 +4,8 @@
 //! The standard menus, so that the system's editing keys (Cmd+Z, Cmd+X,
 //! Cmd+C, Cmd+V, Cmd+A) work in every text field of every window, plus
 //! Settings, the licence notices, and in debug builds the developer tools.
-//! The Mail and Message menus carry the mail commands (card ux-06): a click
+//! The Mail and Message menus carry the mail commands (card ux-06), and
+//! the View menu My Day (card ux-118): a click
 //! is sent to the main window as a `menu-command` event, and the main window
 //! enables and disables them with `set_menu_state`.
 //! There is no Reload and no history item. Windows and Linux get no menu bar:
@@ -70,6 +71,10 @@ pub const FILE_MENU: &[Entry] = &[
     (Some("print"), "Print…", Some("Cmd+P")),
 ];
 
+/// The View menu's own command (card ux-118): show or hide the My Day pane
+/// of Mail.
+pub const VIEW_MENU: &[Entry] = &[(Some("myDay"), "My Day", Some("Cmd+Shift+Y"))];
+
 /// The menu id of a mail command.
 fn command_id(action: &str) -> String {
     format!("{COMMAND_PREFIX}{action}")
@@ -82,6 +87,7 @@ pub fn command_action(id: &str) -> Option<&'static str> {
         .iter()
         .chain(MESSAGE_MENU)
         .chain(FILE_MENU)
+        .chain(VIEW_MENU)
         .find_map(|(a, _, _)| a.filter(|a| *a == action))
 }
 
@@ -163,12 +169,9 @@ pub fn menu(handle: &AppHandle) -> tauri::Result<Option<Menu<tauri::Wry>>> {
             &PredefinedMenuItem::select_all(handle, None)?,
         ],
     )?;
-    let view = Submenu::with_items(
-        handle,
-        "View",
-        true,
-        &[&PredefinedMenuItem::fullscreen(handle, None)?],
-    )?;
+    let view = command_menu(handle, "View", VIEW_MENU)?;
+    view.append(&sep()?)?;
+    view.append(&PredefinedMenuItem::fullscreen(handle, None)?)?;
     let mail = command_menu(handle, "Mail", MAIL_MENU)?;
     let message = command_menu(handle, "Message", MESSAGE_MENU)?;
     if cfg!(debug_assertions) {
@@ -254,6 +257,7 @@ pub fn command_states(enabled: &[String]) -> Vec<(String, bool)> {
         .iter()
         .chain(MESSAGE_MENU)
         .chain(FILE_MENU)
+        .chain(VIEW_MENU)
         .filter_map(|(a, _, _)| *a)
         .map(|a| (command_id(a), enabled.iter().any(|e| e == a)))
         .collect()
@@ -315,19 +319,20 @@ mod tests {
             .iter()
             .chain(super::MESSAGE_MENU)
             .chain(super::FILE_MENU)
+            .chain(super::VIEW_MENU)
             .filter_map(|(a, _, _)| *a)
             .collect();
         let mut sorted = actions.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), actions.len());
-        assert_eq!(actions.len(), 12);
+        assert_eq!(actions.len(), 13);
     }
 
     #[test]
     fn states_follow_the_list_and_ignore_unknown_actions() {
         let states = super::command_states(&["reply".into(), "bogus".into(), "new".into()]);
-        assert_eq!(states.len(), 12);
+        assert_eq!(states.len(), 13);
         let on: Vec<_> = states
             .iter()
             .filter(|(_, on)| *on)

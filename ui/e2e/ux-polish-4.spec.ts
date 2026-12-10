@@ -55,7 +55,7 @@ function focusedRegion(page: Page): Promise<string> {
 
 test("U7: the menu state follows the selection", async ({ page }) => {
   await openInbox(page);
-  await expect.poll(() => menuState(page)).toEqual(["new", "sync", "openFile"]);
+  await expect.poll(() => menuState(page)).toEqual(["new", "sync", "openFile", "myDay"]);
   const row = page.locator("button.row").first();
   await row.click();
   await expect.poll(() => menuState(page)).toEqual(
@@ -89,7 +89,7 @@ test("U7: Move to… from the menu opens the folder list; an unknown command doe
 
 test("U7: a disabled command is ignored", async ({ page }) => {
   await openInbox(page);
-  await expect.poll(() => menuState(page)).toEqual(["new", "sync", "openFile"]);
+  await expect.poll(() => menuState(page)).toEqual(["new", "sync", "openFile", "myDay"]);
   await menu(page, "delete");
   await page.waitForTimeout(100);
   const c = await calls(page);

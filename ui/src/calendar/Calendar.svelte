@@ -25,6 +25,7 @@
   import { categoryStyle } from "../lib/categories";
   import type { CategoryDef } from "../bridge";
   import { isCalendarPrefKey, loadCalendarPrefs } from "./prefs";
+  import { calendarShown } from "./visibility";
   import { loadNewEventPrefs, newEventOrder, pickCalendar, saveLastUsedCalendar } from "./newEvent";
   import EventEditor from "./EventEditor.svelte";
   import EventPopover from "./EventPopover.svelte";
@@ -74,6 +75,7 @@
     active,
     onmore,
     eventToShow = null,
+    dayToShow = null,
     prefsVersion = 0,
     printRequest = 0,
     newEventRequest = 0,
@@ -101,6 +103,8 @@
     onmore: (anchor: HTMLElement, hidden?: Command[]) => void;
     /** An event another window asked to show (a reminder's Open item). */
     eventToShow?: { eventId: number; recurrenceId: string | null; at: number } | null;
+    /** A day another part of the app asked to show (the calendar peek and My Day in Mail, card ux-118). */
+    dayToShow?: { day: number; at: number } | null;
     /** Bumped when Settings changed the work hours or week numbers (the web client's dialog shares the page, so no `storage` event fires). */
     prefsVersion?: number;
     /** Bumped by the app (the Print menu command) to print the shown view. */
@@ -184,10 +188,7 @@
   let shownByAccount = $state<Record<string, number[]>>(JSON.parse(read("calendarShown") ?? "{}") as Record<string, number[]>);
 
   function isShown(c: CalendarInfo): boolean {
-    const key = String(accountOf(c.id)?.id);
-    if (hiddenByAccount[key]?.includes(c.id)) return false;
-    if (shownByAccount[key]?.includes(c.id)) return true;
-    return c.isVisible;
+    return calendarShown(hiddenByAccount, shownByAccount, accountOf(c.id)?.id, c);
   }
 
   function toggle(c: CalendarInfo) {
@@ -368,6 +369,17 @@
     if (!request || request.at === lastShown) return;
     lastShown = request.at;
     void showEvent(request.eventId, request.recurrenceId);
+  });
+
+  let lastDay = 0;
+  $effect(() => {
+    const request = dayToShow;
+    if (!request || request.at === lastDay) return;
+    lastDay = request.at;
+    anchor = startOfDay(new Date(request.day));
+    miniMonth = anchor;
+    // The work week has no weekend to show the day in.
+    if (view === "workweek" && [0, 6].includes(anchor.getDay())) view = "week";
   });
 
   // ---- data -----------------------------------------------------------------

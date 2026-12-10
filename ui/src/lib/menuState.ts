@@ -4,7 +4,7 @@
 
 import type { ShortcutAction } from "./shortcuts";
 
-/** The actions of the Mail and Message menus, in menu order. */
+/** The actions of the File, Mail, Message and View menus, in the order of `menu.rs`. */
 export const MENU_ACTIONS = [
   "new",
   "sync",
@@ -18,6 +18,7 @@ export const MENU_ACTIONS = [
   "delete",
   "openFile",
   "print",
+  "myDay",
 ] as const satisfies readonly ShortcutAction[];
 
 export type MenuAction = (typeof MENU_ACTIONS)[number];
@@ -52,6 +53,8 @@ export function menuState(s: MenuInputs): MenuAction[] {
   const on = new Set<MenuAction>(["sync", "openFile"]);
   if (s.printable) on.add("print");
   if (s.mail) on.add("new");
+  // View > My Day (card ux-118): the pane belongs to Mail.
+  if (s.mail) on.add("myDay");
   if (s.mail && !s.composing) {
     if (s.multi.length >= 2) {
       if (s.multi.some((r) => r.unread)) on.add("markRead");

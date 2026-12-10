@@ -20,7 +20,8 @@ export interface BarModel {
   /** Sync, right after the primary command. */
   sync?: { id: string; width: number };
   groups: { id: string; width: number }[][];
-  trailing: { id: string; width: number }[];
+  /** `keep`: never leaves the bar (My Day, card ux-118). */
+  trailing: { id: string; width: number; keep?: boolean }[];
 }
 
 /**
@@ -56,7 +57,7 @@ export function visibleWidth(m: BarModel, hidden: ReadonlySet<string>): number {
 
 /** The ids to hide, in the order they leave, until the bar fits; More is counted once something is hidden. */
 export function hiddenFor(m: BarModel): Set<string> {
-  const ids = [...(m.sync ? [m.sync.id] : []), ...m.groups.flat().map((c) => c.id), ...m.trailing.map((c) => c.id)];
+  const ids = [...(m.sync ? [m.sync.id] : []), ...m.groups.flat().map((c) => c.id), ...m.trailing.filter((c) => !c.keep).map((c) => c.id)];
   const hidden = new Set<string>();
   if (visibleWidth(m, hidden) <= m.available + 0.5) return hidden;
   for (const id of collapseOrder(ids, m.sync?.id)) {

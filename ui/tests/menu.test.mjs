@@ -65,7 +65,7 @@ const base = { account: true, mail: true, composing: false, selected: null, mult
 
 test("without an account nothing applies; without a selection only New Message, Check Mail and Open Message File", () => {
   assert.deepEqual(menuState({ ...base, account: false }), []);
-  assert.deepEqual(menuState(base), ["new", "sync", "openFile"]);
+  assert.deepEqual(menuState(base), ["new", "sync", "openFile", "myDay"]);
 });
 
 test("outside Mail only Check Mail and Open Message File apply, and Print when something can be printed", () => {
@@ -75,20 +75,20 @@ test("outside Mail only Check Mail and Open Message File apply, and Print when s
 
 test("one selected message: the message commands and the read command that changes it", () => {
   assert.deepEqual(menuState({ ...base, printable: true, selected: { unread: true } }), [
-    "new", "sync", "reply", "replyAll", "forward", "markRead", "flag", "moveTo", "delete", "openFile", "print",
+    "new", "sync", "reply", "replyAll", "forward", "markRead", "flag", "moveTo", "delete", "openFile", "print", "myDay",
   ]);
   assert.deepEqual(menuState({ ...base, selected: { unread: false } }), [
-    "new", "sync", "reply", "replyAll", "forward", "markUnread", "flag", "moveTo", "delete", "openFile",
+    "new", "sync", "reply", "replyAll", "forward", "markUnread", "flag", "moveTo", "delete", "openFile", "myDay",
   ]);
 });
 
 test("a multiple selection: no replies; Delete only where the folder allows it", () => {
   const multi = [{ unread: true }, { unread: false }];
-  assert.deepEqual(menuState({ ...base, multi }), ["new", "sync", "markRead", "markUnread", "flag", "moveTo", "delete", "openFile"]);
-  assert.deepEqual(menuState({ ...base, multi, canDeleteMany: false }), ["new", "sync", "markRead", "markUnread", "flag", "moveTo", "openFile"]);
-  assert.deepEqual(menuState({ ...base, multi: [{ unread: false }, { unread: false }] }), ["new", "sync", "markUnread", "flag", "moveTo", "delete", "openFile"]);
+  assert.deepEqual(menuState({ ...base, multi }), ["new", "sync", "markRead", "markUnread", "flag", "moveTo", "delete", "openFile", "myDay"]);
+  assert.deepEqual(menuState({ ...base, multi, canDeleteMany: false }), ["new", "sync", "markRead", "markUnread", "flag", "moveTo", "openFile", "myDay"]);
+  assert.deepEqual(menuState({ ...base, multi: [{ unread: false }, { unread: false }] }), ["new", "sync", "markUnread", "flag", "moveTo", "delete", "openFile", "myDay"]);
 });
 
 test("while a composer is open in the reading pane, message commands wait", () => {
-  assert.deepEqual(menuState({ ...base, composing: true, selected: { unread: true } }), ["new", "sync", "openFile"]);
+  assert.deepEqual(menuState({ ...base, composing: true, selected: { unread: true } }), ["new", "sync", "openFile", "myDay"]);
 });
