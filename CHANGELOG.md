@@ -4,6 +4,27 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-12-10
+
+### Added
+
+- **Click empty time to create an event.** In the calendar, click a free slot to select it ("Type to add an event"), Shift+click to extend it within the day, then start typing or press Enter to name the event in place. Right-click free time (or press Shift+F10 or the Menu key) for New event, New all-day event and New meeting. The all-day row and Month work the same way; typing on a day in Month makes an event at 09:00.
+- **The calendar inside Mail.** Point at the rail's Calendar button for a peek with a small month, today, the next day and the day after, and Open Calendar. My Day (View, My Day, or Shift+Cmd+Y) opens the day's agenda and a small month beside your mail: docked to the right when the window is wide enough, and over the content when it is narrower.
+- **A menu on the New button.** New message, New event and New contact have an arrow that opens a menu of every new item: message, message from a template, event, meeting, contact and contact group. Cmd+N creates the first item of the open module, so it now makes a new contact in Contacts.
+
+### Changed
+
+- **Calmer calendar while changes are saved.** An event waiting to reach the server is marked only after two seconds, and resize handles show when you point at an event or drag it, not merely when it is selected.
+- **The command bar's last group sits at the right edge**, as in the approved layout, with My Day there in Mail.
+
+### Fixed
+
+- **The calendar no longer loses its columns during a drag.** On macOS, dragging on empty time could widen every day column, move them away from their headers and hide the column lines until the view was reopened.
+- **My Day stays on when the window narrows.** Turned on and then made narrower, the pane now opens over the content instead of disappearing, and docks again when the window is widened.
+- **The info button at the foot of the Calendar and Contacts lists** now sits at the same place in both, and its explanation is no longer covered by the calendar grid.
+- **Account names in the calendar list are left-aligned** after their colour bar, as in Mail.
+- **No empty button at the foot of an account's Server settings.**
+
 ## [0.1.28] - 2026-12-09
 
 ### Added
