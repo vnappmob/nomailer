@@ -273,10 +273,10 @@ test("the grid takes a cursor over free time: arrows move it, Shift extends it, 
   await page.keyboard.press("ArrowDown");
   const cursor = page.locator("[data-slot]");
   await expect(cursor).toBeVisible();
-  await expect(status(page)).toHaveText(/Wed.*18.*08:30.* to 09:00.*, free/);
+  await expect(status(page)).toHaveText(/Wed.*18.*08:30.* to 09:00.*, empty/);
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Shift+ArrowDown");
-  await expect(status(page)).toHaveText(/Thu.*19.*08:30.* to 09:15.*, free/);
+  await expect(status(page)).toHaveText(/Thu.*19.*08:30.* to 09:15.*, empty/);
   await page.keyboard.press("Enter");
   const title = page.getByRole("textbox", { name: "Event title" });
   await expect(title).toBeFocused();

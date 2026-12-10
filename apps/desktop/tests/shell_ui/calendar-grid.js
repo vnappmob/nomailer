@@ -103,6 +103,34 @@ window.__phase = {
     qa.expect(bad.length === 0, `the all-day row or columns moved: ${bad}`);
     return after;
   },
+  /**
+   * A click on Thursday at 11:30 selects the half hour with its hint, a right-click there opens
+   * the menu of empty time, and Escape closes it with the slot kept (card ux-117): the hint and
+   * the menu must leave the columns and their lines alone.
+   */
+  async select() {
+    const before = state();
+    const p = at(3, 11.6);
+    const target = document.elementFromPoint(p.x, p.y);
+    fire(target, "pointerdown", p, { buttons: 1 });
+    fire(document, "pointerup", p);
+    await settle();
+    const slot = await qa.wait(() => qa.q("[data-slot]"), "the selected slot");
+    qa.expect(slot.textContent.trim() === "Type to add an event", `the slot's hint is "${slot.textContent.trim()}"`);
+    qa.expect(qa.calls("calendar.createEvent").length === 0, "a click created an event");
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: p.x, clientY: p.y }));
+    await settle();
+    const menu = await qa.wait(() => qa.q('[role="menu"]'), "the menu of empty time");
+    qa.expect(qa.all('[role="menuitem"]', menu).length === 3, "the menu has not three rows");
+    const open = state();
+    qa.key("Escape", {}, document.activeElement || menu);
+    await settle();
+    qa.expect(!qa.q('[role="menu"]') && qa.q("[data-slot]"), "Escape did not close the menu and keep the slot");
+    const after = state();
+    const bad = [open, after].map((s) => JSON.stringify([s.columns, s.allDay])).filter((v) => v !== JSON.stringify([before.columns, true]));
+    qa.expect(bad.length === 0, `the columns or the all-day row moved: ${bad}`);
+    return after;
+  },
   /** Move the event an hour down and press Escape before releasing. */
   async move() {
     const ev = qa.q(".event.timed");

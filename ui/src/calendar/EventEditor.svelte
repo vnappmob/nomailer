@@ -97,7 +97,8 @@
     /** Which events of a series the change applies to. */
     scope: Scope;
     /** Start and end of a new event, on the viewer's clock. */
-    initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string };
+    /** `meeting`: opened by New meeting, so the attendees field takes the focus (card ux-117). */
+    initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string; meeting?: boolean };
     viewerZone: string;
     onsaved: () => void;
     ondelete: (() => void) | null;
@@ -267,7 +268,8 @@
   // Closing the editor gives the focus back to New event or the event it came from.
   onDestroy(focusOrigin());
   onMount(() => {
-    titleBox?.focus();
+    const people = initial.meeting ? document.getElementById("event-attendees") : null;
+    (people ?? titleBox)?.focus();
   });
   // The directory of the event's account, read from the store only; a failure hides Add room.
   $effect(() => {

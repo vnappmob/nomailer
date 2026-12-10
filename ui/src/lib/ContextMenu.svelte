@@ -30,6 +30,8 @@
     swatch?: string;
     /** A heading row ("4 messages", card ux-112): shown in small capitals, never selectable, skipped by the keys. */
     heading?: boolean;
+    /** Quiet text after the label ("09:00" beside New event in Month, card ux-117). */
+    note?: string;
     onselect: () => void;
   }
 
@@ -227,6 +229,7 @@
               aria-hidden="true"
             ></span>{/if}{item.label}</span
         >
+        {#if item.note}<span class="note">{item.note}</span>{/if}
         {#if item.hint}<span class="hint">{item.hint}</span>{/if}
         {#if item.submenu}<span class="more" aria-hidden="true"><Icon name="chevronRight" size={12} /></span>{/if}
       </button>
@@ -336,6 +339,16 @@
   .hint {
     color: var(--text-tertiary);
     font-size: var(--text-sm);
+  }
+  .note {
+    margin-left: auto;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  button:focus-visible .note,
+  button:hover:not(:disabled) .note {
+    color: inherit;
   }
   .text {
     display: inline-flex;
