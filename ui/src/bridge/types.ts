@@ -818,9 +818,10 @@ export interface CoreBridge {
   readonly hasComposerWindow: boolean;
   /**
    * Opens the draft in a composer window, or brings its window forward. The
-   * caller saves the draft first and stops editing it.
+   * caller saves the draft first and stops editing it. `open: "template"`
+   * opens the Insert template picker with the new window (card ux-120).
    */
-  openComposer(draftId: number): Promise<void>;
+  openComposer(draftId: number, open?: "template"): Promise<void>;
   /** Closes the composer window this is called from, after the draft was saved, sent or discarded. */
   closeComposer(): Promise<void>;
   /** Calls `handler` when the user asks to close this composer window (the draft is then saved and the window closed). */

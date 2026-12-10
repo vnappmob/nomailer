@@ -225,11 +225,25 @@ fn composer_label(draft_id: i64) -> String {
     format!("{COMPOSER_PREFIX}{draft_id}")
 }
 
+/// The address of a composer window: the draft, and `open=template` when the
+/// window opens with the Insert template picker (Message from template…, card
+/// ux-120). Any other `open` value is ignored.
+fn composer_url(draft_id: i64, open: Option<&str>) -> String {
+    match open {
+        Some("template") => format!("index.html?window=composer&draft={draft_id}&open=template"),
+        _ => format!("index.html?window=composer&draft={draft_id}"),
+    }
+}
+
 /// Opens the composer for a draft in a window of its own, or brings the
 /// window it is already in to the front. The caller saves the draft first
 /// and stops editing it itself (a pop-out from an inline reply).
 #[tauri::command]
-pub async fn open_composer(handle: AppHandle, draft_id: i64) -> Result<(), String> {
+pub async fn open_composer(
+    handle: AppHandle,
+    draft_id: i64,
+    open: Option<String>,
+) -> Result<(), String> {
     if draft_id <= 0 {
         return Err("That draft does not exist.".into());
     }
@@ -240,7 +254,7 @@ pub async fn open_composer(handle: AppHandle, draft_id: i64) -> Result<(), Strin
         window.set_focus().map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let url = format!("index.html?window=composer&draft={draft_id}");
+    let url = composer_url(draft_id, open.as_deref());
     let builder = WebviewWindowBuilder::new(&handle, &label, WebviewUrl::App(url.into()))
         .title("New message")
         .inner_size(820.0, 680.0)
@@ -477,6 +491,19 @@ mod tests {
     fn a_composer_window_is_named_after_its_draft() {
         assert_eq!(composer_label(42), "composer-42");
         assert!(composer_label(7).starts_with(COMPOSER_PREFIX));
+    }
+
+    #[test]
+    fn a_composer_window_opens_the_template_picker_only_when_asked() {
+        assert_eq!(composer_url(5, None), "index.html?window=composer&draft=5");
+        assert_eq!(
+            composer_url(5, Some("template")),
+            "index.html?window=composer&draft=5&open=template"
+        );
+        assert_eq!(
+            composer_url(5, Some("x&draft=9")),
+            "index.html?window=composer&draft=5"
+        );
     }
 
     #[test]

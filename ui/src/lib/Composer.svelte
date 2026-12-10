@@ -141,6 +141,7 @@
     zoom,
     escapeCloses = false,
     oncontact,
+    openTemplates = false,
   }: {
     /** Text zoom of the quoted original, in percent (card p4-22); read from the preferences when absent. */
     zoom?: number;
@@ -169,6 +170,8 @@
     escapeCloses?: boolean;
     /** Add to contacts or Open contact from a recipient's menu (card ux-95); left out in a window that cannot open Contacts. */
     oncontact?: (accountId: number, name: string | null, email: string, contactId: number | null) => void;
+    /** Message from template… (card ux-120): the Insert template picker opens with the composer. */
+    openTemplates?: boolean;
   } = $props();
 
   $effect(() => onsubject?.(subject));
@@ -716,6 +719,7 @@
   let unmounted = false;
 
   onMount(() => {
+    if (openTemplates) void openTemplateMenu("template");
     bridge
       .onPictureDrop(pictureDrop)
       .then((stop) => (unmounted ? stop() : (stopPictureDrop = stop)))

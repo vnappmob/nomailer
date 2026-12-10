@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
   import type { Account, CalendarEvent, CalendarInfo, CoreBridge, DavSyncState, EventInput, Occurrence, Scope, ShowAs } from "../bridge";
-  import CommandBar, { type Command } from "../lib/CommandBar.svelte";
+  import CommandBar, { type Command, type SplitMenu } from "../lib/CommandBar.svelte";
   import EmptyState from "../lib/EmptyState.svelte";
   import Icon from "../lib/Icon.svelte";
   import { IS_MAC, shortcutFor, shortcutLabel, type ShortcutAction } from "../lib/shortcuts";
@@ -78,7 +78,9 @@
     dayToShow = null,
     prefsVersion = 0,
     printRequest = 0,
-    newEventRequest = 0,
+    newEventRequest = null,
+    onneweventused,
+    newMenu,
     onnotice,
     onundo,
     onaddaccount,
@@ -109,8 +111,12 @@
     prefsVersion?: number;
     /** Bumped by the app (the Print menu command) to print the shown view. */
     printRequest?: number;
-    /** Counts New event requests from outside the module (the tray menu, card ux-107): each new value opens the editor. */
-    newEventRequest?: number;
+    /** New event or New meeting from outside the module (the tray menu, card ux-107; the New menu, card ux-120): opens the editor once the calendars are read. */
+    newEventRequest?: { meeting: boolean } | null;
+    /** The request was taken. */
+    onneweventused?: () => void;
+    /** The menu of the arrow on New event (card ux-120). */
+    newMenu?: () => SplitMenu;
     /** Tells the app to show a short result (an export finished). */
     onnotice?: (text: string) => void;
     /** Shows a result with Undo (8 seconds) and keeps `undo` for Cmd/Ctrl+Z for 60 seconds, as Mail does (card ux-114). */
@@ -630,12 +636,12 @@
     }
   }
 
-  let lastNewEvent = 0;
+  // Taken once the calendars are read, so the editor does not open before the module knows which calendars can be changed.
   $effect(() => {
     const request = newEventRequest;
-    if (request === lastNewEvent) return;
-    lastNewEvent = request;
-    if (request > 0) newEvent();
+    if (!request || !loaded) return;
+    onneweventused?.();
+    newEvent(undefined, undefined, false, undefined, undefined, request.meeting);
   });
 
   let lastPrint = 0;
@@ -1182,7 +1188,7 @@
   const hint = (a: ShortcutAction) => shortcutLabel(a, IS_MAC);
   const commands = $derived.by(() => {
     const none = loaded && calendars.length === 0;
-    const primary: Command = { id: "new", label: "New event", icon: "plus", title: `New event (${hint("new")})`, disabled: none, run: () => newEvent() };
+    const primary: Command = { id: "new", label: "New event", icon: "plus", title: `New event (${hint("new")})`, disabled: none, run: () => newEvent(), menu: newMenu?.() };
     const viewCmd = (v: View, label: string, a: ShortcutAction): Command => ({
       id: v,
       label,

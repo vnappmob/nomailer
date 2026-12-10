@@ -60,14 +60,16 @@ for (const layout of ["ribbon", "simplified"] as const) {
       if (i === 2) await page.getByRole("button", { name: "Contacts" }).first().click();
       const buttons = toolbar(page, bar).getByRole("button");
       await expect(buttons.nth(0)).toContainText(primary);
-      await expect(buttons.nth(1)).toHaveText("Sync");
+      // The primary button's split arrow (card ux-120) comes before Sync.
+      await expect(buttons.nth(1)).toHaveAccessibleName("More new items");
+      await expect(buttons.nth(2)).toHaveText("Sync");
       // New message stays the only emphasised button: Sync has the quiet command style of the others.
-      await expect(buttons.nth(1)).toHaveClass(/quiet/);
-      await expect(buttons.nth(1)).not.toHaveClass(/primary/);
+      await expect(buttons.nth(2)).toHaveClass(/quiet/);
+      await expect(buttons.nth(2)).not.toHaveClass(/primary/);
       await expect(buttons.nth(0)).toHaveClass(/primary/);
-      await expect(buttons.nth(1)).toHaveAttribute("title", /^Sync \(F9\)/);
-      const sync = await buttons.nth(1).boundingBox();
-      const next = await buttons.nth(2).boundingBox();
+      await expect(buttons.nth(2)).toHaveAttribute("title", /^Sync \(F9\)/);
+      const sync = await buttons.nth(2).boundingBox();
+      const next = await buttons.nth(3).boundingBox();
       expect(sync?.height).toBe(next?.height);
     }
     // The old Sync in the title bar is gone.

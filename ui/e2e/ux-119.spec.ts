@@ -83,7 +83,14 @@ test("Mail at 900 px: the bar is cut, so the space before My Day is no wider tha
   await expect(more.locator(".count")).toBeVisible();
   const l = await layout(page, "Mail commands");
   const myDay = l.labels.indexOf("My Day");
-  expect(l.lefts[myDay] - l.rights[myDay - 1]).toBeLessThan(60);
+  // Less than the narrowest command (52 px) needs with a group separator and its gaps: had it fitted, it would be in the bar.
+  // With the New split arrow (card ux-120) the first command cut at 900 px starts a group (Unread).
+  const sep = await page
+    .getByRole("toolbar", { name: "Mail commands" })
+    .locator(".sep")
+    .first()
+    .evaluate((s) => s.getBoundingClientRect().width + parseFloat(getComputedStyle(s).marginLeft) + parseFloat(getComputedStyle(s).marginRight));
+  expect(l.lefts[myDay] - l.rights[myDay - 1]).toBeLessThan(52 + sep + 2 * 4);
 });
 
 test("My Day uses the today icon and is pressed while its pane is open, docked or over the reading pane", async ({ page }) => {

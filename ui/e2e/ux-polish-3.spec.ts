@@ -210,6 +210,9 @@ test("K2: the command bar and the rail are one tab stop each; the arrow keys mov
   await page.locator("button.row").first().click();
   const bar = page.getByRole("toolbar", { name: "Mail commands" });
   await bar.getByRole("button", { name: /New message/ }).focus();
+  // The split arrow of New message (card ux-120), then Sync.
+  await page.keyboard.press("ArrowRight");
+  expect(await focused(page)).toBe("More new items");
   await page.keyboard.press("ArrowRight");
   expect(await focused(page)).toMatch(/^Sync/);
   await page.keyboard.press("ArrowRight");
