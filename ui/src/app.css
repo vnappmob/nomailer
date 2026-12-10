@@ -255,6 +255,12 @@
   margin: 0;
 }
 
+/* Any author `display` (the standard button below sets one) beats the browser's
+   own rule for the hidden attribute, so it is restated here (card ux-123). */
+[hidden] {
+  display: none !important;
+}
+
 :where(button, input, select, textarea) {
   font: inherit;
   color: inherit;
