@@ -106,6 +106,11 @@ mod mac {
         // SAFETY: called at the start of `main`, before any other thread exists.
         unsafe { std::env::set_var("NOMAILER_DATA_DIR", &data) };
 
+        let second_pass = std::env::var(PASS).is_ok_and(|v| v == "scroll-bars");
+        if !second_pass {
+            scroll_bars_pass();
+        }
+
         let mut context = tauri::test::mock_context::<Wry, _>(Dist(dist));
         let (csp, freeze) = app_security();
         context.config_mut().app.security.csp = Some(csp);
@@ -117,7 +122,11 @@ mod mac {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        run(&handle);
+                        if second_pass {
+                            scroll_bars_checks(&handle);
+                        } else {
+                            run(&handle);
+                        }
                     }));
                     if outcome.is_err() {
                         record("checks ran to the end", Err("a check panicked".into()));
@@ -148,6 +157,68 @@ mod mac {
         );
         let _ = std::fs::remove_dir_all(data);
         std::process::exit(i32::from(failed > 0));
+    }
+
+    // ---- scroll bars that take room ----------------------------------------
+
+    /// Set in the second pass, which the first runs as a child process.
+    const PASS: &str = "NOMAILER_SHELL_UI_PASS";
+
+    /// The checks whose layout depends on the width of scroll bars run again
+    /// in a child process with scroll bars that take room in the layout, as a
+    /// Mac without a trackpad shows them, and as the GitHub runners do (card
+    /// rel-08). `AppleShowScrollBars` is given as an argument, so it is read
+    /// from the argument domain of that process alone; no setting of the
+    /// machine changes. WebKit reads the scroller style when it starts a web
+    /// process, so it cannot change within one run.
+    fn scroll_bars_pass() {
+        let outcome = std::env::current_exe()
+            .map_err(|e| e.to_string())
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .args(["-AppleShowScrollBars", "Always"])
+                    .env(PASS, "scroll-bars")
+                    .status()
+                    .map_err(|e| e.to_string())
+            })
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("the child pass ended with {status}"))
+                }
+            });
+        record(
+            "scroll bars that take room: the second pass passed",
+            outcome,
+        );
+    }
+
+    fn scroll_bars_checks(handle: &AppHandle) {
+        println!(
+            "shell UI checks, second pass: scroll bars that take room (AppleShowScrollBars Always)"
+        );
+        check(
+            handle,
+            "scroll bars take room in this pass",
+            "index.html",
+            "",
+            include_str!("shell_ui/scroll-bars.js"),
+        );
+        calendar_choice(handle, ", with scroll bars that take room");
+        calendar_grid(handle);
+    }
+
+    fn calendar_choice(handle: &AppHandle, variant: &str) {
+        check(
+            handle,
+            &format!(
+                "event editor: the calendar list floats above the dialog, right edge on the box, and Escape closes only the list (ux-89){variant}"
+            ),
+            "index.html",
+            include_str!("shell_ui/calendar-choice.init.js"),
+            include_str!("shell_ui/calendar-choice.js"),
+        );
     }
 
     // ---- windows and scripts ---------------------------------------------
@@ -606,13 +677,7 @@ mod mac {
             include_str!("shell_ui/rail.init.js"),
             include_str!("shell_ui/rail.js"),
         );
-        check(
-            handle,
-            "event editor: the calendar list floats above the dialog, right edge on the box, and Escape closes only the list (ux-89)",
-            "index.html",
-            include_str!("shell_ui/calendar-choice.init.js"),
-            include_str!("shell_ui/calendar-choice.js"),
-        );
+        calendar_choice(handle, "");
         check(
             handle,
             "side panes: the info strip spans the Calendar and Contacts panes alike and its popover is never covered (ux-122)",

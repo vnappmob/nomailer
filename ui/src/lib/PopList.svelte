@@ -53,11 +53,22 @@
   const GAP = 4;
   const EDGE = 8;
   let box = $state<HTMLDivElement | null>(null);
-  let place = $state<{ left: number; top: number | null; bottom: number | null; maxHeight: number; minWidth: number }>({
-    left: 0,
+  // No height limit before the first measure: a list cut to no height would
+  // carry a scroll bar, and a scroll bar that takes room (a mouse without a
+  // trackpad, or "Always" in macOS settings) would widen it while measured.
+  let place = $state<{
+    right: number;
+    top: number | null;
+    bottom: number | null;
+    maxHeight: number | null;
+    maxWidth: number | null;
+    minWidth: number;
+  }>({
+    right: 0,
     top: 0,
     bottom: null,
-    maxHeight: 0,
+    maxHeight: null,
+    maxWidth: null,
     minWidth: 0,
   });
   let measured = $state(false);
@@ -81,12 +92,18 @@
     const wanted = box.scrollHeight + 2;
     const down = wanted <= below || below >= above;
     const room = Math.max(96, down ? below : above);
+    // The list is placed by its right edge, so that a width that changes
+    // after this measure (a scroll bar that takes room appears once the
+    // height is limited) moves its left edge, never the edge on the button.
+    const viewport = document.documentElement.clientWidth;
     const width = box.offsetWidth;
+    const edge = Math.max(EDGE + width, Math.min(r.right, viewport - EDGE));
     place = {
-      left: Math.max(EDGE, Math.min(r.right - width, window.innerWidth - width - EDGE)),
+      right: viewport - edge,
       top: down ? r.bottom + GAP : null,
       bottom: down ? null : window.innerHeight - r.top + GAP,
       maxHeight: room,
+      maxWidth: viewport - 2 * EDGE,
       minWidth: r.width,
     };
   }
@@ -152,10 +169,11 @@
   role="listbox"
   aria-label={label}
   tabindex="-1"
-  style:left="{place.left}px"
+  style:right="{place.right}px"
   style:top={place.top === null ? undefined : `${place.top}px`}
   style:bottom={place.bottom === null ? undefined : `${place.bottom}px`}
-  style:max-height="{place.maxHeight}px"
+  style:max-height={place.maxHeight === null ? undefined : `${place.maxHeight}px`}
+  style:max-width={place.maxWidth === null ? undefined : `${place.maxWidth}px`}
   style:min-width="{place.minWidth}px"
   onkeydown={keydown}
 >

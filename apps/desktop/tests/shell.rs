@@ -1985,6 +1985,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             return;
         };
         let painted = Arc::new(AtomicBool::new(false));
+        let before = window.is_visible();
         let rx = shown(
             &window,
             window_state::Until {
@@ -2005,10 +2006,10 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             !early && after.is_some_and(|d| d < Duration::from_millis(100)),
             || format!("shown early {early}, after the first view {after:?}"),
         );
-        let visible = window.is_visible().unwrap_or(true);
-        verify("the reveal check showed no window", !visible, || {
-            "the window is visible".into()
-        });
+        record(
+            "the reveal check showed no window",
+            stays_hidden(&window, before),
+        );
         let _ = window.destroy();
 
         // Nothing comes: the timeout shows it.
@@ -2126,6 +2127,33 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             || format!("shown after {at:?}"),
         );
         let _ = window.destroy();
+    }
+
+    /// Whether a window that `reveal_with` was told not to show is hidden.
+    /// A window that is shown stays shown, so a hidden reading within two
+    /// seconds proves that nothing showed it; the readings are retried
+    /// because a reading can fail or, on a loaded runner, come back visible
+    /// for a moment (once on GitHub's macOS runner, card rel-08). A reading
+    /// that is never hidden fails, with what was read before the reveal.
+    fn stays_hidden(window: &WebviewWindow, before: tauri::Result<bool>) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut readings = Vec::new();
+        loop {
+            let now = window.is_visible();
+            if matches!(now, Ok(false)) {
+                return Ok(());
+            }
+            if readings.len() < 8 {
+                readings.push(format!("{now:?}"));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the window is not hidden: before the reveal {before:?}, after it {}",
+                    readings.join(", ")
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// The sRGB components of a window's background colour.

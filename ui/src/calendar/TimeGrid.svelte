@@ -135,6 +135,24 @@
   let adEl = $state<HTMLDivElement | null>(null);
   let columnsEl = $state<HTMLDivElement | null>(null);
 
+  // The width the time grid's scroll bar takes from the day columns: none
+  // with overlay scroll bars (a trackpad), about 13 px with scroll bars that
+  // take room (a mouse, or "Always" in macOS settings). The day headings and
+  // the all-day row give up the same width, so that they stay over the day
+  // columns (card rel-08).
+  let barWidth = $state(0);
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
+    const measure = () => {
+      barWidth = Math.max(0, el.offsetWidth - el.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   // The pending mark shows only after a change has waited two seconds (card
   // ux-116): one timer for the grid, and a redraw only when the set of marked
   // events changes.
@@ -1077,7 +1095,7 @@
   }
 </script>
 
-<div class="grid" bind:this={gridEl} style:--days={days.length} style:--hour="{HOUR}px">
+<div class="grid" bind:this={gridEl} style:--days={days.length} style:--hour="{HOUR}px" style:--bar="{barWidth}px">
   <div class="head">
     <span class="gutter"></span>
     {#each days as day, i (day.getTime())}
@@ -1374,6 +1392,8 @@
     display: grid;
     grid-template-columns: var(--gutter) 1fr;
     border-bottom: 1px solid var(--line);
+    /* Clear of the time grid's scroll bar, when it takes room. */
+    margin-right: var(--bar, 0px);
   }
   /* Tracks of minmax(0, 1fr): no content, and no positioned label or strip, can widen a column (card ux-115). */
   .allday {
