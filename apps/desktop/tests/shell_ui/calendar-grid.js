@@ -20,6 +20,33 @@ const at = (day, hour) => {
   return { x: box.left + w * day + w / 2, y: box.top + hour * HOUR };
 };
 let start = null;
+// Focus events the window itself received: on the GitHub runner the hidden
+// window gets one when the title field takes the focus, which re-reads the
+// calendar's settings (card rel-09).
+let windowFocus = 0;
+addEventListener("focus", (e) => {
+  if (e.target === window) windowFocus++;
+});
+const rect = (el) => {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return [r.left, r.top, r.right, r.bottom].map(Math.round);
+};
+/** What the page shows around a point, for a failure message. */
+const around = (p) => {
+  const el = document.elementFromPoint(p.x, p.y);
+  return JSON.stringify({
+    at: [Math.round(p.x), Math.round(p.y)],
+    under: el ? `${el.tagName.toLowerCase()}.${[...el.classList].join(".")}` : null,
+    columns: rect(qa.q(".columns")),
+    scroller: rect(qa.q(".scroll")),
+    scrollTop: qa.q(".scroll")?.scrollTop,
+    newBlock: qa.all("[data-new-block]").length,
+    quick: qa.all("[data-quick]").length,
+    windowFocus,
+    active: document.activeElement?.tagName.toLowerCase() ?? null,
+  });
+};
 
 function state() {
   const scroll = qa.q(".scroll");
@@ -65,11 +92,21 @@ window.__phase = {
     qa.expect(qa.q("[data-new-block]") && qa.q(".drag-tip"), "no new block or label during the drag");
     return state();
   },
-  /** Release: the block waits for its title, with the strip under it. */
+  /**
+   * Release: the block waits for its title, with the strip under it, also
+   * after the window regains the focus (which reads the calendar's settings
+   * again, as returning from another app does; card rel-09).
+   */
   async release() {
-    fire(document, "pointerup", { x: start.x, y: start.y + 1.5 * HOUR });
+    const end = { x: start.x, y: start.y + 1.5 * HOUR };
+    const before = around(end);
+    fire(document, "pointerup", end);
     await settle();
-    const input = await qa.wait(() => qa.q("[data-quick] input"), "the title field");
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    const input = await qa.wait(() => qa.q("[data-quick] input"), "the title field").catch((e) => {
+      throw new Error(`${e.message}; before the release ${before}; now ${around(end)}`);
+    });
     qa.expect(document.activeElement === input, "the title field has no focus");
     qa.expect(qa.q(".strip"), "no strip");
     return state();

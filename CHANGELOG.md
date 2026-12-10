@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **A new event waiting for its title stays when you come back to the window.** In the calendar, a block or bar made by dragging on empty time, or a selected slot or day, was dropped when the window regained the focus or the calendar settings changed, even though the days shown were the same.
+
 ## [0.1.29] - 2026-12-10
 
 ### Added
