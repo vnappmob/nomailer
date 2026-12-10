@@ -19,6 +19,11 @@ export function draftIdFromSearch(search: string): number | null {
   return id > 0 ? id : null;
 }
 
+/** What the composer window opens with (card ux-120): `template` is the Insert template picker. */
+export function openFromSearch(search: string): "template" | null {
+  return new URLSearchParams(search).get("open") === "template" ? "template" : null;
+}
+
 /**
  * The title of the window: the subject, or "New message" while there is none.
  * A reply or forward (a draft with a quote) is titled "Re: <original

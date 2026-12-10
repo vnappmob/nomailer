@@ -49,7 +49,8 @@
   import { categoryStyle, keyOf, shownAll } from "./lib/categories";
   import { FOLLOW_UP_CHOICES, dateContext } from "./lib/followup";
   import AddAccount from "./lib/AddAccount.svelte";
-  import CommandBar, { type Command } from "./lib/CommandBar.svelte";
+  import CommandBar, { type Command, type SplitMenu } from "./lib/CommandBar.svelte";
+  import { newMenuItems, newMenuUsable, newReason, type NewAvailability, type NewKind, type NewModule } from "./lib/newMenu";
   import { overflowItems, withOverflow } from "./lib/commandFit";
   import Composer from "./lib/Composer.svelte";
   import FloatingComposers from "./lib/FloatingComposers.svelte";
@@ -387,7 +388,7 @@
   let composing = $state<Draft | null>(null);
   // The web client composes in floating panels (card p3-04); the desktop keeps the inline composer and its windows.
   let dock = $state<dockState.Dock>(dockState.emptyDock);
-  let docked = $state<Record<number, { draft: Draft; from: FromGroup[] }>>({});
+  let docked = $state<Record<number, { draft: Draft; from: FromGroup[]; openTemplates?: boolean }>>({});
   let windowWidth = $state(1400);
   let fromGroups = $state<FromGroup[]>([]);
   /** The Outbox and refused changes of every account (D50). */
@@ -696,8 +697,8 @@
   let dropOver = $state(false);
   /** Bumped to ask the Calendar module to print its view. */
   let calendarPrint = $state(0);
-  /** Counts New event requests from the tray menu (card ux-107). */
-  let newEventRequest = $state(0);
+  /** A New event or New meeting from outside the Calendar module (the tray menu, card ux-107; the New menu, card ux-120); Calendar takes it once loaded. */
+  let newEventRequest = $state<{ meeting: boolean } | null>(null);
   let stopFileDrop: (() => void) | undefined;
   let stopExport: (() => void) | undefined;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1867,7 +1868,7 @@
         return;
       case "newEvent":
         module = "calendar";
-        newEventRequest += 1;
+        newEventRequest = { meeting: false };
         return;
       case "sync":
         await sync();
@@ -2010,7 +2011,7 @@
     }
   }
 
-  async function compose(make: () => Promise<Draft>, from: Account | null = account, knownDraft: number | null = null) {
+  async function compose(make: () => Promise<Draft>, from: Account | null = account, knownDraft: number | null = null, template = false) {
     if (!bridge || !from) return;
     const b = bridge;
     const a = from;
@@ -2036,7 +2037,7 @@
       }
       const result = dockState.open(dock, { draftId: made.id, accountId: made.accountId, subject: made.subject }, windowWidth);
       if (result.refused !== null) throw new Error(result.refused);
-      docked[made.id] = { draft: made, from: ids };
+      docked[made.id] = { draft: made, from: ids, ...(template ? { openTemplates: true } : {}) };
       dock = result.dock;
     });
   }
@@ -2052,10 +2053,10 @@
    * Makes a draft and opens it in a composer window of its own (card p2-21);
    * the shell without windows (the web client) composes inline instead.
    */
-  async function composeInWindow(make: () => Promise<Draft>, from: Account | null = account) {
+  async function composeInWindow(make: () => Promise<Draft>, from: Account | null = account, template = false) {
     if (!bridge || !from) return;
     const b = bridge;
-    if (!b.hasComposerWindow) return compose(make, from);
+    if (!b.hasComposerWindow) return compose(make, from, null, template);
     await act(async () => {
       const made = await make();
       // `make` may prefill fields (To); the window reads the saved draft.
@@ -2067,7 +2068,7 @@
         subject: made.subject,
         bodyHtml: made.bodyHtml,
       });
-      await b.openComposer(made.id);
+      await b.openComposer(made.id, template ? "template" : undefined);
     });
   }
 
@@ -2081,7 +2082,8 @@
     });
   }
 
-  async function newMessage() {
+  /** `template`: Message from template… (card ux-120), the composer opens with its Insert template picker. */
+  async function newMessage(template = false) {
     // New messages come from the default account (Settings, Accounts). Like
     // writing to a contact, this opens that account so the composer and the
     // lists agree.
@@ -2089,7 +2091,81 @@
     if (!bridge || !from) return;
     // A unified view stays: the message starts on the default account (D50).
     if (view === null && account?.id !== from.id) await openAccount(from);
-    void composeInWindow(() => bridge!.createDraft(from.id), from);
+    void composeInWindow(() => bridge!.createDraft(from.id), from, template);
+  }
+
+  // ---- the New menu of the command bar (card ux-120) ----------------------------
+
+  /** What the New menu can create; read from the local store after syncs and again when the menu opens. */
+  let newCan = $state<NewAvailability>({ mail: true, calendar: true, book: true });
+
+  async function readNewCan(): Promise<NewAvailability> {
+    const b = bridge;
+    const mail = accounts.length > 0;
+    if (!b) return { mail, calendar: false, book: false };
+    const anyOf = async (list: Account[], test: (a: Account) => Promise<boolean>) =>
+      (await Promise.all(list.map((a) => test(a).catch(() => false)))).some((x) => x);
+    const [calendar, book] = await Promise.all([
+      b.calendar.available
+        ? anyOf(
+            everyAccount.filter((a) => a.calendar !== false),
+            async (a) => (await b.calendar.listCalendars(a.id)).some((c) => c.mayWrite),
+          )
+        : Promise.resolve(false),
+      // The accounts Contacts lists.
+      anyOf(
+        everyAccount.filter((a) => a.contacts !== false && (a.mail !== false || a.dav)),
+        async (a) => (await b.listAddressBooks(a.id)).some((x) => x.mayWrite),
+      ),
+    ]);
+    return { mail, calendar, book };
+  }
+
+  $effect(() => {
+    void [everyAccount, accounts, contactsVersion, calendarVersion];
+    let live = true;
+    void readNewCan().then((c) => {
+      if (live) newCan = c;
+    });
+    return () => {
+      live = false;
+    };
+  });
+
+  /** Runs an item of the New menu, or ⌘N (Ctrl+N) in Contacts; each goes through the module's existing entry point. */
+  function newItem(kind: NewKind) {
+    switch (kind) {
+      case "message":
+        void newMessage();
+        return;
+      case "template":
+        void newMessage(true);
+        return;
+      case "event":
+      case "meeting":
+        module = "calendar";
+        newEventRequest = { meeting: kind === "meeting" };
+        return;
+      case "contact":
+        module = "contacts";
+        contactsTarget = { kind: "new" };
+        return;
+      case "contactGroup":
+        module = "contacts";
+        contactsTarget = { kind: "newGroup" };
+    }
+  }
+
+  /** The split arrow's menu for a module; `own` adds what only the module knows (Contacts: the open book takes a group). */
+  function newMenuFor(m: NewModule, own: Partial<NewAvailability> = {}): SplitMenu {
+    return {
+      label: "New items",
+      disabled: !newMenuUsable(m, { ...newCan, ...own }),
+      items: async () => {
+        newCan = await readNewCan();
+        return newMenuItems(m, { ...newCan, ...own }, hint("new"), newItem);
+      },
+    };
   }
 
   /** A new message to these addresses, from the Contacts module or a sender card. */
@@ -3677,6 +3753,12 @@
       undoLast();
       return;
     }
+    // ⌘N (Ctrl+N) in Contacts: New contact, the module's first New item (card ux-120). Calendar handles its own.
+    if (module === "contacts" && action === "new" && !composing && !typing(e.target)) {
+      e.preventDefault();
+      if (!e.repeat && newReason("contact", newCan) === null) newItem("contact");
+      return;
+    }
     // The Calendar module handles its own keys.
     if (module !== "mail") return;
     if (e.key === "Escape" && !typing(e.target)) {
@@ -4068,7 +4150,7 @@
     const readOnly = searched === null && currentMailbox?.readOnly === true;
     const locked = (title: string) => (readOnly ? READ_ONLY_FOLDER : title);
     const t = (label: string, action: ShortcutAction) => `${label} (${hint(action)})`;
-    const primary: Command = { id: "new", label: "New message", icon: "compose", title: t("New message", "new"), run: newMessage };
+    const primary: Command = { id: "new", label: "New message", icon: "compose", title: t("New message", "new"), run: () => void newMessage(), menu: newMenuFor("mail") };
     const syncCommand: Command = {
       id: "sync",
       label: syncing ? "Syncing…" : "Sync",
@@ -5651,7 +5733,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={() => openSettings("diagnostics")}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onneweventused={() => (newEventRequest = null)} newMenu={() => newMenuFor("calendar")} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -5666,6 +5748,7 @@
           version={contactsVersion}
           target={contactsTarget}
           ontargetused={() => (contactsTarget = null)}
+          newMenu={(own) => newMenuFor("contacts", own)}
           oncompose={(id, to) => void composeTo(id, to)}
           onopenmail={(id, row) => void showMailFromContact(id, row)}
           onopenevent={pimShowEvent}

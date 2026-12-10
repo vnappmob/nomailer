@@ -3,7 +3,7 @@
   import { getBridge, type CoreBridge, type Draft } from "../bridge";
   import { loadFromGroups, type FromGroup } from "../lib/fromAccounts";
   import Composer from "../lib/Composer.svelte";
-  import { draftIdFromSearch, windowTitle } from "../lib/composerWindow";
+  import { draftIdFromSearch, openFromSearch, windowTitle } from "../lib/composerWindow";
   import { loadPlacement } from "../lib/signature";
   import { loadPrefs, refreshAppearance, savePref } from "../lib/prefs";
   import { zoomKey, zoomStep } from "../lib/textZoom";
@@ -87,6 +87,7 @@
         {zoom}
         windowed
         escapeCloses
+        openTemplates={openFromSearch(window.location.search) === "template"}
         onsubject={(s) => (subject = s)}
         onclose={() => void finished()}
       />

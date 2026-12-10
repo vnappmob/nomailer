@@ -99,7 +99,7 @@ export interface Shortcut {
 export const SHORTCUTS: Shortcut[] = [
   {
     action: "new",
-    label: "New message",
+    label: "New message, event or contact (the open module's first New item)",
     mac: [{ key: "n", mod: true }],
     other: [{ key: "n", mod: true }],
     verifiedAgainstOutlook: false,

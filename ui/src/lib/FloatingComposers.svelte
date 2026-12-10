@@ -29,7 +29,8 @@
     bridge: CoreBridge;
     panels: Panel[];
     /** The draft and the sending addresses of each open panel, by draft id. */
-    drafts: Record<number, { draft: Draft; from: FromGroup[] }>;
+    /** `openTemplates`: Message from template… (card ux-120). */
+    drafts: Record<number, { draft: Draft; from: FromGroup[]; openTemplates?: boolean }>;
     /** The window width in pixels. */
     width: number;
     signaturePlacement: SignaturePlacement;
@@ -132,6 +133,7 @@
             {bridge}
             draft={entry.draft}
             from={entry.from}
+            openTemplates={entry.openTemplates}
             {signaturePlacement}
             idPrefix="compose-{panel.draftId}"
             onsubject={(s) => onsubject(panel.draftId, s)}

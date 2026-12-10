@@ -3,6 +3,10 @@
   export type ContactsTarget =
     | { kind: "open"; accountId: number; contactId: number }
     | { kind: "add"; accountId: number; name: string | null; email: string }
+    /** New contact from the New menu or ⌘N (card ux-120): the open book when it can be changed, else the default account's. */
+    | { kind: "new" }
+    /** New contact group from the New menu (card ux-120): the open book. */
+    | { kind: "newGroup" }
     /** An account icon on the rail (card ux-38): scroll to the account and select its address book. */
     | { kind: "account"; accountId: number };
 </script>
@@ -22,7 +26,8 @@
     EntryLabel,
     EventHit,
   } from "../bridge";
-  import CommandBar, { type Command } from "./CommandBar.svelte";
+  import CommandBar, { type Command, type SplitMenu } from "./CommandBar.svelte";
+  import type { NewAvailability } from "./newMenu";
   import { overflowItems } from "./commandFit";
   import ContactForm from "./ContactForm.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
@@ -68,7 +73,10 @@
     onaccountserver,
     onaccountpassword,
     onreportproblem,
+    newMenu,
   }: {
+    /** The menu of the arrow on New contact (card ux-120); `own` says whether the open book takes a new group. */
+    newMenu?: (own: Partial<NewAvailability>) => SplitMenu;
     bridge: CoreBridge;
     accounts: Account[];
     /** The account selected in Mail; Contacts opens on it. */
@@ -473,6 +481,10 @@
         else if (t1?.directory) dirAccount = t.accountId;
         await tick();
         booksNav?.querySelector(`[data-account="${t.accountId}"]`)?.scrollIntoView({ block: "start" });
+      } else if (t.kind === "new") {
+        newContact();
+      } else if (t.kind === "newGroup") {
+        if (dirAccount === null && canWrite) newGroup = "";
       } else {
         const t1 = tree.find((x) => x.account.id === t.accountId);
         const b = t1?.books.find((b) => b.isDefault && b.mayWrite) ?? t1?.books.find((b) => b.mayWrite);
@@ -491,6 +503,28 @@
     const words = (name ?? "").trim().split(/\s+/).filter((w) => w !== "");
     if (words.length === 0) return { given: "", surname: "" };
     return { given: words[0] ?? "", surname: words.slice(1).join(" ") };
+  }
+
+  /**
+   * New contact (card ux-120, Q3): in the open book when it can be changed,
+   * otherwise in the default account's writable book (as Add to contacts),
+   * else the first writable book.
+   */
+  function newContact() {
+    if (dirAccount === null && canWrite) {
+      startNew();
+      return;
+    }
+    const writable = (t: Tree) => t.books.find((b) => b.isDefault && b.mayWrite) ?? t.books.find((b) => b.mayWrite);
+    const home = tree.find((t) => t.account.isDefault && writable(t)) ?? tree.find((t) => writable(t));
+    const b = home ? writable(home) : undefined;
+    if (!home || !b) {
+      error = "No address book can be changed.";
+      return;
+    }
+    dirAccount = null;
+    pickBook(home.account.id, b.id, null);
+    startNew();
   }
 
   function startNew(initial?: Partial<ContactInput>) {
@@ -704,6 +738,8 @@
   }
 
   const canWrite = $derived(book?.mayWrite ?? false);
+  /** Some address book can be changed: New contact goes there when the open one cannot (card ux-120, Q3). */
+  const anyWritable = $derived(tree.some((t) => t.books.some((b) => b.mayWrite)));
   const busy = $derived(mode !== "view");
 
   const commands = $derived.by(() => {
@@ -712,9 +748,10 @@
       id: "new-contact",
       label: "New contact",
       icon: "plus",
-      title: "New contact",
-      disabled: !canWrite || busy,
-      run: () => startNew(),
+      title: `New contact (${shortcutLabel("new", IS_MAC)})`,
+      disabled: !anyWritable || busy,
+      run: () => newContact(),
+      menu: newMenu?.({ group: dirAccount === null && canWrite }),
     };
     const hasOne = c !== null && !busy;
     const groups1: Command[] = [

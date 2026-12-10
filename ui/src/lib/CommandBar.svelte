@@ -1,5 +1,16 @@
 <script lang="ts" module>
   import type { IconName } from "./Icon.svelte";
+  import type { MenuItem } from "./ContextMenu.svelte";
+
+  /** The menu of the split arrow on the primary command (card ux-120). */
+  export interface SplitMenu {
+    /** The menu's accessible name ("New items"). */
+    label: string;
+    /** Built when the menu opens. */
+    items: () => MenuItem[] | Promise<MenuItem[]>;
+    /** Every item is dimmed: the arrow is too. */
+    disabled?: boolean;
+  }
 
   /** One command of the bar; `anchor` is the button, for commands that open a menu under it. */
   export interface Command {
@@ -19,6 +30,8 @@
     overflowOnly?: boolean;
     /** Trailing only: stays in the bar when it is cut (My Day, card ux-118). */
     keep?: boolean;
+    /** Primary only: a split arrow beside the button that opens this menu (card ux-120); it never goes into More. */
+    menu?: SplitMenu;
     /** `hidden` is given to More: the commands that did not fit, in bar order (card ux-67). */
     run: (anchor: HTMLElement, hidden?: Command[]) => void;
   }
@@ -27,6 +40,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import ContextMenu from "./ContextMenu.svelte";
   import { rovingToolbar } from "./roving";
   import { hiddenFor, type BarModel } from "./commandFit";
 
@@ -55,6 +69,51 @@
   } = $props();
 
   let bar = $state<HTMLElement | null>(null);
+
+  /** The split arrow's open menu, placed under the primary button (card ux-120). */
+  let splitMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let arrow = $state<HTMLButtonElement | null>(null);
+  /** The pointer went down on the arrow while its menu was open: that press closes it, the click must not open it again. */
+  let pressedOpen = false;
+  /** The menu is 292 px wide: room for the short reason of a dimmed item (#mail-newmenu-spec). */
+  const SPLIT_MENU_WIDTH = 292;
+
+  async function openSplit() {
+    const m = primary.menu;
+    if (!m || !arrow || m.disabled) return;
+    const built = await m.items();
+    const box = (arrow.parentElement ?? arrow).getBoundingClientRect();
+    splitMenu = {
+      x: box.left,
+      y: box.bottom + 4,
+      // The menu closes before the item runs.
+      items: built.map((it) => ({
+        ...it,
+        onselect: () => {
+          splitMenu = null;
+          it.onselect();
+        },
+      })),
+    };
+  }
+
+  function arrowClick() {
+    if (pressedOpen || splitMenu) {
+      pressedOpen = false;
+      splitMenu = null;
+      return;
+    }
+    void openSplit();
+  }
+
+  function arrowKey(e: KeyboardEvent) {
+    // Down opens the menu as Enter and Space do; it must not reach the window's next-message key.
+    if (e.key === "ArrowDown" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!splitMenu) void openSplit();
+    }
+  }
   /** Ids of the commands that did not fit, hidden from the bar and listed first in More's menu. */
   let hidden = $state<ReadonlySet<string>>(new Set());
 
@@ -106,6 +165,11 @@
   }
 
   onMount(() => {
+    // Registered before the menu's own capture listener, so it runs first and sees the menu still open.
+    const press = (e: PointerEvent) => {
+      pressedOpen = splitMenu !== null && arrow !== null && arrow.contains(e.target as Node);
+    };
+    window.addEventListener("pointerdown", press, true);
     const resized = new ResizeObserver(fit);
     if (bar) resized.observe(bar);
     // Density and the Ribbon or Simplified form change the size of every button.
@@ -113,6 +177,7 @@
     changed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-density", "data-command-bar"] });
     fit();
     return () => {
+      window.removeEventListener("pointerdown", press, true);
       resized.disconnect();
       changed.disconnect();
     };
@@ -141,7 +206,26 @@
 {/snippet}
 
 <div class="bar" role="toolbar" aria-label={label} aria-orientation="horizontal" use:rovingToolbar bind:this={bar}>
-  {@render button(primary, "primary new")}
+  {#if primary.menu}
+    <!-- One command for the fit: the arrow belongs to the button and never goes into More (card ux-120). -->
+    <span class="split" data-command={primary.id}>
+      <button class="primary new main" title={primary.title} disabled={primary.disabled} onclick={(e) => primary.run(e.currentTarget)}
+        ><span class="glyph"><Icon name={primary.icon} /></span><span class="text">{primary.label}</span></button
+      ><button
+        bind:this={arrow}
+        class="primary arrow"
+        aria-label="More new items"
+        title="More new items"
+        aria-haspopup="menu"
+        aria-expanded={splitMenu !== null}
+        disabled={primary.menu.disabled}
+        onclick={arrowClick}
+        onkeydown={arrowKey}><Icon name="chevronDown" size={14} /></button
+      >
+    </span>
+  {:else}
+    {@render button(primary, "primary new")}
+  {/if}
   {#if sync}
     {@render button(sync, "quiet cmd sync")}
   {/if}
@@ -158,6 +242,12 @@
     {@render button(more, "quiet cmd more")}
   {/if}
 </div>
+{#if splitMenu && primary.menu}
+  <!-- Outside the toolbar, so its items are not part of the bar's arrow-key ring; its keys stay with it. -->
+  <div class="split-menu" role="presentation" onkeydown={(e) => e.stopPropagation()}>
+    <ContextMenu x={splitMenu.x} y={splitMenu.y} items={splitMenu.items} label={primary.menu.label} width={SPLIT_MENU_WIDTH} typeahead onclose={() => (splitMenu = null)} />
+  </div>
+{/if}
 
 <style>
   .bar {
@@ -185,6 +275,38 @@
   .new :global(.icon) {
     width: 18px;
     height: 18px;
+  }
+  /* The split button (card ux-120, #mail-newmsg-b): the main part and a 30 px arrow, one command for the fit. */
+  .split {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-right: var(--space-3);
+  }
+  .split > .main {
+    margin-right: 0;
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .split > .arrow {
+    flex-shrink: 0;
+    width: 30px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    border-left: 1px solid color-mix(in srgb, var(--accent-text) 30%, transparent);
+  }
+  .split > .arrow[aria-expanded="true"]:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    border-left-color: color-mix(in srgb, var(--accent-text) 30%, transparent);
+  }
+  .split > .arrow:disabled {
+    border-left-color: var(--line);
+  }
+  .split-menu {
+    display: contents;
   }
   .sep {
     flex-shrink: 0;
@@ -284,6 +406,13 @@
     margin-right: 0;
     padding: 0 var(--space-5);
     font-size: var(--text-md);
+  }
+  :global(:root[data-command-bar="simplified"]) .split {
+    margin-right: 0;
+  }
+  :global(:root[data-command-bar="simplified"]) .split > .arrow {
+    width: 24px;
+    min-height: var(--control-h);
   }
   :global(:root[data-command-bar="simplified"]) .new :global(.icon) {
     width: 16px;

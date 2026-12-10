@@ -32,6 +32,8 @@
     heading?: boolean;
     /** Quiet text after the label ("09:00" beside New event in Month, card ux-117). */
     note?: string;
+    /** Tooltip of the row: the full reason a dimmed item cannot be used (card ux-120). */
+    title?: string;
     onselect: () => void;
   }
 
@@ -41,12 +43,18 @@
     items,
     label,
     onclose,
+    width,
+    typeahead = false,
   }: {
     x: number;
     y: number;
     items: MenuItem[];
     label: string;
     onclose: () => void;
+    /** A fixed width in px (the New menu, card ux-120); otherwise the menu fits its items. */
+    width?: number;
+    /** A letter moves to the next item that starts with it (the New menu, card ux-120). */
+    typeahead?: boolean;
   } = $props();
 
   // Escape or Tab gives the focus back to the button that opened the menu.
@@ -159,6 +167,18 @@
     } else if (e.key === "Tab") {
       e.preventDefault();
       onclose();
+    } else if (typeahead && !inSub && e.key.length === 1 && e.key.trim() !== "" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Dimmed items have no button here, so they are skipped.
+      const key = e.key.toLowerCase();
+      const n = list.length;
+      for (let step = 1; step <= n; step++) {
+        const b = list[(i + step + n) % n];
+        if (b && items[indexOf(b)]?.label.toLowerCase().startsWith(key)) {
+          e.preventDefault();
+          b.focus();
+          break;
+        }
+      }
     }
   }
 
@@ -189,6 +209,8 @@
   aria-label={label}
   style:left="{left}px"
   style:top="{top}px"
+  style:width={width === undefined ? undefined : `${width}px`}
+  style:box-sizing={width === undefined ? undefined : "border-box"}
   onkeydown={keydown}
   oncontextmenu={(e) => e.preventDefault()}
 >
@@ -198,7 +220,7 @@
     {#if item.heading}
       <li role="presentation" class="heading">{item.label}</li>
     {:else}
-    <li role="none">
+    <li role="none" title={item.title}>
       <button
         data-i={i}
         role={item.checked === undefined ? "menuitem" : item.radio ? "menuitemradio" : "menuitemcheckbox"}
@@ -349,6 +371,9 @@
   button:focus-visible .note,
   button:hover:not(:disabled) .note {
     color: inherit;
+  }
+  button:disabled .note {
+    color: var(--text-disabled);
   }
   .text {
     display: inline-flex;

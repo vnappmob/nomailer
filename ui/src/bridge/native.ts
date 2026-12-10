@@ -370,7 +370,7 @@ export const nativeBridge: CoreBridge = {
   openMessageWindow: (emailId) => invokeChecked<void>("open_message", { emailId }),
   closeMessageWindow: () => invokeChecked<void>("close_message", {}),
   hasComposerWindow: true,
-  openComposer: (draftId) => invoke<void>("open_composer", { draftId }),
+  openComposer: (draftId, open) => invoke<void>("open_composer", { draftId, open: open ?? null }),
   closeComposer: () => invoke<void>("close_composer"),
   onComposerCloseRequested: (handler) => windowListen<null>("composer-close-requested", () => handler()),
   onComposerClosed: (handler) => listen("composer-closed", () => handler()),
