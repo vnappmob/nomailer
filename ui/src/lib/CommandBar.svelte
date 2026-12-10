@@ -32,7 +32,8 @@
 
   /**
    * The command bar under the title bar (D28): the primary command first,
-   * then groups separated by a line, and trailing commands at the far end.
+   * then groups separated by a line, and trailing commands flush with the
+ * right edge (card ux-119).
    * Ribbon (icon over label) or simplified (icon beside label) follows
    * `data-command-bar` on the root element; see docs/06-design-system.md.
    * The bar never scrolls or clips a button: commands that do not fit go into
@@ -62,6 +63,13 @@
   /** In bar order: Sync, the groups, the trailing commands. */
   const inBarOrder = $derived([...(sync ? [sync] : []), ...groups.flat(), ...others]);
   const hiddenCommands = $derived(inBarOrder.filter((c) => hidden.has(c.id)));
+  /**
+   * The first trailing command still in the bar: its automatic left margin is
+   * the flexible space of the approved screens (`<span class="fill">`, card
+   * ux-119), which pushes the trailing group to the right edge and is zero
+   * when the bar is full, so the fit below never counts it.
+   */
+  const endId = $derived(others.find((c) => !hidden.has(c.id))?.id ?? more?.id);
 
   /** Measures every command in place, then hides the ones that do not fit. */
   function fit() {
@@ -69,12 +77,14 @@
     // Everything is shown while it is measured; the same task puts the classes back, before any paint.
     const cut = [...bar.querySelectorAll<HTMLElement>(".cut")];
     for (const e of cut) e.classList.remove("cut");
-    // With its margins: the primary button keeps room after it.
+    // With its margins: the primary button keeps room after it. The automatic left margin of
+    // the first trailing command is free space, not width, so it is left out.
     const width = (id: string) => {
       const el = bar!.querySelector<HTMLElement>(`[data-command="${CSS.escape(id)}"]`);
       if (!el) return 0;
       const m = getComputedStyle(el);
-      return el.getBoundingClientRect().width + parseFloat(m.marginLeft) + parseFloat(m.marginRight);
+      const left = el.classList.contains("end") ? 0 : parseFloat(m.marginLeft);
+      return el.getBoundingClientRect().width + left + parseFloat(m.marginRight);
     };
     const style = getComputedStyle(bar);
     const sepEl = bar.querySelector<HTMLElement>(".sep");
@@ -119,6 +129,7 @@
   <button
     class={cls}
     class:danger={c.danger}
+    class:end={c.id === endId}
     class:cut={c.overflowOnly ? hidden.size === 0 : hidden.has(c.id)}
     data-command={c.id}
     title={c.id === "more" && hidden.size > 0 ? `More commands (${hidden.size} hidden)` : c.title}
@@ -185,6 +196,10 @@
   /* A command that does not fit moves into More; it keeps its place in the order, so it comes back as the window widens. */
   .cut {
     display: none !important;
+  }
+  /* The flexible space before the trailing group (card ux-119). */
+  .end {
+    margin-left: auto;
   }
   .more {
     position: relative;

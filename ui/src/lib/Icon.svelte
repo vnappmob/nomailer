@@ -41,6 +41,8 @@
     imageOff: "<rect x='2' y='2.5' width='12' height='11' rx='1.5'/><path d='m2.5 11 3.5-3.5 3 3 1.5-1.5 3 3M1.5 1.5l13 13'/>",
     plus: "<path d='M8 3v10M3 8h10'/>",
     calendarAdd: "<rect x='2.25' y='3.25' width='11.5' height='10.5' rx='1.5'/><path d='M2.25 6.25h11.5M5.5 1.75v3M10.5 1.75v3M8 8.25v3.5M6.25 10h3.5'/>",
+    /** My Day (card ux-119; the `today` icon of the approved screen #md-pane). */
+    today: "<rect x='1.75' y='2.75' width='12.5' height='11.5' rx='1.75'/><path d='M1.75 6.25h12.5'/><circle cx='8' cy='10' r='1.6' fill='currentColor' stroke='none'/>",
     calendarAllDay: "<rect x='2.25' y='3.25' width='11.5' height='10.5' rx='1.5'/><path d='M2.25 6.25h11.5M5.5 1.75v3M10.5 1.75v3'/><rect x='4.5' y='8.5' width='7' height='2.5' rx='.75'/>",
     meeting: "<circle cx='6' cy='6' r='2.25'/><path d='M2 13.25c.5-2.2 2-3.25 4-3.25s3.5 1.05 4 3.25'/><circle cx='11.5' cy='5.5' r='1.75'/><path d='M11 9.6c1.6 0 2.7.9 3.1 2.6'/>",
     bell: "<path d='M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11z'/><path d='M6.5 14a1.5 1.5 0 0 0 3 0'/>",
