@@ -4166,7 +4166,7 @@
       {
         id: "myDay",
         label: "My Day",
-        icon: "calendar",
+        icon: "today",
         title: `My Day (${IS_MAC ? "⇧⌘Y" : "Ctrl+Shift+Y"})`,
         pressed: myDayDocked || myDayOverlay,
         keep: true,
