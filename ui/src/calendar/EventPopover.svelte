@@ -29,7 +29,8 @@
     /** The custom properties of the event's calendar. */
     colourStyle: string;
     onedit: () => void;
-    ondelete: () => void;
+    /** Absent in a read-only place (My Day in Mail, card ux-118): no Delete, and the main button opens the event in Calendar. */
+    ondelete?: () => void;
     onclose: () => void;
     /** Dismisses the refused answer shown above the answer buttons (card ux-87). */
     ondismissrefused?: (id: number, accountId: number) => void;
@@ -177,8 +178,12 @@
   {/if}
   {#if error}<p class="error small">{error}</p>{/if}
   <div class="actions">
-    <button class="danger" onclick={ondelete} disabled={event !== null && !event.mayDelete}>Delete</button>
-    <button class="primary" onclick={onedit}>{event && !event.mayWrite ? "Open" : "Edit"}</button>
+    {#if ondelete}
+      <button class="danger" onclick={ondelete} disabled={event !== null && !event.mayDelete}>Delete</button>
+      <button class="primary" onclick={onedit}>{event && !event.mayWrite ? "Open" : "Edit"}</button>
+    {:else}
+      <button class="primary" onclick={onedit}>Open in Calendar</button>
+    {/if}
   </div>
 </div>
 

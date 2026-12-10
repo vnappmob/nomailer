@@ -41,6 +41,9 @@
     onaccount,
     onaccountmenu,
     onreorder,
+    onpeekenter,
+    onpeekleave,
+    onpeekopen,
   }: {
     current: Module;
     /** The account Mail is filtered on, or null for every account (D53). */
@@ -58,6 +61,12 @@
     onaccountmenu?: (id: number, x: number, y: number) => void;
     /** An icon was dragged to a new place: the account ids in the new order. */
     onreorder?: (ids: number[]) => void;
+    /** The pointer came onto the Calendar button (the calendar peek, card ux-118). */
+    onpeekenter?: () => void;
+    /** The pointer left the Calendar button. */
+    onpeekleave?: () => void;
+    /** Right-click, Shift+F10 or the Menu key on the Calendar button: the peek at once, with the focus in it. */
+    onpeekopen?: (box: DOMRect) => void;
   } = $props();
 
   // ---- dragging an icon to reorder the accounts ------------------------------
@@ -200,7 +209,26 @@
         class="item"
         class:active={current === m.id}
         aria-current={current === m.id ? "page" : undefined}
+        data-rail={m.id}
         onclick={() => onselect(m.id)}
+        onpointerenter={m.id === "calendar" ? () => onpeekenter?.() : undefined}
+        onpointerleave={m.id === "calendar" ? () => onpeekleave?.() : undefined}
+        oncontextmenu={m.id === "calendar"
+          ? (e) => {
+              e.preventDefault();
+              onpeekopen?.((e.currentTarget as HTMLElement).getBoundingClientRect());
+            }
+          : undefined}
+        onkeydown={m.id === "calendar"
+          ? (e) => {
+              if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+                e.preventDefault();
+                // The window's handler would open the message menu for the same key.
+                e.stopPropagation();
+                onpeekopen?.((e.currentTarget as HTMLElement).getBoundingClientRect());
+              }
+            }
+          : undefined}
       >
         <Icon name={m.icon} size={18} />{m.label}
       </button>

@@ -17,6 +17,8 @@
     hint?: string;
     /** More only: shown only while commands are hidden in it (a bar that has no menu of its own). */
     overflowOnly?: boolean;
+    /** Trailing only: stays in the bar when it is cut (My Day, card ux-118). */
+    keep?: boolean;
     /** `hidden` is given to More: the commands that did not fit, in bar order (card ux-67). */
     run: (anchor: HTMLElement, hidden?: Command[]) => void;
   }
@@ -86,7 +88,7 @@
       moreAlways: more !== undefined && more.overflowOnly !== true,
       sync: sync ? { id: sync.id, width: width(sync.id) } : undefined,
       groups: groups.map((g) => g.map((c) => ({ id: c.id, width: width(c.id) }))),
-      trailing: others.map((c) => ({ id: c.id, width: width(c.id) })),
+      trailing: others.map((c) => ({ id: c.id, width: width(c.id), keep: c.keep })),
     };
     const next = hiddenFor(model);
     for (const e of cut) e.classList.add("cut");

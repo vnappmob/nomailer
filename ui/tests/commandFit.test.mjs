@@ -125,3 +125,10 @@ test("More's menu: hidden commands, a separator, then More's own items", () => {
   assert.equal(menu[1].separator, true);
   assert.equal(menu[2].separator, undefined);
 });
+
+test("a kept trailing command (My Day, ux-118) never leaves the bar", () => {
+  const m = { ...mail(300), trailing: [{ id: "myDay", width: 64, keep: true }] };
+  const hidden = hiddenFor(m);
+  assert.equal(hidden.has("myDay"), false);
+  assert.ok(hidden.has("autoReplies"));
+});

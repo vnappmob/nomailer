@@ -65,7 +65,8 @@ export type ShortcutAction =
   | "saveDraft"
   | "addressBook"
   | "closeComposer"
-  | "newFolder";
+  | "newFolder"
+  | "myDay";
 
 export interface Binding {
   /** `KeyboardEvent.key`, compared case-insensitively. */
@@ -230,6 +231,14 @@ export const SHORTCUTS: Shortcut[] = [
     mac: [{ key: "3", mod: true }],
     other: [{ key: "3", mod: true }],
     verifiedAgainstOutlook: false,
+  },
+  {
+    action: "myDay",
+    label: "Show or hide My Day",
+    mac: [{ key: "y", mod: true, shift: true }],
+    other: [{ key: "y", mod: true, shift: true }],
+    verifiedAgainstOutlook: false,
+    note: "Card ux-118 (decided 2026-12-10). Whether Ctrl+Shift+Y collides with a system shortcut on Windows or Linux is unverified.",
   },
   {
     action: "viewDay",

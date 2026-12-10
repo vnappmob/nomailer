@@ -52,6 +52,7 @@ export const GROUP_OF: Record<ShortcutAction, ShortcutGroup> = {
   goMail: "Navigation",
   goCalendar: "Navigation",
   goContacts: "Navigation",
+  myDay: "Navigation",
   viewDay: "Calendar",
   viewWorkWeek: "Calendar",
   viewWeek: "Calendar",
