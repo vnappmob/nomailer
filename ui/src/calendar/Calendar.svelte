@@ -15,6 +15,7 @@
     startOfDay,
     step,
     todayAnchor,
+    keepDays,
     viewDays,
     type View,
     setWeekStart,
@@ -454,7 +455,11 @@
   }
   const several = $derived(shownGroups.length > 1);
 
-  const days = $derived(viewDays(view, anchor, prefs.weekStart));
+  // The same array while the period is the same: reading Settings again
+  // (on focus, a storage event or a change in Settings) replaces `prefs`,
+  // and a new array would drop a block waiting for its title (card rel-09).
+  let shownDays: Date[] | null = null;
+  const days = $derived.by(() => (shownDays = keepDays(shownDays, viewDays(view, anchor, prefs.weekStart))));
   const shownCalendars = $derived(new Set(calendars.filter(isShown).map((c) => c.id)));
   const visible = $derived(occurrences.filter((o) => o.calendarIds.some((id) => shownCalendars.has(id))));
   /** A calendar's place in the list: its preset colour when it has none. */

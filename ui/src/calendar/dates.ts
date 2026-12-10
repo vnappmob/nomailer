@@ -105,6 +105,17 @@ export function viewDays(view: View, anchor: Date, weekStart: WeekStart = defaul
 }
 
 /**
+ * `next` unless it holds the same days as `prev`, then `prev`: the views
+ * clear what is in progress (a block waiting for its title, a selection)
+ * when the array of days changes, so a recomputation that lands on the same
+ * period (Settings read again when the window regains focus) must keep it.
+ */
+export function keepDays(prev: Date[] | null, next: Date[]): Date[] {
+  if (prev && prev.length === next.length && prev.every((d, i) => d.getTime() === next[i]?.getTime())) return prev;
+  return next;
+}
+
+/**
  * Where a view opens for "today" (on opening the calendar, Today, and a view
  * change while on today; ux-02 F23): today, except that Work week and Week
  * on a Saturday or Sunday open on the coming week, whose working days are

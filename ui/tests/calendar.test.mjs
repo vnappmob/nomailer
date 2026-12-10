@@ -9,6 +9,7 @@ import {
   colourIndex,
   isAllDayLike,
   isoWeek,
+  keepDays,
   layoutDay,
   localText,
   monthWeeks,
@@ -37,6 +38,18 @@ test("weeks start on Monday and views cover the right days", () => {
   assert.equal(month.length % 7, 0);
   assert.equal(localText(month[0]), "2026-10-26T00:00:00");
   assert.equal(monthWeeks(sat).length, 6);
+});
+
+test("the days of the same period keep their array (rel-09)", () => {
+  const thu = d(2026, 12, 10);
+  const shown = viewDays("week", thu);
+  assert.equal(keepDays(shown, viewDays("week", thu)), shown);
+  assert.equal(keepDays(shown, viewDays("week", d(2026, 12, 12))), shown);
+  const next = viewDays("week", d(2026, 12, 17));
+  assert.equal(keepDays(shown, next), next);
+  const work = viewDays("workweek", thu);
+  assert.equal(keepDays(shown, work), work);
+  assert.equal(keepDays(null, work), work);
 });
 
 test("stepping moves by the view's length", () => {
