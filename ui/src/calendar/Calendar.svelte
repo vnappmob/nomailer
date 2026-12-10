@@ -1640,6 +1640,8 @@
     position: relative;
     display: flex;
     align-items: center;
+    /* Left after the colour bar, as Mail's folder pane; the standard button centres. */
+    justify-content: flex-start;
     gap: var(--space-2);
     width: 100%;
     min-height: 32px;

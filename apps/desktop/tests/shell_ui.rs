@@ -615,6 +615,13 @@ mod mac {
         );
         check(
             handle,
+            "side panes: the info strip spans the Calendar and Contacts panes alike and its popover is never covered (ux-122)",
+            "index.html",
+            include_str!("shell_ui/pane-info.init.js"),
+            include_str!("shell_ui/pane-info.js"),
+        );
+        check(
+            handle,
             "command bar: New message is 40 px high in the Ribbon; a narrow window has no scroll and More holds the hidden commands (ux-67)",
             "index.html",
             "",

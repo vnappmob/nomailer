@@ -12,8 +12,9 @@
    *
    * Opens on hover (after 300 ms) or click; a click keeps it open until a
    * click outside or Escape, which returns focus to the button. The popover
-   * is a non-modal dialog placed above the button with fixed coordinates, so
-   * the scrolling pane does not clip it. The same sentences are in a hidden
+   * is a non-modal dialog in `body`, placed above the button with fixed
+   * coordinates, so neither the scrolling pane nor the content beside it
+   * covers it. The same sentences are in a hidden
    * description the list points at with `aria-describedby`.
    */
   let {
@@ -22,7 +23,7 @@
     notes,
     accent = false,
     onsettings,
-    bleed = "0",
+    bleed = "0px",
   }: {
     /** Prefix of the element ids, unique in the window. */
     id: string;
@@ -32,7 +33,8 @@
     accent?: boolean;
     /** Opens the settings of an account ("Account settings…"). */
     onsettings?: (accountId: number) => void;
-    /** The padding of the scrolling pane around the strip, so it spans the pane and sticks to its foot. */
+    /** The padding of the scrolling pane around the strip, so it spans the pane and sticks to its foot: WebKit keeps a sticky box inside the
+     * pane's padding, hence the negative `bottom` too. A length or a `var()`. */
     bleed?: string;
   } = $props();
 
@@ -86,13 +88,22 @@
     if (button?.contains(t) || pop?.contains(t)) return;
     close(false);
   }
+  /**
+   * The popover lives in `body` (card ux-122): the sticky strip is a stacking
+   * context, so inside it the popover's z-index only counts within the strip,
+   * and in Calendar the grid, painted later, covered the part beyond the pane.
+   */
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
+  }
   onDestroy(() => clearTimeout(timer));
 </script>
 
 <svelte:window onpointerdown={outside} onresize={() => open && void position()} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="foot" data-pane-info onpointerenter={enter} onpointerleave={leave} onkeydown={keydown} style:margin="0 -{bleed} -{bleed}">
+<div class="foot" data-pane-info onpointerenter={enter} onpointerleave={leave} onkeydown={keydown} style:margin="0 calc(-1 * {bleed}) calc(-1 * {bleed})" style:bottom="calc(-1 * {bleed})">
   <button
     bind:this={button}
     type="button"
@@ -114,11 +125,13 @@
       tabindex="-1"
       aria-label={label.split(":")[0]}
       bind:this={pop}
+      use:portal
       style:left={place ? `${place.left}px` : undefined}
       style:bottom={place ? `${place.bottom}px` : undefined}
       style:visibility={place ? undefined : "hidden"}
       onpointerenter={enter}
       onpointerleave={leave}
+      onkeydown={keydown}
     >
       <ul>
         {#each notes as n (n.accountId)}
