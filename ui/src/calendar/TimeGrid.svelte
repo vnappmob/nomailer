@@ -25,6 +25,19 @@
     type Slot,
   } from "./directKeys";
   import { PendingMarks } from "./pendingMark";
+  import {
+    DAY_EVENT_START,
+    clickSlot,
+    dayRange,
+    emptyMenu,
+    hintFits,
+    inSlot,
+    isMenuKey,
+    shiftClickSlot,
+    slotHint,
+    startsEvent,
+  } from "./emptyTime";
+  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
   import DragTip from "./DragTip.svelte";
   import KeyHint from "./KeyHint.svelte";
   import QuickStrip from "./QuickStrip.svelte";
@@ -39,7 +52,10 @@
    * the editor (card ux-114, "Rules for every drag on the calendar"). The
    * all-day row takes the same drags by whole days: dragging on empty space
    * makes an all-day event, the left and right edges of a bar extend or
-   * shorten it, and dragging the bar moves it (slice 2).
+   * shorten it, and dragging the bar moves it (slice 2). A plain click on
+   * empty time selects its half hour, Shift+click extends it within the day,
+   * typing or Enter starts an event there, and a right-click opens the menu of
+   * empty time; the all-day row selects whole days the same way (card ux-117).
    */
   let {
     days,
@@ -63,6 +79,7 @@
     oncopy,
     onresize,
     onquickcreate,
+    onnewmeeting,
   }: {
     days: Date[];
     occurrences: Occurrence[];
@@ -96,6 +113,8 @@
     onquickcreate?: (start: Date, end: Date, title: string, calendarId: number, allDay: boolean) => void;
     /** Opens the event's context menu at a point (right-click, Shift+F10 or the Menu key; card ux-112). */
     onmenu?: (o: Occurrence, x: number, y: number) => void;
+    /** New meeting in the menu of empty time: the editor with these times, the attendees field focused (card ux-117). */
+    onnewmeeting?: (start: Date, end: Date, allDay: boolean) => void;
   } = $props();
 
   /** The context menu of an event: at the pointer, or under the event when a key opened it. */
@@ -198,6 +217,10 @@
     copy: boolean;
     /** The pointer is outside the grid: release cancels. */
     outside: boolean;
+    /** Shift was held at the press: a click extends the selection (card ux-117). */
+    shift: boolean;
+    /** The selection when the press began, for a click that extends it. */
+    prev: Selection;
   }
 
   let g = $state<Gesture | null>(null);
@@ -218,6 +241,8 @@
     top: number;
     /** The columns of a bar made in the all-day row; null for a block in the time grid. */
     ad: { first: number; last: number } | null;
+    /** The selection the block was started from: Escape gives it back (card ux-117). */
+    from: Selection | null;
   } | null>(null);
   let quickInput = $state<HTMLInputElement | null>(null);
 
@@ -382,9 +407,10 @@
   function begin(kind: Kind, e: PointerEvent, o: Occurrence | null, day: number, el: HTMLElement | null, first = 0, last = 0) {
     if (e.button !== 0) return;
     quick = null;
-    slot = null;
+    const prev: Selection = { slot, anchor, ad: adSel };
+    clearSelection();
     fromKeys = false;
-    g = { kind, o, key: o ? keyOf(o) : "", el, day, first, last, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
+    g = { kind, o, key: o ? keyOf(o) : "", el, day, first, last, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false, shift: e.shiftKey, prev };
     try {
       const el = e.currentTarget as HTMLElement;
       el.setPointerCapture(e.pointerId);
@@ -456,6 +482,8 @@
     if (!cur) return;
     if (!cur.moved) {
       if (cur.o && cur.el) onselect(cur.o, cur.el);
+      else if (cur.kind === "create") selectAt(cur.day, minutesAt(cur.y0), cur.shift, cur.prev);
+      else if (cur.kind === "adcreate") selectDay(cur.day, cur.shift, cur.prev);
       return;
     }
     if (isAd(cur.kind)) {
@@ -511,11 +539,18 @@
   }
 
   function pressAdEmpty(e: PointerEvent) {
-    if (e.target !== e.currentTarget || !canCreate) return;
+    if (e.target !== e.currentTarget) return;
+    // The row is outside the focusable grid: a press would move the focus away and drop the selection (card ux-117).
+    e.preventDefault();
+    // Without a calendar to write to, a click still selects (for the keys) but nothing is dragged.
+    if (!canCreate) {
+      if (e.button === 0) selectDay(adDayAt(e.clientX), e.shiftKey, { slot, anchor, ad: adSel });
+      return;
+    }
     begin("adcreate", e, null, adDayAt(e.clientX), null);
   }
 
-  async function openQuickAd(first: number, last: number) {
+  async function openQuickAd(first: number, last: number, from: Selection | null = null, text = "") {
     const STRIP = 316;
     const width = adEl?.clientWidth ?? 0;
     const left = (first / days.length) * width + (alldayEl && adEl ? adEl.getBoundingClientRect().left - alldayEl.getBoundingClientRect().left : 0);
@@ -528,9 +563,12 @@
       left: Math.max(0, Math.min(left, (alldayEl?.clientWidth ?? width) - STRIP)),
       top: 0,
       ad: { first, last },
+      from,
     };
+    if (text) quick.title = text;
     await tick();
     quickInput?.focus();
+    if (text) quickInput?.setSelectionRange(text.length, text.length);
   }
 
   function down(e: PointerEvent, o: Occurrence, day: number) {
@@ -543,11 +581,15 @@
   }
 
   function pressEmpty(e: PointerEvent, day: number) {
-    if (e.target !== e.currentTarget || !canCreate) return;
+    if (e.target !== e.currentTarget) return;
+    if (!canCreate) {
+      if (e.button === 0) selectAt(day, minutesAt(e.clientY), e.shiftKey, { slot, anchor, ad: adSel });
+      return;
+    }
     begin("create", e, null, day, null);
   }
 
-  async function openQuick(day: number, start: number, end: number) {
+  async function openQuick(day: number, start: number, end: number, from: Selection | null = null) {
     const box = columnsEl?.getBoundingClientRect();
     const width = columnsEl?.clientWidth ?? 0;
     const STRIP = 316;
@@ -562,6 +604,7 @@
       left: Math.max(0, Math.min(colLeft, width - STRIP)),
       top: box && top + 84 > 24 * HOUR ? (start / 60) * HOUR - 90 : top,
       ad: null,
+      from,
     };
     await tick();
     quickInput?.focus();
@@ -593,7 +636,13 @@
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      const from = quick?.from ?? null;
       quick = null;
+      if (from) {
+        slot = from.slot;
+        anchor = from.anchor;
+        adSel = from.ad;
+      }
       backToGrid();
     } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
@@ -649,7 +698,7 @@
   }
   let kb = $state<KeyMove | null>(null);
   let kbTimer = 0;
-  /** The cursor over free time, drawn after the first arrow key on the grid. */
+  /** The selected free time: the keys' cursor, or the half hour (or range of one day) a click chose (card ux-117). */
   let slot = $state<Slot | null>(null);
   /** What a screen reader hears after each key. */
   let announced = $state("");
@@ -752,7 +801,8 @@
     void days;
     untrack(() => {
       commitKb(false);
-      slot = null;
+      clearSelection();
+      slotMenu = null;
     });
   });
 
@@ -783,40 +833,212 @@
     }
   }
 
+  const hintText = (allDay: boolean) => (canCreate ? `. Type to add ${allDay ? "an all-day event" : "an event"}, or press Enter.` : "");
+
   function slotText(s: Slot): string {
-    return `${dayLabel(at(s.day, s.start))}, ${time(at(s.day, s.start))} to ${time(at(s.day, s.end))}, free`;
+    const day = new Date(at(s.day, s.start)).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    return `${day}, ${time(at(s.day, s.start))} to ${time(at(s.day, s.end))}, empty${hintText(false)}`;
+  }
+
+  // ---- selecting empty time with the pointer (card ux-117) --------------------------
+  //
+  // One selection for the pointer and the keys: a click puts the slot cursor
+  // where the pointer is and the arrow keys go on from there. A click never
+  // writes; typing, Enter, a double-click or a menu command starts an event.
+
+  interface Selection {
+    slot: Slot | null;
+    /** Where a Shift+click extends from: the slot a plain click chose. */
+    anchor: Slot | null;
+    ad: { anchor: number; first: number; last: number } | null;
+  }
+  let anchor: Slot | null = null;
+  /** The days selected in the all-day row. */
+  let adSel = $state<{ anchor: number; first: number; last: number } | null>(null);
+  /** The menu of empty time, at a point, for the selected slot or days. */
+  let slotMenu = $state<{ x: number; y: number; place: "timed" | "allday" } | null>(null);
+
+  function clearSelection() {
+    slot = null;
+    anchor = null;
+    adSel = null;
+  }
+
+  function focusGrid() {
+    if (document.activeElement !== scroller) scroller?.focus({ preventScroll: true });
+  }
+
+  function selectAt(day: number, minutes: number, shift: boolean, prev: Selection) {
+    let s: Slot;
+    if (shift) {
+      s = shiftClickSlot(prev.anchor, prev.slot, day, minutes);
+      anchor = prev.anchor && prev.anchor.day === day ? prev.anchor : s;
+    } else if (inSlot(prev.slot, day, minutes)) {
+      // A click on the selection again changes nothing.
+      s = prev.slot!;
+      anchor = prev.anchor;
+    } else {
+      s = clickSlot(day, minutes);
+      anchor = s;
+    }
+    slot = s;
+    adSel = null;
+    announced = slotText(s);
+    focusGrid();
+  }
+
+  function selectDay(day: number, shift: boolean, prev: Selection) {
+    const r = dayRange(prev.ad?.anchor ?? null, day, shift);
+    slot = null;
+    anchor = null;
+    adSel = r;
+    announced = `${spanLabel(dayOf(r.first), dayOf(r.last))}, all day, empty${hintText(true)}`;
+    focusGrid();
+  }
+
+  /** Right-click on empty time: the slot under the pointer is selected first (a range it is inside stays), then the menu opens there. */
+  function emptyMenuAt(e: MouseEvent, day: number) {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    quick = null;
+    const minutes = minutesAt(e.clientY);
+    if (!inSlot(slot, day, minutes)) selectAt(day, minutes, false, { slot: null, anchor: null, ad: null });
+    focusGrid();
+    slotMenu = { x: e.clientX, y: e.clientY, place: "timed" };
+  }
+
+  function adMenuAt(e: MouseEvent) {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    quick = null;
+    const day = adDayAt(e.clientX);
+    if (!adSel || day < adSel.first || day > adSel.last) selectDay(day, false, { slot: null, anchor: null, ad: null });
+    focusGrid();
+    slotMenu = { x: e.clientX, y: e.clientY, place: "allday" };
+  }
+
+  /** Shift+F10 or the Menu key on the selection: the menu at its bottom-left corner. */
+  function menuFromKey() {
+    const el = gridEl?.querySelector<HTMLElement>(adSel ? ".adsel" : ".slotcur");
+    const box = el?.getBoundingClientRect();
+    if (!box) return;
+    slotMenu = { x: box.left, y: box.bottom, place: adSel ? "allday" : "timed" };
+  }
+
+  const MENU_ICON = { event: "calendarAdd", allday: "calendarAllDay", meeting: "meeting" } as const;
+
+  const slotMenuItems = $derived.by((): MenuItem[] => {
+    const m = slotMenu;
+    if (!m) return [];
+    const model =
+      m.place === "timed" && slot
+        ? emptyMenu("timed", { day: dayOf(slot.day), start: slot.start, end: slot.end, writable: canCreate })
+        : m.place === "allday" && adSel
+          ? emptyMenu("allday", { day: dayOf(adSel.first), lastDay: dayOf(adSel.last), writable: canCreate })
+          : null;
+    if (!model) return [];
+    return [
+      { label: model.heading, heading: true, onselect: () => {} },
+      ...model.rows.map((r) => ({
+        label: r.label,
+        icon: MENU_ICON[r.command],
+        hint: r.primary ? "↩" : undefined,
+        disabled: model.disabled,
+        onselect: () => runMenu(m.place, r.command),
+      })),
+    ];
+  });
+
+  function runMenu(place: "timed" | "allday", command: "event" | "allday" | "meeting") {
+    const from: Selection = { slot, anchor, ad: adSel };
+    slotMenu = null;
+    if (place === "timed" && slot) {
+      const s = slot;
+      if (command === "event") void createFromSlot(s, "");
+      else if (command === "allday") {
+        fromKeys = true;
+        clearSelection();
+        void openQuickAd(s.day, s.day, from);
+      } else {
+        clearSelection();
+        onnewmeeting?.(new Date(at(s.day, s.start)), new Date(at(s.day, s.end)), false);
+      }
+    } else if (place === "allday" && adSel) {
+      const a = adSel;
+      if (command === "allday") {
+        fromKeys = true;
+        clearSelection();
+        void openQuickAd(a.first, a.last, from);
+      } else if (command === "event") {
+        void createFromSlot({ day: a.first, start: DAY_EVENT_START, end: DAY_EVENT_START + 30 }, "", from);
+      } else {
+        clearSelection();
+        onnewmeeting?.(new Date(at(a.first, 0)), addDays(new Date(at(a.last, 0)), 1), true);
+      }
+    }
+  }
+
+  function closeSlotMenu() {
+    slotMenu = null;
+    // Closed with Escape or Tab: the keys go on in the grid at once, so a character typed next is not lost.
+    if (document.activeElement?.closest('[role="menu"]')) scroller?.focus({ preventScroll: true });
+    // A menu closed by a press elsewhere leaves the selection only if the grid kept the focus
+    // (after the menu has given the focus back where it came from).
+    setTimeout(() =>
+      setTimeout(() => {
+        if (!quick && !slotMenu && document.activeElement !== scroller) clearSelection();
+      }),
+    );
   }
 
   /** Keys on the grid itself: the cursor over free time, Enter or a character to start an event on it. */
   function gridKey(e: KeyboardEvent) {
     if (e.target !== scroller || quick) return;
     if (e.key === "Escape") {
-      slot = null;
+      clearSelection();
       return;
     }
-    const base = slot ?? firstSlot(todayIndex >= 0 ? todayIndex : 0, workHours.start);
+    if (isMenuKey(e) && (slot || adSel)) {
+      e.preventDefault();
+      e.stopPropagation();
+      menuFromKey();
+      return;
+    }
+    if (adSel && canCreate && startsEvent(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const from: Selection = { slot, anchor, ad: adSel };
+      fromKeys = true;
+      clearSelection();
+      void openQuickAd(from.ad!.first, from.ad!.last, from, e.key === "Enter" ? "" : e.key);
+      return;
+    }
+    const base = slot ?? firstSlot(adSel ? adSel.first : todayIndex >= 0 ? todayIndex : 0, workHours.start);
     const next = moveSlot(base, e, days.length);
     if (next) {
       e.preventDefault();
       e.stopPropagation();
       slot = next;
+      anchor = null;
+      adSel = null;
       announced = slotText(next);
       void tick().then(() => gridEl?.querySelector(".slotcur")?.scrollIntoView({ block: "nearest" }));
-    } else if (slot && (e.key === "Enter" || (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey))) {
+    } else if (slot && canCreate && startsEvent(e)) {
+      // Calendars that are all read-only: the slot still moves with the keys, typing starts nothing.
       e.preventDefault();
       e.stopPropagation();
       void createFromSlot(slot, e.key === "Enter" ? "" : e.key);
     }
   }
 
-  async function createFromSlot(s: Slot, first: string) {
-    slot = null;
+  async function createFromSlot(s: Slot, first: string, from: Selection = { slot: s, anchor, ad: null }) {
+    clearSelection();
     if (!canCreate) {
       oncreate(new Date(at(s.day, s.start)), new Date(at(s.day, s.end)), false);
       return;
     }
     fromKeys = true;
-    await openQuick(s.day, s.start, s.end);
+    await openQuick(s.day, s.start, s.end, from);
     if (quick && first) {
       quick.title = first;
       await tick();
@@ -873,6 +1095,7 @@
       class:creatable={canCreate}
       bind:this={adEl}
       onpointerdown={pressAdEmpty}
+      oncontextmenu={adMenuAt}
       ondblclick={(e) => e.target === e.currentTarget && allDayCreate(e)}
     >
       {#each allDay as a (keyOf(a.o))}
@@ -928,6 +1151,12 @@
         </div>
       {/if}
     </div>
+    {#if adSel && !quick}
+      <!-- Over the row, outside its grid: a placed item would push the bars into other rows. -->
+      <span class="adsel" data-adsel style:--first={adSel.first} style:--span={adSel.last - adSel.first + 1} aria-hidden="true"
+        >{#if canCreate}<span class="hint">Type to add an all-day event</span>{/if}</span
+      >
+    {/if}
     {#if adTip && adTipAt}
       <DragTip a={adTip.a} b={adTip.b} left={adTipAt.left} top={alldayEl?.clientHeight ?? 30} flip={adTipAt.flip} />
     {/if}
@@ -941,7 +1170,7 @@
     bind:this={scroller}
     onscroll={() => scrollTick++}
     onkeydown={gridKey}
-    onblur={() => (slot = null)}
+    onblur={() => !slotMenu && clearSelection()}
     tabindex="0"
     role="application"
     aria-label="Time grid. Arrow keys choose a time; Enter or typing adds an event."
@@ -964,6 +1193,7 @@
             class="column"
             class:creatable={canCreate}
             onpointerdown={(e) => pressEmpty(e, i)}
+            oncontextmenu={(e) => emptyMenuAt(e, i)}
             ondblclick={(e) => e.target === e.currentTarget && slotCreate(e, day)}
           >
             {#each offHours(day) as band, b (b)}
@@ -1080,7 +1310,9 @@
               </div>
             {/if}
             {#if slot && slot.day === i && !quick}
-              <span class="slotcur" data-slot style:top="{(slot.start / 60) * HOUR}px" style:height="{((slot.end - slot.start) / 60) * HOUR - 2}px" aria-hidden="true"></span>
+              <span class="slotcur" data-slot style:top="{(slot.start / 60) * HOUR}px" style:height="{((slot.end - slot.start) / 60) * HOUR - 2}px" aria-hidden="true"
+                >{#if canCreate && hintFits(slot)}<span class="hint">{slotHint(slot)}</span>{/if}</span
+              >
             {/if}
             {#if i === todayIndex}
               <span class="now" style:top="{(minutesInto(now, day) / 60) * HOUR}px" aria-hidden="true"></span>
@@ -1118,6 +1350,9 @@
       class:g-hresize={(lv?.kind === "adleft" || lv?.kind === "adright") && !g.outside}
       aria-hidden="true"
     ></div>
+  {/if}
+  {#if slotMenu && slotMenuItems.length > 0}
+    <ContextMenu x={slotMenu.x} y={slotMenu.y} label="New event" items={slotMenuItems} onclose={closeSlotMenu} />
   {/if}
   {#if kb}<KeyHint title={kb.o.title} mode={kb.ad ? "allday" : "timed"} />{/if}
   <div class="sr-only" role="status" aria-live="polite" data-key-status>{announced}</div>
@@ -1208,6 +1443,36 @@
     right: 2px;
     z-index: 4;
     box-sizing: border-box;
+    border: 2px solid var(--focus);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--focus) 12%, transparent);
+    pointer-events: none;
+    overflow: hidden;
+    padding: 1px var(--space-3);
+  }
+  /* The hint inside the selected slot or days (card ux-117). */
+  .slotcur .hint,
+  .adsel .hint {
+    display: block;
+    font-size: var(--text-xs);
+    line-height: 16px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The days selected in the all-day row: the slot cursor's look, over the row. */
+  .adsel {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: calc(var(--gutter) + (100% - var(--gutter)) * var(--first) / var(--days) + 2px);
+    width: calc((100% - var(--gutter)) * var(--span) / var(--days) - 4px);
+    z-index: 2;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--space-3);
     border: 2px solid var(--focus);
     border-radius: var(--radius-sm);
     background: color-mix(in srgb, var(--focus) 12%, transparent);

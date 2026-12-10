@@ -154,7 +154,7 @@ test("Enter on an empty title does nothing, Escape and a click elsewhere drop th
   await expect.poll(() => calls(page)).toContain("calendar.createEvent");
 });
 
-test("a single click on empty time does nothing; dragging upward makes the pressed time the end; the shortest is 15 minutes", async ({ page }) => {
+test("a single click on empty time creates nothing (it selects, card ux-117); dragging upward makes the pressed time the end; the shortest is 15 minutes", async ({ page }) => {
   await setup(page);
   const p = await at(page, 3, 10);
   await page.mouse.click(p.x, p.y);

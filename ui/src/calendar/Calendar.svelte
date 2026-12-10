@@ -652,7 +652,7 @@
   let popover = $state<{ o: Occurrence; anchor: DOMRect } | null>(null);
   let asking = $state<{ o: Occurrence; action: "open" | "delete" } | null>(null);
   let editor = $state<
-    | { event: CalendarEvent | null; scope: Scope; initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string } }
+    | { event: CalendarEvent | null; scope: Scope; initial: { start: string; end: string; allDay: boolean; calendarId: number | null; title?: string; meeting?: boolean } }
     | null
   >(null);
   let notice = $state<string | null>(null);
@@ -694,7 +694,12 @@
     popover = { o, anchor: el.getBoundingClientRect() };
   }
 
-  function newEvent(start?: Date, end?: Date, allDay = false, title?: string, calendarId?: number) {
+  /** New meeting from the menu of empty time: the editor at those times, with the attendees field focused (card ux-117). */
+  function newMeeting(start: Date, end: Date, allDay: boolean) {
+    newEvent(start, end, allDay, undefined, undefined, true);
+  }
+
+  function newEvent(start?: Date, end?: Date, allDay = false, title?: string, calendarId?: number, meeting = false) {
     if (!calendars.some((c) => c.mayWrite)) {
       notice = calendars.length === 0
         ? "No account has calendars yet. If a server offers calendars, they appear after the next sync."
@@ -714,7 +719,7 @@
     editor = {
       event: null,
       scope: "series",
-      initial: { start: localText(s), end: localText(e), allDay, calendarId: calendarId ?? picked.id, ...(title ? { title } : {}) },
+      initial: { start: localText(s), end: localText(e), allDay, calendarId: calendarId ?? picked.id, ...(title ? { title } : {}), ...(meeting ? { meeting } : {}) },
     };
   }
 
@@ -1411,7 +1416,8 @@
           onmove={moved}
           oncopy={copied}
           onquickcreate={quickCreate}
-          onmorecreate={(start, end, title, calendarId) => newEvent(start, end, true, title, calendarId)}
+          onmorecreate={(start, end, title, calendarId, allDay) => newEvent(start, end, allDay, title, calendarId)}
+          onnewmeeting={newMeeting}
         />
       {:else}
         {#key view}
@@ -1437,6 +1443,7 @@
             oncopy={copied}
             onresize={resized}
             onquickcreate={quickCreate}
+            onnewmeeting={newMeeting}
           />
         {/key}
       {/if}

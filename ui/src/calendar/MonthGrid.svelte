@@ -8,6 +8,8 @@
   import DragTip from "./DragTip.svelte";
   import KeyHint from "./KeyHint.svelte";
   import QuickStrip from "./QuickStrip.svelte";
+  import { DAY_EVENT_START, emptyMenu, isMenuKey, moveCell, startsEvent } from "./emptyTime";
+  import ContextMenu, { type MenuItem } from "../lib/ContextMenu.svelte";
 
   /**
    * The month view: whole weeks, each day listing its events (all-day ones
@@ -15,7 +17,9 @@
    * event on it. Dragging an event to another day moves it, keeping its time
    * of day and, for an all-day or multi-day event, its length; Option (Ctrl
    * outside macOS) copies it; dragging on empty space across days makes an
-   * all-day event with its title typed in place (card ux-114, slice 2).
+   * all-day event with its title typed in place (card ux-114, slice 2). A
+   * click on empty space selects the day, typing or Enter starts an event at
+   * 09:00 on it, and a right-click opens the menu of empty time (card ux-117).
    */
   let {
     days,
@@ -40,6 +44,7 @@
     oncopy,
     onquickcreate,
     onmorecreate,
+    onnewmeeting,
   }: {
     days: Date[];
     month: number;
@@ -72,8 +77,10 @@
     oncopy?: (o: Occurrence, deltaSeconds: number) => void;
     /** Enter in the title field of a bar made by dragging: an all-day event from `start` to `end` (midnight after the last day). */
     onquickcreate?: (start: Date, end: Date, title: string, calendarId: number, allDay: boolean) => void;
-    /** More options in the strip: the editor, with the days, the title and the calendar chosen. */
-    onmorecreate?: (start: Date, end: Date, title: string, calendarId: number) => void;
+    /** More options in the strip: the editor, with the times, the title and the calendar chosen. */
+    onmorecreate?: (start: Date, end: Date, title: string, calendarId: number, allDay: boolean) => void;
+    /** New meeting in the menu of empty time: the editor with these times, the attendees field focused (card ux-117). */
+    onnewmeeting?: (start: Date, end: Date, allDay: boolean) => void;
   } = $props();
 
   function menuAt(e: MouseEvent | KeyboardEvent, o: Occurrence) {
@@ -136,8 +143,15 @@
   let monthEl = $state<HTMLDivElement | null>(null);
   let cellEls = $state<(HTMLElement | undefined)[]>([]);
   let quickInput = $state<HTMLInputElement | null>(null);
-  /** The bar made by dragging across days, with its title field, until Enter, Esc or a click elsewhere. */
-  let quick = $state<{ first: number; last: number; title: string; calendarId: number } | null>(null);
+  /**
+   * The bar made by dragging across days, with its title field, until Enter, Esc or a click elsewhere;
+   * `timed`: an event at 09:00 started on a selected cell (card ux-117), whose selection Escape gives back.
+   */
+  let quick = $state<{ first: number; last: number; title: string; calendarId: number; timed: boolean; from: number | null } | null>(null);
+  /** The selected day cell (card ux-117). */
+  let sel = $state<number | null>(null);
+  /** The menu of empty time, at a point, for the selected cell. */
+  let cellMenu = $state<{ x: number; y: number } | null>(null);
 
   const canCreate = $derived(quickCalendars.length > 0);
   const copyKey = (e: { altKey: boolean; ctrlKey: boolean }) => (IS_MAC ? e.altKey : e.ctrlKey);
@@ -236,6 +250,7 @@
     if (e.button !== 0) return;
     quick = null;
     commitKb(false);
+    sel = null;
     const span = o ? cellsOf(o) : { first: idx, last: idx };
     g = { kind, o, key: o ? keyOf(o) : "", el, idx, ...span, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, copy: copyKey(e), outside: false };
     try {
@@ -287,6 +302,7 @@
     if (!cur) return;
     if (!cur.moved) {
       if (cur.o && cur.el) onselect(cur.o, cur.el);
+      else if (cur.kind === "create") selectCell(cur.idx);
       return;
     }
     if (cur.outside || !l || l.denied) return;
@@ -305,26 +321,136 @@
   }
 
   function pressCell(e: PointerEvent, i: number) {
-    if (e.target !== e.currentTarget || !canCreate) return;
+    if (e.target !== e.currentTarget) return;
+    // Without a calendar to write to, a click still selects (for the keys) but nothing is dragged.
+    if (!canCreate) {
+      if (e.button === 0) selectCell(i);
+      return;
+    }
     begin("create", e, null, i, null);
   }
 
-  async function openQuick(first: number, last: number) {
-    quick = { first, last, title: "", calendarId: quickCalendarId ?? quickCalendars[0]?.id ?? 0 };
+  async function openQuick(first: number, last: number, timed = false, text = "") {
+    const from = timed ? sel : null;
+    sel = null;
+    quick = { first, last, title: text, calendarId: quickCalendarId ?? quickCalendars[0]?.id ?? 0, timed, from };
     await tick();
     quickInput?.focus();
+    if (text) quickInput?.setSelectionRange(text.length, text.length);
   }
 
   function quickDates(q: NonNullable<typeof quick>): [Date, Date] {
+    if (q.timed) {
+      const s = new Date(dayAtCell(q.first));
+      s.setHours(0, DAY_EVENT_START, 0, 0);
+      return [s, new Date(s.getTime() + 30 * 60_000)];
+    }
     return [new Date(dayAtCell(q.first)), addDays(dayAtCell(q.last), 1)];
+  }
+
+  // ---- selecting a day cell (card ux-117) ---------------------------------------------
+  //
+  // A click on empty space selects the cell; the arrow keys go on from there.
+  // A click never writes: typing, Enter, a double-click or a menu command starts
+  // an event. Shift+click moves the selection too (no range; dragging across
+  // days makes an all-day event).
+
+  const longDay = (i: number) => dayAtCell(i).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+
+  function selectCell(i: number) {
+    sel = clampCell(i);
+    announced = `${longDay(sel)}, empty${canCreate ? ". Type to add an event, or press Enter." : ""}`;
+    if (document.activeElement !== monthEl) monthEl?.focus({ preventScroll: true });
+  }
+
+  function cellMenuAt(e: MouseEvent, i: number) {
+    if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    quick = null;
+    selectCell(i);
+    cellMenu = { x: e.clientX, y: e.clientY };
+  }
+
+  const MENU_ICON = { event: "calendarAdd", allday: "calendarAllDay", meeting: "meeting" } as const;
+
+  const cellMenuItems = $derived.by((): MenuItem[] => {
+    if (!cellMenu || sel === null) return [];
+    const model = emptyMenu("month", { day: dayAtCell(sel), writable: canCreate });
+    return [
+      { label: model.heading, heading: true, onselect: () => {} },
+      ...model.rows.map((r) => ({
+        label: r.label,
+        icon: MENU_ICON[r.command],
+        note: r.note,
+        hint: r.primary ? "↩" : undefined,
+        disabled: model.disabled,
+        onselect: () => runMenu(r.command),
+      })),
+    ];
+  });
+
+  function runMenu(command: "event" | "allday" | "meeting") {
+    const i = sel;
+    cellMenu = null;
+    if (i === null) return;
+    if (command === "event") void openQuick(i, i, true);
+    else if (command === "allday") {
+      sel = null;
+      void openQuick(i, i);
+    } else {
+      sel = null;
+      const s = new Date(dayAtCell(i));
+      s.setHours(0, DAY_EVENT_START, 0, 0);
+      onnewmeeting?.(s, new Date(s.getTime() + 30 * 60_000), false);
+    }
+  }
+
+  function closeCellMenu() {
+    cellMenu = null;
+    // Closed with Escape or Tab: the keys go on in the grid at once, so a character typed next is not lost.
+    if (document.activeElement?.closest('[role="menu"]')) monthEl?.focus({ preventScroll: true });
+    // A menu closed by a press elsewhere leaves the selection only if the month kept the focus
+    // (after the menu has given the focus back where it came from).
+    setTimeout(() =>
+      setTimeout(() => {
+        if (!quick && !cellMenu && document.activeElement !== monthEl) sel = null;
+      }),
+    );
+  }
+
+  /** Keys on the month itself, with a cell selected: arrows, Enter or a character, the menu keys, Escape. */
+  function monthKey(e: KeyboardEvent) {
+    if (e.target !== monthEl || sel === null || quick) return;
+    if (e.key === "Escape") {
+      sel = null;
+      return;
+    }
+    if (isMenuKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const box = cellEls[sel]?.getBoundingClientRect();
+      if (box) cellMenu = { x: box.left, y: box.bottom };
+      return;
+    }
+    const next = e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ? null : moveCell(sel, e.key, days.length, COLUMNS);
+    if (next !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectCell(next);
+    } else if (canCreate && startsEvent(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      void openQuick(sel, sel, true, e.key === "Enter" ? "" : e.key);
+    }
   }
 
   function saveQuick() {
     const q = quick;
     if (!q || q.title.trim() === "") return;
     quick = null;
+    if (q.from !== null) void tick().then(() => monthEl?.focus({ preventScroll: true }));
     const [s, e] = quickDates(q);
-    onquickcreate?.(s, e, q.title.trim(), q.calendarId, true);
+    onquickcreate?.(s, e, q.title.trim(), q.calendarId, !q.timed);
   }
 
   function moreOptions() {
@@ -332,14 +458,20 @@
     if (!q) return;
     quick = null;
     const [s, e] = quickDates(q);
-    onmorecreate?.(s, e, q.title.trim(), q.calendarId);
+    onmorecreate?.(s, e, q.title.trim(), q.calendarId, !q.timed);
   }
 
   function quickKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      const from = quick?.from ?? null;
       quick = null;
+      if (from !== null) {
+        // Back to the cell the event was started from.
+        sel = from;
+        void tick().then(() => monthEl?.focus({ preventScroll: true }));
+      }
     } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
       e.preventDefault();
       saveQuick();
@@ -363,6 +495,8 @@
   $effect(() => {
     void days;
     quick = null;
+    sel = null;
+    cellMenu = null;
   });
 
   onDestroy(() => {
@@ -476,6 +610,7 @@
   });
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="month"
   class:numbered={weekNumbers}
@@ -484,6 +619,11 @@
   class:g-denied={g?.moved && (live?.denied || g.outside)}
   bind:this={monthEl}
   style:--weeks={rows}
+  tabindex="-1"
+  role="application"
+  aria-label="Month. Click a day, then type to add an event."
+  onkeydown={monthKey}
+  onblur={() => !cellMenu && (sel = null)}
 >
   {#if weekNumbers}<span class="dow wk" title="Week number" style:grid-row="1" style:grid-column="1">Wk</span>{/if}
   {#each head as h, c (h)}<span class="dow" style:grid-row="1" style:grid-column={c + 1 + offset}>{h}</span>{/each}
@@ -502,10 +642,12 @@
       class:drop={mark === "drop"}
       class:pick={mark === "pick"}
       class:creatable={canCreate}
+      class:sel={sel === i && !quick}
       bind:this={cellEls[i]}
       style:grid-row={Math.floor(i / 7) + 2}
       style:grid-column={(i % 7) + 1 + offset}
       onpointerdown={(e) => pressCell(e, i)}
+      oncontextmenu={(e) => cellMenuAt(e, i)}
       ondblclick={(e) => e.target === e.currentTarget && oncreate(day)}
     >
       <button class="num" class:today={sameDay(day, new Date(now))} onclick={() => onday(day)} aria-label="Open {day.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}"
@@ -537,6 +679,9 @@
       {#if list.length > MAX}
         <button class="more link" onclick={() => onday(day)}>{list.length - MAX} more</button>
       {/if}
+      {#if sel === i && !quick && canCreate && list.length < MAX}
+        <span class="mhint" aria-hidden="true">Type to add an event</span>
+      {/if}
       {#if moving && movingEvent && i >= moving.first && i <= moving.last}
         {@const o = movingEvent}
         {@const whole = isAllDayLike(o)}
@@ -550,7 +695,7 @@
     <div class="nbar" class:head={seg.head} data-new-block style:grid-row={seg.row + 2} style:grid-column="{seg.c0 + 1 + offset} / span {seg.n}" class:quick={!!quick} data-quick={quick ? "" : undefined}>
       {#if seg.head}
         {#if quick}
-          <input class="in" bind:this={quickInput} bind:value={quick.title} placeholder="New all-day event" aria-label="Event title" onkeydown={quickKey} />
+          <input class="in" bind:this={quickInput} bind:value={quick.title} placeholder={quick.timed ? `New event · ${time(quickDates(quick)[0].getTime())}` : "New all-day event"} aria-label="Event title" onkeydown={quickKey} />
         {:else}
           <span class="in ph">New all-day event</span>
         {/if}
@@ -571,6 +716,9 @@
   {#if tipText && tipAt}
     <DragTip a={tipText.a} b={tipText.b} left={tipAt.left} top={tipAt.top} flip={tipAt.flip} />
   {/if}
+  {#if cellMenu && cellMenuItems.length > 0}
+    <ContextMenu x={cellMenu.x} y={cellMenu.y} label="New event" items={cellMenuItems} onclose={closeCellMenu} />
+  {/if}
   {#if kb}<KeyHint title={kb.o.title} mode="month" />{/if}
   <div class="sr-only" role="status" aria-live="polite" data-key-status>{announced}</div>
 </div>
@@ -586,6 +734,9 @@
     height: 100%;
     min-height: 0;
     background: var(--surface);
+  }
+  .month:focus {
+    outline: none;
   }
   .month.numbered {
     grid-template-columns: 36px repeat(7, minmax(0, 1fr));
@@ -739,6 +890,21 @@
   }
   .cell.pick {
     background: var(--accent-soft);
+  }
+  /* The selected day (card ux-117): the slot cursor's look, inside the cell. */
+  .cell.sel {
+    box-shadow: inset 0 0 0 2px var(--focus);
+    background: color-mix(in srgb, var(--focus) 12%, var(--surface));
+  }
+  .mhint {
+    padding: 0 var(--space-2);
+    font-size: var(--text-xs);
+    line-height: 20px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
   }
   .g-move,
   .g-move :global(*) {

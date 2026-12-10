@@ -838,7 +838,7 @@ mod mac {
     /// every column line and, after Escape, the same pixels as before the
     /// drag. `NOMAILER_SHELL_UI_SNAPSHOTS=<dir>` keeps the snapshots.
     fn calendar_grid(handle: &AppHandle) {
-        let name = "calendar: a drag on empty time and Escape keep the time grid's lines and layout (ux-115)";
+        let name = "calendar: a drag on empty time, a selected slot with its menu, and Escape keep the time grid's lines and layout (ux-115, ux-117)";
         let window = open(
             handle,
             "index.html",
@@ -867,6 +867,7 @@ mod mac {
                 "escapeQuick",
                 "escapeDrag",
                 "allDay",
+                "select",
                 "move",
             ] {
                 let seen = scenario(
