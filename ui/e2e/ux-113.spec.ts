@@ -193,3 +193,83 @@ test("Favourites: empty is the header and a [?]; with an entry the [?] shows on 
   await pane.getByRole("button", { name: "Favourites", exact: true }).hover();
   await expect(help).toBeVisible();
 });
+
+/** The strip's and the ⓘ's place against the pane that holds it (card ux-122). */
+async function stripIn(pane: Locator) {
+  return pane.evaluate((p) => {
+    const box = p.getBoundingClientRect();
+    const foot = p.querySelector("[data-pane-info]")?.getBoundingClientRect();
+    const ib = p.querySelector("[data-pane-info] button")?.getBoundingClientRect();
+    if (!foot || !ib) return null;
+    return {
+      left: foot.left - box.left,
+      right: box.right - foot.right - (p.offsetWidth - p.clientWidth),
+      bottom: box.bottom - foot.bottom,
+      ibLeft: ib.left - box.left,
+      ibBottom: box.bottom - ib.bottom,
+    };
+  });
+}
+
+/** Checks the open popover lies inside the window and that nothing covers it at its corners. */
+async function popoverUncovered(page: Page, name: string) {
+  const dialog = page.getByRole("dialog", { name });
+  await expect(dialog).toBeVisible();
+  const r = await dialog.evaluate((d) => {
+    const b = d.getBoundingClientRect();
+    const at = (x: number, y: number) => d.contains(document.elementFromPoint(x, y));
+    return {
+      inside: b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight,
+      corners: [at(b.left + 4, b.top + 4), at(b.right - 4, b.top + 4), at(b.right - 4, b.bottom - 4), at(b.left + 4, b.bottom - 4)],
+      rightPart: at(b.right - 10, b.top + b.height / 2),
+    };
+  });
+  expect(r).toEqual({ inside: true, corners: [true, true, true, true], rightPart: true });
+}
+
+test("The info strip spans the pane and sits on its foot alike in Calendar and Contacts; its popover is never covered", async ({ page }) => {
+  await setup(page);
+  await openCalendar(page);
+  const side = page.getByRole("complementary", { name: "Calendars" });
+  const cal = await stripIn(side);
+  expect(cal).toEqual({ left: 0, right: 0, bottom: 0, ibLeft: 8, ibBottom: 4 });
+  // Hover, as the founder did: the popover reaches past the pane over the grid.
+  await side.getByRole("button", { name: /^About calendars/ }).hover();
+  await popoverUncovered(page, "About calendars");
+  await shoot(page, "ux-122-cal-hover");
+  await page.mouse.move(700, 300);
+  await expect(page.getByRole("dialog", { name: "About calendars" })).toHaveCount(0);
+
+  await rail(page).getByRole("button", { name: "Contacts" }).click();
+  const books = page.getByRole("navigation", { name: "Address books" });
+  await expect(books.getByRole("button", { name: /^About address books/ })).toBeVisible();
+  expect(await stripIn(books)).toEqual(cal);
+  await books.getByRole("button", { name: /^About address books/ }).hover();
+  await popoverUncovered(page, "About address books");
+  await shoot(page, "ux-122-contacts-hover");
+  // Keys still work while focus is inside the popover, which now lives in `body`.
+  await books.getByRole("button", { name: /^About address books/ }).click();
+  const dialog = page.getByRole("dialog", { name: "About address books" });
+  await dialog.getByRole("button", { name: "Account settings…" }).focus();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(books.getByRole("button", { name: /^About address books/ })).toBeFocused();
+});
+
+test("Calendar: an account header starts right after its colour bar, as in Mail's folder pane", async ({ page }) => {
+  await setup(page);
+  await openCalendar(page);
+  const side = page.getByRole("complementary", { name: "Calendars" });
+  const header = side.locator("button.group.coloured").first();
+  await expect(header).toBeVisible();
+  const r = await header.evaluate((h) => {
+    const box = h.getBoundingClientRect();
+    const bar = getComputedStyle(h, "::before");
+    const barRight = box.left + parseFloat(bar.left) + parseFloat(bar.width);
+    const chevron = h.querySelector(".chevron")?.getBoundingClientRect();
+    return { justify: getComputedStyle(h).justifyContent, gap: Math.round((chevron?.left ?? 0) - barRight) };
+  });
+  expect(r.justify).toBe("flex-start");
+  expect(r.gap).toBeLessThanOrEqual(8);
+  expect(r.gap).toBeGreaterThanOrEqual(0);
+});
