@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "settings",
-  "description": "Commands the Settings window may invoke: accounts (rename, default account, update the stored password), notifications (per folder, Dock badge), the tray icon (`get_tray_settings`, `set_tray_settings`), privacy (remote pictures, allowed senders and domains), signatures, templates and quick text (list, save, delete, export and import), automatic replies, rules, the problem report, PST import, calendar and contacts file import (with the list of calendars and address books to choose from), the licence notices, and checking for and installing updates; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the Settings window may invoke: accounts (rename, default account, update the stored password), notifications (per folder, Dock badge), the tray icon (`get_tray_settings`, `set_tray_settings`), privacy (remote pictures, allowed senders and domains), signatures, templates and quick text (list, save, delete, export and import), automatic replies, rules, the problem report, PST import, calendar and contacts file import (with the list of calendars and address books to choose from), the licence notices, and checking for and installing updates; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Writing one line per uncaught error of its page to the log (`log_ui_error`, card p2-41). Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "settings"
   ],
@@ -99,6 +99,7 @@
     "allow-check-for-update",
     "allow-install-update",
     "allow-open-devtools",
+    "allow-log-ui-error",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",

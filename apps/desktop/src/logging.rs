@@ -184,6 +184,19 @@ impl Log for FileLog {
 
 pub use nomailer_core::report::iso_utc;
 
+/// Most characters of a UI error line the shell looks at; the log cuts the
+/// redacted line at `MAX_LINE_CHARS` afterwards, so this only bounds the
+/// work a page can ask for (card p2-41).
+const MAX_UI_INPUT_CHARS: usize = 2_000;
+
+/// Writes one line a page reported about an uncaught error, at `Error`
+/// level with target `ui`. The page's text is untrusted: it is cut, then
+/// redacted and flattened like every other line.
+pub fn write_ui_error(log: &FileLog, line: &str) {
+    let line: String = line.chars().take(MAX_UI_INPUT_CHARS).collect();
+    log.log(Level::Error, "ui", &line);
+}
+
 /// Targets of libraries that log raw protocol traffic. `async-imap` 0.12.0
 /// records every command (the `LOGIN` password included) and every response
 /// (message content included) at `trace`. They are capped at `warn` whatever
@@ -376,6 +389,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn ui_errors_are_logged_redacted_and_cut() {
+        let d = dir("ui-error");
+        let log = FileLog::open(&d);
+        write_ui_error(
+            &log,
+            "error: TypeError: bad at https://mail.example.test/a?x=1 for bob@example.test",
+        );
+        write_ui_error(&log, &format!("error: {}", "y".repeat(50_000)));
+        let lines = log.recent_lines(10);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].contains(" ERROR ui error: TypeError: bad at"),
+            "{}",
+            lines[0]
+        );
+        for needle in ["bob", "example", "https", "x=1"] {
+            assert!(!lines[0].contains(needle), "{needle} in {}", lines[0]);
+        }
+        // Timestamp, level and target are added after the cut message.
+        assert!(lines[1].len() < 460, "{}", lines[1].len());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

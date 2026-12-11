@@ -3757,6 +3757,16 @@ pub async fn preview_problem_report(app: AppState<'_>) -> Result<String, String>
     blocking(move || crate::report::build(&app)).await
 }
 
+/// Writes one line about an uncaught error of a page (card p2-41) to the log
+/// at `Error` level with target `ui`, so it appears in the problem report.
+/// The line is cut and redacted like every other (invariant 8).
+#[tauri::command]
+pub fn log_ui_error(line: String) {
+    if let Some(log) = crate::logging::get() {
+        crate::logging::write_ui_error(log, &line);
+    }
+}
+
 /// Asks where to save the report and writes `text`, the text the user was
 /// shown. It is redacted once more, so a changed text cannot carry a
 /// forbidden string into the file. Returns the file name, or `None` when the

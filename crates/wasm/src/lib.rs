@@ -29,6 +29,7 @@ use nomailer_core::model::{
 use nomailer_core::pim::SuggestionKind;
 use nomailer_core::queue::{self, QueueError};
 use nomailer_core::shell::Store;
+use nomailer_core::shell::log::{Level, Log};
 use serde::Serialize;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
@@ -1104,6 +1105,15 @@ pub fn run_rule_now(mailbox_id: f64, rule: String) -> Answer {
 #[wasm_bindgen(js_name = previewProblemReport)]
 pub fn preview_problem_report() -> Answer {
     json(&settings::problem_report(&app()).map_err(fail)?)
+}
+
+/// One line about an uncaught error of the page, for the problem report
+/// (card p2-41); the log redacts and cuts it.
+#[wasm_bindgen(js_name = logUiError)]
+pub fn log_ui_error(line: String) -> Answer {
+    let line: String = line.chars().take(2_000).collect();
+    app().log.log(Level::Error, "ui", &line);
+    json(&())
 }
 
 /// The text the user saw, redacted once more, for the page to save (a JSON

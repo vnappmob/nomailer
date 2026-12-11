@@ -107,6 +107,7 @@ declare module "nomailer-wasm" {
   export function countRuleMatches(mailboxId: number, rule: string): Json;
   export function runRuleNow(mailboxId: number, rule: string): Json;
   export function previewProblemReport(): Json;
+  export function logUiError(line: string): Json;
   export function finalProblemReport(text: string): Json;
   export function searchServer(accountId: number, text: string, filters: string | undefined): Promise<Json>;
   export function createMailbox(accountId: number, name: string, parentId: number | undefined): Json;

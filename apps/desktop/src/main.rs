@@ -533,6 +533,7 @@ fn main() {
             commands::dismiss_auto_replies_failure,
             commands::preview_problem_report,
             commands::save_problem_report,
+            commands::log_ui_error,
             commands::get_signature_state,
             commands::set_signature,
             templates::get_templates,

@@ -421,6 +421,7 @@ export const nativeBridge: CoreBridge = {
   openMailLink: (url) => invokeChecked<void>("open_mail_link", { url }),
   // This window only: another window showing the same message must not ask too.
   onMailLink: (handler) => windowListen<string>("mail-link", (e) => handler(e.payload)),
+  logUiError: (line) => invoke<void>("log_ui_error", { line }),
   openDevtools: () => invoke<void>("open_devtools"),
   showCharacterPalette: () => invoke<boolean>("show_character_palette"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),

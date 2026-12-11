@@ -156,6 +156,7 @@ fn main() {
             "dismiss_auto_replies_failure",
             "preview_problem_report",
             "save_problem_report",
+            "log_ui_error",
             "get_signature_state",
             "set_signature",
             "get_templates",

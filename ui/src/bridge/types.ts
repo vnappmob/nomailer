@@ -899,6 +899,13 @@ export interface CoreBridge {
    * navigation policy.
    */
   onMailLink?(handler: (id: string) => void): Promise<() => void>;
+  /**
+   * Writes one line about an uncaught error of this window to the shell's
+   * log, from where it reaches the problem report (card p2-41). The shell
+   * redacts and cuts it. Never rejects the caller's work: errors are the
+   * caller's to swallow.
+   */
+  logUiError(line: string): Promise<void>;
   /** Opens the developer tools of the calling window; refused outside debug builds of the desktop shell. */
   openDevtools(): Promise<void>;
   /**
