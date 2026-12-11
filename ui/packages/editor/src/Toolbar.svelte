@@ -13,10 +13,12 @@
     FONT_FAMILIES,
     fontLabel,
     HIGHLIGHT_COLOURS,
+    HIGHLIGHT_INITIAL,
     sizeOptions,
     sizeStyle,
     sizeValue,
     TEXT_COLOURS,
+    TEXT_COLOUR_INITIAL,
     type Alignment,
   } from "./composerFormat.ts";
   import { applyTextStyle } from "./extensions.ts";
@@ -428,8 +430,8 @@
   <button class:on={active("bold")} aria-pressed={active("bold")} title="Bold ({MOD}+B)" aria-label="Bold" onclick={() => editor?.chain().focus().toggleBold().run()}><b>B</b></button>
   <button class:on={active("italic")} aria-pressed={active("italic")} title="Italic ({MOD}+I)" aria-label="Italic" onclick={() => editor?.chain().focus().toggleItalic().run()}><i>I</i></button>
   <button class:on={active("underline")} aria-pressed={active("underline")} title="Underline ({MOD}+U)" aria-label="Underline" onclick={() => editor?.chain().focus().toggleUnderline().run()}><u>U</u></button>
-  <ColourPicker label="Text colour" noneLabel="Automatic" colours={TEXT_COLOURS} value={styleValue("color")} onpick={(v) => setStyle({ color: v })} />
-  <ColourPicker label="Highlight" noneLabel="No highlight" icon="highlight" colours={HIGHLIGHT_COLOURS} value={styleValue("backgroundColor")} onpick={(v) => setStyle({ backgroundColor: v })} />
+  <ColourPicker label="Text colour" noneLabel="Automatic" initial={TEXT_COLOUR_INITIAL} colours={TEXT_COLOURS} onpick={(v) => setStyle({ color: v })} />
+  <ColourPicker label="Highlight" noneLabel="No highlight" icon="highlight" initial={HIGHLIGHT_INITIAL} colours={HIGHLIGHT_COLOURS} onpick={(v) => setStyle({ backgroundColor: v })} />
   <span class="tool-sep" aria-hidden="true"></span>
   <button class:on={active("bulletList")} aria-pressed={active("bulletList")} title="Bulleted list" aria-label="Bulleted list" onclick={() => editor?.chain().focus().toggleBulletList().run()}><Icon name="bulletList" /></button>
   <button class:on={active("orderedList")} aria-pressed={active("orderedList")} title="Numbered list" aria-label="Numbered list" onclick={() => editor?.chain().focus().toggleOrderedList().run()}><Icon name="numberedList" /></button>
@@ -509,7 +511,8 @@
     contain: inline-size;
   }
   .toolbar.toolbar > :global(button),
-  .toolbar.toolbar :global(.menu-wrap > button) {
+  .toolbar.toolbar :global(.menu-wrap > button),
+  .toolbar.toolbar :global(.colour-wrap > button) {
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -524,7 +527,8 @@
     color: var(--text-secondary);
   }
   .toolbar.toolbar > :global(button:hover:not(:disabled)),
-  .toolbar.toolbar :global(.menu-wrap > button:hover:not(:disabled)) {
+  .toolbar.toolbar :global(.menu-wrap > button:hover:not(:disabled)),
+  .toolbar.toolbar :global(.colour-wrap > button:hover:not(:disabled)) {
     background: var(--surface-hover);
     color: var(--text);
   }
@@ -534,7 +538,8 @@
     color: var(--text);
   }
   .toolbar.toolbar > :global(button:active:not(:disabled)),
-  .toolbar.toolbar :global(.menu-wrap > button:active:not(:disabled)) {
+  .toolbar.toolbar :global(.menu-wrap > button:active:not(:disabled)),
+  .toolbar.toolbar :global(.colour-wrap > button:active:not(:disabled)) {
     background: var(--surface-pressed);
   }
   .toolbar.toolbar > :global(button.wide),
@@ -566,22 +571,14 @@
     font-weight: 600;
     font-size: var(--text-sm);
   }
-  .toolbar :global(.colour-wrap > button) {
-    position: relative;
-    width: var(--tb-btn);
-    padding: 0;
-    gap: 0;
-    justify-content: center;
+  /* Text colour and Highlight: the letter or highlighter over a bar (card ux-125); the bar's colour is the user's, not a theme token. */
+  .toolbar.toolbar :global(.colour-wrap > button) {
+    flex-direction: column;
+    gap: 1px;
   }
-  /* Highlight shows its colour as a bar under the marker, as in the screens. */
-  .toolbar :global(.colour-wrap .swatch.current.under) {
-    position: absolute;
-    left: 6px;
-    bottom: 3px;
-    width: 14px;
-    height: 3px;
-    border: 0;
-    border-radius: 1px;
+  .toolbar.toolbar :global(.colour-wrap > button[aria-expanded="true"]) {
+    background: var(--surface-selected);
+    color: var(--text);
   }
   .tool-sep {
     flex: none;

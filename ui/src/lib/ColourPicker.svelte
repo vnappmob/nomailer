@@ -1,8 +1,15 @@
+<script lang="ts" module>
+  /** The last colour chosen from each picker, by label, for the app run (as in Outlook). */
+  const lastChosen = new Map<string, string>();
+</script>
+
 <script lang="ts">
   /**
    * A toolbar button that opens a popover of colour swatches (text colour and
    * highlight in the composer, card p4-18): a "none" entry, the swatches with
    * names for screen readers, and "More colours…" through the system picker.
+   * The button is Outlook's (card ux-125, screen `cmp-toolbar-full`): an "A"
+   * or a highlighter over a bar in the last colour chosen from it.
    */
   import Icon from "./Icon.svelte";
 
@@ -10,27 +17,34 @@
     label,
     noneLabel,
     colours,
-    value,
     icon,
+    initial,
     disabled = false,
     onpick,
   }: {
     label: string;
     noneLabel: string;
     colours: ReadonlyArray<{ name: string; value: string }>;
-    /** The colour at the cursor, or null. */
-    value: string | null;
-    /** Shown beside the swatch, for highlight; text colour shows the swatch alone. */
+    /** The highlighter over the bar; without it, the letter A (text colour). */
     icon?: "highlight";
+    /** The bar's colour until one is chosen. */
+    initial: string;
     disabled?: boolean;
     onpick: (value: string | null) => void;
   } = $props();
 
   let open = $state(false);
   let wrap: HTMLSpanElement | undefined = $state();
+  let chosen = $state<string | undefined>();
+  const bar = $derived(chosen ?? lastChosen.get(label) ?? initial);
 
   function pick(v: string | null) {
     open = false;
+    // "Automatic" or "No highlight" keeps the bar, as in Outlook.
+    if (v !== null) {
+      chosen = v;
+      lastChosen.set(label, v);
+    }
     onpick(v);
   }
 
@@ -64,8 +78,8 @@
     {disabled}
     onclick={() => (open = !open)}
   >
-    {#if icon}<Icon name={icon} />{/if}
-    <span class="swatch current" class:auto={!value} class:under={!!icon} style:background={value ?? undefined}></span>
+    {#if icon}<Icon name={icon} />{:else}<span class="letter" aria-hidden="true">A</span>{/if}
+    <span class="bar" data-colour={bar} style:background={bar}></span>
   </button>
   {#if open}
     <div class="colours" role="group" aria-label={label}>
@@ -91,9 +105,28 @@
     display: inline-flex;
   }
   .colour-wrap > button {
+    position: relative;
     display: inline-flex;
+    flex-direction: column;
     align-items: center;
-    gap: var(--space-1);
+    justify-content: center;
+    gap: 1px;
+  }
+  .letter {
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+  }
+  .colour-wrap > button :global(.icon) {
+    margin-bottom: 2px;
+  }
+  /* A colour of the user's text: drawn as chosen, in both themes. */
+  .bar {
+    display: block;
+    width: 16px;
+    height: 3px;
+    border-radius: 1px;
   }
   .swatch {
     display: inline-block;
@@ -101,20 +134,6 @@
     height: 20px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--line-strong);
-  }
-  .swatch.current {
-    width: 14px;
-    height: 14px;
-  }
-  .swatch.current.under {
-    width: 10px;
-    height: 10px;
-  }
-  .swatch.auto {
-    background: var(--text);
-  }
-  .swatch.auto.under {
-    background: transparent;
   }
   .colours {
     position: absolute;

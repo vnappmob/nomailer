@@ -128,10 +128,13 @@
   </div>
   <div class="month">
     {#if monthOpen}
-      <button class="quiet icon-only twisty open" aria-expanded="true" aria-label="Hide the month" title="Hide the month" onclick={toggleMonth}
-        ><Icon name="chevronDown" size={12} /></button
-      >
-      <MiniMonth {month} shown={[day]} {today} onpick={setDay} onmonth={(m) => (month = m)} />
+      <MiniMonth {month} shown={[day]} {today} onpick={setDay} onmonth={(m) => (month = m)}>
+        {#snippet lead()}
+          <button class="quiet icon-only twisty open" aria-expanded="true" aria-label="Hide the month" title="Hide the month" onclick={toggleMonth}
+            ><Icon name="chevronDown" size={12} /></button
+          >
+        {/snippet}
+      </MiniMonth>
     {:else}
       <button class="quiet twisty" aria-expanded="false" title="Show the month" onclick={toggleMonth}
         ><Icon name="chevronRight" size={12} />{month.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</button
@@ -232,16 +235,15 @@
   }
   .month {
     flex: none;
-    padding: 0 var(--space-4) var(--space-3);
+    /* The mini month keeps its own side padding; the closed twisty takes the same inset. */
+    padding: 0 0 var(--space-3);
     border-bottom: 1px solid var(--line);
   }
-  .month {
-    position: relative;
-  }
   .twisty {
-    gap: var(--space-2);
+    gap: calc(var(--space-1) + 2px);
     min-height: 24px;
-    padding: 0 var(--space-2) 0 0;
+    /* Its chevron lines up with the open one, centred in 16 px (below). */
+    padding: 0 var(--space-2) 0 calc(var(--space-4) + 2px);
     color: var(--text);
     font-size: var(--text-md);
     font-weight: 600;
@@ -249,17 +251,17 @@
   .twisty :global(.icon) {
     color: var(--text-tertiary);
   }
-  /* Open: the twisty sits before the mini month's own title. */
-  .twisty.open {
-    position: absolute;
-    top: 0;
-    left: 0;
-    z-index: 1;
-    width: 22px;
-    min-height: 26px;
+  /* The month row sits where the closed twisty does, right under the header (screen md-pane). */
+  .month :global(.mini) {
+    padding-top: 0;
   }
-  .month:has(.twisty.open) :global(.mini .head) {
-    padding-left: 20px;
+  /* Open: the twisty is the first control of the mini month's header row (card ux-125, screen md-pane). */
+  .twisty.open {
+    width: 16px;
+    min-height: 0;
+    height: var(--control-h-sm);
+    padding: 0;
+    justify-content: center;
   }
   .flip {
     display: inline-flex;

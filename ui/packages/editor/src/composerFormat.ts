@@ -90,6 +90,13 @@ export const HIGHLIGHT_COLOURS: ReadonlyArray<{ name: string; value: string }> =
   { name: "Black", value: "#000000" },
 ];
 
+/**
+ * The bars under the Text colour and Highlight buttons until the user picks a
+ * colour: Outlook's defaults, Dark red and Yellow (card ux-125).
+ */
+export const TEXT_COLOUR_INITIAL = "#c00000";
+export const HIGHLIGHT_INITIAL = "#ffff00";
+
 /** Why a picture of `bytes` and `type` cannot go into a body that holds `html`, or null. */
 export function bodyPictureProblem(html: string, type: string, bytes: number): string | null {
   if (!(SIGNATURE_IMAGE_TYPES as readonly string[]).includes(type.toLowerCase())) {

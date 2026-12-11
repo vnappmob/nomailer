@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import Icon from "../lib/Icon.svelte";
   import { addDays, addMonths, currentWeekStart, monthWeeks, rowWeek, sameDay, weekdayOrder, type WeekStart } from "./dates";
 
@@ -14,6 +14,7 @@
     picked = null,
     label,
     weekStart = currentWeekStart(),
+    lead,
   }: {
     month: Date;
     /** The days the view shows. */
@@ -32,6 +33,8 @@
     label?: string;
     /** The first day of the week (card p4-22); the calendar preference by default. */
     weekStart?: WeekStart;
+    /** A control before the title in the header row (My Day's twisty, card ux-125). */
+    lead?: Snippet;
   } = $props();
 
   const weeks = $derived(monthWeeks(month, weekStart));
@@ -92,6 +95,7 @@
 
 <div class="mini">
   <div class="head">
+    {@render lead?.()}
     <span class="title">{title}</span>
     <button class="quiet icon-only" aria-label="Previous month" onclick={() => onmonth(addMonths(month, -1))}
       ><span class="flip"><Icon name="chevronRight" size={14} /></span></button

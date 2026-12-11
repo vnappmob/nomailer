@@ -97,6 +97,36 @@ test("820 px: every group is on the bar and More holds its own commands", async 
   await expectOneRow(toolbar);
 });
 
+test("Text colour and Highlight are Outlook's: the letter A and a highlighter over a bar in the last colour chosen (card ux-125)", async ({ page }) => {
+  const toolbar = await openComposer(page, 820);
+  const text = toolbar.getByRole("button", { name: "Text colour", exact: true });
+  const highlight = toolbar.getByRole("button", { name: "Highlight", exact: true });
+  await expect(text.locator(".letter")).toHaveText("A");
+  await expect(highlight.locator("svg.icon")).toHaveCount(1);
+  const bar = (b: Locator) => b.locator(".bar");
+  // Outlook's defaults until a colour is chosen: Dark red and Yellow.
+  await expect(bar(text)).toHaveAttribute("data-colour", "#c00000");
+  await expect(bar(highlight)).toHaveAttribute("data-colour", "#ffff00");
+  expect(await bar(text).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(192, 0, 0)");
+  // Quiet like Bold: no border or fill of its own.
+  expect(await text.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe("rgba(0, 0, 0, 0)");
+
+  await page.locator(".ProseMirror").fill("Coloured text");
+  await page.locator(".ProseMirror").press(`${MOD}+a`);
+  await text.click();
+  await toolbar.getByRole("button", { name: "Blue", exact: true }).click();
+  await expect(bar(text)).toHaveAttribute("data-colour", "#0070c0");
+  await highlight.click();
+  await toolbar.getByRole("button", { name: "Turquoise", exact: true }).click();
+  await expect(bar(highlight)).toHaveAttribute("data-colour", "#00ffff");
+  await expect.poll(() => savedBody(page), { timeout: 10_000 }).toContain("color: rgb(0, 112, 192)");
+  // Automatic removes the colour from the text and keeps the bar, as in Outlook.
+  await text.click();
+  await toolbar.getByRole("button", { name: "Automatic", exact: true }).click();
+  await expect(bar(text)).toHaveAttribute("data-colour", "#0070c0");
+  await expect.poll(() => savedBody(page), { timeout: 10_000 }).not.toContain("color: rgb(0, 112, 192)");
+});
+
 test("560 px: the insert group, the table and the styles move into More, in the bar's order", async ({ page }) => {
   const toolbar = await openComposer(page, 560);
   for (const name of ["Undo", "Redo", "Bold", "Align", "Insert link", "Insert a picture", "More formatting"]) {

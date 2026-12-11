@@ -15,9 +15,10 @@ export type ColourPickerComponent = Component<{
   label: string;
   noneLabel: string;
   colours: ReadonlyArray<{ name: string; value: string }>;
-  /** The colour at the cursor, or null. */
-  value: string | null;
+  /** The highlighter icon; without it the button draws the letter A. */
   icon?: "highlight";
+  /** The colour of the bar under the icon until the user picks one (card ux-125). */
+  initial: string;
   disabled?: boolean;
   onpick: (value: string | null) => void;
 }>;
