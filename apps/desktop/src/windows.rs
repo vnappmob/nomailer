@@ -28,6 +28,8 @@ const PAGES: &[&str] = &[
     "privacy",
     "import",
     "diagnostics",
+    // Diagnostics with the Support contact field focused (card ux-127).
+    "support",
     "about",
 ];
 
@@ -456,6 +458,7 @@ mod tests {
     #[test]
     fn only_known_pages_reach_the_url() {
         assert_eq!(page_of(Some("rules".into())).as_deref(), Some("rules"));
+        assert_eq!(page_of(Some("support".into())).as_deref(), Some("support"));
         assert_eq!(
             page_of(Some("password-12".into())).as_deref(),
             Some("password-12")

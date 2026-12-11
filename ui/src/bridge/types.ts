@@ -260,9 +260,23 @@ export interface CoreBridge {
   previewProblemReport(): Promise<string>;
   /**
    * Asks where to save `text` (the previewed report) and writes it. Resolves
-   * with the file name, or null when the user cancelled.
+   * with the file name, or null when the user cancelled. From Report a
+   * problem (card ux-127), `about` and `description` are written above the
+   * report; the shell redacts all of it.
    */
-  saveProblemReport(text: string): Promise<string | null>;
+  saveProblemReport(text: string, about?: ProblemChoice | null, description?: string): Promise<string | null>;
+  /** Settings, Diagnostics, "Support contact" (card ux-127, D104): one address, or "" for none. */
+  supportContact(): Promise<string>;
+  /** Stores it; rejects anything but one email address, and stores nothing then. "" clears it. */
+  setSupportContact(address: string): Promise<void>;
+  /**
+   * Builds the message to the support contact and queues it for sending
+   * from `message.accountId` like any message (Outbox, copy in Sent). The
+   * shell redacts the report once more. Resolves with the draft id.
+   */
+  sendProblemReport(message: ProblemReportMessage): Promise<number>;
+  /** From the Settings window: shows the main window and opens Report a problem there. Desktop only. */
+  openReportProblem?(): Promise<void>;
   listMailboxes(accountId: number): Promise<Mailbox[]>;
   /** A page of a mailbox's messages in the order of `sort` (newest first without it). */
   listEmails(mailboxId: number, offset: number, limit: number, sort?: ListSort): Promise<EmailRow[]>;
@@ -1082,6 +1096,8 @@ export type SettingsPage =
   | "privacy"
   | "import"
   | "diagnostics"
+  /** Diagnostics with the Support contact field focused (card ux-127). */
+  | "support"
   | "about"
   /** Advanced, Moving from Outlook (card ux-27). */
   | "outlook"
@@ -1146,7 +1162,26 @@ export interface NotifyFolder {
 }
 
 /** A tray menu command for the main window (card ux-107). */
-export type TrayCommand = "allInboxes" | "newMessage" | "newEvent" | "sync";
+export type TrayCommand = "allInboxes" | "newMessage" | "newEvent" | "sync" | "reportProblem";
+
+/** A problem the app shows, as chosen in About of Report a problem (card ux-127). */
+export interface ProblemChoice {
+  /** The words shown, for example "Personal can’t sign in". */
+  label: string;
+  kind: "signIn" | "notSent" | "serverError";
+  /** The account it is about; the report numbers it, never names it. */
+  accountId: number | null;
+}
+
+/** What Report a problem sends (card ux-127). */
+export interface ProblemReportMessage {
+  accountId: number;
+  /** null: Something else. */
+  about: ProblemChoice | null;
+  description: string;
+  /** The report the user previewed, or null when not included. */
+  report: string | null;
+}
 
 /** The tray icon's settings (card ux-107, D102). */
 export interface TraySettings {

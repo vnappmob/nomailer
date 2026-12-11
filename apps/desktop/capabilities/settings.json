@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "settings",
-  "description": "Commands the Settings window may invoke: accounts (rename, default account, update the stored password), notifications (per folder, Dock badge), the tray icon (`get_tray_settings`, `set_tray_settings`), privacy (remote pictures, allowed senders and domains), signatures, templates and quick text (list, save, delete, export and import), automatic replies, rules, the problem report, PST import, calendar and contacts file import (with the list of calendars and address books to choose from), the licence notices, and checking for and installing updates; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the Settings window may invoke: accounts (rename, default account, update the stored password), notifications (per folder, Dock badge), the tray icon (`get_tray_settings`, `set_tray_settings`), privacy (remote pictures, allowed senders and domains), signatures, templates and quick text (list, save, delete, export and import), automatic replies, rules, the problem report and the support contact (`support_contact`, `set_support_contact`, and `open_report_problem`, which shows the main window with Report a problem), PST import, calendar and contacts file import (with the list of calendars and address books to choose from), the licence notices, and checking for and installing updates; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "settings"
   ],
@@ -79,6 +79,9 @@
     "allow-dismiss-rules-failure",
     "allow-preview-problem-report",
     "allow-save-problem-report",
+    "allow-support-contact",
+    "allow-set-support-contact",
+    "allow-open-report-problem",
     "allow-import-pick-pst",
     "allow-import-start",
     "allow-import-jobs",

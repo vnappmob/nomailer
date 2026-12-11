@@ -247,6 +247,9 @@ pub struct Stored {
     pub tray_details: bool,
     /// The one-time "NoMailer is still running" notification was posted.
     pub tray_notice_shown: bool,
+    /// Settings, Diagnostics, "Support contact" (card ux-127, D104): the
+    /// address Report a problem sends to; empty means save to a file only.
+    pub support_contact: String,
 }
 
 /// One category of an account's master list: its name as the user wrote it
@@ -286,6 +289,7 @@ impl Default for Stored {
             tray: true,
             tray_details: true,
             tray_notice_shown: false,
+            support_contact: String::new(),
         }
     }
 }
@@ -394,6 +398,26 @@ mod tests {
             locate_build(Some("/tmp/x"), default(), true),
             locate(Some("/tmp/x"), default())
         );
+    }
+
+    #[test]
+    fn the_support_contact_defaults_to_empty_and_persists() {
+        let dir = std::env::temp_dir().join(format!("nomailer-support-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("settings.json"));
+        let settings = Settings::load(&dir);
+        assert_eq!(settings.get().support_contact, "");
+        settings
+            .update(|s| s.support_contact = "support@example.test".into())
+            .unwrap();
+        assert_eq!(
+            Settings::load(&dir).get().support_contact,
+            "support@example.test"
+        );
+        // A file from before card ux-127 has no such field.
+        std::fs::write(dir.join("settings.json"), br#"{"tray":false}"#).unwrap();
+        assert_eq!(Settings::load(&dir).get().support_contact, "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-send-problem-report"
+description = "Enables the send_problem_report command without any pre-configured scope."
+commands.allow = ["send_problem_report"]
+
+[[permission]]
+identifier = "deny-send-problem-report"
+description = "Denies the send_problem_report command without any pre-configured scope."
+commands.deny = ["send_problem_report"]

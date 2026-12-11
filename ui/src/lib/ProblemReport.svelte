@@ -1,14 +1,28 @@
 <script lang="ts">
   import { getBridge } from "../bridge";
 
-  let { onclose }: { onclose: () => void } = $props();
+  let {
+    onclose,
+    text: given = null,
+  }: {
+    onclose: () => void;
+    /**
+     * The report Report a problem attaches (card ux-127): shown read only,
+     * Close only; saving is the dialog's own button.
+     */
+    text?: string | null;
+  } = $props();
 
-  let text = $state<string | null>(null);
+  /* svelte-ignore state_referenced_locally */
+  const attached = given !== null;
+  /* svelte-ignore state_referenced_locally */
+  let text = $state<string | null>(given);
   let error = $state<string | null>(null);
   let saved = $state<string | null>(null);
   let busy = $state(false);
 
   $effect(() => {
+    if (attached) return;
     void getBridge()
       .then((b) => b.previewProblemReport())
       .then((t) => (text = t))
@@ -30,19 +44,29 @@
   }
 
   function key(e: KeyboardEvent) {
-    if (e.key === "Escape") onclose();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onclose();
+    }
   }
 </script>
 
 <svelte:window onkeydown={key} />
 
-<div class="backdrop" role="presentation">
-  <div class="dialog dlg-l" role="dialog" aria-modal="true" aria-label="Problem report">
+<div class="backdrop" class:stacked={attached} role="presentation">
+  <div class="dialog dlg-l" role="dialog" aria-modal="true" aria-label="Problem report" data-problem-report>
     <h2>Problem report</h2>
-    <p class="muted">
-      This is exactly what will be saved. It has no email addresses, server names, subjects, message
-      text or passwords. Save it, then attach the file to an email to the maintainers.
-    </p>
+    {#if attached}
+      <p class="muted">
+        This is exactly what is attached to your message, as nomailer-problem-report.txt. It has no email
+        addresses, server names, subjects, message text or passwords.
+      </p>
+    {:else}
+      <p class="muted">
+        This is exactly what will be saved. It has no email addresses, server names, subjects, message
+        text or passwords. Save it, then attach the file to an email to the maintainers.
+      </p>
+    {/if}
     {#if text === null && !error}
       <p class="muted">Preparing the report…</p>
     {:else if text !== null}
@@ -55,13 +79,22 @@
       <p class="muted">Saved as {saved}.</p>
     {/if}
     <div class="buttons">
-      <button onclick={onclose}>Close</button>
-      <button class="primary" onclick={() => void save()} disabled={busy || text === null}>Save report…</button>
+      {#if attached}
+        <button class="primary" onclick={onclose}>Close</button>
+      {:else}
+        <button onclick={onclose}>Close</button>
+        <button class="primary" onclick={() => void save()} disabled={busy || text === null}>Save report…</button>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
+  /* Over Report a problem: lighter, since that dialog's backdrop is under it. */
+  .stacked {
+    z-index: 21;
+    background: color-mix(in srgb, var(--backdrop) 60%, transparent);
+  }
   .dialog {
     display: flex;
     flex-direction: column;

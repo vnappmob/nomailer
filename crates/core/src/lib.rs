@@ -48,6 +48,7 @@ pub mod sensitivity;
 pub mod share;
 pub mod shell;
 pub mod snooze;
+pub mod support;
 pub mod sync;
 pub mod templates;
 pub mod thread;

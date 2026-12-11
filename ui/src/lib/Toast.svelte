@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Icon from "./Icon.svelte";
 
   /** A short notice at the bottom centre of the window with one action, such as Undo (docs/06, Toast). */
   let {
@@ -8,6 +9,7 @@
     onaction,
     onclose,
     seconds = 8,
+    icon,
   }: {
     text: string;
     action?: string;
@@ -15,6 +17,8 @@
     onclose: () => void;
     /** It closes by itself after this long. */
     seconds?: number;
+    /** A check before the text: something finished (card ux-127). */
+    icon?: "check";
   } = $props();
 
   onMount(() => {
@@ -24,6 +28,7 @@
 </script>
 
 <div class="toast" role="status" aria-live="polite">
+  {#if icon}<span class="icon" aria-hidden="true"><Icon name={icon} size={14} /></span>{/if}
   <span class="text">{text}</span>
   {#if action && onaction}
     <button class="act" onclick={onaction}>{action}</button>
@@ -48,6 +53,11 @@
     color: var(--surface);
     box-shadow: var(--shadow-2);
     font-size: var(--text-md);
+  }
+  .icon {
+    display: grid;
+    margin-right: calc(-1 * var(--space-2));
+    color: var(--accent-soft, var(--surface));
   }
   .text {
     min-width: 0;

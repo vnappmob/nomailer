@@ -98,6 +98,8 @@ pub enum Action {
     NewMessage,
     NewEvent,
     Sync,
+    /// Report a problem (card ux-127): the dialog in the main window.
+    ReportProblem,
     AddAccount,
     /// The account settings of an account that must sign in again.
     SignIn {
@@ -132,6 +134,7 @@ impl Action {
             Self::NewMessage => format!("{PREFIX}new"),
             Self::NewEvent => format!("{PREFIX}newEvent"),
             Self::Sync => format!("{PREFIX}sync"),
+            Self::ReportProblem => format!("{PREFIX}report"),
             Self::AddAccount => format!("{PREFIX}addAccount"),
             Self::SignIn { account } => format!("{PREFIX}signIn:{account}"),
             Self::Open => format!("{PREFIX}open"),
@@ -174,6 +177,7 @@ impl Action {
             "new" => Some(Self::NewMessage),
             "newEvent" => Some(Self::NewEvent),
             "sync" => Some(Self::Sync),
+            "report" => Some(Self::ReportProblem),
             "addAccount" => Some(Self::AddAccount),
             "open" => Some(Self::Open),
             "quit" => Some(Self::Quit),
@@ -285,6 +289,8 @@ pub fn model(s: &Snapshot, details: bool) -> Vec<Item> {
         if s.syncing { "Syncing…" } else { "Sync now" },
         !none && !s.syncing && !s.offline,
     ));
+    // Always on: without an account the dialog offers Save to file only.
+    out.push(act(Action::ReportProblem, "Report a problem…", true));
     out.push(Item::Separator);
     out.push(act(Action::Open, "Open NoMailer", true));
     out.push(Item::Action {
@@ -640,6 +646,7 @@ mod tests {
                 "New message",
                 "New event",
                 "Sync now",
+                "Report a problem…",
                 "─",
                 "Open NoMailer",
                 "Quit NoMailer",
@@ -746,6 +753,7 @@ mod tests {
                 "New message",
                 "New event",
                 "Sync now",
+                "Report a problem…",
                 "─",
                 "Open NoMailer",
                 "Quit NoMailer",
@@ -769,6 +777,7 @@ mod tests {
                 "(New message)",
                 "(New event)",
                 "(Sync now)",
+                "Report a problem…",
                 "─",
                 "Open NoMailer",
                 "Quit NoMailer",
@@ -908,6 +917,7 @@ mod tests {
             Action::NewMessage,
             Action::NewEvent,
             Action::Sync,
+            Action::ReportProblem,
             Action::AddAccount,
             Action::SignIn { account: 4 },
             Action::Open,

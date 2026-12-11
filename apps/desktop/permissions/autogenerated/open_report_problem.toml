@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-report-problem"
+description = "Enables the open_report_problem command without any pre-configured scope."
+commands.allow = ["open_report_problem"]
+
+[[permission]]
+identifier = "deny-open-report-problem"
+description = "Denies the open_report_problem command without any pre-configured scope."
+commands.deny = ["open_report_problem"]

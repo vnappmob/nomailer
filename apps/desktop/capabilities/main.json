@@ -12,6 +12,8 @@
     "allow-install-update",
     "allow-preview-problem-report",
     "allow-save-problem-report",
+    "allow-support-contact",
+    "allow-send-problem-report",
     "allow-list-accounts",
     "allow-set-account-order",
     "allow-set-account-colour",

@@ -1109,8 +1109,34 @@ pub fn preview_problem_report() -> Answer {
 /// The text the user saw, redacted once more, for the page to save (a JSON
 /// string).
 #[wasm_bindgen(js_name = finalProblemReport)]
-pub fn final_problem_report(text: String) -> Answer {
-    json(&settings::final_report(&app(), &text).map_err(fail)?)
+pub fn final_problem_report(
+    text: String,
+    about: Option<String>,
+    description: Option<String>,
+) -> Answer {
+    let about: Option<settings::ProblemChoice> = about.as_deref().map(parse).transpose()?;
+    json(
+        &settings::final_report(&app(), &text, about.as_ref(), description.as_deref())
+            .map_err(fail)?,
+    )
+}
+
+/// Report a problem (card ux-127, D104): queues the message to the support
+/// contact; `message` is a JSON object. Returns the draft id.
+#[wasm_bindgen(js_name = sendProblemReport)]
+pub fn send_problem_report(message: String) -> Answer {
+    let message: settings::ProblemReportMessage = parse(&message)?;
+    let app = app();
+    let limit = app
+        .attachment_limit
+        .borrow()
+        .get(&message.account_id())
+        .copied()
+        .and_then(|l| usize::try_from(l).ok())
+        .unwrap_or(queue::MAX_ATTACHMENT_BYTES);
+    let draft = settings::send_report(&app, message, limit).map_err(fail)?;
+    app::run_queue(&app);
+    json(&draft)
 }
 
 // ---- folder and list housekeeping (card p4-19) ---------------------------------

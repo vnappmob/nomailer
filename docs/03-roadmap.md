@@ -122,7 +122,7 @@ Work:
 - Signed and notarized macOS installer, automatic updates, beta and stable channels. Early implementation on 2026-11-21 (p2-06): the updater in Settings > About. Since 2026-11-25 (rel-01, D54): releases are GitHub Releases built by a workflow on a tag, with a universal macOS build that is signed, notarized and stapled, unsigned preview builds for Windows and Linux, and updates from the latest published release; first public release 0.1.1. Only the stable channel is offered (a beta channel needs a place that names the latest pre-release). A clean-machine Gatekeeper check waits for the first notarized build. See "Releases and automatic updates" in `docs/02-architecture.md`.
 - A third-party notices file shipped with every release, with licence texts and source links for all dependencies, including the MPL-2.0 ones (D19).
 - Obtain a Windows code-signing certificate before P3 starts.
-- Logging and an exportable diagnostic report. Early implementation: a rotating log and an exportable problem report.
+- Logging and an exportable diagnostic report. Early implementation: a rotating log and an exportable problem report; since card ux-127 (D104) the user can also send it, with a description, to a support contact typed into Settings, as an ordinary message from their own account.
 - A tray icon (the menu bar on macOS, the notification area on Windows, the system tray on Linux) with unread mail, today's meetings and quick commands, and the app kept running when the main window closes (card ux-107, D102); quitting asks first while the app holds unsent mail (D103). Early implementation on 2026-12-08: built on macOS, Windows and Linux, not yet run in the real app on any of them; Open at login is not planned.
 
 Exit criteria:

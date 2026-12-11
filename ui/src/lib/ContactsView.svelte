@@ -104,7 +104,7 @@
     /** Opens the password field of an account's settings (card ux-80). */
     onaccountpassword?: (accountId: number) => void;
     /** Opens Report a problem (card ux-80). */
-    onreportproblem?: () => void;
+    onreportproblem?: (accountId: number) => void;
   } = $props();
 
   interface Tree {
@@ -133,7 +133,7 @@
     if (action === "create") creatingFor = t;
     else if (action === "password") onaccountpassword?.(id);
     else if (action === "server") onaccountserver?.(id);
-    else if (action === "report") onreportproblem?.();
+    else if (action === "report") onreportproblem?.(id);
     else if (action === "retry") void bridge.refreshSubscription(id).catch(() => {}).then(reload);
   }
   async function createBook(t: Tree, name: string) {
