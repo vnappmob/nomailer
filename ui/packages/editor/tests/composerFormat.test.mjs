@@ -5,6 +5,8 @@ import { test } from "node:test";
 import {
   dragSize,
   FONT_SIZES_PT,
+  HIGHLIGHT_COLOURS,
+  HIGHLIGHT_INITIAL,
   matchingPreset,
   pictureLabel,
   presetSize,
@@ -13,6 +15,8 @@ import {
   sizeOptions,
   sizeStyle,
   sizeValue,
+  TEXT_COLOUR_INITIAL,
+  TEXT_COLOURS,
 } from "../src/composerFormat.ts";
 
 test("font sizes are Outlook's points from 8 to 36, 11 meaning no size", () => {
@@ -73,4 +77,9 @@ test("size helpers follow the message's default size (ux-93)", () => {
   assert.equal(sizeStyle(14, 14), null);
   assert.equal(sizeStyle(11, 14), "11pt");
   assert.ok(sizeOptions(null, 13).includes(13));
+});
+
+test("the colour buttons start with Outlook's Dark red and Yellow, from their own palettes (ux-125)", () => {
+  assert.equal(TEXT_COLOURS.find((c) => c.value === TEXT_COLOUR_INITIAL)?.name, "Dark red");
+  assert.equal(HIGHLIGHT_COLOURS.find((c) => c.value === HIGHLIGHT_INITIAL)?.name, "Yellow");
 });

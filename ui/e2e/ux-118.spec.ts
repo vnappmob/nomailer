@@ -5,7 +5,7 @@
  * 1280 and 900 px. The pinned clock is Wednesday 18 November 2026, 12:00.
  * Synthetic events only.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { pinClock } from "./helpers";
 
 async function setup(page: Page, width: number) {
@@ -238,5 +238,32 @@ test.describe("My Day", () => {
     await expect(myDayButton(page)).toBeVisible();
     await page.getByRole("button", { name: "Show folders" }).click();
     await expect(myDay(page)).toHaveCount(0);
+  });
+
+  test("the month's twisty is on the month name's row, before it, with the arrows at the end (card ux-125)", async ({ page }) => {
+    await setup(page, 1440);
+    await myDayButton(page).click();
+    const head = myDay(page).locator(".mini .head");
+    const hide = head.getByRole("button", { name: "Hide the month" });
+    await expect(hide).toHaveAttribute("aria-expanded", "true");
+    const box = (l: Locator) => l.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
+    const twisty = await box(hide);
+    const title = await box(head.locator(".title"));
+    const next = await box(head.getByRole("button", { name: "Next month" }));
+    const prev = await box(head.getByRole("button", { name: "Previous month" }));
+    // One row: the centres line up within a pixel; the order is twisty, name, previous, next.
+    for (const b of [title, prev, next]) expect(Math.abs(b.y + b.height / 2 - (twisty.y + twisty.height / 2))).toBeLessThanOrEqual(1);
+    expect(twisty.right).toBeLessThanOrEqual(title.left);
+    expect(title.left).toBeLessThan(prev.left);
+    expect(prev.left).toBeLessThan(next.left);
+    // Closed, the month name stays beside the same chevron position.
+    await hide.click();
+    const show = myDay(page).getByRole("button", { name: "November 2026" });
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    await expect(myDay(page).locator(".mini")).toHaveCount(0);
+    const chevronClosed = await box(show.locator(".icon"));
+    await show.click();
+    const chevronOpen = await box(myDay(page).getByRole("button", { name: "Hide the month" }).locator(".icon"));
+    expect(Math.abs(chevronClosed.left - chevronOpen.left)).toBeLessThanOrEqual(1);
   });
 });
