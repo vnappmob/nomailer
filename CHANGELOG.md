@@ -4,6 +4,18 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-11
+
+### Added
+
+- **Report a problem.** One dialog sends a short description and the problem report to your support contact, as an ordinary message from your own account: it waits in the Outbox when you are offline and a copy is kept in Sent Items. Open it from More, the tray menu, an account that cannot sign in, a message that was not sent, or the Report a problem button in Calendar and Contacts. You see the report before it is sent, and nothing is sent without Send. Without a support contact, the dialog saves the report to a file.
+- **Support contact** in Settings, Diagnostics: the address problem reports go to, filled in by whoever sets up the app.
+
+### Changed
+
+- **Errors in the app's windows are written to the log**, redacted and limited to 20 lines a minute per window, so they appear in the problem report.
+- "Save problem report…" in More is replaced by "Report a problem…"; saving to a file stays in the dialog and in Settings.
+
 ## [0.1.30] - 2026-12-11
 
 ### Changed
