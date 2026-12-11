@@ -78,6 +78,19 @@ test("820 px: every group is on the bar and More holds its own commands", async 
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu", { name: "Signature" })).toHaveCount(0);
   await expect(toolbar.getByRole("combobox", { name: "Font size" })).toHaveValue("11");
+  // The chosen font and size fit between the box's padding, as the approved screen draws them (card ux-126).
+  for (const name of ["Font", "Font size"]) {
+    const room = await toolbar.getByRole("combobox", { name, exact: true }).evaluate((e) => {
+      const s = e as HTMLSelectElement;
+      const cs = getComputedStyle(s);
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const text = s.selectedOptions[0]?.text ?? "";
+      const inner = s.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      return { text, inner, needed: ctx.measureText(text).width };
+    });
+    expect(room.inner, `${name} "${room.text}"`).toBeGreaterThanOrEqual(room.needed);
+  }
   await expectOneRow(toolbar);
 
   const menu = await moreMenu(page, toolbar);

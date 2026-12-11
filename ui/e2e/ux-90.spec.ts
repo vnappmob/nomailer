@@ -72,6 +72,8 @@ test("a cancelled meeting is two compact rows with Remove from calendar", async 
   await expect(card.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect(card.getByText(/Cancelled by Organizer Example/)).toBeVisible();
   await expect(card.getByText(/Removing it sends nothing to Organizer Example/)).toBeVisible();
+  // A space before the middle dot, as rendered text, not only in the DOM (card ux-126).
+  expect(await card.locator(".cx-status").evaluate((e) => (e as HTMLElement).innerText)).toContain("Organizer Example · still in your calendar");
   // Two rows, not the full card: no organiser line, no invited count.
   expect((await card.boundingBox())!.height).toBeLessThan(110);
   await expect(card.getByText(/organiser\)|invited/)).toHaveCount(0);
