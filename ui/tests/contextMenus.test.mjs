@@ -3,7 +3,7 @@
 // Run with `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountMenu, bulkMenu, contactMenu, eventMenu, folderMenu, grouped, messageMenu } from "../src/lib/contextMenus.ts";
+import { accountMenu, bulkMenu, contactMenu, eventMenu, folderMenu, grouped, menuName, messageMenu } from "../src/lib/contextMenus.ts";
 
 const noop = () => {};
 const sub = (...labels) => labels.map((label) => ({ label, onselect: noop }));
@@ -153,6 +153,7 @@ const folder = (o = {}) => ({
   canUpload: false,
   keys: true,
   newHint: "⇧⌘N",
+  subtree: null,
   run: new Proxy({}, { get: () => noop }),
   ...o,
 });
@@ -167,6 +168,15 @@ test("a folder menu has four groups; Empty and Delete are last and danger", () =
   assert.equal(folderMenu(folder({ pinned: true }))[1].label, "Remove from Favourites");
 });
 
+test("a folder with subfolders offers Expand and Collapse all subfolders after its daily group, dimmed when they change nothing (ux-124)", () => {
+  const items = folderMenu(folder({ subtree: { expand: false, collapse: true } }));
+  assert.ok(shape(items).startsWith("Mark all as read, Add to Favourites, |, Expand all subfolders, Collapse all subfolders, |, New subfolder…"));
+  assert.equal(items.find((i) => i.label === "Expand all subfolders").disabled, true);
+  assert.equal(items.find((i) => i.label === "Collapse all subfolders").disabled, false);
+  assert.equal(folderMenu(folder()).some((i) => i.label.includes("subfolders")), false);
+  wellFormed(items);
+});
+
 test("a system folder has no Rename, Move or Delete and its group shrinks", () => {
   const items = folderMenu(folder({ canEdit: false, canShare: false, canCopy: false }));
   assert.equal(shape(items), "Mark all as read, Add to Favourites, |, New subfolder…, |, Export as .mbox…");
@@ -174,6 +184,8 @@ test("a system folder has no Rename, Move or Delete and its group shrinks", () =
 });
 
 const account = (o = {}) => ({
+  name: "Work",
+  folders: null,
   expandCollapse: sub("Expand all accounts", "Collapse all accounts"),
   markReadDisabled: false,
   canNewFolder: true,
@@ -190,17 +202,33 @@ test("an account menu groups work, display, arrangement and settings; colours ar
   const items = accountMenu(account());
   assert.equal(
     shape(items),
-    "Mark all as read, New folder…, |, Collapse other accounts, Expand all accounts, Collapse all accounts, Hide from folder pane, Show mailbox space in the folder pane, |, Colour, Move up, Move down, |, Account settings…",
+    "Mark all as read, New folder…, |, Collapse other accounts, Expand all accounts, Collapse all accounts, |, Hide from folder pane, Show mailbox space in the folder pane, |, Colour, Move up, Move down, |, Account settings…",
   );
   assert.equal(items.find((i) => i.label === "Colour").submenu.length, 2);
   assert.equal(items.find((i) => i.label === "Move up").disabled, true);
   assert.equal(items.some((i) => i.danger), false);
 });
 
+test("an account menu names the account in Expand and Collapse all folders, in their own group (ux-124)", () => {
+  const items = accountMenu(account({ folders: { expand: true, collapse: false } }));
+  assert.ok(
+    shape(items).startsWith(
+      "Mark all as read, New folder…, |, Expand all folders in Work, Collapse all folders in Work, |, Collapse other accounts, Expand all accounts, Collapse all accounts, |, Hide from folder pane",
+    ),
+  );
+  assert.equal(items.find((i) => i.label === "Expand all folders in Work").disabled, false);
+  assert.equal(items.find((i) => i.label === "Collapse all folders in Work").disabled, true);
+  wellFormed(items);
+  const long = accountMenu(account({ name: "Customer Service Department Mailbox", folders: { expand: true, collapse: true } }));
+  assert.ok(long.some((i) => i.label === `Expand all folders in ${menuName("Customer Service Department Mailbox")}`));
+  assert.equal(menuName("Customer Service Department Mailbox"), "Customer Service Depart…");
+  assert.equal(menuName("Work"), "Work");
+});
+
 test("with one account there is no Colour and no Move rows, and no stray separator", () => {
   const items = accountMenu(account({ colours: null, place: null }));
   assert.equal(items.some((i) => i.label === "Colour" || i.label.startsWith("Move")), false);
-  assert.equal(shape(items.slice(-3)), "Hide from folder pane, Show mailbox space in the folder pane, |, Account settings…");
+  assert.ok(shape(items).endsWith("Collapse all accounts, |, Hide from folder pane, Show mailbox space in the folder pane, |, Account settings…"));
 });
 
 const event = (o = {}) => ({

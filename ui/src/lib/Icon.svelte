@@ -101,6 +101,8 @@
     plainText: "<path d='M3 3.5h10M8 3.5v9M5.5 12.5h5'/>",
     mention: "<circle cx='8' cy='8' r='2.5'/><path d='M10.5 8v1a2 2 0 0 0 4 0V8a6.5 6.5 0 1 0-2.6 5.2'/>",
     chevronUp: "<path d='M4 10l4-4 4 4'/>",
+    expandAll: "<path d='M5 3.5l3 3 3-3M5 9l3 3 3-3'/>",
+    collapseAll: "<path d='M5 6.5l3-3 3 3M5 12.5l3-3 3 3'/>",
     highlight: "<path d='m9.5 2.5 4 4-5.5 5.5H4v-4z'/><path d='M2 14.5h12'/>",
     undo: "<path d='M5.5 3.5 2.5 6.5l3 3'/><path d='M2.5 6.5h7a3.5 3.5 0 0 1 0 7H7'/>",
     redo: "<path d='M10.5 3.5l3 3-3 3'/><path d='M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H9'/>",

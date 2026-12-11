@@ -101,7 +101,7 @@ test("a folder still listing cannot be copied, and a refusal stays in the dialog
   await expect(dialog).toHaveCount(0);
 
   // The linked mailbox's folders offer no copy (its section starts collapsed).
-  await page.locator("[data-account='3']").click();
+  await page.locator("[data-account-twisty='3']").click();
   await page.locator("[data-folder='31']").click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Add to Favourites" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Copy to account…" })).toHaveCount(0);
@@ -135,7 +135,7 @@ test("dragging a folder onto another account's folder or header opens the copy, 
   expect(await argsOf(page, "copyFolderToAccount")).toEqual([[12, true, 2, null]]);
 
   // Onto the linked mailbox's folder: nothing.
-  await page.locator("[data-account='3']").click();
+  await page.locator("[data-account-twisty='3']").click();
   await dragWithMouse(page, page.locator("[data-folder='12']"), page.locator("[data-folder='31']"), 8);
   await expect(dialog).toHaveCount(0);
 });
