@@ -605,6 +605,12 @@
     min-width: 0;
     font: inherit;
     font-size: var(--text-sm);
+    /* Narrow boxes with a 10 px chevron, as the approved screen draws them, so
+       "System font" and "11" fit (card ux-126). */
+    padding-left: 8px;
+    padding-right: 19px;
+    background-position: right 5px center;
+    background-size: 10px 10px;
   }
   .toolbar .styles {
     width: var(--tb-styles);

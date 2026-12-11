@@ -216,7 +216,7 @@
           <span class="cx-ok"><Icon name="check" size={12} /></span>Removed from your calendar.
         {:else}
           <span class="cx-x"><Icon name="close" size={12} /></span><span
-            ><b>Cancelled by {who}</b>{#if kind === "cancelled"} · still in your calendar. Removing it sends nothing to {who}.{:else} · this meeting is not in your calendar.{/if}</span
+            ><b>Cancelled by {who}</b>{" · "}{#if kind === "cancelled"}still in your calendar. Removing it sends nothing to {who}.{:else}this meeting is not in your calendar.{/if}</span
           >
         {/if}
       </p>
