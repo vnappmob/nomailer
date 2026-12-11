@@ -757,6 +757,7 @@ export const bridge: CoreBridge = {
     window.open(url, "_blank", "noopener,noreferrer");
     return Promise.resolve();
   },
+  logUiError: (line) => call<null>(() => core.logUiError(line)).then(() => undefined),
   openDevtools: notYet("Opening the developer tools"),
   // A page cannot open the system's emoji picker; the composer names its key.
   showCharacterPalette: async () => false,

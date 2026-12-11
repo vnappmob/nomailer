@@ -9,6 +9,7 @@ import { installNativeFeel } from "./lib/nativeFeel";
 import { IS_MAC } from "./lib/shortcuts";
 import { watchTabReach } from "./lib/tabReach";
 import { getBridge } from "./bridge";
+import { installErrorLog } from "./lib/errorLog";
 import { removeSplashNow } from "./lib/splash";
 import { setWeekStart } from "./calendar/dates";
 import { loadCalendarPrefs } from "./calendar/prefs";
@@ -37,6 +38,14 @@ if (import.meta.env.MODE !== "web") {
     },
   });
 }
+
+// Uncaught errors of every window reach the log, and so the problem report
+// (card p2-41). Installed before anything is mounted.
+installErrorLog(window, (line) => {
+  void getBridge()
+    .then((b) => b.logUiError(line))
+    .catch(() => undefined);
+});
 
 // Tab reaches every button and link, also where WebKit would skip them
 // because the system's full keyboard access is off (ux-03).

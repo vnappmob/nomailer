@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command, tray-command, mail-link), opening a suspicious link of a message after the user confirmed it (`open_mail_link`), enabling the mail commands of the macOS menu bar (`set_menu_state`), telling the tray whether the app is offline and how the system writes the time (`set_tray_status`), saying that its first view is drawn so the window is shown (`window_ready`), templates and quick text for the inline composer, files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), the version and updates in the title bar (reading the update state, checking for and installing an update), and dragging the window by its title bar. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command, tray-command, mail-link), opening a suspicious link of a message after the user confirmed it (`open_mail_link`), enabling the mail commands of the macOS menu bar (`set_menu_state`), telling the tray whether the app is offline and how the system writes the time (`set_tray_status`), saying that its first view is drawn so the window is shown (`window_ready`), templates and quick text for the inline composer, files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), the version and updates in the title bar (reading the update state, checking for and installing an update), and dragging the window by its title bar. Nothing else is granted. Writing one line per uncaught error of its page to the log (`log_ui_error`, card p2-41). Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "main"
   ],
@@ -115,6 +115,7 @@
     "allow-count-rule-matches",
     "allow-run-rule-now",
     "allow-open-devtools",
+    "allow-log-ui-error",
     "allow-show-character-palette",
     "allow-window-ready",
     "allow-set-menu-state",

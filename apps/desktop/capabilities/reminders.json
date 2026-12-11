@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "reminders",
-  "description": "Commands the Reminders window may invoke: list, dismiss and snooze the reminders that are due and show an event in the main window; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the Reminders window may invoke: list, dismiss and snooze the reminders that are due and show an event in the main window; listening to events; dragging the window by its title bar. It reads no mail. Nothing else is granted. Writing one line per uncaught error of its page to the log (`log_ui_error`, card p2-41). Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "reminders"
   ],
@@ -11,6 +11,7 @@
     "allow-snooze-reminders",
     "allow-open-reminder-item",
     "allow-open-devtools",
+    "allow-log-ui-error",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging"
