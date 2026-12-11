@@ -247,6 +247,8 @@ test("a timed event stays inside its day's column", async ({ page }) => {
 
 const pane = (page: Page) => page.locator("#pane-folders");
 const header = (page: Page, id: number) => pane(page).locator(`[data-account="${id}"]`);
+/** The chevron of an account header: the only part that collapses it (card ux-124). */
+const twisty = (page: Page, id: number) => pane(page).locator(`[data-account-twisty="${id}"]`);
 const folderButton = (page: Page, id: number) => pane(page).locator(`[data-folder="${id}"]`);
 const listed = async (page: Page) =>
   [...(await argsOf(page, "listEmails")), ...(await argsOf(page, "listConversations"))].map((a) => a[0]);
@@ -267,11 +269,11 @@ test("the folder pane shows every account at once; a linked account starts colla
   await expect(header(page, 2)).toHaveClass(/coloured/);
 });
 
-test("a header collapses its section without opening the account, and the pane remembers it", async ({ page }) => {
+test("a header's chevron collapses its section without opening the account, and the pane remembers it", async ({ page }) => {
   await severalAccounts(page);
   await page.goto("/");
   await expect(folderButton(page, 21)).toBeVisible();
-  await header(page, 2).click();
+  await twisty(page, 2).click();
   await expect(header(page, 2)).toHaveAttribute("aria-expanded", "false");
   await expect(folderButton(page, 21)).toHaveCount(0);
   await expect(header(page, 2).locator(".count")).toHaveText("4");
@@ -343,7 +345,7 @@ test("another account's folder lists that folder's own messages, not the previou
 test("in Mail an account icon expands a collapsed section and selects its Inbox", async ({ page }) => {
   await severalAccounts(page);
   await page.goto("/");
-  await header(page, 4).click();
+  await twisty(page, 4).click();
   await expect(folderButton(page, 41)).toHaveCount(0);
   await accountIcons(page).nth(2).click();
   await expect(header(page, 4)).toHaveAttribute("aria-expanded", "true");
@@ -407,7 +409,7 @@ test("with one account the pane looks as before: one section, no colour, no acco
   await expect(only).toHaveAttribute("aria-expanded", "true");
   await expect(only).not.toHaveClass(/coloured/);
   await expect(pane(page).getByRole("region", { name: "Outbox" }).locator(".account")).toHaveCount(0);
-  // The header can still collapse.
-  await only.click();
+  // The header can still collapse, from its chevron (card ux-124).
+  await pane(page).locator("[data-account-twisty]").click();
   await expect(only).toHaveAttribute("aria-expanded", "false");
 });

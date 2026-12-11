@@ -193,9 +193,13 @@ export interface FolderMenu {
   keys: boolean;
   newHint: string;
   deleteHint?: string;
+  /** Expand all subfolders and Collapse all subfolders (card ux-124): null for a folder without subfolders; each is dimmed when it would change nothing (D88). */
+  subtree: { expand: boolean; collapse: boolean } | null;
   run: {
     markRead: () => void;
     favourite: () => void;
+    expandAll: () => void;
+    collapseAll: () => void;
     newFolder: () => void;
     rename: () => void;
     move: () => void;
@@ -208,12 +212,16 @@ export interface FolderMenu {
   };
 }
 
-/** The menu of a folder: daily use, create and change, share and take out, then Empty and Delete. */
+/** The menu of a folder: daily use, its subtree, create and change, share and take out, then Empty and Delete. */
 export function folderMenu(c: FolderMenu): MenuItem[] {
   return grouped(
     [
       { label: "Mark all as read", icon: "unread", onselect: c.run.markRead },
       { label: c.pinned ? "Remove from Favourites" : "Add to Favourites", icon: "star", onselect: c.run.favourite },
+    ],
+    [
+      c.subtree && { label: "Expand all subfolders", icon: "expandAll", disabled: !c.subtree.expand, onselect: c.run.expandAll },
+      c.subtree && { label: "Collapse all subfolders", icon: "collapseAll", disabled: !c.subtree.collapse, onselect: c.run.collapseAll },
     ],
     [
       c.canNew && { label: "New subfolder…", icon: "plus", ...withHint(c.newHint), onselect: c.run.newFolder },
@@ -236,6 +244,10 @@ export function folderMenu(c: FolderMenu): MenuItem[] {
 // ---- an account (folder pane header and rail icon) -------------------------------------
 
 export interface AccountMenu {
+  /** The account's name as the folder items show it (card ux-124). */
+  name: string;
+  /** Expand and Collapse all folders of this account (card ux-124): listed when its section is in the pane; each is dimmed when it would change nothing (D88). */
+  folders: { expand: boolean; collapse: boolean } | null;
   /** Collapse all / Expand all, listed only when the account's section is shown unfiltered. */
   expandCollapse: MenuItem[];
   markReadDisabled: boolean;
@@ -247,19 +259,42 @@ export interface AccountMenu {
   colours: MenuItem[] | null;
   /** Move up and Move down, or null when the account cannot be placed. */
   place: { first: boolean; last: boolean; up: () => void; down: () => void } | null;
-  run: { markRead: () => void; newFolder: () => void; collapseOthers: () => void; settings: () => void };
+  run: {
+    markRead: () => void;
+    newFolder: () => void;
+    expandFolders: () => void;
+    collapseFolders: () => void;
+    collapseOthers: () => void;
+    settings: () => void;
+  };
 }
 
-/** The menu of an account: work, display, arrangement, then the settings. */
+/** Longest account name the folder items show whole; a longer one ends in "…" (card ux-124). */
+const MENU_NAME_MAX = 24;
+
+/** `name` cut to {@link MENU_NAME_MAX} characters with "…", for a menu item that names the account. */
+export function menuName(name: string): string {
+  const chars = [...name];
+  return chars.length <= MENU_NAME_MAX ? name : `${chars.slice(0, MENU_NAME_MAX - 1).join("").trimEnd()}…`;
+}
+
+/** The menu of an account: work, its folders, every account, display, arrangement, then the settings. */
 export function accountMenu(c: AccountMenu): MenuItem[] {
+  const name = menuName(c.name);
   return grouped(
     [
       { label: "Mark all as read", icon: "unread", disabled: c.markReadDisabled, onselect: c.run.markRead },
       c.canNewFolder && { label: "New folder…", icon: "plus", ...withHint(c.newHint), onselect: c.run.newFolder },
     ],
     [
+      c.folders && { label: `Expand all folders in ${name}`, icon: "expandAll", disabled: !c.folders.expand, onselect: c.run.expandFolders },
+      c.folders && { label: `Collapse all folders in ${name}`, icon: "collapseAll", disabled: !c.folders.collapse, onselect: c.run.collapseFolders },
+    ],
+    [
       { label: "Collapse other accounts", onselect: c.run.collapseOthers },
       ...c.expandCollapse,
+    ],
+    [
       c.pane && { ...c.pane, icon: c.pane.label.startsWith("Hide") ? "eye" : undefined },
       {
         label: "Show mailbox space in the folder pane",

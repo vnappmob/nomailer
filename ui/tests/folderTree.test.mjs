@@ -8,10 +8,15 @@ import {
   combinedUnread,
   descendantIds,
   FOLDER_TREE_KEY,
+  headerFolder,
   loadOpenFolders,
+  parentIds,
   revealFolder,
   saveOpenFolders,
+  selectionAfterCollapse,
   setOpen,
+  setSubtreeOpen,
+  subtreeWouldChange,
   treeKey,
   visibleRows,
 } from "../src/lib/folderTree.ts";
@@ -97,4 +102,53 @@ test("Right opens, then goes to the first subfolder; Left closes, then goes to t
   assert.deepEqual(treeKey(rows({ 2: true }), boxes, 5, "ArrowLeft"), { do: "focus", id: 2 });
   assert.deepEqual(treeKey(rows({ 2: true }), boxes, 3, "ArrowLeft"), { do: "focus", id: 2 });
   assert.equal(treeKey(rows({}), boxes, 2, "ArrowLeft"), null);
+});
+
+// ---- card ux-124: expand and collapse a whole account or subtree ----
+
+test("the folders with subfolders of an account or a subtree", () => {
+  assert.deepEqual(parentIds(boxes, null), [2, 3]);
+  assert.deepEqual(parentIds(boxes, 2), [2, 3]);
+  assert.deepEqual(parentIds(boxes, 3), [3]);
+  assert.deepEqual(parentIds(boxes, 5), []);
+  assert.deepEqual(parentIds(boxes, 1), []);
+});
+
+test("expanding all opens every level, collapsing all closes every level", () => {
+  const all = setSubtreeOpen({}, boxes, null, true);
+  assert.deepEqual(all, { 2: true, 3: true });
+  assert.deepEqual(names(visibleRows(mailboxTree(boxes), all)), ["Inbox", "Work", "Alpha", "Deep", "Beta", "Zed"]);
+  assert.deepEqual(setSubtreeOpen(all, boxes, null, false), { 2: false, 3: false });
+  // A subtree leaves the rest alone.
+  assert.deepEqual(setSubtreeOpen({ 7: true }, boxes, 3, true), { 7: true, 3: true });
+});
+
+test("expanding or collapsing what is already so changes nothing and is dimmed", () => {
+  const all = { 2: true, 3: true };
+  assert.equal(setSubtreeOpen(all, boxes, null, true), all);
+  assert.equal(subtreeWouldChange(all, boxes, null, true), false);
+  assert.equal(subtreeWouldChange(all, boxes, null, false), true);
+  assert.equal(subtreeWouldChange({}, boxes, null, false), false);
+  assert.equal(subtreeWouldChange({ 2: true }, boxes, 2, true), true);
+  assert.equal(subtreeWouldChange({ 2: true }, boxes, 3, false), false);
+  // No subfolders at all: neither changes anything.
+  const flat = [box(1, "Inbox", null, 0, "inbox"), box(2, "Sent", null, 0, "sent")];
+  assert.equal(subtreeWouldChange({}, flat, null, true), false);
+  assert.equal(subtreeWouldChange({}, flat, null, false), false);
+});
+
+test("collapsing a subtree around the open folder selects the outermost collapsed folder", () => {
+  assert.equal(selectionAfterCollapse(boxes, null, 4), 2);
+  assert.equal(selectionAfterCollapse(boxes, null, 1), null);
+  assert.equal(selectionAfterCollapse(boxes, 3, 4), 3);
+  assert.equal(selectionAfterCollapse(boxes, 3, 5), null);
+  assert.equal(selectionAfterCollapse(boxes, 2, 2), null);
+  assert.equal(selectionAfterCollapse(boxes, null, null), null);
+  assert.equal(selectionAfterCollapse(boxes, null, 99), null);
+});
+
+test("an account header opens the Inbox, else the first folder, else nothing", () => {
+  assert.equal(headerFolder(boxes), 1);
+  assert.equal(headerFolder([box(8, "Zeta"), box(9, "Alpha")]), 9);
+  assert.equal(headerFolder([]), null);
 });

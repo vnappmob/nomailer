@@ -64,6 +64,7 @@ async function severalAccounts(page: Page) {
 
 const pane = (page: Page) => page.locator("#pane-folders");
 const header = (page: Page, id: number) => pane(page).locator(`[data-account="${id}"]`);
+const twisty = (page: Page, id: number) => pane(page).locator(`[data-account-twisty="${id}"]`);
 const headers = (page: Page) =>
   pane(page).locator("[data-account]").evaluateAll((els) => els.map((e) => Number(e.getAttribute("data-account"))));
 const rail = (page: Page) => page.getByRole("navigation", { name: "Modules" });
@@ -102,9 +103,9 @@ test("Expand all accounts and Collapse all accounts act on every section, linked
   await expect(header(page, 4)).toBeVisible();
   expect(await expanded(page)).toEqual(["true", "true", "true", "true"]);
   // The blank space of the pane has the same two items (collapsed, so there is room below the headers).
-  await header(page, 1).click();
-  await header(page, 2).click();
-  await header(page, 4).click();
+  await twisty(page, 1).click();
+  await twisty(page, 2).click();
+  await twisty(page, 4).click();
   await pane(page).locator(".tree").click({ button: "right", position: { x: 20, y: 500 } });
   await expect(item(page, "Expand all accounts")).toBeEnabled();
   await expect(item(page, "Collapse all accounts")).toBeEnabled();

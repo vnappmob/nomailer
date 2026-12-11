@@ -143,11 +143,11 @@ test("ux-79: no label; orange with a bang above 80 percent, a red disc above 99"
 test("ux-79: the ring shows on a collapsed account too, beside its unread count", async ({ page }) => {
   await withQuotas(page, { 1: OK, 2: WARN });
   await page.goto("/");
-  await head(page, 1).click();
+  await page.locator(`[data-account-twisty="1"]`).click();
   await expect(head(page, 1)).toHaveAttribute("aria-expanded", "false");
   await expect(ring(page, 1)).toBeVisible();
   await expect(ring(page, 2)).toBeVisible();
-  await head(page, 1).click();
+  await page.locator(`[data-account-twisty="1"]`).click();
   await expect(ring(page, 1)).toBeVisible();
 });
 

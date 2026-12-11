@@ -5,7 +5,7 @@
  */
 
 import type { Mailbox } from "../bridge";
-import type { MailboxNode } from "./format";
+import { mailboxTree, type MailboxNode } from "./format.ts";
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
@@ -151,4 +151,58 @@ export function treeKey(rows: readonly TreeRow[], mailboxes: readonly Mailbox[],
   if (row.open) return { do: "close" };
   const parent = mailboxes.find((m) => m.id === row.mailbox.parentId);
   return parent && rows.some((r) => r.mailbox.id === parent.id) ? { do: "focus", id: parent.id } : null;
+}
+
+/**
+ * The folders that have subfolders in the subtree of `root`, `root` itself
+ * included, or in the whole account when `root` is null (card ux-124).
+ */
+export function parentIds(mailboxes: readonly Mailbox[], root: number | null): number[] {
+  const inside = root === null ? null : descendantIds(mailboxes, root);
+  if (inside !== null && root !== null) inside.add(root);
+  const parents = new Set<number>();
+  for (const m of mailboxes) {
+    if (m.parentId !== null && (inside === null || inside.has(m.parentId))) parents.add(m.parentId);
+  }
+  return mailboxes.filter((m) => parents.has(m.id)).map((m) => m.id);
+}
+
+/**
+ * `open` with every folder that has subfolders in the subtree of `root`
+ * (the whole account when null) opened or closed: Expand all and Collapse
+ * all of the account and folder menus (card ux-124).
+ */
+export function setSubtreeOpen(open: OpenFolders, mailboxes: readonly Mailbox[], root: number | null, value: boolean): OpenFolders {
+  let next = open;
+  for (const id of parentIds(mailboxes, root)) next = setOpen(next, id, value);
+  return next;
+}
+
+/** Whether {@link setSubtreeOpen} would change anything; the menu item is dimmed otherwise (D88). */
+export function subtreeWouldChange(open: OpenFolders, mailboxes: readonly Mailbox[], root: number | null, value: boolean): boolean {
+  return parentIds(mailboxes, root).some((id) => isOpen(open, id) !== value);
+}
+
+/**
+ * The folder to select after the subtree of `root` (the whole account when
+ * null) is collapsed while `current` is shown: the outermost collapsed folder
+ * above `current`, which is then the visible row, or null when `current`
+ * stays visible (as closing one folder does, card ux-69).
+ */
+export function selectionAfterCollapse(mailboxes: readonly Mailbox[], root: number | null, current: number | null): number | null {
+  if (current === null || !mailboxes.some((m) => m.id === current)) return null;
+  const above = ancestorIds(mailboxes, current);
+  if (root === null) return above.length > 0 ? (above[above.length - 1] ?? null) : null;
+  return above.includes(root) ? root : null;
+}
+
+/**
+ * The folder an account header opens (card ux-124): the Inbox, or for an
+ * account without one (a mailbox another user shares) its first folder in
+ * the pane's order; null when it has no folders.
+ */
+export function headerFolder(mailboxes: readonly Mailbox[]): number | null {
+  const inbox = mailboxes.find((m) => m.role === "inbox");
+  if (inbox) return inbox.id;
+  return mailboxTree([...mailboxes])[0]?.mailbox.id ?? null;
 }

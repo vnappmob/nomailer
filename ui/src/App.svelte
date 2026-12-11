@@ -209,14 +209,20 @@
   import Icon from "./lib/Icon.svelte";
   import RoleIcon from "./lib/RoleIcon.svelte";
   import TreeTwisty from "./lib/TreeTwisty.svelte";
+  import AccountTwisty from "./lib/AccountTwisty.svelte";
   import {
     combinedUnread,
     descendantIds,
+    headerFolder,
     isOpen,
     loadOpenFolders,
+    parentIds,
     revealFolder,
     saveOpenFolders,
+    selectionAfterCollapse,
     setOpen,
+    setSubtreeOpen,
+    subtreeWouldChange,
     treeKey,
     visibleRows,
     type OpenFolders,
@@ -1028,6 +1034,35 @@
   }
 
   /**
+   * A click, Enter or Space on an account header (card ux-124): opens the
+   * account's Inbox, or the first folder of an account without one, and
+   * expands a collapsed section; an expanded one stays expanded. Only the
+   * chevron collapses. An account without folders only expands.
+   */
+  async function openAccountHeader(a: Account) {
+    if (isCollapsed(sections, a)) toggleSection(a, false);
+    const id = headerFolder(foldersOf(a.id));
+    if (id === null) return;
+    if (a.id === account?.id && mailboxId === id && view === null && searched === null) return;
+    await selectFolder(a, id);
+  }
+
+  /**
+   * Opens or closes every folder with subfolders in the subtree of `root`
+   * (all of `a`'s folders when null) and remembers it (card ux-124). Closing
+   * around the open folder selects the folder that stays visible, as closing
+   * one folder does (card ux-69).
+   */
+  function setFolderSubtree(a: Account, root: number | null, value: boolean) {
+    const boxes = foldersOf(a.id);
+    openFolders = setSubtreeOpen(openFolders, boxes, root, value);
+    saveOpenFolders(() => localStorage, openFolders);
+    if (value || a.id !== account?.id || view !== null) return;
+    const next = selectionAfterCollapse(boxes, root, mailboxId);
+    if (next !== null) void selectMailbox(next);
+  }
+
+  /**
    * A folder of any account was chosen: the window now acts on that folder's
    * account (D50). Another account's folder opens it at that folder.
    */
@@ -1079,7 +1114,16 @@
     const own = ownAccounts(accounts).map((x) => x.id);
     const place = own.indexOf(a.id);
     const current = accountColour(accounts, a.id);
+    const boxes = foldersOf(a.id);
+    const hasParents = parentIds(boxes, null).length > 0;
     return buildAccountMenu({
+      name: a.name,
+      folders: sectionShown(accounts, a)
+        ? {
+            expand: hasParents && (isCollapsed(sections, a) || subtreeWouldChange(openFolders, boxes, null, true)),
+            collapse: subtreeWouldChange(openFolders, boxes, null, false),
+          }
+        : null,
       expandCollapse:
         sectionShown(accounts, a) && filter === null
           ? expandCollapseItems().map((i) => ({ ...i, onselect: done(i.onselect) }))
@@ -1121,6 +1165,11 @@
       run: {
         markRead: done(() => askMarkAccountRead(a)),
         newFolder: done(() => void openNewFolder(a, null)),
+        expandFolders: done(() => {
+          if (isCollapsed(sections, a)) toggleSection(a, false);
+          setFolderSubtree(a, null, true);
+        }),
+        collapseFolders: done(() => setFolderSubtree(a, null, false)),
         collapseOthers: done(() => {
           sections = collapseOthers(sections, accounts, a.id);
           saveSections(() => localStorage, sections);
@@ -4521,6 +4570,10 @@
     const here = !!acc?.downloadsMail && !m.local;
     return buildFolderMenu({
       pinned,
+      // Every folder with subfolders, at any depth (card ux-124).
+      subtree: mailboxes.some((x) => x.parentId === m.id)
+        ? { expand: subtreeWouldChange(openFolders, mailboxes, m.id, true), collapse: subtreeWouldChange(openFolders, mailboxes, m.id, false) }
+        : null,
       // Folders the user makes (cards p6-03 and ux-74).
       canNew: !!acc && canCreateSubfolder(acc, m),
       canEdit: canEditFolder(m),
@@ -4535,6 +4588,8 @@
       run: {
         markRead: choose(() => void markAllRead(m)),
         favourite: choose(() => toggleFolderFavourite(m.id)),
+        expandAll: choose(() => acc && setFolderSubtree(acc, m.id, true)),
+        collapseAll: choose(() => acc && setFolderSubtree(acc, m.id, false)),
         newFolder: choose(() => acc && void openNewFolder(acc, m.id)),
         rename: choose(() => askRename(m)),
         move: choose(() => (folderMoveDialog = m)),
@@ -5303,7 +5358,7 @@
                 {@const colour = accountColourStyle(accounts, a.id)}
                 {@const q = quotas[a.id]}
                 {@const ring = q && quotaLineOn[a.id] !== false ? q : null}
-                <div class="account-row" class:linked={isLinked(a)} class:has-ring={ring !== null}>
+                <div class="account-row" class:linked={isLinked(a)} class:coloured={colour !== ""} class:has-ring={ring !== null}>
                   <button
                     class="account"
                     class:linked={isLinked(a)}
@@ -5318,7 +5373,7 @@
                     aria-label={accountHeadLabel(a.name, a.username)}
                     data-reorder={isLinked(a) ? undefined : a.id}
                     onpointerdown={(e) => accountPress(e, a)}
-                    onclick={() => toggleSection(a)}
+                    onclick={() => void openAccountHeader(a)}
                     oncontextmenu={(e) => {
                       e.preventDefault();
                       accountMenu = { id: a.id, x: e.clientX, y: e.clientY };
@@ -5332,7 +5387,7 @@
                       } else return;
                       e.preventDefault();
                     }}
-                    ><Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} /><AccountTitle
+                    ><span class="twisty-slot" aria-hidden="true"></span><AccountTitle
                       name={a.name}
                       address={a.username}
                     />{#if isLinked(a)}<span class="shared-pill">Shared</span>{/if}{#if collapsed && unreadHere > 0}<span
@@ -5340,6 +5395,7 @@
                         aria-label="{unreadHere} unread in the Inbox">{unreadHere}</span
                       >{/if}</button
                   >
+                  <AccountTwisty open={!collapsed} account={a.id} ontoggle={() => toggleSection(a)} />
                   {#if ring}
                     <QuotaRing quota={ring} size={fileSize} account={a.id} onopen={() => openSettings(detailsPage(a.id))} />
                   {/if}
@@ -6446,8 +6502,21 @@
     color: var(--text-tertiary);
     text-align: left;
   }
-  .account:hover:not(:disabled) {
+  /* The whole row lights, the chevron's target included (card ux-124). */
+  .account-row:hover .account:not(:disabled) {
     background: var(--surface-hover);
+  }
+  /* The chevron's place in the header; its 24 px target (AccountTwisty) lies over it. */
+  .account .twisty-slot {
+    flex: none;
+    width: 12px;
+    height: 12px;
+  }
+  .account-row :global(.atw) {
+    left: calc(var(--space-2) - 6px);
+  }
+  .account-row.coloured :global(.atw) {
+    left: calc(var(--space-3) - 6px);
   }
   /* The ring sits over the header's end; the header keeps that room so the count stops before it. */
   .account-row.has-ring .account {

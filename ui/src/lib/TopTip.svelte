@@ -13,6 +13,7 @@
     open,
     text,
     align = "left",
+    side = "below",
     id,
   }: {
     anchor: HTMLElement | null;
@@ -20,6 +21,8 @@
     text: string;
     /** Which edge of the anchor the tooltip lines up with. */
     align?: "left" | "right";
+    /** Where the tooltip goes when there is room; the other side otherwise. */
+    side?: "below" | "above";
     id?: string;
   } = $props();
 
@@ -48,7 +51,13 @@
     let left = align === "right" ? q.right - width : q.left;
     left = Math.max(EDGE, Math.min(left, vw - EDGE - width));
     const below = q.bottom + GAP;
-    const top = below + height <= vh - EDGE ? below : Math.max(EDGE, q.top - GAP - height);
+    const above = q.top - GAP - height;
+    const top =
+      side === "above" && above >= EDGE
+        ? above
+        : below + height <= vh - EDGE
+          ? below
+          : Math.max(EDGE, above);
     place = { left, top };
   }
 
