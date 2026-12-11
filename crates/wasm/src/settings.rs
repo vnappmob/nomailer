@@ -13,6 +13,7 @@ use nomailer_core::queue::{self, QueueError};
 use nomailer_core::report::{self, ReportInput};
 use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::{Clock, Store};
+use nomailer_core::support;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, queue_error, store_error};
@@ -273,9 +274,99 @@ pub fn problem_report(app: &App) -> Result<String, String> {
 }
 
 /// The text the user saw, redacted once more, so a changed text cannot carry
-/// a forbidden string into the file the page saves.
-pub fn final_report(app: &App, text: &str) -> Result<String, String> {
-    Ok(redactor(app)?.redact(text))
+/// a forbidden string into the file the page saves. From Report a problem
+/// (card ux-127), `about` and `description` are written above it.
+pub fn final_report(
+    app: &App,
+    text: &str,
+    about: Option<&ProblemChoice>,
+    description: Option<&str>,
+) -> Result<String, String> {
+    let text = match description {
+        Some(d) => {
+            let problem = about.and_then(ProblemChoice::problem);
+            support::file_text(problem.as_ref(), d, Some(text))
+        }
+        None => text.to_owned(),
+    };
+    Ok(redactor(app)?.redact(&text))
+}
+
+/// What the user chose in About; the shape of the desktop's
+/// `ProblemChoiceDto`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemChoice {
+    label: String,
+    kind: String,
+    account_id: Option<i64>,
+}
+
+impl ProblemChoice {
+    fn problem(&self) -> Option<support::Problem> {
+        Some(support::Problem {
+            label: self.label.clone(),
+            kind: support::ProblemKind::parse(&self.kind)?,
+            account: self.account_id.map(AccountId),
+        })
+    }
+}
+
+/// What Report a problem sends; the desktop's `ProblemReportMessageDto`
+/// plus the support contact, which the web client keeps in the page's
+/// local storage.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemReportMessage {
+    to: String,
+    account_id: i64,
+    about: Option<ProblemChoice>,
+    description: String,
+    report: Option<String>,
+}
+
+impl ProblemReportMessage {
+    pub fn account_id(&self) -> i64 {
+        self.account_id
+    }
+}
+
+/// Queues the message to the support contact like any message (card
+/// ux-127, D104), the report redacted once more. Returns the draft id.
+pub fn send_report(app: &App, m: ProblemReportMessage, limit: usize) -> Result<i64, String> {
+    let accounts: Vec<AccountId> = app
+        .store
+        .accounts()
+        .map_err(|e| store_error(&e))?
+        .iter()
+        .map(|a| a.id)
+        .collect();
+    let problem = m.about.as_ref().and_then(ProblemChoice::problem);
+    let redactor = redactor(app)?;
+    let report = m
+        .report
+        .map(|text| support::attachment_text(&redactor.redact(&text), problem.as_ref(), &accounts));
+    let report = support::SupportReport {
+        to: m.to,
+        problem,
+        description: m.description,
+        app_line: support::app_line(
+            &format!("{} (web)", env!("CARGO_PKG_VERSION")),
+            "a browser",
+            "wasm32",
+        ),
+        report,
+    };
+    support::queue_report(
+        &app.store,
+        &crate::shell::BrowserRandom,
+        &BrowserClock,
+        AccountId(m.account_id),
+        &report,
+        limit,
+    )
+    .map(|d| d.0)
+    .map_err(|e| queue_error(&e))
 }
 
 #[cfg(test)]
@@ -472,10 +563,78 @@ mod tests {
         }
         assert!(!text.contains("example"), "{text}");
         // A text changed by hand is redacted again before it is saved.
-        let saved = final_report(&app, &format!("{text}\nme@example.test token=abc")).unwrap();
+        let saved = final_report(
+            &app,
+            &format!("{text}\nme@example.test token=abc"),
+            None,
+            None,
+        )
+        .unwrap();
         assert!(
             !saved.contains("example") && !saved.contains("abc"),
             "{saved}"
         );
+        // From Report a problem (card ux-127): what happened and About first.
+        let about: ProblemChoice = serde_json::from_str(
+            r#"{"label":"Work can't sign in","kind":"signIn","accountId":null}"#,
+        )
+        .unwrap();
+        let file = final_report(&app, "REPORT", Some(&about), Some("see me@example.test")).unwrap();
+        assert!(file.starts_with("What happened?\nsee "), "{file}");
+        assert!(
+            file.contains("About: Work can't sign in\n\nREPORT"),
+            "{file}"
+        );
+        assert!(!file.contains("example"), "{file}");
+    }
+
+    /// Card ux-127, D104: the report goes through the queue, the report
+    /// redacted once more and numbered, never named.
+    #[test]
+    fn a_report_is_queued_for_the_support_contact() {
+        use nomailer_core::backend::submit::{RemoteIdentity, RemoteIdentityId};
+        let (app, account) = account();
+        let stored = app.store.account(account).unwrap().unwrap();
+        app.log.learn_account(&stored);
+        app.store
+            .replace_identities(
+                account,
+                &[RemoteIdentity {
+                    id: RemoteIdentityId("i".into()),
+                    name: None,
+                    email: stored.username.clone(),
+                    text_signature: String::new(),
+                    html_signature: String::new(),
+                }],
+            )
+            .unwrap();
+        let message: ProblemReportMessage = serde_json::from_value(serde_json::json!({
+            "to": "support@example.test",
+            "accountId": account.0,
+            "about": { "label": "Mail can't sign in", "kind": "signIn", "accountId": account.0 },
+            "description": "",
+            "report": format!("REPORT for {}", stored.username),
+        }))
+        .unwrap();
+        let draft = send_report(&app, message, 1 << 20).unwrap();
+        let d = app
+            .store
+            .draft(nomailer_core::model::DraftId(draft))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            d.content.subject,
+            "NoMailer problem report: Mail can't sign in"
+        );
+        let files = app.store.draft_attachments(d.id).unwrap();
+        let text = String::from_utf8(
+            app.store
+                .draft_attachment_data(files[0].id)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(text.starts_with("Reported problem: account 1, sign-in refused\nREPORT for "));
+        assert!(!text.contains(&stored.username), "{text}");
     }
 }

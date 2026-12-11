@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-support-contact"
+description = "Enables the set_support_contact command without any pre-configured scope."
+commands.allow = ["set_support_contact"]
+
+[[permission]]
+identifier = "deny-set-support-contact"
+description = "Denies the set_support_contact command without any pre-configured scope."
+commands.deny = ["set_support_contact"]

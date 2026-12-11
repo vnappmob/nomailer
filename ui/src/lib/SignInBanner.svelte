@@ -10,6 +10,7 @@
     server = false,
     onupdate,
     onserversettings,
+    onreport,
     oauth = null,
   }: {
     accountName: string;
@@ -20,6 +21,8 @@
     onupdate: () => void;
     /** Opens "Change account settings" in Settings (card ux-41); absent where the shell has none. */
     onserversettings?: () => void;
+    /** "Report this problem" (card ux-127): Report a problem with this sign-in chosen in About. */
+    onreport?: () => void;
     /**
      * The account signs in on its provider's page (card ux-62): Sign in
      * again… opens the browser at once and the card waits for it. `ondetails`
@@ -115,7 +118,7 @@
       <p>
         {#if problemLine}<span class="problem" data-oauth-banner-problem>{problemLine}</span>{/if}
         {accountName} is not syncing. Your changes are kept and sent once you sign in.
-        <button class="link" onclick={oauth.ondetails}>Account details…</button>
+        <button class="link" onclick={oauth.ondetails}>Account details…</button>{#if onreport}<span class="sep" aria-hidden="true"> · </span><button class="link" onclick={onreport} data-report-this>Report this problem</button>{/if}
       </p>
     </div>
     <button class="primary" onclick={() => void signIn()}>Sign in again…<Icon name="external" size={12} /></button>
@@ -134,7 +137,7 @@
     {#if server}
       <p>{accountName} is not syncing: the server no longer accepts this tab's sign-in.</p>
     {:else}
-      <p>{accountName} is not syncing. Your changes are kept and sent once the server accepts the password again.</p>
+      <p>{accountName} is not syncing. Your changes are kept and sent once the server accepts the password again.{#if onreport}{" "}<button class="link" onclick={onreport} data-report-this>Report this problem</button>{/if}</p>
     {/if}
   </div>
   {#if onserversettings && !server}

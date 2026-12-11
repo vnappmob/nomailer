@@ -159,6 +159,7 @@ macro_rules! conformance {
             new_collections_are_placeholders_until_the_server_confirms_them,
             a_draft_keeps_the_address_it_is_sent_on_behalf_of,
             a_linked_account_sends_through_its_parent,
+            a_support_report_is_sent_through_the_queue,
             without_submission_rights_a_linked_account_sends_as_the_user,
             on_behalf_of_is_accepted_only_for_a_linked_owner_who_allows_it,
             folders_are_created_only_where_the_rights_allow,
@@ -7218,6 +7219,79 @@ pub fn a_linked_account_sends_through_its_parent<S: Store>(store: &S) {
         nomailer_core::queue::sending_account(store, parent).unwrap(),
         (parent, None)
     );
+}
+
+struct TestRandom;
+
+impl nomailer_core::shell::Random for TestRandom {
+    fn fill_bytes(&self, buf: &mut [u8]) {
+        buf.fill(7);
+    }
+}
+
+/// Card ux-127, D104: the report is an ordinary message, queued for
+/// sending with the report attached; a refused one leaves no draft.
+pub fn a_support_report_is_sent_through_the_queue<S: Store>(store: &S) {
+    use nomailer_core::support::{self, Problem, ProblemKind, SupportReport};
+    let account = account(store);
+    store
+        .replace_identities(account, &[identity("i1", "alice@example.test", "Alice")])
+        .unwrap();
+    let report = SupportReport {
+        to: "support@example.test".into(),
+        problem: Some(Problem {
+            label: "Work can\u{2019}t sign in".into(),
+            kind: ProblemKind::SignIn,
+            account: Some(account),
+        }),
+        description: String::new(),
+        app_line: support::app_line("0.1.30", "Windows", "x86_64"),
+        report: Some(
+            "Reported problem: account 1, sign-in refused\nNoMailer problem report\n".into(),
+        ),
+    };
+    let draft =
+        support::queue_report(store, &TestRandom, &TestClock, account, &report, 1 << 20).unwrap();
+    let d = store.draft(draft).unwrap().unwrap();
+    assert_eq!(d.status, DraftStatus::Sending);
+    assert_eq!(
+        d.content.subject,
+        "NoMailer problem report: Work can\u{2019}t sign in"
+    );
+    assert_eq!(d.content.to[0].email, "support@example.test");
+    assert!(d.content.plain_text);
+    assert!(d.content.identity.is_some());
+    assert_eq!(
+        nomailer_core::compose::plain_draft_text(&d.content.body_html, None).trim_end(),
+        "(No description)\n\nProblem: Work can\u{2019}t sign in\nNoMailer 0.1.30 on Windows (x86_64)"
+    );
+    let files = store.draft_attachments(draft).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].name, "nomailer-problem-report.txt");
+    assert_eq!(files[0].content_type, "text/plain");
+    assert_eq!(
+        store.draft_attachment_data(files[0].id).unwrap().unwrap(),
+        report.report.clone().unwrap().into_bytes()
+    );
+    assert!(kinds(store, account).contains(&"send".to_owned()));
+
+    // Too large for the account: nothing is left behind to send.
+    let before = store.operations(account).unwrap().len();
+    assert!(support::queue_report(store, &TestRandom, &TestClock, account, &report, 10).is_err());
+    assert!(
+        store
+            .operations(account)
+            .unwrap()
+            .iter()
+            .skip(before)
+            .all(|o| !matches!(o.kind, OperationKind::Send(_)))
+    );
+    // An address that is not one is refused before anything is made.
+    let bad = SupportReport {
+        to: "support".into(),
+        ..report
+    };
+    assert!(support::queue_report(store, &TestRandom, &TestClock, account, &bad, 1 << 20).is_err());
 }
 
 pub fn read_only_folders_refuse_changes<S: Store>(store: &S) {

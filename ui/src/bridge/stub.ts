@@ -702,6 +702,8 @@ const answers: Record<string, Answer> = {
   getNotifySettings: { dockBadge: false, accounts: [] },
   getTraySettings: { shown: true, details: true, place: "menuBar" },
   previewProblemReport: "Synthetic report",
+  supportContact: "support@example.test",
+  sendProblemReport: 501,
   getAutoReplies: {
     supported: true,
     hasHtml: false,

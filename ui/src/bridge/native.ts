@@ -181,7 +181,12 @@ export const nativeBridge: CoreBridge = {
   getTraySettings: () => invoke<TraySettings>("get_tray_settings"),
   setTraySettings: (shown, details) => invoke<void>("set_tray_settings", { shown, details }),
   previewProblemReport: () => invoke<string>("preview_problem_report"),
-  saveProblemReport: (text) => invoke<string | null>("save_problem_report", { text }),
+  saveProblemReport: (text, about, description) =>
+    invoke<string | null>("save_problem_report", { text, about: about ?? null, description: description ?? null }),
+  supportContact: () => invoke<string>("support_contact"),
+  setSupportContact: (address) => invoke<void>("set_support_contact", { address }),
+  sendProblemReport: (message) => invoke<number>("send_problem_report", { message }),
+  openReportProblem: () => invoke<void>("open_report_problem"),
   listMailboxes: (accountId) => invoke<Mailbox[]>("list_mailboxes", { accountId }),
   listEmails: (mailboxId, offset, limit, sort) =>
     invoke<EmailRow[]>("list_emails", { mailboxId, offset, limit, sort: sort ?? null }),

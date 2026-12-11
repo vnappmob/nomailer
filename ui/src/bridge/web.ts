@@ -14,6 +14,7 @@ import type {
 } from "./types";
 import { toBridgeError } from "./errors";
 import { categoryStorage } from "../lib/categories";
+import { isSupportAddress, readSupportContact, SUPPORT_ADDRESS_HINT, writeSupportContact } from "../lib/reportProblem";
 import { followVisibility, parseSyncError } from "./webPush";
 
 /**
@@ -247,10 +248,22 @@ export const bridge: CoreBridge = {
   previewProblemReport: () => call(() => core.previewProblemReport()),
   // The core redacts the text the user saw once more; the browser saves it
   // as a download, without asking where.
-  saveProblemReport: async (text) => {
-    const final = await call<string>(() => core.finalProblemReport(text));
+  saveProblemReport: async (text, about, description) => {
+    const final = await call<string>(() =>
+      core.finalProblemReport(text, about ? JSON.stringify(about) : undefined, description),
+    );
     return download(REPORT_FILE, final, "text/plain;charset=utf-8");
   },
+  // The browser keeps the support contact in the page's local storage (card ux-127).
+  supportContact: () => Promise.resolve(readSupportContact()),
+  setSupportContact: (address) => {
+    const a = address.trim();
+    if (a !== "" && !isSupportAddress(a)) return Promise.reject(new Error(SUPPORT_ADDRESS_HINT));
+    writeSupportContact(a);
+    return Promise.resolve();
+  },
+  sendProblemReport: (message) =>
+    call<number>(() => core.sendProblemReport(JSON.stringify({ ...message, to: readSupportContact() }))),
   listMailboxes: (accountId) => call(() => core.listMailboxes(accountId)),
   listEmails: (mailboxId, offset, limit, sort) =>
     call(() => core.listEmails(mailboxId, offset, limit, sort ? JSON.stringify(sort) : undefined)),

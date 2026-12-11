@@ -131,7 +131,7 @@
     /** Opens the password field of an account's settings (a refresh refused the password, card ux-80). */
     onaccountpassword?: (accountId: number) => void;
     /** Opens Report a problem (a server answered a refresh with an error, card ux-80). */
-    onreportproblem?: () => void;
+    onreportproblem?: (accountId: number) => void;
     /** Syncs every account now (the Sync command, F9); resolves when it is done. */
     onsync?: () => Promise<void>;
     /** A sync is running. */
@@ -268,7 +268,7 @@
     if (action === "create") creatingFor = g;
     else if (action === "password") onaccountpassword?.(id);
     else if (action === "server") onaccountserver?.(id);
-    else if (action === "report") onreportproblem?.();
+    else if (action === "report") onreportproblem?.(id);
     else if (action === "retry") void bridge.refreshSubscription(id).catch(() => {}).then(refresh);
   }
 

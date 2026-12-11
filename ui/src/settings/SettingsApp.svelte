@@ -122,6 +122,7 @@
   import { searchSettings } from "./search";
   import { rovingToolbar } from "../lib/roving";
   import { accountPageTarget, detailsTarget, passwordTarget, serverTarget } from "../lib/syncStatus";
+  import { isSupportAddress, SUPPORT_ADDRESS_HINT } from "../lib/reportProblem";
   import AccountServer from "./AccountServer.svelte";
   import AccountServerOAuth from "./AccountServerOAuth.svelte";
   import { expiredReason, providerOf, signsInWithOAuth } from "../lib/oauthSignIn";
@@ -143,6 +144,7 @@
     initial = undefined,
     onclose = undefined,
     onchanged = undefined,
+    onreportproblem = undefined,
   }: {
     /** Shown in a dialog of the main view (the web client) instead of a window of its own. */
     embedded?: boolean;
@@ -152,6 +154,8 @@
     onclose?: () => void;
     /** In a dialog, a change the main view must know about (in place of `settingsChanged`). */
     onchanged?: (topic: SettingsTopic) => void;
+    /** In a dialog, Report a problem… (card ux-127): the main view opens it. */
+    onreportproblem?: () => void;
   } = $props();
 
   const NAV: { group: string | null; items: { page: Page; label: string; icon: IconName }[] }[] = [
@@ -202,7 +206,7 @@
   function pageFromHash(): Page {
     const hash = window.location.hash.slice(1);
     if (passwordTarget(hash) !== null || serverTarget(hash) !== null || detailsTarget(hash) !== null || accountPageTarget(hash) !== null) return hash as Page;
-    return PAGES.has(hash) ? (hash as Page) : "accounts";
+    return PAGES.has(hash) || hash === "support" ? (hash as Page) : "accounts";
   }
 
   let bridge = $state<CoreBridge | null>(null);
@@ -211,6 +215,11 @@
   const SHORTCUT_ROWS = shortcutRows();
   let page = $state<Page>(untrack(() => (embedded ? (initial ?? "accounts") : pageFromHash())));
   let accounts = $state<Account[]>([]);
+  /** Diagnostics, Support contact (card ux-127): as stored, as typed, and why it was refused. */
+  let supportStored = $state("");
+  let supportDraft = $state("");
+  let supportError = $state<string | null>(null);
+  let supportInput = $state<HTMLInputElement | null>(null);
   /** What each mail account downloads for offline use and how far it has come (card ux-36, D49). */
   let offlineMail = $state<Record<number, OfflineMail>>({});
   /** Why the last change of an account's body window or limit failed. */
@@ -620,6 +629,7 @@
       version = await b.coreVersion();
       notifications = await b.getNotifications();
       tray = await b.getTraySettings().catch(() => null);
+      supportStored = supportDraft = await b.supportContact().catch(() => "");
       await loadAccounts();
       await loadPrivacy();
       await loadNotify();
@@ -665,6 +675,31 @@
     for (const stop of stops) stop();
   });
 
+  /** Stores the Support contact when the field is left; an address it refuses is kept in the field, not saved. */
+  async function saveSupport() {
+    const typed = supportDraft.trim();
+    if (!bridge || typed === supportStored) {
+      supportError = null;
+      return;
+    }
+    if (typed !== "" && !isSupportAddress(typed)) {
+      supportError = SUPPORT_ADDRESS_HINT;
+      return;
+    }
+    try {
+      await bridge.setSupportContact(typed);
+      supportStored = supportDraft = typed;
+      supportError = null;
+    } catch (e) {
+      supportError = errorText(e);
+    }
+  }
+
+  function reportProblem() {
+    if (embedded && onreportproblem) onreportproblem();
+    else void bridge?.openReportProblem?.().catch((e: unknown) => (error = errorText(e)));
+  }
+
   async function show(next: Page) {
     // "password-<id>": the account's details on Server, with the sign-in error and the password first (the sign-in banner).
     const target = passwordTarget(next);
@@ -700,8 +735,12 @@
       next = mail.page;
       if (mailAccounts.some((a) => a.id === mail.accountId) && accountId !== mail.accountId) chooseAccount(mail.accountId);
     }
+    // "support": Diagnostics with the Support contact field focused (card ux-127).
+    const focusSupport = next === "support";
+    if (focusSupport) next = "diagnostics";
     if (hiddenPages.has(next)) next = "accounts";
     page = next;
+    if (focusSupport) void tick().then(() => supportInput?.focus());
     error = null;
     licenceNote = null;
     // A dialog leaves the page's address alone.
@@ -3537,7 +3576,49 @@
       {:else if page === "diagnostics"}
         <h1>Diagnostics</h1>
         <p class="lead">Information that helps the maintainers find a problem.</p>
-        <section class="section">
+        <section class="section" aria-label="Support">
+          <h2>Support</h2>
+          <div class="row">
+            <div class="text">
+              <label class="label" for="support-contact">Support contact</label>
+              <span class="desc">The address Report a problem sends to. Usually set by whoever installed NoMailer for you.</span>
+            </div>
+            <div class="support-col">
+              <input
+                id="support-contact"
+                type="email"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="support@example.test"
+                bind:this={supportInput}
+                bind:value={supportDraft}
+                aria-invalid={supportError !== null}
+                aria-describedby="support-contact-note"
+                onblur={() => void saveSupport()}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") void saveSupport();
+                }}
+                data-support-contact
+              />
+              {#if supportError}
+                <small id="support-contact-note" class="error" role="alert">{supportError}</small>
+              {:else}
+                <small id="support-contact-note">Leave empty to only save reports to a file.</small>
+              {/if}
+            </div>
+          </div>
+        </section>
+        <section class="section" aria-label="Problem report">
+          <h2>Problem report</h2>
+          {#if (embedded && onreportproblem) || bridge?.openReportProblem}
+            <div class="row">
+              <div class="text">
+                <span class="label">Report a problem</span>
+                <span class="desc">Describe what went wrong and send it with the problem report to your support contact.</span>
+              </div>
+              <button onclick={reportProblem} data-settings-report-problem>Report a problem…</button>
+            </div>
+          {/if}
           <div class="row">
             <div class="text">
               <span class="label">Problem report</span>
@@ -4067,6 +4148,25 @@
     min-height: 44px;
     padding: var(--space-3) var(--space-5);
     font-size: var(--text-md);
+  }
+  .support-col {
+    display: grid;
+    flex: none;
+    gap: var(--space-1);
+    justify-items: end;
+  }
+  .support-col input {
+    width: 280px;
+  }
+  .support-col small {
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+  .support-col small.error {
+    color: var(--danger);
+  }
+  .support-col input[aria-invalid="true"] {
+    border-color: var(--danger);
   }
   .row + .row {
     border-top: 1px solid var(--line);

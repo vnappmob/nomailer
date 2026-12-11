@@ -473,6 +473,21 @@ struct Command {
     action: &'static str,
 }
 
+/// Shows the main window and opens Report a problem there (card ux-127):
+/// from Settings, Diagnostics.
+#[tauri::command]
+pub fn open_report_problem(handle: AppHandle) {
+    if show_main(&handle).is_some() {
+        let _ = handle.emit_to(
+            "main",
+            COMMAND_EVENT,
+            Command {
+                action: "reportProblem",
+            },
+        );
+    }
+}
+
 /// Handles a click on a tray menu item; ids of other menus are ignored.
 pub fn on_menu_event(handle: &AppHandle, id: &str) {
     let Some(action) = Action::parse(id) else {
@@ -528,6 +543,7 @@ pub fn on_menu_event(handle: &AppHandle, id: &str) {
         Action::NewMessage => command("newMessage"),
         Action::NewEvent => command("newEvent"),
         Action::Sync => command("sync"),
+        Action::ReportProblem => command("reportProblem"),
         // With no account the main window is the add-account page.
         Action::AddAccount | Action::Open | Action::Quit => {}
     }

@@ -132,6 +132,9 @@
   import LinkWarningHost from "./lib/LinkWarningHost.svelte";
   import SelectionSummary from "./lib/SelectionSummary.svelte";
   import Toast from "./lib/Toast.svelte";
+  import ReportProblem from "./lib/ReportProblem.svelte";
+  import { notSentChoice, sentText, serverErrorChoice, signInChoice } from "./lib/reportProblem";
+  import type { ProblemChoice } from "./bridge";
   import SkeletonRows from "./lib/SkeletonRows.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
   import { loadPlacement, type SignaturePlacement } from "./lib/signature";
@@ -413,6 +416,47 @@
       failedChanges.filter((f) => f.accountId === account?.id),
     ),
   );
+
+  /** Report a problem (card ux-127): open, with the problem chosen in About. */
+  let reportProblem = $state<{ about: ProblemChoice | null } | null>(null);
+  /** A report queued while online: the toast says it was sent once the Outbox no longer lists it. */
+  let pendingReport = $state<number | null>(null);
+  /** Accounts that must sign in again: the open one's sync, and every account's waiting changes. */
+  const signInAccounts = $derived(
+    accounts
+      .filter((a) =>
+        signInNeeded(
+          a.id === account?.id ? syncError : null,
+          outbox.filter((o) => o.accountId === a.id),
+          failedChanges.filter((f) => f.accountId === a.id),
+        ),
+      )
+      .map((a) => a.id),
+  );
+  /** Accounts with a message not sent in the Outbox. */
+  const notSentAccounts = $derived([...new Set(outbox.filter((o) => o.failed && o.sending).map((o) => o.accountId))]);
+
+  function openReportProblem(about: ProblemChoice | null = null) {
+    menu = null;
+    moreMenu = null;
+    reportProblem = { about };
+  }
+
+  /** From a calendar or address book server's error notice (card ux-80). */
+  function openReportProblemFor(accountId: number) {
+    const a = everyAccount.find((x) => x.id === accountId);
+    openReportProblem(a ? serverErrorChoice(a) : null);
+  }
+
+  function reportSent(draftId: number) {
+    reportProblem = null;
+    if (offline) {
+      toast = { text: sentText(true), icon: "check", seconds: 6 };
+      return;
+    }
+    pendingReport = draftId;
+    void refreshOutbox();
+  }
 
   function retryUnsaved(item: UnsavedChange) {
     const retry = item.retry;
@@ -696,7 +740,7 @@
   /** The folder pane is open as a flyout. */
   let foldersOpen = $state(false);
   /** The notice with an Undo button after a move or delete. */
-  let toast = $state<{ text: string; undo?: () => void; seconds?: number; actionLabel?: string } | null>(null);
+  let toast = $state<{ text: string; undo?: () => void; seconds?: number; actionLabel?: string; icon?: "check" } | null>(null);
   /** A message file open in the viewer (card p4-20). */
   let eml = $state<EmlFile | null>(null);
   /** A file is being dragged over the window. */
@@ -1921,6 +1965,9 @@
         return;
       case "sync":
         await sync();
+        return;
+      case "reportProblem":
+        openReportProblem();
     }
   }
 
@@ -1989,6 +2036,14 @@
       const left = outbox.some((o) => !next.some((n) => n.draftId === o.draftId));
       noticeScheduled(next);
       outbox = next;
+      // The report left the Outbox: the queue sent it (card ux-127).
+      if (pendingReport !== null && !next.some((n) => n.draftId === pendingReport)) {
+        pendingReport = null;
+        toast = { text: sentText(false), icon: "check", seconds: 6 };
+      } else if (pendingReport !== null && next.some((n) => n.draftId === pendingReport && n.failed)) {
+        // Not sent: the Outbox shows it with Retry, as any message.
+        pendingReport = null;
+      }
       // A scheduled send taken back for editing is a draft again once the server confirmed.
       for (const id of [...editWhenBack]) {
         if (next.some((n) => n.draftId === id)) continue;
@@ -4354,7 +4409,7 @@
       ...(bridge?.settings.hiddenPages.includes("import")
         ? []
         : [{ label: "Import data files…", onselect: choose(() => openSettings("import")) }]),
-      { label: "Save problem report…", onselect: choose(() => openSettings("diagnostics")) },
+      { label: "Report a problem…", onselect: choose(() => openReportProblem()) },
       ...(bridge?.oauth?.hasAccount() ? [oauthItem(choose)] : []),
       { label: "Settings…", hint: IS_MAC ? "⌘," : "Ctrl+,", onselect: choose(() => openSettings()) },
     ];
@@ -5422,6 +5477,10 @@
               onedit={(id) => void act(async () => { await bridge!.reopenDraft(id); openDraft(id); })}
               oncancel={(id) => void cancelSend(id)}
               onunschedule={(id, edit) => void unschedule(id, edit)}
+              onreport={(item) => {
+                const owner = accounts.find((a) => a.id === item.accountId);
+                openReportProblem(owner ? notSentChoice(owner) : null);
+              }}
               ondiscard={(id) => void act(async () => { await bridge!.discardDraft(id); await refreshOutbox(); })}
             />
             {#if actionError}
@@ -5673,6 +5732,7 @@
                 server={account.signIn === "server"}
                 onupdate={() => openSettings(passwordPage(account!.id))}
                 onserversettings={changesSettings(account) ? () => openSettings(serverPage(account!.id)) : undefined}
+                onreport={() => openReportProblem(signInChoice(account!))}
                 oauth={account.signIn === "oauth"
                   ? {
                       bridge,
@@ -5788,7 +5848,7 @@
             onchoosecalendar={() => openSettings("calendar")}
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
-            onreportproblem={() => openSettings("diagnostics")}
+            onreportproblem={(id) => openReportProblemFor(id)}
             active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onneweventused={() => (newEventRequest = null)} newMenu={() => newMenuFor("calendar")} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
@@ -5800,7 +5860,7 @@
           accountId={account?.id ?? null}
           onaccountserver={(id) => openSettings(serverPage(id))}
           onaccountpassword={(id) => openSettings(passwordPage(id))}
-          onreportproblem={() => openSettings("diagnostics")}
+          onreportproblem={(id) => openReportProblemFor(id)}
           version={contactsVersion}
           target={contactsTarget}
           ontargetused={() => (contactsTarget = null)}
@@ -5869,6 +5929,10 @@
     initial={settingsDialog}
     onclose={() => (settingsDialog = null)}
     onchanged={(topic) => void settingsChanged(topic)}
+    onreportproblem={() => {
+      settingsDialog = null;
+      openReportProblem();
+    }}
   />
 {/if}
 
@@ -5899,9 +5963,25 @@
   <!-- Asks before a suspicious link of a message opens (card ux-101). -->
   <LinkWarningHost {bridge} />
 {/if}
+{#if reportProblem && bridge}
+  <ReportProblem
+    {bridge}
+    {accounts}
+    selected={account?.id ?? null}
+    signIn={signInAccounts}
+    notSent={notSentAccounts}
+    about={reportProblem.about}
+    onclose={() => (reportProblem = null)}
+    onsent={reportSent}
+    onsettings={() => {
+      reportProblem = null;
+      openSettings("support");
+    }}
+  />
+{/if}
 {#if toast}
   {#key toast}
-    <Toast text={toast.text} action={toast.undo ? (toast.actionLabel ?? "Undo") : undefined} onaction={toast.undo} seconds={toast.seconds} onclose={() => (toast = null)} />
+    <Toast text={toast.text} icon={toast.icon} action={toast.undo ? (toast.actionLabel ?? "Undo") : undefined} onaction={toast.undo} seconds={toast.seconds} onclose={() => (toast = null)} />
   {/key}
 {/if}
 {#if menu}

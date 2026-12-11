@@ -11,6 +11,7 @@
     ondiscard,
     oncancel,
     onunschedule,
+    onreport,
     offline = false,
     account = () => null,
   }: {
@@ -25,6 +26,8 @@
     oncancel: (draftId: number) => void;
     /** Takes back a scheduled send (card p4-13): into Drafts, and open in the composer when `edit`. */
     onunschedule: (draftId: number, edit: boolean) => void;
+    /** "Report" on a message not sent (card ux-127): Report a problem with it chosen in About. */
+    onreport?: (item: OutboxItem & { accountId?: number }) => void;
     offline?: boolean;
     /** The account an item is marked with (name and colour), or null: with one account, none. */
     account?: (id: number) => { name: string; style: string } | null;
@@ -107,6 +110,9 @@
               {#if item.failed}<button class="quiet" onclick={() => onretry(item.draftId)}>Retry</button>{/if}
               {#if item.sending}
                 <button class="quiet" onclick={() => onedit(item.draftId)}>Edit</button>
+              {/if}
+              {#if item.failed && item.sending && onreport}
+                <button class="quiet" onclick={() => onreport(item)} data-outbox-report>Report</button>
               {/if}
               {#if item.failed}
                 <button class="quiet danger" onclick={() => ondiscard(item.draftId)}>Discard</button>
@@ -191,7 +197,8 @@
   }
   .buttons {
     display: flex;
-    gap: var(--space-3);
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
     margin-top: var(--space-2);
   }
 </style>

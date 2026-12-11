@@ -3748,7 +3748,7 @@ pub fn remove_attachment(
     draft_attachments(&app, draft)
 }
 
-// ---- logs and problem reports (P2) ------------------------------------------------
+// ---- logs and problem reports (P2, ux-127) ----------------------------------------
 
 /// The problem report as it would be saved, for the user to read first.
 #[tauri::command]
@@ -3767,24 +3767,59 @@ pub fn log_ui_error(line: String) {
     }
 }
 
+/// The redactor of the log, taught every stored account, as for the report.
+fn report_redactor(app: &App) -> Result<nomailer_core::redact::Redactor, String> {
+    let redactor = crate::logging::get().map(crate::logging::FileLog::redactor);
+    let accounts = app.store.accounts().map_err(|e| store_error(&e))?;
+    let mut redactor = redactor.unwrap_or_default();
+    nomailer_core::report::learn_accounts(&mut redactor, &accounts);
+    Ok(redactor)
+}
+
+/// What the user chose in About of Report a problem (card ux-127).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemChoiceDto {
+    label: String,
+    /// `signIn`, `notSent` or `serverError`.
+    kind: String,
+    account_id: Option<i64>,
+}
+
+impl ProblemChoiceDto {
+    fn problem(&self) -> Option<nomailer_core::support::Problem> {
+        Some(nomailer_core::support::Problem {
+            label: self.label.clone(),
+            kind: nomailer_core::support::ProblemKind::parse(&self.kind)?,
+            account: self.account_id.map(AccountId),
+        })
+    }
+}
+
 /// Asks where to save the report and writes `text`, the text the user was
 /// shown. It is redacted once more, so a changed text cannot carry a
-/// forbidden string into the file. Returns the file name, or `None` when the
-/// user cancelled the dialog.
+/// forbidden string into the file. From Report a problem (card ux-127),
+/// `about` and `description` are written above it, redacted too. Returns
+/// the file name, or `None` when the user cancelled the dialog.
 #[tauri::command]
 pub async fn save_problem_report(
     app: AppState<'_>,
     text: String,
+    about: Option<ProblemChoiceDto>,
+    description: Option<String>,
 ) -> Result<Option<String>, String> {
     let app = Arc::clone(&app);
     blocking(move || {
-        let redactor = crate::logging::get().map(crate::logging::FileLog::redactor);
-        let accounts = app.store.accounts().map_err(|e| store_error(&e))?;
-        let mut redactor = redactor.unwrap_or_default();
-        nomailer_core::report::learn_accounts(&mut redactor, &accounts);
-        let text = redactor.redact(&text);
+        let text = match description {
+            Some(description) => {
+                let problem = about.as_ref().and_then(ProblemChoiceDto::problem);
+                nomailer_core::support::file_text(problem.as_ref(), &description, Some(&text))
+            }
+            None => text,
+        };
+        let text = report_redactor(&app)?.redact(&text);
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name("nomailer-problem-report.txt")
+            .set_file_name(nomailer_core::support::REPORT_FILE)
             .save_file()
         else {
             return Ok(None);
@@ -3792,9 +3827,102 @@ pub async fn save_problem_report(
         std::fs::write(&path, text).map_err(|e| format!("Cannot save the report: {e}"))?;
         crate::logging::info("report", "problem report saved");
         Ok(Some(path.file_name().and_then(|n| n.to_str()).map_or_else(
-            || "nomailer-problem-report.txt".to_owned(),
+            || nomailer_core::support::REPORT_FILE.to_owned(),
             nomailer_core::attachment::safe_file_name,
         )))
+    })
+    .await
+}
+
+/// Settings, Diagnostics, "Support contact" (card ux-127, D104).
+#[tauri::command]
+pub fn support_contact(app: AppState<'_>) -> String {
+    app.settings.get().support_contact
+}
+
+/// Stores the support contact; empty clears it, anything but one email
+/// address is refused and nothing is stored.
+#[tauri::command]
+pub fn set_support_contact(app: AppState<'_>, address: String) -> Result<(), String> {
+    let address = checked_support_contact(&address)?;
+    app.settings.update(|s| s.support_contact = address)
+}
+
+fn checked_support_contact(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    if address.is_empty() || nomailer_core::support::is_address(address) {
+        Ok(address.to_owned())
+    } else {
+        Err("Enter an email address, for example support@example.test.".into())
+    }
+}
+
+/// What Report a problem sends (card ux-127).
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemReportMessageDto {
+    account_id: i64,
+    about: Option<ProblemChoiceDto>,
+    description: String,
+    /// The report the user previewed, or `None` when not included.
+    report: Option<String>,
+}
+
+/// Builds the message to the support contact and queues it for sending
+/// from the user's account, like any message (card ux-127, D104). The
+/// report is redacted once more here, as for Save, so a changed text cannot
+/// carry a forbidden string. Returns the draft id the Outbox lists.
+#[tauri::command]
+pub async fn send_problem_report(
+    app: AppState<'_>,
+    message: ProblemReportMessageDto,
+) -> Result<i64, String> {
+    let app = Arc::clone(&app);
+    blocking(move || {
+        let to = app.settings.get().support_contact;
+        if to.trim().is_empty() {
+            return Err("No support contact is set. Set one in Settings, Diagnostics.".into());
+        }
+        let account = AccountId(message.account_id);
+        let accounts: Vec<AccountId> = app
+            .store
+            .accounts()
+            .map_err(|e| store_error(&e))?
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        let problem = message.about.as_ref().and_then(ProblemChoiceDto::problem);
+        let redactor = report_redactor(&app)?;
+        let report = message.report.map(|text| {
+            nomailer_core::support::attachment_text(
+                &redactor.redact(&text),
+                problem.as_ref(),
+                &accounts,
+            )
+        });
+        let report = nomailer_core::support::SupportReport {
+            to,
+            problem,
+            description: message.description,
+            app_line: nomailer_core::support::app_line(
+                env!("CARGO_PKG_VERSION"),
+                &nomailer_core::support::system_name(std::env::consts::OS),
+                std::env::consts::ARCH,
+            ),
+            report,
+        };
+        let draft = nomailer_core::support::queue_report(
+            &app.store,
+            &OsRandom,
+            &SystemClock,
+            account,
+            &report,
+            mail::attachment_limit_for(&app, account),
+        )
+        .map_err(|e| queue_error(&e))?;
+        crate::logging::info("report", "problem report queued for the support contact");
+        app.wake_queue();
+        Ok(draft.0)
     })
     .await
 }
@@ -3975,6 +4103,53 @@ mod default_account_tests {
         // Accounts missing from the order (none was ever saved) fall back to age.
         assert_eq!(default_after_removal(&[], &senders, 1), Some(2));
         assert_eq!(default_after_removal(&order, &[4], 4), None);
+    }
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::{ProblemChoiceDto, ProblemReportMessageDto, checked_support_contact};
+    use nomailer_core::model::AccountId;
+    use nomailer_core::support::ProblemKind;
+
+    /// Card ux-127: the setting takes one address or nothing.
+    #[test]
+    fn the_support_contact_is_one_address_or_empty() {
+        assert_eq!(
+            checked_support_contact(" support@example.test ").unwrap(),
+            "support@example.test"
+        );
+        assert_eq!(checked_support_contact("  ").unwrap(), "");
+        for bad in [
+            "support",
+            "a@b",
+            "Support <s@example.test>",
+            "a@example.test b",
+        ] {
+            assert_eq!(
+                checked_support_contact(bad).unwrap_err(),
+                "Enter an email address, for example support@example.test."
+            );
+        }
+    }
+
+    #[test]
+    fn the_bridge_message_is_read() {
+        let m: ProblemReportMessageDto = serde_json::from_str(
+            r#"{"accountId":2,"about":{"label":"Work can't sign in","kind":"signIn","accountId":3},"description":"x","report":null}"#,
+        )
+        .unwrap();
+        assert_eq!(m.account_id, 2);
+        assert!(m.report.is_none());
+        let p = m.about.unwrap().problem().unwrap();
+        assert_eq!(p.kind, ProblemKind::SignIn);
+        assert_eq!(p.account, Some(AccountId(3)));
+        let other = ProblemChoiceDto {
+            label: "Something else".into(),
+            kind: "other".into(),
+            account_id: None,
+        };
+        assert!(other.problem().is_none());
     }
 }
 
