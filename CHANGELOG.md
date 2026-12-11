@@ -4,8 +4,20 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-11
+
+### Changed
+
+- **Clicking an account in the folder pane opens its Inbox.** Click, Enter or Space on an account's name selects its Inbox, and opens the account if it was collapsed; only the arrow beside the name collapses and expands it. An account without an Inbox opens its first folder.
+- **Expand and collapse a whole folder tree.** Right-click an account for "Expand all folders in <account>" and "Collapse all folders in <account>", or a folder with subfolders for "Expand all subfolders" and "Collapse all subfolders". An item is dimmed when it would change nothing.
+- **Outlook's colour buttons in the composer.** Text colour is the letter A and Highlight a highlighter pen, each over a bar in the last colour chosen.
+- **My Day's month name sits beside its collapse arrow.**
+
 ### Fixed
 
+- **Layouts with scroll bars that always show** (a Mac with a mouse): the calendar list of the event editor no longer reaches past the dialog, and the day headings and all-day row of the calendar line up with the day columns.
+- **The Font and Size boxes of the composer show "System font" and "11" in full.**
+- **A cancelled meeting's line reads "… · still in your calendar"** with a space before the dot.
 - **A new event waiting for its title stays when you come back to the window.** In the calendar, a block or bar made by dragging on empty time, or a selected slot or day, was dropped when the window regained the focus or the calendar settings changed, even though the days shown were the same.
 
 ## [0.1.29] - 2026-12-10
