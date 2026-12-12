@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import type { Account, CoreBridge, Occurrence } from "../bridge";
   import Icon from "../lib/Icon.svelte";
   import { IS_MAC } from "../lib/shortcuts";
@@ -8,7 +8,7 @@
   import MiniMonth from "./MiniMonth.svelte";
   import { readAgenda, type AgendaData } from "./agendaData";
   import { addDays, sameDay, startOfDay } from "./dates";
-  import { MYDAY_MONTH_KEY, dayName, dayRows, focusRow, nextDayLine, readFlag, shortDate, writeFlag } from "./myDay";
+  import { MYDAY_MONTH_KEY, dayName, dayRows, focusRow, nextDayLine, readFlag, shortDate, writeFlag, type PeekFrom } from "./myDay";
 
   /**
    * The My Day pane of Mail (card ux-118, screens md-pane, md-pane-1280,
@@ -16,6 +16,12 @@
    * line and Join, and a line for the next day. Read-only: a click shows the
    * event's popover (Open in Calendar, the answer buttons), a double-click
    * opens it in Calendar. Docked or over the content: the app decides.
+   *
+   * As a peek (card ux-128, screens mdp-hover-1280 to mdp-rail-overlay) the
+   * same pane is shown over the content without My Day being on: from the
+   * My Day button on the right, with a pin where Close is otherwise; from the
+   * rail's Calendar button on the left, with Open Calendar only. A press
+   * inside holds it (`onhold`); the app owns the hover timing.
    */
   let {
     bridge,
@@ -23,10 +29,19 @@
     overlay,
     width,
     version = 0,
+    peek = null,
+    keyboard = false,
+    offline = false,
+    lastSync = null,
     onclose,
     onopenevent,
     onopenday,
     onopencalendar,
+    onsettings,
+    onpin,
+    onhold,
+    onenter,
+    onleave,
   }: {
     bridge: CoreBridge;
     accounts: Account[];
@@ -35,10 +50,26 @@
     width: number;
     /** Bumped when a sync changed the store. */
     version?: number;
+    /** Shown as a peek from this button, My Day being off; null for the pane itself. */
+    peek?: PeekFrom | null;
+    /** A peek opened by a key or a right-click: the focus goes to the event in progress or the next. */
+    keyboard?: boolean;
+    /** A peek's offline line (screen md-peek-states). */
+    offline?: boolean;
+    lastSync?: Date | null;
+    /** Over the content: Close or Escape; a peek: Escape (the app returns the focus to its button). */
     onclose: () => void;
     onopenevent: (o: Occurrence) => void;
     onopenday: (day: Date) => void;
     onopencalendar: () => void;
+    /** A peek with no calendar offers Open Settings. */
+    onsettings?: () => void;
+    /** The pin of the My Day button's peek: Keep My Day open. */
+    onpin?: () => void;
+    /** A press inside a peek: it stays until Escape or a click outside. */
+    onhold?: () => void;
+    onenter?: () => void;
+    onleave?: () => void;
   } = $props();
 
   let now = $state(Date.now());
@@ -95,10 +126,21 @@
   function keydown(e: KeyboardEvent) {
     // The event popover handles its own keys, Escape included.
     if (e.target instanceof Element && e.target.closest(".popover")) return;
-    if (e.key === "Escape" && overlay) {
+    if (e.key === "Escape" && (overlay || peek)) {
       e.preventDefault();
       e.stopPropagation();
       onclose();
+      return;
+    }
+    // In a peek, Enter on a row opens the event in Calendar (screen mdp-keyboard); a click shows its popover.
+    if (peek && e.key === "Enter" && e.target instanceof HTMLElement && e.target.dataset.agendaRow !== undefined) {
+      const key = e.target.dataset.agendaRow;
+      const r = shownDay?.rows.find((x) => `${x.o.eventId}/${x.o.recurrenceId ?? ""}` === key);
+      if (r) {
+        e.preventDefault();
+        e.stopPropagation();
+        onopenevent(r.o);
+      }
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -111,20 +153,54 @@
 
   function open(o: Occurrence, el: HTMLElement) {
     const r = el.getBoundingClientRect();
-    // The popover opens to the left of the pane.
-    popover = { o, anchor: new DOMRect(r.left - 336, r.top, 0, r.height) };
+    // The popover opens away from the window's edge: left of the pane, or right of the rail's peek.
+    const right = box?.getBoundingClientRect().right ?? r.right;
+    popover = { o, anchor: peek === "rail" ? new DOMRect(right, r.top, 0, r.height) : new DOMRect(r.left - 336, r.top, 0, r.height) };
   }
+
+  // A peek opened by a key puts the focus on the event in progress or the next, else on today in the mini month.
+  let focused = false;
+  $effect(() => {
+    if (!keyboard || focused || data === null || !box) return;
+    focused = true;
+    void tick().then(() => {
+      const row = stop ? box?.querySelector<HTMLElement>(`[data-agenda-row="${stop}"]`) : null;
+      (row ?? box?.querySelector<HTMLElement>(".mini button[aria-current='date']") ?? box)?.focus();
+    });
+  });
+
+  const syncedAt = $derived(lastSync ? lastSync.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : null);
+  const kbd = (mac: string, other: string) => (IS_MAC ? mac : other);
 
   const today = $derived(startOfDay(now));
   const title = $derived(sameDay(day, today) ? "Today" : dayName(day, now));
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape and the arrow keys for the rows inside) -->
-<aside class="myday" class:overlay data-myday={overlay ? "overlay" : "dock"} aria-label="My Day" bind:this={box} style:width="{width}px" onkeydown={keydown}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex (Escape and the arrow keys for the rows inside; a peek takes the focus when it has no row) -->
+<aside
+  class="myday"
+  class:overlay={overlay || peek !== null}
+  class:left={peek === "rail"}
+  data-myday={peek ? "peek" : overlay ? "overlay" : "dock"}
+  data-peek={peek ?? undefined}
+  role={peek ? "dialog" : undefined}
+  aria-label="My Day"
+  tabindex={peek ? -1 : undefined}
+  bind:this={box}
+  style:width="{width}px"
+  onkeydown={keydown}
+  onpointerdown={peek ? () => onhold?.() : undefined}
+  onpointerenter={peek ? () => onenter?.() : undefined}
+  onpointerleave={peek ? () => onleave?.() : undefined}
+>
   <div class="top">
     <h2>My Day</h2>
-    <button class="quiet icon-only" title="Open Calendar ({IS_MAC ? '⌘2' : 'Ctrl+2'})" aria-label="Open Calendar" onclick={onopencalendar}><Icon name="external" size={14} /></button>
-    <button class="quiet icon-only" title="Close My Day ({IS_MAC ? '⇧⌘Y' : 'Ctrl+Shift+Y'})" aria-label="Close My Day" onclick={onclose}><Icon name="close" size={14} /></button>
+    <button class="quiet icon-only" title="Open Calendar ({kbd('⌘2', 'Ctrl+2')})" aria-label="Open Calendar" onclick={onopencalendar}><Icon name="external" size={14} /></button>
+    {#if peek === "button"}
+      <button class="quiet icon-only" title="Keep My Day open ({kbd('⇧⌘Y', 'Ctrl+Shift+Y')})" aria-label="Keep My Day open" onclick={() => onpin?.()}><Icon name="pin" size={14} /></button>
+    {:else if peek === null}
+      <button class="quiet icon-only" title="Close My Day ({kbd('⇧⌘Y', 'Ctrl+Shift+Y')})" aria-label="Close My Day" onclick={onclose}><Icon name="close" size={14} /></button>
+    {/if}
   </div>
   <div class="month">
     {#if monthOpen}
@@ -151,6 +227,9 @@
   <div class="list">
     {#if data && !data.anyCalendar}
       <p class="empty"><b>No calendars yet</b><br />Add an account with a calendar, or subscribe to one, in Settings › Accounts.</p>
+      {#if peek && onsettings}
+        <p class="empty"><button onclick={onsettings}>Open Settings</button></p>
+      {/if}
     {:else if shownDay && shownDay.rows.length === 0}
       <p class="empty">No events.</p>
     {:else if shownDay && data}
@@ -169,6 +248,9 @@
   {#if nextDay}
     {@const next = nextDay}
     <div class="tmw"><button class="link" onclick={() => onopenday(next.day)}>{nextDayLine(next, now)}</button></div>
+  {/if}
+  {#if peek && offline}
+    <p class="off">Offline{syncedAt ? ` · last synced ${syncedAt}` : ""}</p>
   {/if}
   {#if popover && data}
     {@const p = popover}
@@ -214,6 +296,16 @@
     z-index: 7;
     background: var(--surface-raised);
     box-shadow: var(--shadow-2);
+    outline: none;
+  }
+  /* The rail's peek: beside the rail, over the folder pane, under the command bar (screen mdp-rail-overlay). */
+  .overlay.left {
+    top: var(--commandbar-h);
+    right: auto;
+    left: 0;
+    z-index: 8;
+    border-left: 0;
+    border-right: 1px solid var(--line);
   }
   .top {
     display: flex;
@@ -310,5 +402,22 @@
   }
   .tmw .link {
     font-size: var(--text-sm);
+  }
+  .off {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 0 14px 10px;
+    color: var(--text-tertiary);
+    font-size: var(--text-xs);
+  }
+  .off::before {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    content: "";
   }
 </style>

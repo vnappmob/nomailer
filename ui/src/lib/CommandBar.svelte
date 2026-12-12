@@ -30,6 +30,8 @@
     overflowOnly?: boolean;
     /** Trailing only: stays in the bar when it is cut (My Day, card ux-118). */
     keep?: boolean;
+    /** A peek of what the command shows (My Day, card ux-128): the pointer resting on the button, and right-click, Shift+F10 or the Menu key on it. */
+    peek?: { enter: () => void; leave: () => void; open: () => void };
     /** Primary only: a split arrow beside the button that opens this menu (card ux-120); it never goes into More. */
     menu?: SplitMenu;
     /** `hidden` is given to More: the commands that did not fit, in bar order (card ux-67). */
@@ -202,6 +204,24 @@
     aria-pressed={c.pressed}
     aria-busy={c.busy}
     onclick={(e) => c.run(e.currentTarget, c.id === "more" ? hiddenCommands : undefined)}
+    onpointerenter={c.peek ? () => c.peek?.enter() : undefined}
+    onpointerleave={c.peek ? () => c.peek?.leave() : undefined}
+    oncontextmenu={c.peek
+      ? (e) => {
+          e.preventDefault();
+          c.peek?.open();
+        }
+      : undefined}
+    onkeydown={c.peek
+      ? (e) => {
+          if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+            e.preventDefault();
+            // The window's handler would open the message menu for the same key.
+            e.stopPropagation();
+            c.peek?.open();
+          }
+        }
+      : undefined}
   ><span class="glyph" class:turning={c.busy}><Icon name={c.icon} /></span><span class="text">{c.label}</span>{#if c.id === "more" && hidden.size > 0}<span class="count" aria-hidden="true">{hidden.size}</span>{/if}</button>
 {/snippet}
 

@@ -1,5 +1,5 @@
 // Unit tests for the calendar inside Mail (card ux-118): where My Day goes,
-// the peek's hover timing and the agenda rules. `npm --prefix ui test`.
+// the peeks' hover timing and when they open (card ux-128), and the agenda rules. `npm --prefix ui test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -10,12 +10,11 @@ import {
   dayRows,
   dockedListWidth,
   focusRow,
-  laterLine,
   meetingLink,
   myDayPlace,
   nextDayLine,
   overlayWidth,
-  peekAgenda,
+  peekAllowed,
   readFlag,
   rowLabel,
   writeFlag,
@@ -165,32 +164,6 @@ const LIST = [
   ev("Far", 30, 9, 10),
 ];
 
-test("the peek shows today from the last finished event, the next day, and one line for the day after", () => {
-  const a = peekAgenda(LIST, NOW);
-  assert.equal(a.days.length, 2);
-  assert.deepEqual(a.days[0].rows.map((r) => r.o.title), ["Team stand-up", "Vendor review prep", "1:1 with Lan", "Dentist", "Pilot users call"]);
-  const [past, live] = a.days[0].rows;
-  assert.equal(past.past, true);
-  assert.equal(live.now, true);
-  // The now line after the events in progress.
-  assert.equal(a.days[0].nowAt, 3);
-  assert.deepEqual(a.days[1].rows.map((r) => r.o.title), ["Design review", "Q4 vendor review"]);
-  assert.equal(a.days[1].rows[0].tentative, true);
-  assert.deepEqual(a.later && { day: a.later.day.getDate(), count: a.later.count }, { day: 27, count: 2 });
-  assert.equal(laterLine(new Date(2026, 10, 27), 4), "Friday 27 Nov: 4 events");
-});
-
-test("days without events are left out; nothing else today keeps today's last event", () => {
-  const evening = D(25, 18);
-  const a = peekAgenda(LIST, evening);
-  assert.equal(a.days[0].nothingElse, true);
-  assert.deepEqual(a.days[0].rows.map((r) => r.o.title), ["Pilot users call"]);
-  const later = peekAgenda(LIST.filter((o) => o.start >= D(27, 0)), NOW);
-  assert.deepEqual(later.days.map((d) => d.day.getDate()), [27, 30]);
-  assert.equal(later.later, null);
-  assert.deepEqual(peekAgenda([], NOW), { days: [], later: null });
-});
-
 test("My Day's day: all-day events first, then timed, and the foot line for the next day", () => {
   const leave = { ...ev("On leave", 23, 0, 0), allDay: true, start: D(23, 0), end: D(26, 0) };
   const d = dayRows([...LIST, leave], new Date(2026, 10, 25), NOW);
@@ -237,4 +210,21 @@ test("calendar visibility follows the per-installation choice, then the server's
   assert.equal(calendarShown({}, {}, 1, c), true);
   assert.equal(calendarShown({ 1: [7] }, {}, 1, c), false);
   assert.equal(calendarShown({}, { 1: [7] }, 1, { id: 7, isVisible: false }), true);
+});
+
+test("the My Day button's peek opens only in Mail while the pane is hidden and no flyout is open (card ux-128)", () => {
+  const base = { from: "button", module: "mail", calendar: true, shown: false, flyoutOpen: false };
+  assert.equal(peekAllowed(base), true);
+  assert.equal(peekAllowed({ ...base, shown: true }), false);
+  assert.equal(peekAllowed({ ...base, flyoutOpen: true }), false);
+  assert.equal(peekAllowed({ ...base, module: "contacts" }), false);
+  assert.equal(peekAllowed({ ...base, calendar: false }), false);
+});
+
+test("the rail's peek opens in every module but Calendar, also while My Day is shown (card ux-128)", () => {
+  const base = { from: "rail", module: "mail", calendar: true, shown: true, flyoutOpen: true };
+  assert.equal(peekAllowed(base), true);
+  assert.equal(peekAllowed({ ...base, module: "contacts" }), true);
+  assert.equal(peekAllowed({ ...base, module: "calendar" }), false);
+  assert.equal(peekAllowed({ ...base, calendar: false }), false);
 });

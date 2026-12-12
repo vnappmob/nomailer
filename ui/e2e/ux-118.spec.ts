@@ -1,85 +1,16 @@
 /**
  * Card ux-118: the calendar inside Mail. The rail's Calendar button opens a
- * peek after a 500 ms rest (and at once by Shift+F10 or a right-click); the
- * My Day pane docks beside the reading pane at 1440 px and opens over it at
- * 1280 and 900 px. The pinned clock is Wednesday 18 November 2026, 12:00.
- * Synthetic events only.
+ * peek after a 500 ms rest (and at once by Shift+F10 or a right-click): since
+ * card ux-128 the My Day pane on the left, beside the rail. The My Day pane
+ * docks beside the reading pane at 1440 px and opens over it at 1280 and
+ * 900 px. The pinned clock is Wednesday 18 November 2026, 12:00. Synthetic
+ * events only.
  */
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { pinClock } from "./helpers";
-
-async function setup(page: Page, width: number) {
-  await pinClock(page);
-  await page.setViewportSize({ width, height: 860 });
-  await page.addInitScript(() => {
-    const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute, 0).getTime();
-    let id = 100;
-    const occ = (title: string, day: number, from: [number, number], to: [number, number], location: string | null = null) => ({
-      eventId: id++,
-      recurrenceId: null,
-      start: at(day, ...from),
-      end: at(day, ...to),
-      allDay: false,
-      title,
-      location,
-      calendarIds: [1],
-      recurring: false,
-      myStatus: null,
-      status: null,
-      pending: false,
-    });
-    const list = [
-      occ("Early stand-up", 18, [8, 0], [8, 15]),
-      occ("Team stand-up", 18, [9, 0], [9, 15]),
-      occ("Vendor review prep", 18, [11, 30], [12, 30], "Room 3"),
-      occ("Dentist", 18, [15, 0], [16, 0], "Smile Clinic"),
-      occ("Pilot users call", 18, [16, 30], [17, 0], "https://meet.example.test/pilot"),
-      occ("Design review", 19, [14, 0], [15, 0], "Meeting room 2"),
-      occ("Inventory check-in", 20, [11, 30], [12, 0]),
-      occ("Pick up parcel", 20, [15, 30], [16, 0]),
-    ];
-    const local = (t: number) => {
-      const d = new Date(t);
-      const p = (n: number) => String(n).padStart(2, "0");
-      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00`;
-    };
-    window.__nomailerStubOverrides = {
-      "calendar.loadEvent": (eventId: number) => {
-        const o = list.find((x) => x.eventId === eventId) ?? list[0];
-        return {
-          eventId: o.eventId,
-          recurrenceId: null,
-          calendarIds: [1],
-          title: o.title,
-          description: null,
-          location: o.location,
-          start: local(o.start),
-          end: local(o.end),
-          timeZone: null,
-          allDay: false,
-          recurring: false,
-          repeat: null,
-          repeatCustom: false,
-          reminderMinutes: null,
-          participants: [],
-          organizer: null,
-          myStatus: null,
-          mayWrite: true,
-          mayDelete: true,
-        };
-      },
-      "calendar.listCalendars": [
-        { id: 1, name: "Calendar", isDefault: true, isVisible: true, mayWrite: true, mayDelete: true, color: null, colorPending: false, canSchedule: true },
-      ],
-      "calendar.listOccurrences": list,
-    };
-  });
-  await page.goto("/");
-  await expect(page.locator("#pane-list")).toBeVisible();
-}
+import { setup } from "./agenda";
 
 const railCalendar = (page: Page) => page.locator('.rail [data-rail="calendar"]');
-const peek = (page: Page) => page.getByRole("dialog", { name: "Calendar: today and the next days" });
+const peek = (page: Page) => page.locator('[data-peek="rail"]');
 const myDay = (page: Page) => page.locator("aside.myday");
 const myDayButton = (page: Page) => page.locator('[data-command="myDay"]');
 const width = (page: Page, sel: string) => page.locator(sel).evaluate((el) => el.getBoundingClientRect().width);
@@ -93,21 +24,27 @@ test.describe("peek at 1440 px", () => {
     await expect(peek(page)).toHaveCount(0);
     await page.clock.runFor(300);
     await expect(peek(page)).toBeVisible();
-    // Today from the last finished event, the event in progress marked Now, tomorrow, then one line.
-    await expect(peek(page).locator("[data-agenda-row]").first()).toHaveAccessibleName(/Team stand-up/);
-    await expect(peek(page)).not.toContainText("Early stand-up");
+    // The My Day pane, beside the rail over the folder pane, under the command bar (card ux-128).
+    await expect(peek(page)).toHaveRole("dialog");
+    await expect(peek(page)).toHaveAccessibleName("My Day");
     await expect(peek(page).getByRole("button", { name: /Vendor review prep, Room 3, now/ })).toBeVisible();
-    await expect(peek(page)).toContainText("Tomorrow");
-    await expect(peek(page).getByRole("button", { name: "Friday 20 Nov: 2 events" })).toBeVisible();
-    expect(Math.round(await width(page, "[data-calendar-peek]"))).toBe(540);
-    // The bottom edge sits on the button's.
-    const [p, b] = await Promise.all([
-      page.locator("[data-calendar-peek]").boundingBox(),
+    await expect(peek(page).getByRole("button", { name: "Tomorrow: 1 event, first at 14:00" })).toBeVisible();
+    await expect(peek(page).getByRole("button", { name: "Open Calendar" })).toBeVisible();
+    await expect(peek(page).getByRole("button", { name: /Keep My Day open|Close My Day/ })).toHaveCount(0);
+    expect(Math.round(await width(page, '[data-peek="rail"]'))).toBe(264);
+    const [p, b, folders, bar] = await Promise.all([
+      peek(page).boundingBox(),
       railCalendar(page).boundingBox(),
+      page.locator("#pane-folders").boundingBox(),
+      page.locator('[role="toolbar"][aria-label="Mail commands"]').boundingBox(),
     ]);
-    expect(Math.abs(p!.y + p!.height - (b!.y + b!.height))).toBeLessThan(2);
+    expect(Math.abs(p!.x - folders!.x)).toBeLessThan(1);
+    expect(p!.x).toBeGreaterThanOrEqual(b!.x + b!.width - 1);
+    expect(Math.abs(p!.y - (bar!.y + bar!.height))).toBeLessThan(1);
+    // The My Day button is not pressed by a peek.
+    await expect(myDayButton(page)).not.toHaveAttribute("aria-pressed", "true");
     // The pointer moves onto the peek: it stays.
-    await page.mouse.move(p!.x + 300, p!.y + 40);
+    await page.mouse.move(p!.x + 100, p!.y + 300);
     await page.clock.runFor(600);
     await expect(peek(page)).toBeVisible();
     await page.mouse.move(900, 300);
