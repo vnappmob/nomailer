@@ -149,6 +149,34 @@ check_rust_licences() {
   cargo deny --locked check licenses
 }
 
+# Known vulnerabilities (card sec-01). The RustSec database and the npm registry
+# are read over the network, so an offline run fails here with a clear message
+# instead of hanging. Policy: [advisories] in deny.toml (Rust; unmaintained and
+# yanked crates fail too unless listed there with a reason) and, for npm,
+# anything of high severity or above in the packages that ship (--omit=dev).
+# site/ is website-only and never shipped, so it is not checked here.
+check_online() {
+  if ! curl -fsS -o /dev/null --max-time 15 -I https://github.com 2>/dev/null; then
+    echo "error: no network. The advisory checks read the RustSec database and the npm registry; run them online." >&2
+    return 1
+  fi
+}
+
+check_rust_advisories() {
+  check_online || return 1
+  if ! cargo deny --version >/dev/null 2>&1; then
+    echo "missing tool: run 'cargo install cargo-deny --version 0.21.0 --locked'" >&2
+    return 1
+  fi
+  cargo deny --locked check advisories
+}
+
+check_npm_advisories() {
+  check_online || return 1
+  npm audit --omit=dev --audit-level=high || return 1
+  npm --prefix ui audit --omit=dev --audit-level=high
+}
+
 # ---- steps -----------------------------------------------------------------
 
 run_step "toolchain" check_toolchain
@@ -193,6 +221,9 @@ fi
 # Licences (card p0-17): policy in deny.toml (Rust) and scripts/check-npm-licences.mjs (npm).
 run_step "licence check: Rust dependencies (cargo-deny)" check_rust_licences
 run_step "licence check: npm dependencies" node scripts/check-npm-licences.mjs
+# Card sec-01: known vulnerabilities (needs the network; also run with --fast).
+run_step "advisory check: Rust dependencies (cargo-deny)" check_rust_advisories
+run_step "advisory check: npm dependencies (root and ui, shipped packages)" check_npm_advisories
 # Card p2-16: the notices file must be generatable (every package has a licence text).
 run_step "third-party notices: generate" node scripts/third-party-notices.mjs --check
 
