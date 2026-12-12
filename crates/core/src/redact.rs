@@ -9,7 +9,7 @@
 //! and similar names, and the rest of an `Authorization` line; `Bearer`
 //! tokens, `XOAUTH2` payloads and words that look like a JWT or an `XOAUTH2`
 //! string (card ux-62); URLs; email addresses; IPv4 addresses; host names (any dotted
-//! name whose last part is letters); and every string it was taught with
+//! name whose last part is letters, internationalized names included); and every string it was taught with
 //! [`Redactor::learn`] (user names, domains), whatever its shape. Message
 //! subjects and bodies have no recognizable shape: they must never be
 //! passed to a log in the first place.
@@ -118,6 +118,26 @@ impl Redactor {
         }
         text
     }
+}
+
+/// True for what a log line must not hold as it is: control characters
+/// (line breaks among them), the Unicode line and paragraph separators, and
+/// the bidirectional controls. The first two would let one message pose as
+/// several lines; the last would let a line read differently from what it
+/// holds. Shells replace each with a space before writing a line.
+#[must_use]
+pub fn is_line_break(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn is_value_end(c: char) -> bool {
@@ -311,8 +331,11 @@ fn emails(text: &str) -> String {
     out
 }
 
+/// A character of a host name, internationalized ones included: a name cut
+/// at its first non-ASCII letter would leave labels behind and no longer
+/// match a learned server.
 fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
+    c.is_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
 /// Replaces IPv4 addresses and host names.
@@ -335,10 +358,12 @@ fn flush_token(out: &mut String, token: &mut String) {
     if token.is_empty() {
         return;
     }
-    let core_start = token.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(0);
+    let core_start = token.find(char::is_alphanumeric).unwrap_or(0);
     let core_end = token
-        .rfind(|c: char| c.is_ascii_alphanumeric())
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map_or(0, |(i, c)| i + c.len_utf8());
     if core_start >= core_end {
         out.push_str(token);
         token.clear();
@@ -351,7 +376,7 @@ fn flush_token(out: &mut String, token: &mut String) {
             Some("<ip>")
         } else {
             let last = labels[labels.len() - 1];
-            (last.len() >= 2 && last.chars().all(|c| c.is_ascii_alphabetic())).then_some("<host>")
+            (last.chars().count() >= 2 && last.chars().all(char::is_alphabetic)).then_some("<host>")
         }
     } else {
         None
@@ -406,6 +431,23 @@ mod tests {
             Redactor::new().redact("host mail.example.test."),
             "host <host>."
         );
+    }
+
+    #[test]
+    fn host_names_with_letters_beyond_ascii_go_whole() {
+        // sec-02: the name was cut at the first non-ASCII letter, which left
+        // its first labels behind and kept a learned server from matching.
+        assert_eq!(
+            Redactor::new().redact("TLS failed for mail.c\u{f4}ng-ty.example now"),
+            "TLS failed for <host> now"
+        );
+        let mut r = Redactor::new();
+        r.learn_url("https://h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.example/jmap");
+        let out = r.redact("refused by h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.example");
+        assert!(!out.contains("c\u{f4}ng"), "{out}");
+        assert!(!out.contains("h\u{f2}m"), "{out}");
+        let text = "\u{0110}\u{e3} \u{111}\u{1ed3}ng b\u{1ed9} 12 th\u{1b0}, xong.";
+        assert_eq!(Redactor::new().redact(text), text);
     }
 
     #[test]
@@ -531,6 +573,18 @@ mod tests {
             rd.redact("log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"),
             "log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"
         );
+    }
+
+    #[test]
+    fn line_breaks_and_bidi_controls_are_named() {
+        for c in [
+            '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}', '\u{200f}',
+        ] {
+            assert!(is_line_break(c), "{c:?}");
+        }
+        for c in ['a', ' ', '\u{e9}', '\u{200d}'] {
+            assert!(!is_line_break(c), "{c:?}");
+        }
     }
 
     #[test]

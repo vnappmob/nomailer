@@ -50,7 +50,13 @@ impl Log for MemoryLog {
     fn log(&self, level: Level, target: &str, message: &str) {
         let flat: String = message
             .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .map(|c| {
+                if nomailer_core::redact::is_line_break(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .take(MAX_LINE)
             .collect();
         let target: String = target.chars().filter(char::is_ascii_alphanumeric).collect();
@@ -97,12 +103,12 @@ mod tests {
         log.log(
             Level::Warn,
             "sync",
-            "failed for alice@example.test at mail.example.test\nsecond password=hunter2",
+            "failed for alice@example.test at mail.example.test\nsecond\u{2028}password=hunter2",
         );
         let lines = log.recent_lines();
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("1970-01-01T00:00:00.000Z WARN sync failed for"));
-        for needle in ["alice", "example", "hunter2", "mail.", "\n"] {
+        for needle in ["alice", "example", "hunter2", "mail.", "\n", "\u{2028}"] {
             assert!(!lines[0].contains(needle), "{needle}: {}", lines[0]);
         }
         for i in 0..(LOG_LINES + 5) {

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use nomailer_core::model::Account;
-use nomailer_core::redact::Redactor;
+use nomailer_core::redact::{Redactor, is_line_break};
 use nomailer_core::shell::{Clock, Level, Log};
 
 use crate::platform::SystemClock;
@@ -73,6 +73,11 @@ impl FileLog {
             if let Ok(imap) = nomailer_backend_imap::AccountAddress::parse(&account.session_url) {
                 r.learn(&imap.smtp.host);
                 r.learn_address(&imap.address);
+            }
+            // So does a POP3 account's.
+            if let Ok(pop) = nomailer_backend_pop3::Pop3Address::parse(&account.session_url) {
+                r.learn(&pop.smtp.host);
+                r.learn_address(&pop.address);
             }
             // A DAV account's homes name its servers and, in their paths,
             // the user, often percent-encoded (card p5-15).
@@ -170,10 +175,11 @@ impl FileLog {
 impl Log for FileLog {
     fn log(&self, level: Level, target: &str, message: &str) {
         let redacted = self.redactor().redact(message);
-        // Line breaks would let one message pose as several lines.
+        // Line breaks would let one message pose as several lines, and
+        // bidirectional controls would let it read differently.
         let flat: String = redacted
             .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
+            .map(|c| if is_line_break(c) { ' ' } else { c })
             .take(MAX_LINE_CHARS)
             .collect();
         let target: String = target.chars().filter(char::is_ascii_alphanumeric).collect();
@@ -481,6 +487,57 @@ mod tests {
         let line = &log.recent_lines(1)[0];
         for needle in ["alice", "example", "dav.example"] {
             assert!(!line.contains(needle), "{needle}: {line}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_pop3_account_teaches_its_smtp_server_and_sending_address() {
+        // An IMAP account's SMTP server and sending address are learned at
+        // start; a POP3 account's must be too (sec-02).
+        let d = dir("pop3");
+        let log = FileLog::open(&d);
+        log.learn_account(&Account {
+            id: nomailer_core::model::AccountId(1),
+            name: "Shop".into(),
+            session_url: "pop3s://pop.example.test:995/?smtp=submissions://smtphost:465\
+                          &address=pop-sender%40example.test&leave=forever"
+                .into(),
+            username: "u12345".into(),
+            mail_state: None,
+            parent: None,
+            remote_account: None,
+            owner_email: None,
+            colour: None,
+            paired_with: None,
+            paired_secret: false,
+            in_pane: true,
+        });
+        log.log(
+            Level::Warn,
+            "send",
+            "smtphost answered 550: sender pop-sender not allowed",
+        );
+        let line = &log.recent_lines(1)[0];
+        for needle in ["smtphost", "pop-sender"] {
+            assert!(!line.contains(needle), "{needle}: {line}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn unicode_line_breaks_and_bidi_controls_cannot_forge_lines() {
+        // `char::is_control` misses U+2028, U+2029 and the bidirectional
+        // controls, which can show one line as two or reorder it (sec-02).
+        let d = dir("forge");
+        let log = FileLog::open(&d);
+        write_ui_error(
+            &log,
+            "error: x\u{2028}2026-01-01T00:00:00.000Z INFO sync ok\u{2029}\u{202e}kO\u{2066}",
+        );
+        let line = &log.recent_lines(1)[0];
+        for c in ['\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}'] {
+            assert!(!line.contains(c), "{:?} in {line:?}", c);
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

@@ -291,7 +291,8 @@ fn declarations(css: &str, attribute: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let mut depth = usize::from(attribute);
-    // A `;` or a brace inside parentheses or a string belongs to the value.
+    // A `;` or a brace inside parentheses, square brackets or a string
+    // belongs to the value (CSS Syntax 3 reads both as blocks).
     let mut parens = 0usize;
     let mut quote: Option<char> = None;
     for c in css.chars() {
@@ -307,11 +308,11 @@ fn declarations(css: &str, attribute: bool) -> Vec<String> {
                 quote = Some(c);
                 buf.push(c);
             }
-            '(' => {
+            '(' | '[' => {
                 parens += 1;
                 buf.push(c);
             }
-            ')' => {
+            ')' | ']' => {
                 parens = parens.saturating_sub(1);
                 buf.push(c);
             }

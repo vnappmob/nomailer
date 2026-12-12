@@ -685,3 +685,18 @@ fn cite_attribute_drops_script_urls() {
     let (out, _) = sanitize_html_with(input, false);
     assert!(!out.to_ascii_lowercase().contains("javascript:"), "{out}");
 }
+
+/// Finding of card sec-02 (coverage-guided run of the `css` target): a `;`
+/// inside a `[...]` block of a value belongs to the value (CSS Syntax 3,
+/// "consume a simple block"), as the sanitizer reads it, so
+/// `aeg:x[a;-moz-binding:u;]` is one declaration of `aeg`. The checker split
+/// it there and reported a `-moz-binding` declaration that no browser sees.
+#[test]
+fn a_semicolon_in_a_bracket_block_stays_in_the_value() {
+    let input = include_str!("../../../fuzz/regressions/css-bracket-block.css");
+    let (out, _, _) = sanitize_style_sheet_reporting(input, false);
+    let probe = format!("<style>{out}</style>");
+    assert!(check_fragment(&probe, false).is_ok(), "{probe:?}");
+    // A declaration of its own is still caught.
+    assert!(check_fragment("<style>a{x:[b];-moz-binding:u}</style>", false).is_err());
+}
