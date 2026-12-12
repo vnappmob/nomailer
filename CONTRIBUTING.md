@@ -41,7 +41,7 @@ Requirements: the stable Rust toolchain with the `wasm32-unknown-unknown` target
 scripts/ci.sh
 ```
 
-runs the full local check (formatting, lints and tests for native and `wasm32`, the UI typecheck and build, the architecture invariant checks, the desktop shell build, and the licence checks). `scripts/ci.sh --fast` skips the desktop shell build. Run it before every commit; until the repository is published it is the CI (D18).
+runs the full local check (formatting, lints and tests for native and `wasm32`, the UI typecheck and build, the architecture invariant checks, the desktop shell build, the licence checks, and the known-vulnerability checks of Rust and npm dependencies, which need the network). `scripts/ci.sh --fast` skips the desktop shell build. A new advisory can fail the check without any change of yours: update the crate or package, or, when no fix exists and it does not affect NoMailer, add an `ignore` entry with a reason to `deny.toml`. Run it before every commit; until the repository is published it is the CI (D18).
 
 ### Running the app without touching your own mail
 

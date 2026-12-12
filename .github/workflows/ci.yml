@@ -91,7 +91,7 @@ jobs:
             exit 1
           fi
 
-  # Licence policy: deny.toml for Rust, scripts/check-npm-licences.mjs for npm.
+  # Licence and advisory policy: deny.toml for Rust, scripts/check-npm-licences.mjs for npm.
   licences:
     name: licences
     runs-on: ubuntu-latest
@@ -118,6 +118,18 @@ jobs:
 
       - name: Licences, npm dependencies
         run: node scripts/check-npm-licences.mjs
+
+      # Card sec-01: known vulnerabilities. Policy: [advisories] in deny.toml;
+      # npm fails on high severity or above in shipped packages (not site/).
+      - name: Advisories, Rust dependencies
+        run: cargo deny --locked check advisories
+
+      - name: Advisories, npm dependencies
+        run: |
+          npm ci
+          npm --prefix ui ci
+          npm audit --omit=dev --audit-level=high
+          npm --prefix ui audit --omit=dev --audit-level=high
 
       # Card p2-16: licence texts are read from ui/node_modules.
       - name: Third-party notices

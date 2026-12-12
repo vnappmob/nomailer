@@ -1,5 +1,6 @@
 # Licence policy for the Rust dependency tree (card p0-17).
-# Checked by `scripts/ci.sh` with: cargo deny --locked check licenses
+# Checked by `scripts/ci.sh` with: cargo deny --locked check licenses (and, for
+# the [advisories] table at the end, cargo deny --locked check advisories)
 # See docs/05-risks-and-decisions.md for the decision behind this list.
 
 [graph]
@@ -48,3 +49,30 @@ exceptions = [
 [licenses.private]
 # The workspace crates themselves are Apache-2.0 and unpublished.
 ignore = false
+
+# Known-vulnerability policy (card sec-01). Checked by `scripts/ci.sh` with:
+#   cargo deny --locked check advisories
+# The advisory database is fetched from the network. A vulnerability or a yanked
+# crate fails the check and is fixed by updating the crate. An unmaintained crate
+# also fails until it is listed below with the reason it does not affect
+# NoMailer; every entry names its replacement path and is revisited when the
+# dependency that pulls it in is updated.
+[advisories]
+yanked = "deny"
+ignore = [
+  # Unmaintained, not a vulnerability. Linux only (glib-macros, via the Tauri
+  # GTK stack), so it is not in the Windows or macOS builds. A proc macro that
+  # runs at build time only. Goes away with Tauri's move to gtk4.
+  { id = "RUSTSEC-2024-0370", reason = "unmaintained proc macro, Linux GTK stack via Tauri, build time only; no replacement until Tauri updates" },
+  # The three zbus crates were merged into zbus upstream. Linux only (zbus via
+  # ashpd and tauri-plugin-notification); not in the Windows or macOS builds.
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained standalone crate; Linux only via zbus (Tauri notification plugin); not in Windows or macOS builds" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained standalone crate; Linux only via zbus (Tauri notification plugin); not in Windows or macOS builds" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained standalone crate; Linux only via zbus (Tauri notification plugin); not in Windows or macOS builds" },
+  # pin-utils and chrono come in through async-imap only (IMAP and POP3
+  # accounts). Neither has a vulnerability; chrono's notice says all versions
+  # are affected by the lack of maintenance only. Replacing async-imap or
+  # moving it off chrono is a separate card.
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: archived upstream, no vulnerability, tiny pin macros; only via async-imap" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no vulnerability; only via async-imap, which uses it for IMAP date parsing" },
+]

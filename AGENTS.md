@@ -89,6 +89,8 @@ Run from the repository root. Requirements: the stable Rust toolchain with the `
 | Web client in development, after `scripts/build-web.sh`: proxies the JMAP paths of `NOMAILER_WEB_PROXY` to `http://localhost:5173`; with `NOMAILER_WEB_PROXY_USER` and `NOMAILER_WEB_PROXY_PASSWORD` the proxy signs in itself (test accounts only; values only in the environment) | `NOMAILER_WEB_PROXY=… npm --prefix ui run dev:web` |
 | Licences, Rust (policy in `deny.toml`) | `cargo deny --locked check licenses` |
 | Licences, npm (policy in the script) | `node scripts/check-npm-licences.mjs` |
+| Known vulnerabilities, Rust (card sec-01; reads the RustSec database over the network; policy and the reasoned `ignore` list in `deny.toml`; unmaintained and yanked crates fail too) | `cargo deny --locked check advisories` |
+| Known vulnerabilities, npm (high or above, shipped packages only; `site/` is website-only and not checked) | `npm audit --omit=dev --audit-level=high` and `npm --prefix ui audit --omit=dev --audit-level=high` |
 | Third-party notices: generate `THIRD-PARTY-NOTICES.txt` for the desktop app (needs `npm --prefix ui ci`; default output `<target dir>/third-party-notices/`; `--check` only verifies that generation succeeds) | `node scripts/third-party-notices.mjs [file]` |
 | Desktop app (after the UI build) | `cargo build -p nomailer-desktop --features custom-protocol`, then `<target dir>/debug/nomailer-desktop` |
 | Unsigned macOS bundle and disk image in `target/bundle` | `scripts/build-bundle.sh` |
