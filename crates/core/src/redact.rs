@@ -120,6 +120,26 @@ impl Redactor {
     }
 }
 
+/// True for what a log line must not hold as it is: control characters
+/// (line breaks among them), the Unicode line and paragraph separators, and
+/// the bidirectional controls. The first two would let one message pose as
+/// several lines; the last would let a line read differently from what it
+/// holds. Shells replace each with a space before writing a line.
+#[must_use]
+pub fn is_line_break(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 fn is_value_end(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ',' | ';' | ')' | '<' | '>')
 }
@@ -531,6 +551,18 @@ mod tests {
             rd.redact("log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"),
             "log at /var/folders/xy/AbCdEf0123456789/T/nomailer-2026-12-03/logs/"
         );
+    }
+
+    #[test]
+    fn line_breaks_and_bidi_controls_are_named() {
+        for c in [
+            '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}', '\u{200f}',
+        ] {
+            assert!(is_line_break(c), "{c:?}");
+        }
+        for c in ['a', ' ', '\u{e9}', '\u{200d}'] {
+            assert!(!is_line_break(c), "{c:?}");
+        }
     }
 
     #[test]
