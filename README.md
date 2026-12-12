@@ -19,7 +19,7 @@
   <img src="docs/images/mail-light.png" alt="The mail module: folder pane, message list and reading pane" width="900">
 </p>
 
-> **Status: release 0.1.23. macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The mail MVP and most of the migration and familiar-workflow items are built, and the calendar, contacts, IMAP, POP3 and web client are well under way. The first public release was 0.1.1 (D54). See the [roadmap](docs/03-roadmap.md) for the status of each item; dates are targets and will change. Screenshots on this page show the UI with synthetic data.
+> **Status: release 0.1.32. macOS is the supported platform; the Windows and Linux builds are previews that the maintainers have not tested.** The mail MVP and most of the migration and familiar-workflow items are built, and the calendar, contacts, IMAP, POP3 and web client are well under way. The first public release was 0.1.1 (D54). See the [roadmap](docs/03-roadmap.md) for the status of each item; dates are targets and will change. Screenshots on this page show the UI with synthetic data.
 
 ## 📸 Screenshots
 
@@ -39,17 +39,20 @@
 ### ✉️ Mail
 
 - Conversation view, local and server search, rules, automatic replies, signatures, templates and quick text, categories, follow-up flags, snooze, pin and mute.
-- Compose in HTML or plain text, with tables, find and replace, @mentions and a sensitivity label; replies and forwards keep the original in the body; send later with an undo delay, delivery and read receipts, forward as attachment, attachment preview.
+- Compose in HTML or plain text with an Outlook-style formatting toolbar, paste options, tables, find and replace, @mentions and a sensitivity label; replies and forwards keep the original in the body; send later with an undo delay, delivery and read receipts, forward as attachment, attachment preview.
+- Links that look suspicious ask before they open; a link's real address shows when you point at it.
 - Shared mailboxes and sending on behalf of their owner, the organization's directory in autocomplete, mailbox quota, Unsubscribe for mailing-list mail.
 - Unified Inboxes, Unread and Flagged across accounts; message lists and recent bodies are kept on this computer, so the app works offline and queues changes until the server is reachable.
-- An icon in the menu bar (or the notification area and system tray) with unread mail, today's meetings and quick commands; NoMailer keeps syncing and notifying after its window is closed
+- An icon in the menu bar (or the notification area and system tray) with unread mail, today's meetings and quick commands; NoMailer keeps syncing and notifying after its window is closed.
+- Report a problem: describe it, see the report, and send it by mail to a support contact that you or your administrator set in Settings; nothing is sent without Send.
 
 ### 📅 Calendar
 
 - Day, work week, week and month views, recurring events, time zones, reminders, attachments on events, room and resource booking.
 - Meeting invitations, updates and cancellations sent through the server, with a scheduling assistant for free/busy; invitations in the reading pane can be answered or countered with a new time.
 - Shared calendars, and read-only subscriptions to published iCalendar addresses.
-- The calendar from Mail: a peek from the Calendar and My Day buttons and an optional My Day pane beside the reading pane.
+- Create, move, resize and copy events by dragging in the time grid, and right-click menus for events.
+- The calendar from Mail: an optional My Day pane beside the reading pane, shown over the content for a moment when you rest the pointer on the My Day button or the Calendar button.
 
 ### 👥 Contacts
 
