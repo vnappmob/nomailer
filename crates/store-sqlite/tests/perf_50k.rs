@@ -829,9 +829,12 @@ fn prefetch(dir: &Path, r: &mut Report) {
     );
 }
 
-/// The migration to schema 34 (card p2-38) on the prefetched mailbox: a
-/// copy is taken back to schema 33 (the copy of the body sizes, its indexes
-/// and triggers removed) and opened, which fills the copy from every body.
+/// The migration to schema 34 (card p2-38) on the prefetched mailbox: on a
+/// copy, the copy of the body sizes, its indexes and triggers are removed
+/// and the statements of schema 34 run again, which fills the copy from
+/// every body. They run on their own rather than through `open` with the
+/// version set back to 33, which would also run every later migration
+/// again and fail on the columns those add.
 /// The two ways to read a body's size are then timed alone on the copy:
 /// `bodies.size` sits after the raw message in each row, `length(raw)` is
 /// in the row's header. The page cache is warm (the bodies were just
@@ -852,8 +855,7 @@ fn migration(path: &Path, r: &mut Report) {
              DROP TRIGGER bodies_size_on_delete;
              DROP INDEX emails_without_body;
              DROP INDEX emails_body_sizes;
-             ALTER TABLE emails DROP COLUMN body_size;
-             PRAGMA user_version = 33;",
+             ALTER TABLE emails DROP COLUMN body_size;",
         )
         .unwrap();
         let (bodies, bytes): (i64, i64) = conn
@@ -867,15 +869,14 @@ fn migration(path: &Path, r: &mut Report) {
             std::fs::metadata(&copy).unwrap().len() / 1_000_000
         );
     }
-    // Timed first, before anything else reads the bodies of the copy.
-    let store = r.timed(
-        "open at schema 33: migration to schema 34",
-        Some(MIGRATION_BUDGET),
-        || SqliteStore::open(&copy).unwrap(),
-    );
-    drop(store);
     {
         let conn = rusqlite::Connection::open(&copy).unwrap();
+        // Timed first, before anything else reads the bodies of the copy.
+        r.timed(
+            "schema 33 to 34: the migration's statements",
+            Some(MIGRATION_BUDGET),
+            || conn.execute_batch(SCHEMA_34).unwrap(),
+        );
         let by_length: i64 = r.timed("sum of length(raw) over every body", None, || {
             conn.query_row("SELECT sum(length(raw)) FROM bodies", [], |row| row.get(0))
                 .unwrap()
@@ -888,6 +889,31 @@ fn migration(path: &Path, r: &mut Report) {
     }
     std::fs::remove_file(&copy).ok();
 }
+
+/// The statements of schema 34, as applied by `SqliteStore::open` (an
+/// applied migration never changes, so this copy stays true).
+const SCHEMA_34: &str = "
+ALTER TABLE emails ADD COLUMN body_size INTEGER;
+UPDATE emails
+   SET body_size = (SELECT length(b.raw) FROM bodies b WHERE b.email_id = emails.id)
+ WHERE id IN (SELECT email_id FROM bodies);
+CREATE INDEX emails_without_body ON emails (account_id, received_at DESC, id DESC)
+    WHERE body_size IS NULL;
+CREATE INDEX emails_body_sizes ON emails (account_id, body_size, remote_id)
+    WHERE body_size IS NOT NULL;
+CREATE TRIGGER bodies_size_on_insert AFTER INSERT ON bodies
+BEGIN
+    UPDATE emails SET body_size = coalesce(NEW.size, length(NEW.raw)) WHERE id = NEW.email_id;
+END;
+CREATE TRIGGER bodies_size_on_update AFTER UPDATE OF raw, size ON bodies
+BEGIN
+    UPDATE emails SET body_size = coalesce(NEW.size, length(NEW.raw)) WHERE id = NEW.email_id;
+END;
+CREATE TRIGGER bodies_size_on_delete AFTER DELETE ON bodies
+BEGIN
+    UPDATE emails SET body_size = NULL WHERE id = OLD.email_id;
+END;
+";
 
 /// Drives a future that never waits, as the in-memory backend's do.
 fn ready<F: std::future::Future>(future: F) -> F::Output {

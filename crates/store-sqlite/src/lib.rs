@@ -772,31 +772,57 @@ fn mailbox_page(
     offset: u32,
     limit: u32,
 ) -> Result<Vec<EmailListItem>, StoreError> {
-    // Every order is the leading columns of one index on the folder links
-    // (schema versions 10 and 13), walked in one direction; the pinned
-    // emails come from their partial index (version 24).
-    let key = match sort.key {
-        SortKey::Date => "",
-        SortKey::From => "m.sort_from {d}, ",
-        SortKey::Subject => "m.sort_subject {d}, ",
-        SortKey::Size => "m.size {d}, ",
-        SortKey::Flagged => "m.flagged {d}, ",
-    };
-    let order = format!("{key}m.received_at {{d}}, m.email_id {{d}}")
-        .replace("{d}", if sort.descending { "DESC" } else { "ASC" });
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {LIST_COLUMNS} FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-             WHERE m.mailbox_id = ?1 AND m.pinned = {pinned} AND {read}
-             ORDER BY {order} LIMIT ?2 OFFSET ?3",
-            pinned = i32::from(pinned),
-            read = read_condition("e", sort.read)
-        ))
-        .map_err(err)?;
+    let mut stmt = conn.prepare(&mailbox_page_sql(sort, pinned)).map_err(err)?;
     stmt.query_map(params![mailbox.0, limit, offset], list_item)
         .map_err(err)?
         .collect::<Result<_, _>>()
         .map_err(err)
+}
+
+/// The query of [`mailbox_page`]: the folder as `?1`, the limit and offset
+/// as `?2` and `?3`.
+fn mailbox_page_sql(sort: ListSort, pinned: bool) -> String {
+    // Every order is the leading columns of one index on the folder links
+    // (schema versions 10 and 13), walked in one direction; the pinned
+    // emails come from their partial index (version 24). The planner is
+    // told so: in any order but Date it otherwise walks the whole folder's
+    // index of that order to avoid sorting the few pinned rows (card
+    // perf-01: 5 to 15 ms for a 30,000-message folder, at every page).
+    format!(
+        "SELECT {LIST_COLUMNS} FROM email_mailboxes m {index} JOIN emails e ON e.id = m.email_id
+         WHERE m.mailbox_id = ?1 AND m.pinned = {pinned} AND {read}
+         ORDER BY {order} LIMIT ?2 OFFSET ?3",
+        index = if pinned {
+            "INDEXED BY email_mailboxes_pinned"
+        } else {
+            ""
+        },
+        pinned = i32::from(pinned),
+        read = read_condition("e", sort.read),
+        order = link_order(sort, false),
+    )
+}
+
+/// The `ORDER BY` terms of a folder's list in the order of `sort`, on the
+/// folder links `m`. With `unindexed`, each term is written as an
+/// expression (`+m.…`), which no index can serve: the planner then reads
+/// the rows a narrower condition selects and sorts them, rather than
+/// walking the whole folder in index order to find them.
+fn link_order(sort: ListSort, unindexed: bool) -> String {
+    let key = match sort.key {
+        SortKey::Date => None,
+        SortKey::From => Some("m.sort_from"),
+        SortKey::Subject => Some("m.sort_subject"),
+        SortKey::Size => Some("m.size"),
+        SortKey::Flagged => Some("m.flagged"),
+    };
+    let dir = if sort.descending { "DESC" } else { "ASC" };
+    let plus = if unindexed { "+" } else { "" };
+    key.into_iter()
+        .chain(["m.received_at", "m.email_id"])
+        .map(|column| format!("{plus}{column} {dir}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A page of a folder's conversations that are pinned (any of their emails
@@ -810,6 +836,26 @@ fn conversation_page(
     offset: u32,
     limit: u32,
 ) -> Result<Vec<Conversation>, StoreError> {
+    let mut stmt = conn
+        .prepare(&conversation_page_sql(sort, pinned))
+        .map_err(err)?;
+    stmt.query_map(params![mailbox.0, limit, offset], |r| {
+        Ok(Conversation {
+            latest: list_item(r)?,
+            count: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT)?).unwrap_or(u32::MAX),
+            unread: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 1)?).unwrap_or(u32::MAX),
+            has_attachment: r.get::<_, i64>(LIST_COLUMN_COUNT + 2)? != 0,
+            size: u64::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 3)?).unwrap_or(0),
+        })
+    })
+    .map_err(err)?
+    .collect::<Result<_, _>>()
+    .map_err(err)
+}
+
+/// The query of [`conversation_page`]: the folder as `?1`, the limit and
+/// offset as `?2` and `?3`.
+fn conversation_page_sql(sort: ListSort, pinned: bool) -> String {
     let read = sort.read;
     // A conversation is unread when any of its emails in the folder is
     // (card ux-20, D57); the test runs on the newest email's row only.
@@ -849,15 +895,6 @@ fn conversation_page(
     // not the folder's size (card p1-exit-01). `t` ranges over the other
     // emails of the same conversation in the folder; an undated email is
     // older than any dated one, as in the `ORDER BY` of the date.
-    let key = match sort.key {
-        SortKey::Date => "",
-        SortKey::From => "m.sort_from {d}, ",
-        SortKey::Subject => "m.sort_subject {d}, ",
-        SortKey::Size => "m.size {d}, ",
-        SortKey::Flagged => "m.flagged {d}, ",
-    };
-    let order = format!("{key}m.received_at {{d}}, m.email_id {{d}}")
-        .replace("{d}", if sort.descending { "DESC" } else { "ASC" });
     let pin = format!(
         "{not}EXISTS (SELECT 1 FROM email_mailboxes pm JOIN emails pt ON pt.id = pm.email_id
           WHERE pm.mailbox_id = ?1 AND pm.pinned = 1
@@ -865,9 +902,25 @@ fn conversation_page(
                                   AND pt.thread_id = e.thread_id)))",
         not = if pinned { "" } else { "NOT " }
     );
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT {LIST_COLUMNS},
+    // The pinned conversations are read from their emails, listed once
+    // from the pinned links' partial index (the same rows as `pin`), and
+    // sorted, rather than by walking the folder index and running `pin`
+    // for every email of the folder (card perf-01: 7 to 23 ms in a
+    // 30,000-message folder without a pin, 24 to 42 ms with five; 0.1 ms
+    // with this). The other conversations are a page of the folder index.
+    let order = link_order(sort, pinned);
+    let pinned_ids = if pinned {
+        "AND m.email_id IN (SELECT t.id FROM email_mailboxes pm
+               JOIN emails pt ON pt.id = pm.email_id
+               JOIN emails t ON t.id = pt.id
+                    OR (pt.thread_id IS NOT NULL AND t.account_id = pt.account_id
+                        AND t.thread_id = pt.thread_id)
+              WHERE pm.mailbox_id = ?1 AND pm.pinned = 1)"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT {LIST_COLUMNS},
                 CASE WHEN e.thread_id IS NULL THEN 1 ELSE
                     (SELECT count(*) FROM emails t
                        JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
@@ -888,7 +941,7 @@ fn conversation_page(
                 END AS attached,
                 coalesce(e.size, 0) AS size
              FROM email_mailboxes m JOIN emails e ON e.id = m.email_id
-             WHERE m.mailbox_id = ?1 AND {read} AND {pin}
+             WHERE m.mailbox_id = ?1 AND {read} AND {pin} {pinned_ids}
                AND (e.thread_id IS NULL OR NOT EXISTS (
                     SELECT 1 FROM emails t
                       JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
@@ -898,20 +951,7 @@ fn conversation_page(
                             OR (t.received_at IS NOT NULL AND e.received_at IS NULL)
                             OR (t.received_at IS e.received_at AND t.id > e.id))))
              ORDER BY {order} LIMIT ?2 OFFSET ?3"
-        ))
-        .map_err(err)?;
-    stmt.query_map(params![mailbox.0, limit, offset], |r| {
-        Ok(Conversation {
-            latest: list_item(r)?,
-            count: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT)?).unwrap_or(u32::MAX),
-            unread: u32::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 1)?).unwrap_or(u32::MAX),
-            has_attachment: r.get::<_, i64>(LIST_COLUMN_COUNT + 2)? != 0,
-            size: u64::try_from(r.get::<_, i64>(LIST_COLUMN_COUNT + 3)?).unwrap_or(0),
-        })
-    })
-    .map_err(err)?
-    .collect::<Result<_, _>>()
-    .map_err(err)
+    )
 }
 
 fn role_to_str(role: MailboxRole) -> &'static str {
@@ -3076,6 +3116,74 @@ mod tests {
                         && !step.contains("emails_by_")),
                 "{prefix}: {plan:?}"
             );
+        }
+    }
+
+    /// The pinned part of a folder's page, read for every page in every
+    /// order, costs what the few pinned rows cost, not what the folder
+    /// does: in any order but Date the planner walked the whole folder's
+    /// index of that order to find them (card perf-01).
+    #[test]
+    fn pinned_rows_are_read_without_walking_the_folder() {
+        const FOLDER: i64 = 3_000;
+        let store = SqliteStore::open_in_memory().unwrap();
+        let conn = store.conn().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, name, session_url, username)
+             VALUES (1, 'A', 'https://jmap.example.test', 'a@example.test');
+             INSERT INTO mailboxes (id, account_id, remote_id, name, role)
+             VALUES (1, 1, 'inbox', 'Inbox', 'inbox');",
+        )
+        .unwrap();
+        // Three emails to a conversation; the conversation of email 1,000
+        // is pinned.
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO emails (id, account_id, remote_id, from_json, keywords, size,
+                                 received_at, subject_base, thread_id)
+             SELECT i, 1, 'r' || i,
+                    '[{\"name\":\"Sender ' || (i % 97) || '\",\"email\":\"s@example.test\"}]',
+                    CASE WHEN i = 1000 THEN '$seen pin:top' ELSE '$seen' END,
+                    i * 10, 1700000000 + i, 'subject ' || (i % 89), 't' || (i / 3)
+               FROM n",
+            [FOLDER],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO email_mailboxes (email_id, mailbox_id) SELECT id, 1 FROM emails",
+            [],
+        )
+        .unwrap();
+        for key in [
+            SortKey::Date,
+            SortKey::From,
+            SortKey::Subject,
+            SortKey::Size,
+            SortKey::Flagged,
+        ] {
+            for descending in [true, false] {
+                let sort = ListSort {
+                    key,
+                    descending,
+                    ..ListSort::default()
+                };
+                for (what, sql, rows) in [
+                    ("emails", mailbox_page_sql(sort, true), 1),
+                    ("conversations", conversation_page_sql(sort, true), 1),
+                ] {
+                    let mut stmt = conn.prepare(&sql).unwrap();
+                    let found = stmt
+                        .query_map(params![1, u32::MAX, 0], |_| Ok(()))
+                        .unwrap()
+                        .count();
+                    let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+                    assert_eq!(found, rows, "{what} by {key:?}");
+                    assert!(
+                        i64::from(steps) < FOLDER,
+                        "{what} by {key:?}, descending {descending}: {steps} steps"
+                    );
+                }
+            }
         }
     }
 
