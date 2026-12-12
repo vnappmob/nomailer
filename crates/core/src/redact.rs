@@ -438,12 +438,12 @@ mod tests {
         // sec-02: the name was cut at the first non-ASCII letter, which left
         // its first labels behind and kept a learned server from matching.
         assert_eq!(
-            Redactor::new().redact("TLS failed for mail.c\u{f4}ng-ty.vn now"),
+            Redactor::new().redact("TLS failed for mail.c\u{f4}ng-ty.example now"),
             "TLS failed for <host> now"
         );
         let mut r = Redactor::new();
-        r.learn_url("https://h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.vn/jmap");
-        let out = r.redact("refused by h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.vn");
+        r.learn_url("https://h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.example/jmap");
+        let out = r.redact("refused by h\u{f2}m-th\u{1b0}.c\u{f4}ng-ty.example");
         assert!(!out.contains("c\u{f4}ng"), "{out}");
         assert!(!out.contains("h\u{f2}m"), "{out}");
         let text = "\u{0110}\u{e3} \u{111}\u{1ed3}ng b\u{1ed9} 12 th\u{1b0}, xong.";
