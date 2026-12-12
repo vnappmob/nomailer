@@ -10,7 +10,7 @@
 // 5173 belongs to the desktop app's development server, 5199 to the e2e tests) and writes
 // PNG files to site/public/screenshots/.
 import { spawn } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,8 @@ const ui = join(root, "ui");
 const out = join(root, "site", "public", "screenshots");
 const port = process.env.NOMAILER_SHOTS_PORT ?? "5198";
 const base = `http://localhost:${port}`;
+// The title bar shows the version of the app, so the shots follow the repository's.
+const VERSION = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
 
 // Playwright is a dependency of the UI, not of the site.
 const { webkit } = createRequire(join(ui, "package.json"))("@playwright/test");
@@ -51,7 +53,7 @@ const LETTER = [
 ].join("");
 
 /** Runs in the page before it loads: several accounts with mail, as the shell would list them. */
-function mailDay(letter) {
+function mailDay({ letter, VERSION }) {
   const now = Math.floor(Date.now() / 1000);
   const H = 3600;
   const style =
@@ -101,7 +103,7 @@ function mailDay(letter) {
   const listed = ({ folder: _f, ...r }) => r;
   const order = (a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.receivedAt - a.receivedAt;
   window.__nomailerStubOverrides = {
-    getUpdateState: { version: "0.1.14", channel: "stable", channels: ["stable"], configured: false },
+    getUpdateState: { version: VERSION, channel: "stable", channels: ["stable"], configured: false },
     listAccounts: [
       { id: 1, name: "Work", username: "pilot@example.test", isDefault: true, calendar: true, contacts: true, colour: 1 },
       { id: 2, name: "Personal", username: "pilot@home.example.test", isDefault: false, calendar: false, contacts: false, colour: 4 },
@@ -151,11 +153,13 @@ function mailDay(letter) {
 }
 
 /** Runs in the page before it loads: a working week of synthetic events in two calendars and a subscription. */
-function calendarWeek() {
+function calendarWeek({ VERSION }) {
   const day = new Date();
   day.setHours(0, 0, 0, 0);
-  // Monday of this week, so the work week is full whatever day the shots are taken.
-  const monday = day.getTime() - ((day.getDay() + 6) % 7) * 86_400_000;
+  // The Monday of the work week the calendar opens on: this week's, or next week's on a Saturday or
+  // Sunday, as the app does, so the week is full whatever day the shots are taken.
+  const back = (day.getDay() + 6) % 7;
+  const monday = day.getTime() + (back >= 5 ? 7 - back : -back) * 86_400_000;
   const H = 3_600_000;
   let n = 0;
   const ev = (d, from, to, title, location, calendar, extra = {}) => ({
@@ -200,7 +204,7 @@ function calendarWeek() {
     ...extra,
   });
   window.__nomailerStubOverrides = {
-    getUpdateState: { version: "0.1.14", channel: "stable", channels: ["stable"], configured: false },
+    getUpdateState: { version: VERSION, channel: "stable", channels: ["stable"], configured: false },
     listAccounts: [
       { id: 1, name: "Work", username: "pilot@example.test", isDefault: true, calendar: true, contacts: true, colour: 1 },
     ],
@@ -212,24 +216,24 @@ function calendarWeek() {
 /** The scenes: each opens a view of the app and leaves it ready to capture. */
 const scenes = {
   async mail(page) {
-    await page.addInitScript(mailDay, LETTER);
+    await page.addInitScript(mailDay, { letter: LETTER, VERSION });
     await page.goto(base);
     await page.getByRole("navigation", { name: "Mailboxes" }).getByRole("button", { name: /All Inboxes/ }).click();
     await page.getByRole("region", { name: "Messages" }).getByText("Quarterly planning notes").first().click();
     await page.getByText("Quarterly planning notes").last().waitFor();
   },
   async calendar(page) {
-    await page.addInitScript(calendarWeek);
+    await page.addInitScript(calendarWeek, { VERSION });
     await page.goto(base);
     await page.getByRole("button", { name: "Calendar" }).first().click();
     await page.keyboard.press("Control+Alt+2");
   },
   async contacts(page) {
-    await page.addInitScript(() => {
+    await page.addInitScript(({ VERSION }) => {
       window.__nomailerStubOverrides = {
-        getUpdateState: { version: "0.1.14", channel: "stable", channels: ["stable"], configured: false },
+        getUpdateState: { version: VERSION, channel: "stable", channels: ["stable"], configured: false },
       };
-    });
+    }, { VERSION });
     await page.goto(base);
     await page.getByRole("button", { name: "Contacts" }).first().click();
     await page.getByText("Avery Example").first().click();
