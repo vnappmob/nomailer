@@ -4,6 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-12
+
+### Changed
+
+- **My Day on hover.** Resting the pointer on the My Day button shows My Day over the content; pin it to keep it open beside the reading pane. The Calendar button on the rail shows the same agenda, in place of the old calendar peek.
+- The README and the website describe the current release.
+
 ## [0.1.31] - 2026-12-11
 
 ### Added
