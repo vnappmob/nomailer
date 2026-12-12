@@ -19,7 +19,7 @@ Over IMAP, with an app password. For Gmail and iCloud Mail, NoMailer asks for on
 
 ## Do I need a JMAP server for calendars and contacts?
 
-Today, yes: calendars and contacts sync with JMAP accounts. You can also subscribe to a published calendar from a `webcal:` or `https:` address (read-only). CalDAV and CardDAV for IMAP accounts are on the [roadmap](https://github.com/vnappmob/nomailer/blob/main/docs/03-roadmap.md).
+No. JMAP accounts bring calendars and contacts with them. For a mail account whose server has none, you can add a CalDAV and CardDAV account found from your email address, in the desktop app ([Calendars and contacts from a CalDAV and CardDAV server](/docs/accounts/#calendars-and-contacts-from-a-caldav-and-carddav-server)). You can also subscribe to a published calendar from a `webcal:` or `https:` address (read-only).
 
 ## Do my rules run when NoMailer is closed?
 
@@ -43,7 +43,7 @@ Not yet: the interface is in English.
 
 ## Where do I report a bug or ask for a feature?
 
-On [GitHub Issues](https://github.com/vnappmob/nomailer/issues). A problem report (Settings → Diagnostics) helps; you see everything in it before saving. Security issues: follow [SECURITY.md](https://github.com/vnappmob/nomailer/blob/main/SECURITY.md) instead of opening a public issue.
+On [GitHub Issues](https://github.com/vnappmob/nomailer/issues). A problem report helps: **Report a problem…** in the More menu shows you everything in it before anything is sent, and can save it to a file to attach to an issue. If your administrator set a support contact in Settings → Diagnostics, the report goes there instead, and only when you press Send. Security issues: follow [SECURITY.md](https://github.com/vnappmob/nomailer/blob/main/SECURITY.md) instead of opening a public issue.
 
 ## How do I contribute?
 

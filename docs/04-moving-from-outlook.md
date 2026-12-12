@@ -41,7 +41,7 @@ With POP3, the user's history is in a local PST file, not on the server.
 | Calendar and contacts stored in a PST | Imported with the PST import |
 | Exported `.ics` or `.vcf` files | File import |
 | Contacts exported as CSV | CSV import with column mapping |
-| An existing CalDAV or CardDAV server | Supported directly once `backend-dav` ships (designed, D83; not built yet) |
+| An existing CalDAV or CardDAV server | Added from Settings, Add account, Calendars and contacts, by address or server URL; read-write, paired with a mail account if you like (D83, desktop only) |
 
 #### How the import behaves
 

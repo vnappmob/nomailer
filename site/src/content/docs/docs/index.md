@@ -28,7 +28,10 @@ The first time you open the app, it asks for an account. Type your email address
 - Mail, Calendar and Contacts are on the rail at the left (<kbd>Cmd</kbd>+<kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> on macOS; <kbd>Ctrl</kbd> elsewhere), with a button for each of your accounts below Mail.
 - Add more accounts from Settings → Accounts. **All Inboxes**, **Unread** and **Flagged** at the top of the folder pane show the mail of all of them together.
 - **Sync** next to New message (or <kbd>F9</kbd>) brings every account up to date and sends the Outbox; new mail also arrives on its own.
+- **My Day** (<kbd>Shift</kbd>+<kbd>Cmd</kbd>+<kbd>Y</kbd>) shows the day's agenda and a small month beside your mail; resting the pointer on the My Day button or the rail's Calendar button shows it for a moment without turning it on.
+- Something not working? **Report a problem…** in the More menu shows what would be sent and sends it only when you press Send ([Privacy](/docs/privacy/#problem-reports)).
 - Everything you see is read from a copy on your computer, so the app opens fast and keeps working without a connection. Changes you make offline are sent when you're back online.
+- The menu bar icon (the notification area on Windows, the system tray on Linux) shows unread mail and today's meetings, and keeps NoMailer syncing after you close the window; quit from its menu or with <kbd>Cmd</kbd>+<kbd>Q</kbd>.
 - The keyboard shortcuts are the ones business users already know: [Keyboard shortcuts](/docs/shortcuts/).
 - Moving over from another client, or with old mail in PST files? See [Migrating to NoMailer](/docs/migrating/).
 
