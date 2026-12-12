@@ -49,7 +49,7 @@
 - Day, work week, week and month views, recurring events, time zones, reminders, attachments on events, room and resource booking.
 - Meeting invitations, updates and cancellations sent through the server, with a scheduling assistant for free/busy; invitations in the reading pane can be answered or countered with a new time.
 - Shared calendars, and read-only subscriptions to published iCalendar addresses.
-- The calendar from Mail: a peek from the Calendar button and an optional My Day pane beside the reading pane.
+- The calendar from Mail: a peek from the Calendar and My Day buttons and an optional My Day pane beside the reading pane.
 
 ### 👥 Contacts
 

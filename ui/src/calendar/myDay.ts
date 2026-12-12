@@ -1,7 +1,8 @@
 /**
- * Pure rules of the calendar inside Mail (card ux-118): the rail's calendar
- * peek and the My Day pane. Where the pane goes in the window, when the peek
- * opens and closes, and which events each shows. See "Calendar in Mail: peek
+ * Pure rules of the calendar inside Mail (card ux-118): the My Day pane and
+ * its peeks from the rail's Calendar button and the My Day button (card
+ * ux-128). Where the pane goes in the window, when a peek opens and closes,
+ * and which events the pane shows. See "Calendar in Mail: peek
  * and My Day" in docs/02-architecture.md; tests in `ui/tests/myDay.test.mjs`.
  */
 
@@ -84,9 +85,36 @@ export function writeFlag(storage: () => Store, key: string, on: boolean): void 
   }
 }
 
-// ---- the peek's hover timing -----------------------------------------------------
+// ---- the peeks ---------------------------------------------------------------------
 
-/** The pointer rests this long on the Calendar button before the peek opens. */
+/** Where a peek comes from: the My Day button (on the right) or the rail's Calendar button (on the left). */
+export type PeekFrom = "button" | "rail";
+
+export interface PeekInputs {
+  from: PeekFrom;
+  /** The module in view. */
+  module: string;
+  /** Some account offers calendars. */
+  calendar: boolean;
+  /** The My Day pane is shown, docked or over the content. */
+  shown: boolean;
+  /** The narrow window's folder flyout is open. */
+  flyoutOpen: boolean;
+}
+
+/**
+ * Whether a peek may open (card ux-128, screen mdp-spec). The My Day
+ * button's: in Mail, while the pane is not shown (then the button shows its
+ * tooltip only) and the folder flyout is closed. The rail's: in every module
+ * but Calendar.
+ */
+export function peekAllowed(s: PeekInputs): boolean {
+  if (!s.calendar) return false;
+  if (s.from === "rail") return s.module !== "calendar";
+  return s.module === "mail" && !s.shown && !s.flyoutOpen;
+}
+
+/** The pointer rests this long on the button before the peek opens. */
 export const PEEK_OPEN_MS = 500;
 /** The peek closes this long after the pointer left both the button and the peek. */
 export const PEEK_CLOSE_MS = 300;
@@ -97,7 +125,7 @@ export interface Timers {
 }
 
 /**
- * Hover intent for the peek: `enter` and `leave` come from the button and
+ * Hover intent for a peek: `enter` and `leave` come from the button and
  * the peek alike; the peek opens after resting PEEK_OPEN_MS and closes
  * PEEK_CLOSE_MS after the pointer left both. Passing through quickly opens
  * nothing; coming back before the close keeps it open.
@@ -248,43 +276,6 @@ export function dayRows<T extends AgendaEvent>(list: readonly T[], day: Date, no
   return { day, rows, nowAt, nothingElse };
 }
 
-export interface PeekAgenda<T extends AgendaEvent = AgendaEvent> {
-  /** Up to two days in full: today (trimmed) and the next day with events, or the next two. */
-  days: AgendaDay<T>[];
-  /** The next day with events after those, as one line. */
-  later: { day: Date; count: number } | null;
-}
-
-/** How many days ahead the peek looks for days with events. */
-export const PEEK_DAYS = 14;
-
-/**
- * The peek's agenda (md-peek, md-peek-states): today from its last finished
- * event, then the next days with events, two in full and the third as one
- * line. Days with nothing are left out, so the list always shows the next
- * events.
- */
-export function peekAgenda<T extends AgendaEvent>(list: readonly T[], now: number, days = PEEK_DAYS): PeekAgenda<T> {
-  const today = startOfDay(now);
-  const found: AgendaDay<T>[] = [];
-  for (let i = 0; i < days; i++) {
-    const day = addDays(today, i);
-    const d = dayRows(list, day, now);
-    if (d.rows.length === 0) continue;
-    if (i === 0) {
-      // From the last finished timed event on; all-day events stay.
-      const lastPast = d.rows.reduce((at, r, n) => (!r.allDay && r.past ? n : at), -1);
-      const keep = d.rows.filter((r, n) => r.allDay || !r.past || n === lastPast);
-      const removed = d.rows.length - keep.length;
-      found.push({ ...d, rows: keep, nowAt: Math.max(0, d.nowAt - removed) });
-    } else found.push(d);
-    if (found.length === 3) break;
-  }
-  const full = found.slice(0, 2);
-  const third = found[2];
-  return { days: full, later: third ? { day: third.day, count: third.rows.length } : null };
-}
-
 /** "Today", "Tomorrow", or the weekday, relative to `now`. */
 export function dayName(day: Date, now: number): string {
   const today = startOfDay(now);
@@ -296,12 +287,6 @@ export function dayName(day: Date, now: number): string {
 /** "Wed 25 Nov". */
 export function shortDate(day: Date): string {
   return day.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-}
-
-/** The peek's last line: "Friday 27 Nov: 4 events". */
-export function laterLine(day: Date, count: number): string {
-  const d = day.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" });
-  return `${d}: ${count === 1 ? "1 event" : `${count} events`}`;
 }
 
 /** The pane's foot line for the day after the one shown: "Tomorrow: 3 events, first at 09:00". */

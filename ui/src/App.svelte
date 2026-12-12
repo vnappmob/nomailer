@@ -64,9 +64,8 @@
   import { accountMenu as buildAccountMenu, grouped as groupItems, bulkMenu, folderMenu as buildFolderMenu, messageMenu } from "./lib/contextMenus";
   import EmptyState from "./lib/EmptyState.svelte";
   import Calendar from "./calendar/Calendar.svelte";
-  import CalendarPeek from "./calendar/CalendarPeek.svelte";
   import MyDayPane from "./calendar/MyDayPane.svelte";
-  import { HoverIntent, MYDAY_KEY, dockedListWidth, myDayPlace, overlayWidth, readFlag, writeFlag, MYDAY_WIDTH } from "./calendar/myDay";
+  import { HoverIntent, MYDAY_KEY, dockedListWidth, myDayPlace, overlayWidth, peekAllowed, readFlag, writeFlag, MYDAY_WIDTH, type PeekFrom } from "./calendar/myDay";
   import FailedChanges from "./lib/FailedChanges.svelte";
   import HelpTip from "./lib/HelpTip.svelte";
   import { refusedPim } from "./lib/refusedStore.svelte";
@@ -1444,8 +1443,10 @@
   /** The list as shown: narrower while My Day is docked beside a reading pane on the right. */
   const listShown = $derived(myDayDocked && mode.reader === "right" ? dockedListWidth(myDayInputs) : shownWidths.list);
 
-  /** The My Day button, Shift+Cmd+Y and View > My Day. */
+  /** The My Day button, Shift+Cmd+Y, View > My Day, and the pin of the button's peek. */
   function toggleMyDay() {
+    // A peek from the button shows while My Day is hidden: the click turns it on, as the pin (card ux-128).
+    if (peek?.from === "button") closePeek(false);
     if (myDayWhere === "dock") {
       myDayOn = !myDayOn;
       myDayOverlayOpen = false;
@@ -1494,41 +1495,94 @@
     eventToShow = { eventId: o.eventId, recurrenceId: o.recurrenceId, at: Date.now() };
   }
 
-  // ---- the calendar peek on the rail (card ux-118) ------------------------------
+  // ---- the peeks: My Day shown from the rail's Calendar button or the My Day button (cards ux-118, ux-128) ----
 
-  let peek = $state<{ anchor: DOMRect; keyboard: boolean } | null>(null);
+  /** The peek showing: where from, opened by a key, held by a press inside. One at a time. */
+  let peek = $state<{ from: PeekFrom; keyboard: boolean; held: boolean } | null>(null);
+  let workWidth = $state(0);
   const railCalendar = () => document.querySelector<HTMLElement>('.rail [data-rail="calendar"]');
-  const peekHover = new HoverIntent(
-    () => {
-      const el = railCalendar();
-      if (el && module !== "calendar" && bridge?.calendar.available) peek = { anchor: el.getBoundingClientRect(), keyboard: false };
-      else peekHover.closed();
-    },
-    () => (peek = null),
-  );
-  onDestroy(() => peekHover.dispose());
-
-  $effect(() => {
-    if (module === "calendar") untrack(() => closePeek(false));
+  const myDayCommand = () => document.querySelector<HTMLElement>('[data-command="myDay"]');
+  const peekButton = (from: PeekFrom) => (from === "rail" ? railCalendar() : myDayCommand());
+  const mayPeek = (from: PeekFrom) =>
+    peekAllowed({ from, module, calendar: bridge?.calendar.available ?? false, shown: myDayDocked || myDayOverlay, flyoutOpen: mode.flyout && foldersOpen });
+  function hoverFor(from: PeekFrom) {
+    const hover: HoverIntent = new HoverIntent(
+      () => {
+        if (mayPeek(from) && !peek?.held) peek = { from, keyboard: false, held: false };
+        else hover.closed();
+      },
+      () => {
+        if (peek?.from === from && !peek.held) peek = null;
+      },
+    );
+    return hover;
+  }
+  const railHover = hoverFor("rail");
+  const buttonHover = hoverFor("button");
+  const hoverOf = (from: PeekFrom) => (from === "rail" ? railHover : buttonHover);
+  onDestroy(() => {
+    railHover.dispose();
+    buttonHover.dispose();
   });
 
-  function openPeek(anchor: DOMRect) {
-    if (module === "calendar" || !bridge?.calendar.available) return;
-    peekHover.opened();
-    peek = { anchor, keyboard: true };
+  /** The pointer came onto or left a peek's button or the peek; a held peek ignores it, and a shown My Day hides nothing. */
+  function peekEnter(from: PeekFrom) {
+    if (peek?.held || (peek && peek.from !== from) || !mayPeek(from)) return;
+    hoverOf(from).enter();
+  }
+  function peekLeave(from: PeekFrom) {
+    if (peek?.held) return;
+    hoverOf(from).leave();
+  }
+
+  $effect(() => {
+    // Leaving Mail, entering Calendar, showing My Day or opening the folder flyout takes away a peek that may no longer show.
+    void [module, myDayDocked, myDayOverlay, foldersOpen, mode.flyout];
+    untrack(() => {
+      if (peek && !mayPeek(peek.from)) closePeek(false);
+    });
+  });
+
+  /** Right-click, Shift+F10 or the Menu key on the button: the peek at once, with the focus in it. */
+  function openPeek(from: PeekFrom) {
+    if (!mayPeek(from)) return;
+    // Open as if by hover: unless held, it closes once the pointer has left the button and the peek.
+    (from === "rail" ? buttonHover : railHover).closed();
+    hoverOf(from).opened();
+    peek = { from, keyboard: true, held: false };
+  }
+
+  /** A press in a message's frame never reaches the window, but takes the focus from it: that is a click outside the peek too. */
+  function frameFocus() {
+    if (peek && document.activeElement instanceof HTMLIFrameElement && !document.activeElement.closest("[data-peek]")) closePeek(false);
+  }
+
+  function holdPeek() {
+    if (!peek || peek.held) return;
+    railHover.closed();
+    buttonHover.closed();
+    peek = { ...peek, held: true };
   }
 
   function closePeek(refocus: boolean) {
-    peekHover.closed();
+    railHover.closed();
+    buttonHover.closed();
     if (peek === null) return;
+    const from = peek.from;
     peek = null;
-    if (refocus) railCalendar()?.focus();
+    if (refocus) peekButton(from)?.focus();
+  }
+
+  /** The pin of the My Day button's peek: as a click on the button, and the focus goes back to it. */
+  function pinMyDay() {
+    toggleMyDay();
+    myDayCommand()?.focus();
   }
 
   /** A press outside the peek or an overlaid My Day closes it; the press still does its own work. */
   function pressOutside(e: PointerEvent) {
     const t = e.target instanceof Element ? e.target : null;
-    if (peek && !t?.closest("[data-calendar-peek]") && !t?.closest('.rail [data-rail="calendar"]')) closePeek(false);
+    if (peek && !t?.closest("[data-peek]") && !t?.closest(".popover") && !t?.closest(peek.from === "rail" ? '.rail [data-rail="calendar"]' : '[data-command="myDay"]')) closePeek(false);
     if (myDayOverlay && !t?.closest(".myday") && !t?.closest(".popover") && !t?.closest(".scrim") && !t?.closest('[data-command="myDay"]')) myDayOverlayOpen = false;
   }
 
@@ -3834,15 +3888,15 @@
       updatePop = false;
       return;
     }
-    // The calendar peek (card ux-118): Escape closes it; Tab from the
-    // Calendar button goes into it.
+    // A peek (cards ux-118, ux-128): Escape closes it; Tab from its button
+    // goes into it.
     if (peek && e.key === "Escape") {
       e.preventDefault();
-      closePeek(document.activeElement === railCalendar());
+      closePeek(document.activeElement === peekButton(peek.from));
       return;
     }
-    if (peek && e.key === "Tab" && !e.shiftKey && document.activeElement === railCalendar()) {
-      const into = document.querySelector<HTMLElement>('[data-calendar-peek] [data-agenda-row][tabindex="0"], [data-calendar-peek] button');
+    if (peek && e.key === "Tab" && !e.shiftKey && document.activeElement === peekButton(peek.from)) {
+      const into = document.querySelector<HTMLElement>('[data-peek] [data-agenda-row][tabindex="0"], [data-peek] button');
       if (into) {
         e.preventDefault();
         into.focus();
@@ -4357,6 +4411,7 @@
         title: `My Day (${IS_MAC ? "⇧⌘Y" : "Ctrl+Shift+Y"})`,
         pressed: myDayDocked || myDayOverlay,
         keep: true,
+        peek: { enter: () => peekEnter("button"), leave: () => peekLeave("button"), open: () => openPeek("button") },
         run: () => toggleMyDay(),
       },
       { id: "more", label: "More", icon: "more", title: "More commands", run: (a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] }) },
@@ -5093,6 +5148,38 @@
   }
 </script>
 
+{#snippet peekPane(from: PeekFrom, w: number)}
+  {#if bridge}
+    <MyDayPane
+      {bridge}
+      accounts={everyAccount}
+      overlay
+      width={w}
+      version={calendarVersion}
+      peek={from}
+      keyboard={peek?.keyboard ?? false}
+      {offline}
+      {lastSync}
+      onclose={() => closePeek(true)}
+      onopenevent={showCalendarEvent}
+      onopenday={showCalendarDay}
+      onopencalendar={() => {
+        closePeek(false);
+        module = "calendar";
+      }}
+      onsettings={() => {
+        closePeek(false);
+        openSettings("accounts");
+      }}
+      onpin={pinMyDay}
+      onhold={holdPeek}
+      onenter={() => peekEnter(from)}
+      onleave={() => peekLeave(from)}
+    />
+  {/if}
+{/snippet}
+
+
 {#snippet viewRow(name: UnifiedName, pinned: boolean)}
   {@const v = UNIFIED_VIEWS.find((x) => x.name === name)}
   {#if v}
@@ -5166,6 +5253,7 @@
   bind:innerWidth={windowWidth}
   onkeydown={keydown}
   onpointerdowncapture={pressOutside}
+  onblur={() => setTimeout(frameFocus, 0)}
   ononline={connectivity}
   onfocus={() => void updateSchedule?.nudge()}
   onoffline={connectivity}
@@ -5245,40 +5333,15 @@
       onaccount={(id) => void railAccount(id)}
       onaccountmenu={(id, x, y) => (accountMenu = { id, x, y })}
       onreorder={(ids) => void reorderAccounts(ids)}
-      onpeekenter={() => peekHover.enter()}
-      onpeekleave={() => peekHover.leave()}
-      onpeekopen={openPeek}
+      onpeekenter={() => peekEnter("rail")}
+      onpeekleave={() => peekLeave("rail")}
+      onpeekopen={() => openPeek("rail")}
       {filter}
       onselect={railModule}
       onsettings={() => openSettings()}
       settingsTitle="Settings ({IS_MAC ? "⌘," : "Ctrl+,"})"
     />
-    {#if peek && module !== "calendar"}
-      <CalendarPeek
-        {bridge}
-        accounts={everyAccount}
-        anchor={peek.anchor}
-        keyboard={peek.keyboard}
-        version={calendarVersion}
-        {offline}
-        {lastSync}
-        onopenevent={showCalendarEvent}
-        onopenday={showCalendarDay}
-        onopencalendar={() => {
-          closePeek(false);
-          module = "calendar";
-        }}
-        onsettings={() => {
-          closePeek(false);
-          openSettings("accounts");
-        }}
-        onclose={closePeek}
-        onenter={() => peekHover.enter()}
-        onleave={() => peekHover.leave()}
-      />
-    {/if}
-
-    <div class="work">
+    <div class="work" bind:clientWidth={workWidth}>
       {#if module === "mail"}
         <CommandBar label="Mail commands" primary={commands.primary} sync={commands.sync} groups={commands.groups} trailing={commands.trailing} />
         <div
@@ -5837,6 +5900,9 @@
               }}
             />
           {/if}
+          {#if peek?.from === "button"}
+            {@render peekPane("button", overlayWidth(shellWidth))}
+          {/if}
         </div>
       {:else if module === "calendar"}
         {#if bridge.calendar.available}
@@ -5873,6 +5939,9 @@
           onsync={() => sync()}
           {syncing}
         />
+      {/if}
+      {#if peek?.from === "rail"}
+        {@render peekPane("rail", overlayWidth(workWidth))}
       {/if}
     </div>
 
@@ -6389,6 +6458,8 @@
     padding: 0;
   }
   .work {
+    /* The rail's peek is placed in it, under the command bar (card ux-128). */
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
