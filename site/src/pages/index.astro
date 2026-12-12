@@ -46,6 +46,7 @@ const servers = [
       "Gmail labels: each message shown once",
       "Rules on the server, or on this computer when it keeps none",
       "Gmail and iCloud Mail with an app password",
+      "CalDAV and CardDAV for calendars and contacts the server lacks",
     ],
   },
   {
@@ -72,7 +73,8 @@ const everyday = [
   { icon: "search", title: "Search", text: "This folder, this account or all of them, with each result's account shown." },
   { icon: "offline", title: "Works offline", text: "Read, write, file and delete without a connection; it is all sent when you're back." },
   { icon: "user", title: "Shared mailboxes", text: "Open mailboxes and calendars others share with you, and send on their behalf." },
-  { icon: "keyboard", title: "Keyboard first", text: "The shortcuts business users already know, F6 between panes and F9 to sync." },
+  { icon: "mail", title: "A real composer", text: "A formatting toolbar like Outlook's, tables, find and replace, @mentions and plain text; replies keep the original in the body." },
+  { icon: "keyboard", title: "Keyboard first", text: "The shortcuts business users already know, with Outlook for Mac's keys on macOS, F6 between panes and F9 to sync." },
 ] as const;
 ---
 
@@ -207,10 +209,11 @@ const everyday = [
             accounts. Drag a folder to another of your accounts to copy it there.
           </p>
           <ul class="ticks">
-            <li><Icon name="check" size={16} />Sanitized HTML mail, with pictures from senders held back</li>
+            <li><Icon name="check" size={16} />Sanitized HTML mail, with pictures from senders held back, and a warning before a suspicious link opens</li>
             <li><Icon name="check" size={16} />Signatures with pictures, drafts, attachments and previews</li>
             <li><Icon name="check" size={16} />Delivery and read receipts, unsubscribe in one click</li>
             <li><Icon name="check" size={16} />Recent mail downloaded in the background, within a limit you set</li>
+            <li><Icon name="check" size={16} />A menu bar icon with unread mail and today's meetings</li>
           </ul>
         </div>
       </section>
@@ -238,13 +241,13 @@ const everyday = [
           <p class="eyebrow">Calendar</p>
           <h2 id="cal-title">Meetings that work with everyone else's</h2>
           <p>
-            Day, work week, week and month views with recurring events and reminders. Invitations are sent and answered
+            Day, work week, week and month views with recurring events and reminders; drag on empty time to make an event, and drag one to move, resize or copy it. My Day shows the agenda beside your mail. Invitations are sent and answered
             as standard iCalendar email, so people on other systems can reply.
           </p>
           <ul class="ticks">
             <li><Icon name="check" size={16} />A scheduling assistant with free/busy, rooms and resources</li>
             <li><Icon name="check" size={16} />Accept, decline or propose a new time from the reading pane</li>
-            <li><Icon name="check" size={16} />Subscribe to published calendars from a webcal address</li>
+            <li><Icon name="check" size={16} />Subscribe to published calendars from a webcal address, or use a CalDAV server</li>
             <li><Icon name="check" size={16} />Colours, attachments, categories, Show as and Private</li>
           </ul>
         </div>
@@ -318,7 +321,7 @@ const everyday = [
           <li>
             <a href="/docs/privacy/"
               ><i><Icon name="computer" /></i><b>No account, no analytics</b><span
-                >NoMailer talks to your mail servers, and to GitHub to look for updates. Nothing else.</span
+                >NoMailer talks to your mail servers, and to GitHub to look for updates. A problem report leaves only when you press Send.</span
               ></a
             >
           </li>

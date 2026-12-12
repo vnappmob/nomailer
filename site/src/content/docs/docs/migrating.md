@@ -15,7 +15,7 @@ Your mail is already on the server.
 
 1. Add the same account to NoMailer ([Adding accounts](/docs/accounts/)).
 2. Use both side by side on the same mailbox. There's no cut-over date.
-3. Recreate your signatures and templates, and your rules in Settings → Rules. Where the server keeps rules they run on every device; otherwise NoMailer runs them on this computer ([Rules](/docs/accounts/#rules)).
+3. Recreate your signatures and templates, and your rules in Settings → Rules. Settings → Moving from Outlook gathers these steps. Where the server keeps rules they run on every device; otherwise NoMailer runs them on this computer ([Rules](/docs/accounts/#rules)).
 4. Import calendars and contacts if Outlook keeps them on your computer (below).
 5. Stop opening Outlook when you no longer need it.
 
