@@ -8,6 +8,7 @@ interface Entry {
   app: string;
   version: string;
   offline: string;
+  offlineShort?: string;
   measured: string;
   machine: { cpu: string; ramGB: number; os: string };
   note?: string;
@@ -41,7 +42,7 @@ const grouped = (e: Entry) => {
   return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
 };
 const notes = entries
-  .map((e) => ({ app: e.app, text: [grouped(e), e.note].filter(Boolean).join(" ") }))
+  .map((e) => ({ app: e.app, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note].filter(Boolean).join(" ") }))
   .filter((x) => x.text);
 const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
 ---
@@ -79,7 +80,7 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
               <td>
                 {e.app} <span class="ver">{e.version}</span>
               </td>
-              <td>{e.offline}</td>
+              <td>{e.offlineShort ?? e.offline}</td>
               <td class="num">{time(e.metrics.firstSyncSeconds)}</td>
               <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
               <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>

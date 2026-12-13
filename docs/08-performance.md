@@ -178,11 +178,11 @@ Measured 2026-12-13 on Apple M4 Pro, 24 GB of memory, macOS 27.3.
 
 | App | Kept offline by default | First sync (one run) | Memory after sync (median of 3) | Idle processor use (10 min, one core) | Data on disk | App size |
 |---|---|---|---|---|---|---|
-| NoMailer 0.1.32 | Headers of every folder; message bodies of the last 3 months, up to 2 GiB (default). On Gmail, All Mail, Trash and Spam only (D81) | 344 s | 126.6 MiB | 0.8 % | 120.1 MiB | 64 MiB |
-| Thunderbird 162.0 | Every message of every folder (default: messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail | 2,723.9 s | 1,510.1 MiB | 0.3 % | 2,507.4 MiB | 556.3 MiB |
+| NoMailer 0.1.32 | Headers; bodies of the last 3 months | 344 s | 126.6 MiB | 0.8 % | 120.1 MiB | 64 MiB |
+| Thunderbird 162.0 | Every message | 2,723.9 s | 1,510.1 MiB | 0.3 % | 2,507.4 MiB | 556.3 MiB |
 
-- NoMailer: With every process macOS holds it responsible for, as Activity Monitor groups them: 145.2 MiB and 0.8 % idle. Second run on the same day; the first sync of the first run took 336.7 s.
-- Thunderbird: With every process macOS holds it responsible for, as Activity Monitor groups them: 1,571.5 MiB and 0.3 % idle. Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step.
+- NoMailer: Keeps offline: headers of every folder and message bodies of the last 3 months, up to 2 GiB (the default); on Gmail, only All Mail, Trash and Spam (D81). With every process macOS holds it responsible for, as Activity Monitor groups them: 145.2 MiB and 0.8 % idle. Second run on the same day; the first sync of the first run took 336.7 s.
+- Thunderbird: Keeps offline: every message of every folder (the default, messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail. With every process macOS holds it responsible for, as Activity Monitor groups them: 1,571.5 MiB and 0.3 % idle. Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step.
 <!-- /compare:results -->
 
 ### Method

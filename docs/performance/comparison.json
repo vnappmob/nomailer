@@ -40,7 +40,7 @@
       "app": "Thunderbird",
       "version": "162.0",
       "build": "16226.12.3",
-      "offline": "Every message of every folder (default: messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail",
+      "offline": "every message of every folder (the default, messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail",
       "measured": "2026-12-13",
       "machine": {
         "cpu": "Apple M4 Pro",
@@ -109,13 +109,14 @@
         "endSignal": "data and network still",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "note": "Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step."
+      "note": "Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step.",
+      "offlineShort": "Every message"
     },
     {
       "app": "NoMailer",
       "version": "0.1.32",
       "build": "0.1.32",
-      "offline": "Headers of every folder; message bodies of the last 3 months, up to 2 GiB (default). On Gmail, All Mail, Trash and Spam only (D81)",
+      "offline": "headers of every folder and message bodies of the last 3 months, up to 2 GiB (the default); on Gmail, only All Mail, Trash and Spam (D81)",
       "measured": "2026-12-13",
       "machine": {
         "cpu": "Apple M4 Pro",
@@ -177,7 +178,8 @@
         "endSignal": "data and network still",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "note": "Second run on the same day; the first sync of the first run took 336.7 s."
+      "note": "Second run on the same day; the first sync of the first run took 336.7 s.",
+      "offlineShort": "Headers; bodies of the last 3 months"
     }
   ]
 }

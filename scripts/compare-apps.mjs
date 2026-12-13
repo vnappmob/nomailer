@@ -9,7 +9,7 @@
 //        (--data <dir> | --new-folder-in <dir>) --offline <text>
 //        [--start connection|data] [--port 993] [--no-process] [--quiet 60]
 //        [--samples 3] [--sample-gap 60] [--idle 600] [--note <text>] [--dry-run]
-//   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--note <text>]
+//   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--offline-short <text>] [--note <text>]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
 //
@@ -47,7 +47,7 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 function parseArgs(argv) {
   const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, process: true };
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
-    "--offline": "offline", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
+    "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
     "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
@@ -279,6 +279,7 @@ async function measure(a) {
     version,
     build,
     offline: a.offline,
+    ...(a.offlineShort ? { offlineShort: a.offlineShort } : {}),
     measured: new Date().toISOString().slice(0, 10),
     machine: machine(),
     load: loads,
@@ -332,7 +333,7 @@ function updateDoc() {
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
   const rows = entries.map((e) => {
     const m = e.metrics;
-    return `| ${e.app} ${e.version} | ${e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
   });
   const mb = data.mailbox;
   const lines = [
@@ -348,7 +349,7 @@ function updateDoc() {
     ...rows,
   ].filter((l, i) => l !== "" || i === 2);
   const notes = entries
-    .map((e) => [e.app, groupedNote(e), e.note].filter(Boolean))
+    .map((e) => [e.app, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note].filter(Boolean))
     .filter((n) => n.length > 1)
     .map(([app, ...text]) => `- ${app}: ${text.join(" ")}`);
   const block = [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
@@ -371,6 +372,7 @@ const commands = {
     const e = data.entries.find((x) => x.app === a.app);
     if (!e) throw new Error(`no entry for ${a.app}`);
     if (a.offline) e.offline = a.offline;
+    if (a.offlineShort) e.offlineShort = a.offlineShort;
     if (a.note) e.note = a.note;
     fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
   },
