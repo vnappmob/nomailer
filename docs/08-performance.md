@@ -166,4 +166,8 @@ Before is the last release with the regression, after is the first commit with t
 - **The desktop app as a whole.** Single measurements from card perf-01 (2026-12-12, release build opened on the benchmark's spread mailbox, in the background, no network): the UI asked for its first sync 333 ms after the shell started, which it does once the first page is read; after 10 minutes idle the app's processes used about 129 MB in all (memory footprint) and about 0.24 % of one core on average. The time from a click on the app icon to pixels on screen is not measured.
 - **Windows and Linux.** Not measured; the builds are previews (D54).
 - **Real servers and real mailboxes.** The benchmark has no network and no real mail: it measures the local work only. Real mailboxes may have older or rarer unread and flagged mail, longer previews and more addresses than the synthetic ones.
-- **Other mail clients.** Not measured, so not compared (D106).
+- **Other mail clients.** Not part of this benchmark; see the next section.
+
+## Compared with other mail apps
+
+Comparisons with other mail clients are a separate measurement with rules of their own, set by a later decision (D107, card perf-05). No comparison has been made yet, so this section has no numbers and names no other app.
