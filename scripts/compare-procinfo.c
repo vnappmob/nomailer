@@ -1,5 +1,7 @@
 // Prints one line per process for scripts/compare-apps.mjs (D107):
-//   <pid> <responsible pid> <physical footprint, bytes> <processor time, ns> <name>
+//   <pid>\t<responsible pid>\t<physical footprint, bytes>\t<processor time, ns>\t<name>\t<executable path>
+// The executable path tells the app's own processes (inside its bundle, or WebKit's
+// services) from shared system services macOS also holds the app responsible for.
 // The responsible pid is how macOS attributes helper processes, such as WebKit's
 // WebContent and Networking services, to the app that asked for them (Activity
 // Monitor groups by it). It is read through
@@ -41,8 +43,10 @@ int main(void) {
         }
         char name[2 * MAXCOMLEN + 1] = "";
         proc_name(pid, name, sizeof(name));
-        printf("%d %d %llu %llu %s\n", pid, owner, (unsigned long long)footprint,
-               (unsigned long long)cpu, name);
+        char exe[PROC_PIDPATHINFO_MAXSIZE] = "";
+        if (proc_pidpath(pid, exe, sizeof(exe)) <= 0) exe[0] = '\0';
+        printf("%d\t%d\t%llu\t%llu\t%s\t%s\n", pid, owner, (unsigned long long)footprint,
+               (unsigned long long)cpu, name, exe);
     }
     free(pids);
     return 0;

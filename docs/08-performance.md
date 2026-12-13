@@ -173,7 +173,14 @@ Before is the last release with the regression, after is the first commit with t
 NoMailer is compared with Apple Mail, Thunderbird and Outlook for Mac under decision D107: the same Mac, the same test mailbox (a Gmail account used only for testing), each app with a fresh profile and its default settings, measured from outside the app with system tools only. The results are recorded by `scripts/compare-apps.mjs` in [`performance/comparison.json`](performance/comparison.json); the tables between the `compare:` markers are written from it.
 
 <!-- compare:results -->
-No comparison has been recorded yet.
+Mailbox: a Gmail account used only for testing, holding 17,682 messages in all: 10,000 synthetic ones added for the comparison in the Inbox and 4 labels (193 with an attachment, 374.4 MiB) and the rest from earlier tests.
+Measured 2026-12-13 on Apple M4 Pro, 24 GB of memory, macOS 27.3.
+
+| App | Kept offline by default | First sync (one run) | Memory after sync (median of 3) | Idle processor use (10 min, one core) | Data on disk | App size |
+|---|---|---|---|---|---|---|
+| NoMailer 0.1.32 | Headers of every folder; message bodies of the last 3 months, up to 2 GiB (default). On Gmail, All Mail, Trash and Spam only (D81) | 336.7 s | not measured | not measured | 120.1 MiB | 64 MiB |
+
+- NoMailer: With every process macOS holds it responsible for, as Activity Monitor groups them: 159.4 MiB and 0.76 % idle. Own-process memory and processor use not separated in this run; to be measured again.
 <!-- /compare:results -->
 
 ### Method
@@ -182,8 +189,8 @@ No comparison has been recorded yet.
 - **Apps.** Each app is the release a user would install, with its exact version recorded: NoMailer from its GitHub release, checked against `SHA256SUMS.txt` and run with `NOMAILER_DATA_DIR` set to an empty folder; the others from their makers. The account is added by a person through each app's own setup, with default settings. What each app keeps offline by default (headers only, recent message bodies, or every message) is recorded next to its results, because it decides most of the disk size and much of the first sync.
 - **One app at a time.** The other compared apps are quit; the load average is recorded at each phase.
 - **First sync.** From the app's first connection to the IMAP port (for Apple Mail, from the moment its folder for the new account appears) to the last change before the account's data on disk and the network traffic of the app's processes both stay still for 60 seconds. Measured once per app, so it is a single run, not a median.
-- **Memory.** The physical footprint (the kernel's `phys_footprint`, as `footprint` reports it) summed over the app's processes: the app and every process macOS holds it responsible for, such as WebKit's helper processes, the grouping Activity Monitor uses. `scripts/compare-procinfo.c` reads it. Three samples one minute apart after the first sync; the median is kept.
-- **Idle processor use.** The processor time of the same processes over 10 minutes with the app open and untouched, as a percentage of one core.
+- **Memory.** The physical footprint (the kernel's `phys_footprint`, as `footprint` reports it) summed over the app's own processes: its main process, the helpers whose executable lies inside its bundle, and the WebKit processes (WebContent, Networking, GPU) its web views start. `scripts/compare-procinfo.c` reads it. Three samples one minute apart after the first sync; the median is kept. The same sum over every process macOS holds the app responsible for, the grouping Activity Monitor uses, is recorded too and given in the notes under the table: it adds shared system services the app asked for, such as the Metal shader compiler, which other apps use as well.
+- **Idle processor use.** The processor time of the app's own processes over 10 minutes with the app open and untouched, as a percentage of one core; the Activity Monitor grouping is in the notes.
 - **Disk.** The size on disk (`du`) of the app's data folder at the end: for NoMailer the `NOMAILER_DATA_DIR` folder, for the others the folder of the new profile or account named in the results. Caches an app keeps elsewhere are not counted.
 - **App size.** The size on disk of the app bundle.
 - **Apple Mail.** On the measuring Mac it also holds a maintainer's own accounts in the same process, so its memory and processor use are not measured; only its first sync and the size of the one folder that appears under `~/Library/Mail` when the test account is added. No other file of Apple Mail is read.

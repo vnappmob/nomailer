@@ -35,5 +35,66 @@
     "seededOnServer": 10000,
     "serverUsedMB": 922
   },
-  "entries": []
+  "entries": [
+    {
+      "app": "NoMailer",
+      "version": "0.1.32",
+      "build": "0.1.32",
+      "offline": "Headers of every folder; message bodies of the last 3 months, up to 2 GiB (default). On Gmail, All Mail, Trash and Spam only (D81)",
+      "measured": "2026-12-13",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        1.44,
+        2.2,
+        1.36,
+        2.01
+      ],
+      "metrics": {
+        "firstSyncSeconds": 336.7,
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": null,
+          "samplesMiB": [],
+          "processes": [],
+          "activityMonitor": {
+            "medianMiB": 159.4,
+            "samplesMiB": [
+              159.2,
+              159.4,
+              160.1
+            ],
+            "processes": [
+              "com.apple.SafariPlatformSupport",
+              "MTLCompilerService",
+              "com.apple.audio.SandboxHelper",
+              "com.apple.WebKit.Networking",
+              "com.apple.WebKit.WebContent",
+              "com.apple.WebKit.GPU",
+              "SetStoreUpdateService",
+              "nomailer-desktop"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": null,
+          "activityMonitorPercent": 0.76,
+          "seconds": 600
+        },
+        "diskMiB": 120.1,
+        "appMiB": 64
+      },
+      "method": {
+        "start": "first connection to port 993",
+        "quietSeconds": 60,
+        "endSignal": "data and network still",
+        "memory": "physical footprint, app and responsible processes"
+      },
+      "note": "Own-process memory and processor use not separated in this run; to be measured again."
+    }
+  ]
 }

@@ -70,8 +70,8 @@ function procinfo() {
   }
   return sh(procinfoBin, [])
     .split("\n")
-    .map((l) => l.split(" "))
-    .map(([pid, owner, fp, cpu, ...name]) => ({ pid: +pid, owner: +owner, footprint: +fp, cpuNs: +cpu, name: name.join(" ") }));
+    .map((l) => l.split("\t"))
+    .map(([pid, owner, fp, cpu, name, exe]) => ({ pid: +pid, owner: +owner, footprint: +fp, cpuNs: +cpu, name, exe: exe ?? "" }));
 }
 
 /** The app's main process: the bundle's executable (the oldest, if several). */
@@ -86,10 +86,22 @@ function mainPid(bundle) {
   return pids.length ? Math.min(...pids) : null;
 }
 
-/** The app's processes: the main one and those macOS holds it responsible for. */
-function tree(pid) {
-  return procinfo().filter((p) => p.pid === pid || p.owner === pid);
+/**
+ * The processes macOS holds the app responsible for, as Activity Monitor groups
+ * them: the main one and every process whose responsible pid is the app's. Each
+ * is marked `own` when it belongs to the app itself: its executable lies inside the
+ * app's bundle, or it is one of WebKit's services (WebContent, Networking, GPU)
+ * that the app's web views start. Shared system services the app merely asked for,
+ * such as the Metal shader compiler, are not `own` (D107).
+ */
+function tree(pid, bundle) {
+  const inBundle = fs.realpathSync(bundle) + "/";
+  return procinfo()
+    .filter((p) => p.pid === pid || p.owner === pid)
+    .map((p) => ({ ...p, own: p.pid === pid || p.exe.startsWith(inBundle) || /\/WebKit\.framework\//.test(p.exe) }));
 }
+
+const sum = (ps, key) => ps.reduce((s, p) => s + p[key], 0);
 
 function plist(bundle, key) {
   return sh("plutil", ["-extract", key, "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")]);
@@ -194,7 +206,7 @@ async function measure(a) {
     t0 = Date.now();
     log("data changed; sync started");
   } else {
-    while (!hasConnection(tree(pid).map((p) => p.pid), a.port)) await sleep(500);
+    while (!hasConnection(tree(pid, bundle).map((p) => p.pid), a.port)) await sleep(500);
     t0 = Date.now();
     log(`first connection to port ${a.port}; sync started`);
   }
@@ -202,12 +214,12 @@ async function measure(a) {
   // End: data and network both still for --quiet seconds.
   let lastChange = Date.now();
   let lastSize = duBytes(dataDir);
-  let lastNet = a.process ? netBytes(tree(pid).map((p) => p.pid)) : 0;
+  let lastNet = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
   let lastLog = 0;
   for (;;) {
     await sleep(2000);
     const size = duBytes(dataDir);
-    const net = a.process ? netBytes(tree(pid).map((p) => p.pid)) : 0;
+    const net = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
     // Keep-alives (IDLE, NOOP) move a few hundred bytes; 16 KB a sample is activity.
     if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
     lastSize = size;
@@ -226,24 +238,37 @@ async function measure(a) {
   let memory = null;
   let idle = null;
   if (a.process) {
-    const samples = [];
+    const own = [];
+    const grouped = [];
+    let ps = [];
     for (let i = 0; i < a.samples; i++) {
       if (i) await sleep(a.sampleGap * 1000);
-      const ps = tree(pid);
-      samples.push(ps.reduce((s, p) => s + p.footprint, 0));
-      log(`memory sample ${i + 1}: ${mib(samples.at(-1))} MiB over ${ps.length} processes`);
+      ps = tree(pid, bundle);
+      own.push(sum(ps.filter((p) => p.own), "footprint"));
+      grouped.push(sum(ps, "footprint"));
+      log(`memory sample ${i + 1}: ${mib(own.at(-1))} MiB in ${ps.filter((p) => p.own).length} own processes, ${mib(grouped.at(-1))} MiB in ${ps.length} grouped`);
     }
-    memory = { medianMiB: mib(median(samples)), samplesMiB: samples.map(mib), processes: tree(pid).map((p) => p.name) };
+    memory = {
+      medianMiB: mib(median(own)),
+      samplesMiB: own.map(mib),
+      processes: ps.filter((p) => p.own).map((p) => p.name),
+      activityMonitor: { medianMiB: mib(median(grouped)), samplesMiB: grouped.map(mib), processes: ps.map((p) => p.name) },
+    };
     loads.push(load());
-    const cpu0 = new Map(tree(pid).map((p) => [p.pid, p.cpuNs]));
+    const start = tree(pid, bundle);
+    const cpu0 = new Map(start.map((p) => [p.pid, p.cpuNs]));
     const w0 = Date.now();
     await sleep(a.idle * 1000);
-    const end = tree(pid);
+    const end = tree(pid, bundle);
     const wall = (Date.now() - w0) * 1e6;
-    let used = 0;
-    for (const p of end) used += p.cpuNs - (cpu0.get(p.pid) ?? 0);
-    idle = { percentOfOneCore: Math.round((used / wall) * 10000) / 100, seconds: Math.round(wall / 1e9) };
-    log(`idle processor use ${idle.percentOfOneCore} % of one core over ${idle.seconds} s`);
+    const used = (list) => list.reduce((s, p) => s + p.cpuNs - (cpu0.get(p.pid) ?? 0), 0);
+    const pct = (ns) => Math.round((ns / wall) * 10000) / 100;
+    idle = {
+      percentOfOneCore: pct(used(end.filter((p) => p.own))),
+      activityMonitorPercent: pct(used(end)),
+      seconds: Math.round(wall / 1e9),
+    };
+    log(`idle processor use ${idle.percentOfOneCore} % of one core over ${idle.seconds} s (${idle.activityMonitorPercent} % grouped)`);
     loads.push(load());
   }
 
@@ -269,7 +294,7 @@ async function measure(a) {
       start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : `first connection to port ${a.port}`,
       quietSeconds: a.quiet,
       endSignal: a.process ? "data and network still" : "data still",
-      memory: a.process ? "physical footprint, app and responsible processes" : "not measured",
+      memory: a.process ? "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for" : "not measured",
     },
     ...(a.note ? { note: a.note } : {}),
   };
@@ -290,6 +315,14 @@ function record(entry) {
   log(`recorded ${entry.app} in ${path.relative(root, resultsFile)}`);
 }
 
+/** The Activity Monitor grouping of an entry, for the notes under the table. */
+function groupedNote(e) {
+  const g = e.metrics.memory?.activityMonitor;
+  if (!g) return "";
+  const cpu = e.metrics.idleCpu?.activityMonitorPercent;
+  return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
+}
+
 /** The table between the compare: markers of docs/08-performance.md. */
 function updateDoc() {
   const docFile = path.join(root, "docs/08-performance.md");
@@ -299,7 +332,7 @@ function updateDoc() {
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
   const rows = entries.map((e) => {
     const m = e.metrics;
-    return `| ${e.app} ${e.version} | ${e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+    return `| ${e.app} ${e.version} | ${e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
   });
   const mb = data.mailbox;
   const lines = [
@@ -314,7 +347,10 @@ function updateDoc() {
     "|---|---|---|---|---|---|---|",
     ...rows,
   ].filter((l, i) => l !== "" || i === 2);
-  const notes = entries.filter((e) => e.note).map((e) => `- ${e.app}: ${e.note}`);
+  const notes = entries
+    .map((e) => [e.app, groupedNote(e), e.note].filter(Boolean))
+    .filter((n) => n.length > 1)
+    .map(([app, ...text]) => `- ${app}: ${text.join(" ")}`);
   const block = [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
   const doc = fs.readFileSync(docFile, "utf8");
   const re = /(<!-- compare:results -->\n)[\s\S]*?(\n<!-- \/compare:results -->)/;

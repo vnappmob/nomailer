@@ -13,8 +13,8 @@ interface Entry {
   note?: string;
   metrics: {
     firstSyncSeconds: number;
-    memory: { medianMiB: number } | null;
-    idleCpu: { percentOfOneCore: number } | null;
+    memory: { medianMiB: number | null; activityMonitor?: { medianMiB: number } } | null;
+    idleCpu: { percentOfOneCore: number | null; activityMonitorPercent?: number } | null;
     diskMiB: number;
     appMiB: number;
   };
@@ -33,6 +33,16 @@ const mailbox = data.mailbox as Mailbox | null;
 const n = (x: number | undefined | null, unit: string) =>
   x === null || x === undefined ? "not measured" : `${x.toLocaleString("en-US")} ${unit}`;
 const time = (s: number) => (s >= 120 ? `${(s / 60).toFixed(1)} min` : `${s} s`);
+// The Activity Monitor grouping adds shared system services (D107); it goes in the notes.
+const grouped = (e: Entry) => {
+  const g = e.metrics.memory?.activityMonitor;
+  if (!g) return "";
+  const cpu = e.metrics.idleCpu?.activityMonitorPercent;
+  return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
+};
+const notes = entries
+  .map((e) => ({ app: e.app, text: [grouped(e), e.note].filter(Boolean).join(" ") }))
+  .filter((x) => x.text);
 const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
 ---
 
@@ -72,22 +82,20 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
               <td>{e.offline}</td>
               <td class="num">{time(e.metrics.firstSyncSeconds)}</td>
               <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
-              <td class="num">{e.metrics.idleCpu ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
+              <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
               <td class="num">{n(e.metrics.diskMiB, "MiB")}</td>
               <td class="num">{n(e.metrics.appMiB, "MiB")}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {entries.some((e) => e.note) && (
+      {notes.length > 0 && (
         <ul>
-          {entries
-            .filter((e) => e.note)
-            .map((e) => (
-              <li>
-                {e.app}: {e.note}
-              </li>
-            ))}
+          {notes.map((x) => (
+            <li>
+              {x.app}: {x.text}
+            </li>
+          ))}
         </ul>
       )}
     </>
