@@ -1,5 +1,39 @@
 {
   "about": "Comparison with other mail apps (D107). Written by scripts/compare-apps.mjs and scripts/compare-mailbox.mjs; do not edit by hand.",
-  "mailbox": null,
+  "mailbox": {
+    "generator": "scripts/compare-mailbox.mjs seed --count 10000 --seed 1",
+    "messages": 10000,
+    "withAttachment": 193,
+    "sizeMiB": 374.4,
+    "spanDays": 730,
+    "newest": "2026-12-13",
+    "folders": [
+      {
+        "name": "INBOX",
+        "messages": 4000
+      },
+      {
+        "name": "perfcmp Archive",
+        "messages": 3000
+      },
+      {
+        "name": "perfcmp Projects",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Newsletters",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Receipts",
+        "messages": 500
+      }
+    ],
+    "recorded": "2026-12-13",
+    "provider": "Gmail",
+    "serverMessages": 17682,
+    "seededOnServer": 10000,
+    "serverUsedMB": 922
+  },
   "entries": []
 }

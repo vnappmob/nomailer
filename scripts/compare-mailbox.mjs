@@ -4,7 +4,7 @@
 // nothing is sent: every message is placed with IMAP APPEND.
 //
 //   node scripts/compare-mailbox.mjs plan   [--count N] [--seed S] [--end YYYY-MM-DD] [--record]
-//   node scripts/compare-mailbox.mjs seed   [--count N] [--seed S] [--end YYYY-MM-DD] [--pace MS]
+//   node scripts/compare-mailbox.mjs seed   [--count N] [--seed S] [--end YYYY-MM-DD] [--pace MS] [--connections N]
 //   node scripts/compare-mailbox.mjs status [--record]
 //   node scripts/compare-mailbox.mjs clean
 //
@@ -13,10 +13,11 @@
 // implicit TLS), NOMAILER_DEV_IMAP_USER, NOMAILER_DEV_IMAP_PASSWORD. They are never
 // printed. Output is counts, sizes and folder names of the seeded folders only.
 //
+// `seed` appends over --connections connections at once (default 4), each waiting
+// for the server before its next message.
 // `plan` prints what `seed` would append, without connecting; with --record it
 // writes that description into docs/performance/comparison.json. `seed` is resumable:
-// each folder is filled in the generator's order, so a second run skips the messages
-// a folder already holds. Every seeded message carries the header
+// a second run skips the messages whose Message-ID is already there. Every seeded message carries the header
 // `X-NoMailer-Seed: perfcmp`; `clean` deletes exactly the messages with that header
 // in every folder (wherever an app moved them) and then every `perfcmp` folder that
 // is left empty. `status` counts them. On Gmail (`X-GM-EXT-1`) folders are labels and
@@ -45,7 +46,7 @@ const DAYS = 730;
 // ---- arguments ------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { cmd: argv[0], count: 10000, seed: 1, end: null, pace: 0, record: false };
+  const args = { cmd: argv[0], count: 10000, seed: 1, end: null, pace: 0, record: false, connections: 4 };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -54,6 +55,7 @@ function parseArgs(argv) {
     else if (k === "--end") (args.end = v), i++;
     else if (k === "--pace") (args.pace = Number(v)), i++;
     else if (k === "--record") args.record = true;
+    else if (k === "--connections") (args.connections = Number(v)), i++;
     else throw new Error(`unknown argument ${k}`);
   }
   if (!["plan", "seed", "status", "clean"].includes(args.cmd)) {
@@ -421,45 +423,73 @@ async function connect() {
   return c;
 }
 
+/** Message-IDs of the seeded messages already in a folder, so a second run resumes. */
+async function seededIds(c, folder) {
+  const uids = await c.seededUids(folder);
+  const ids = new Set();
+  for (let i = 0; i < uids.length; i += 500) {
+    const res = await c.cmd(`UID FETCH ${uids.slice(i, i + 500).join(",")} (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])`);
+    for (const l of res.lines) {
+      const m = /Message-ID:\s*(<[^>]+>)/i.exec(l);
+      if (m) ids.add(m[1]);
+    }
+  }
+  return ids;
+}
+
 async function runSeed(args) {
   plan(args);
   const c = await connect();
   console.log(`quota: ${await quota(c)}`);
   const existing = new Set((await c.folders()).map((f) => f.name));
   for (const f of SEEDED_FOLDERS) if (!existing.has(f)) await c.cmd(`CREATE ${quote(f)}`);
-  // Messages already in each folder, so a second run resumes.
-  const have = new Map();
-  for (const [f] of FOLDERS) have.set(f, (await c.seededUids(f)).length);
+  const have = new Set();
+  for (const [f] of FOLDERS) for (const id of await seededIds(c, f)) have.add(id);
   await c.cmd("CLOSE").catch(() => {});
-  const seen = new Map(FOLDERS.map(([f]) => [f, 0]));
+  const todo = [];
+  for (let i = 0; i < args.count; i++) if (!have.has(`<${TAG}-${args.seed}-${i}@example.test>`)) todo.push(i);
+  console.log(`${have.size} already there, ${todo.length} to append over ${args.connections} connections`);
+  // A server without LITERAL+ (Gmail) needs a round trip before each message, so a few
+  // connections work in parallel, each taking the next message from one list.
   const t0 = Date.now();
   let appended = 0;
   let bytes = 0;
-  const window = [];
-  for (let i = 0; i < args.count; i++) {
-    const folder = folderOf(i, args.count);
-    const k = seen.get(folder);
-    seen.set(folder, k + 1);
-    if (k < have.get(folder)) continue;
-    const m = message(args, i);
-    const flags = m.flags.length ? ` (${m.flags.join(" ")})` : "";
-    window.push(c.cmd(`APPEND ${quote(m.folder)}${flags} ${imapDate(m.date)}`, m.raw));
-    // Keep at most a few appends in flight, so a slow server is not flooded.
-    if (window.length >= (c.caps.has("LITERAL+") ? 4 : 1)) await window.shift();
-    appended++;
-    bytes += m.raw.length;
-    if (args.pace) await sleep(args.pace);
-    if (appended % 500 === 0) {
-      const s = (Date.now() - t0) / 1000;
-      console.log(`appended ${appended} (${mb(bytes)}) in ${s.toFixed(0)} s`);
+  let next = 0;
+  let retries = 0;
+  const worker = async (first) => {
+    let conn = first;
+    while (next < todo.length) {
+      const m = message(args, todo[next++]);
+      const flags = m.flags.length ? ` (${m.flags.join(" ")})` : "";
+      // A busy server (Gmail answers "NO System Error") is given time and asked again;
+      // a dropped connection is opened again.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await conn.cmd(`APPEND ${quote(m.folder)}${flags} ${imapDate(m.date)}`, m.raw);
+          break;
+        } catch (e) {
+          if (attempt >= 5) throw e;
+          retries++;
+          console.log(`retry after: ${e.message.slice(0, 80)}`);
+          await sleep(5000 * 2 ** attempt);
+          if (/closed|ECONN|EPIPE|socket/i.test(e.message)) conn = await connect();
+        }
+      }
+      appended++;
+      bytes += m.raw.length;
+      if (appended % 500 === 0) console.log(`appended ${appended} (${mb(bytes)}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+      if (args.pace) await sleep(args.pace);
     }
-  }
-  await Promise.all(window);
-  console.log(`done: appended ${appended} messages (${mb(bytes)}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  };
+  const conns = [c];
+  for (let i = 1; i < args.connections; i++) conns.push(await connect());
+  await Promise.all(conns.map(worker));
+  console.log(`done: appended ${appended} messages (${mb(bytes)}) in ${((Date.now() - t0) / 1000).toFixed(0)} s, ${retries} retries`);
   console.log(`quota: ${await quota(c)}`);
-  await c.logout();
+  for (const k of conns) await k.logout();
 }
 
+/** The folder with a special-use attribute, such as \\All or \\Trash. */
 function special(folders, attr) {
   return folders.find((f) => new RegExp(`\\\\${attr}\\b`, "i").test(f.flags))?.name;
 }
