@@ -55,13 +55,76 @@ git worktree remove ../nomailer-v0.1.20
 ## Current results
 
 <!-- perf:current -->
+main after 0.1.32 (commit `f101a7f`), measured 2026-12-13 on Apple M4 Pro, 24 GB, macOS 27.3, rustc 1.100.1; median of 3 runs, load average at the start of each run 2.8, 3.4, 3.33.
+
+| Step | Median | Range | Budget |
+|---|---|---|---|
+| Open the app: folders and the first 200 conversations | 2.1 ms | 2.1 ms to 2.2 ms | 250 ms |
+| Switch folder (Inbox, 200 conversations) | 1.2 ms | 1.2 ms to 1.3 ms | 60 ms |
+| Switch folder (Archive, 200 conversations) | 1.1 ms | 1.1 ms to 1.2 ms | 60 ms |
+| Switch folder (Inbox, 200 messages) | 0.3 ms | 0.3 ms to 0.3 ms | 60 ms |
+| Scroll 10 pages of conversations, slowest page | 4.3 ms | 4.3 ms to 4.4 ms | 60 ms |
+| Scroll 10 pages of conversations, all pages | 26.9 ms | 26.5 ms to 27.4 ms | none |
+| Refresh with 2,000 conversations shown | 9.6 ms | 9.3 ms to 10.1 ms | 120 ms |
+| Jump to the oldest page of the Inbox | 8.9 ms | 8 ms to 9.3 ms | 60 ms |
+| Sort by subject: conversations at row 2,000 | 11.5 ms | 10 ms to 12.8 ms | 60 ms |
+| Sort by sender: messages at row 10,000 | 6.6 ms | 6.1 ms to 6.6 ms | 60 ms |
+| Show only unread: first 200 conversations | 1.8 ms | 1.6 ms to 1.9 ms | 100 ms |
+| All Inboxes over 3 accounts: conversations at row 2,000 | 33.8 ms | 32.6 ms to 34.1 ms | 60 ms |
+| Unread over 3 accounts, by subject | 26.9 ms | 26.6 ms to 27 ms | 60 ms |
+| Open a message (60 KB of HTML) | 2.6 ms | 2.5 ms to 2.7 ms | 60 ms |
+| Search a common word | 22.9 ms | 21.9 ms to 23.1 ms | 150 ms |
+| Search a word prefix | 44.9 ms | 42.5 ms to 46.1 ms | 150 ms |
+| Search two words | 9.1 ms | 8.6 ms to 9.3 ms | 150 ms |
+| Apply a sync with 500 changes pending | 27.7 ms | 26.8 ms to 30.4 ms | 100 ms |
+| Open the app, 50,000 messages in one folder | 2.2 ms | 2 ms to 2.4 ms | 250 ms |
+| Scroll, 50,000 in one folder, slowest page | 5 ms | 4.9 ms to 5.2 ms | 60 ms |
+| Header backfill, slowest page of 500 | 140.5 ms | 137.7 ms to 166 ms | 1.0 s |
+| Header backfill, 50,000 summaries in all | 7.8 s | 7.8 s to 7.9 s | none |
 <!-- /perf:current -->
 
 ## Across releases
 
-The median of the main steps for each measured release, oldest first. A dash means that release's benchmark did not have the step yet.
+The median of the main steps for each measured release, oldest first. A dash means that release's benchmark did not have the step yet. Releases 0.1.9, 0.1.16, 0.1.28 and 0.1.29 changed neither the store nor the core and were not measured; 0.1.25, 0.1.30 and 0.1.32 changed neither either and were measured as reference points. No release was skipped. 0.1.1 was measured while the machine was busier than for the others (load average 3 to 7 at the start of its runs, against 1 to 4).
+
+What the history shows:
+
+- **0.1.4 made list pages slower.** Opening the app went from 1.7 to 7.3 ms, switching to the Inbox's conversations from 0.9 to 6.4 ms and the slowest page while scrolling from 3.7 to 9.3 ms, all within budget. This is the pinned-mail regression described below; it stayed until the fix after 0.1.32.
+- **0.1.13 made the header backfill about four times faster.** The slowest page of 500 summaries went from about 525 to 128 ms, and the whole backfill of 50,000 summaries from 25 to 7 s, when every foreign key of the store got an index (a change made to speed up clearing mail).
+- From 0.1.13 to 0.1.32 the steps stay within a few percent of each other, which is about the spread between runs on a shared machine.
 
 <!-- perf:history -->
+| Version | Date | Open the app | Switch folder | Scroll, slowest page | Sort by subject | Search a prefix | Apply a sync | Backfill, slowest page |
+|---|---|---|---|---|---|---|---|---|
+| 0.1.1 | 2026-11-25 | 1.7 ms | 0.9 ms | 3.9 ms | – | 44.2 ms | 26.3 ms | 556.3 ms |
+| 0.1.2 | 2026-11-28 | 1.7 ms | 0.9 ms | 3.7 ms | – | 42.1 ms | 24.7 ms | 524.1 ms |
+| 0.1.3 | 2026-11-28 | 1.6 ms | 0.9 ms | 3.7 ms | – | 42.2 ms | 24.2 ms | 522.9 ms |
+| 0.1.4 | 2026-11-30 | 7.3 ms | 6.4 ms | 9.3 ms | 28.4 ms | 42.4 ms | 26.6 ms | 523.6 ms |
+| 0.1.5 | 2026-11-30 | 7.4 ms | 6.4 ms | 9.5 ms | 28.4 ms | 42.4 ms | 26.5 ms | 523.3 ms |
+| 0.1.6 | 2026-12-01 | 7.3 ms | 6.5 ms | 9.4 ms | 28.5 ms | 42.5 ms | 26.4 ms | 525.5 ms |
+| 0.1.7 | 2026-12-01 | 7.3 ms | 6.4 ms | 9.2 ms | 28.2 ms | 42.5 ms | 26.6 ms | 523.7 ms |
+| 0.1.8 | 2026-12-01 | 7.3 ms | 6.5 ms | 9.2 ms | 28.5 ms | 42.3 ms | 26.6 ms | 526.1 ms |
+| 0.1.10 | 2026-12-02 | 7.3 ms | 6.4 ms | 9.3 ms | 28.3 ms | 42.9 ms | 26.8 ms | 527 ms |
+| 0.1.11 | 2026-12-02 | 7.2 ms | 6.5 ms | 9.1 ms | 28.7 ms | 43.3 ms | 26.8 ms | 528.9 ms |
+| 0.1.12 | 2026-12-03 | 7.3 ms | 6.6 ms | 9.7 ms | 28.6 ms | 42.7 ms | 26.6 ms | 525.7 ms |
+| 0.1.13 | 2026-12-03 | 7.3 ms | 6.5 ms | 9.3 ms | 28.5 ms | 42.6 ms | 24.7 ms | 127.8 ms |
+| 0.1.14 | 2026-12-03 | 7.3 ms | 6.5 ms | 9.3 ms | 28.9 ms | 42.7 ms | 25.3 ms | 128 ms |
+| 0.1.15 | 2026-12-04 | 7.2 ms | 6.4 ms | 9.3 ms | 28.5 ms | 42.4 ms | 25 ms | 128.8 ms |
+| 0.1.17 | 2026-12-04 | 7.4 ms | 6.5 ms | 9.4 ms | 28.8 ms | 44 ms | 26.3 ms | 134.3 ms |
+| 0.1.18 | 2026-12-05 | 7.4 ms | 6.5 ms | 9.4 ms | 28.7 ms | 42.7 ms | 25.2 ms | 130 ms |
+| 0.1.19 | 2026-12-05 | 7.5 ms | 6.5 ms | 9.5 ms | 28.7 ms | 42.9 ms | 26.8 ms | 130.3 ms |
+| 0.1.20 | 2026-12-05 | 7.6 ms | 6.7 ms | 9.4 ms | 28.6 ms | 43.1 ms | 26.9 ms | 131.6 ms |
+| 0.1.21 | 2026-12-05 | 7.5 ms | 6.5 ms | 9.6 ms | 28.5 ms | 42.9 ms | 26.8 ms | 132.3 ms |
+| 0.1.22 | 2026-12-06 | 7.5 ms | 6.5 ms | 9.5 ms | 28.9 ms | 42.6 ms | 27 ms | 131.7 ms |
+| 0.1.23 | 2026-12-07 | 7.4 ms | 6.5 ms | 9.6 ms | 28.6 ms | 43 ms | 27 ms | 132.1 ms |
+| 0.1.24 | 2026-12-07 | 7.4 ms | 6.4 ms | 9.6 ms | 28.4 ms | 43.1 ms | 26.6 ms | 135.6 ms |
+| 0.1.25 | 2026-12-07 | 7.5 ms | 6.6 ms | 9.5 ms | 28.7 ms | 43.2 ms | 27.1 ms | 132.1 ms |
+| 0.1.26 | 2026-12-08 | 7.6 ms | 6.6 ms | 9.5 ms | 28.7 ms | 43.1 ms | 26.9 ms | 133.7 ms |
+| 0.1.27 | 2026-12-08 | 7.5 ms | 6.6 ms | 9.5 ms | 28.6 ms | 43.3 ms | 26.9 ms | 132.9 ms |
+| 0.1.30 | 2026-12-11 | 7.5 ms | 6.6 ms | 9.5 ms | 28.6 ms | 43.2 ms | 26.9 ms | 140.2 ms |
+| 0.1.31 | 2026-12-11 | 7.8 ms | 6.7 ms | 9.8 ms | 29.5 ms | 45.1 ms | 28.5 ms | 137.6 ms |
+| 0.1.32 | 2026-12-12 | 7.6 ms | 6.6 ms | 10.3 ms | 30.3 ms | 44.6 ms | 27.7 ms | 138.1 ms |
+| main after 0.1.32 | 2026-12-12 | 2.1 ms | 1.2 ms | 4.3 ms | 11.5 ms | 44.9 ms | 27.7 ms | 140.5 ms |
 <!-- /perf:history -->
 
 ## A regression and its fix: pinned mail (card perf-01)
@@ -71,6 +134,30 @@ Pinning (card ux-56, 2026-11-28) puts pinned messages and conversations at the t
 Before is the last release with the regression, after is the first commit with the fix:
 
 <!-- perf:perf01 -->
+| Step | 0.1.32 | main after 0.1.32 | Change |
+|---|---|---|---|
+| Open the app: folders and the first 200 conversations | 7.6 ms | 2.1 ms | -72 % |
+| Switch folder (Inbox, 200 conversations) | 6.6 ms | 1.2 ms | -82 % |
+| Switch folder (Archive, 200 conversations) | 3.2 ms | 1.1 ms | -66 % |
+| Switch folder (Inbox, 200 messages) | 0.3 ms | 0.3 ms | 0 % |
+| Scroll 10 pages of conversations, slowest page | 10.3 ms | 4.3 ms | -58 % |
+| Scroll 10 pages of conversations, all pages | 83 ms | 26.9 ms | -68 % |
+| Refresh with 2,000 conversations shown | 15.5 ms | 9.6 ms | -38 % |
+| Jump to the oldest page of the Inbox | 8.6 ms | 8.9 ms | +3 % |
+| Sort by subject: conversations at row 2,000 | 30.3 ms | 11.5 ms | -62 % |
+| Sort by sender: messages at row 10,000 | 12.1 ms | 6.6 ms | -45 % |
+| Show only unread: first 200 conversations | 23.1 ms | 1.8 ms | -92 % |
+| All Inboxes over 3 accounts: conversations at row 2,000 | 45.3 ms | 33.8 ms | -25 % |
+| Unread over 3 accounts, by subject | 26.6 ms | 26.9 ms | +1 % |
+| Open a message (60 KB of HTML) | 2.7 ms | 2.6 ms | -4 % |
+| Search a common word | 22.5 ms | 22.9 ms | +2 % |
+| Search a word prefix | 44.6 ms | 44.9 ms | +1 % |
+| Search two words | 9.1 ms | 9.1 ms | 0 % |
+| Apply a sync with 500 changes pending | 27.7 ms | 27.7 ms | 0 % |
+| Open the app, 50,000 messages in one folder | 11.8 ms | 2.2 ms | -81 % |
+| Scroll, 50,000 in one folder, slowest page | 14.3 ms | 5 ms | -65 % |
+| Header backfill, slowest page of 500 | 138.1 ms | 140.5 ms | +2 % |
+| Header backfill, 50,000 summaries in all | 7.6 s | 7.8 s | +3 % |
 <!-- /perf:perf01 -->
 
 ## What is not measured here
