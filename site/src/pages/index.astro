@@ -7,6 +7,10 @@
 import Icon from "../components/Icon.astro";
 
 import { disclaimer } from "../disclaimer";
+import { current, ms } from "../perf";
+// Two current numbers from docs/performance/results.json for the "Fast" point (D106).
+const perfSwitch = current?.steps["spread/folder-switch-inbox-200-conversations"]?.median;
+const perfSearch = current?.steps["spread/search-common-word-invoice-limit-200"]?.median;
 const site = "https://nomailer.vnappmob.com/";
 const repo = "https://github.com/vnappmob/nomailer";
 
@@ -162,6 +166,14 @@ const everyday = [
           <span class="emo"><Icon name="sync" /></span>
           <h3>Fast, and fine offline</h3>
           <p>Everything you see comes from a copy on your computer. Changes made offline are sent when you're back.</p>
+          {
+            perfSwitch !== undefined && perfSearch !== undefined && (
+              <p class="perf-line">
+                On 50,000 messages: {ms(perfSwitch)} to switch folders, {ms(perfSearch)} to search.{" "}
+                <a href="/docs/performance/">How it's measured</a>
+              </p>
+            )
+          }
         </div>
         <div>
           <span class="emo"><Icon name="inboxes" /></span>

@@ -70,11 +70,14 @@ git checkout main && git pull
 scripts/bump-version.sh 0.2.0
 # CHANGELOG.md: move the "Unreleased" entries under "## [0.2.0] - YYYY-MM-DD"
 scripts/ci.sh
+node scripts/perf-record.mjs --release && node scripts/perf-record.mjs --update-doc   # see below
 git commit -s -am "chore(release): v0.2.0"
 git tag v0.2.0
 git push && git push origin v0.2.0
 gh release create v0.2.0 --draft --verify-tag --title "nomailer v0.2.0" --notes "See CHANGELOG.md"
 ```
+
+Record the performance results before tagging (D106): `node scripts/perf-record.mjs --release` runs the store benchmark three times in a release build and writes the entry into `docs/performance/results.json` as the release of the version just set (the commit it names is the one before the release commit, which changes only version numbers), and `--update-doc` refreshes the tables of `docs/08-performance.md`; commit both with the release. Run it on an otherwise idle machine. It is optional when the machine is busy; then say in the release notes that the release was not measured.
 
 The organization does not let the workflow's token create releases, so the draft is created by hand; the workflow uploads into it. Then:
 
