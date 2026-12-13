@@ -104,4 +104,4 @@ Performance targets, measured on a 50,000-message mailbox:
 | First local search result | under 300 ms |
 | Idle memory use | under 300 MB |
 
-These are targets. They were first measured on 2026-11-22 on a synthetic 50,000-message mailbox and met; the numbers and what is still unverified are in the P1 status of the [roadmap](03-roadmap.md).
+These are targets. They were first measured on 2026-11-22 on a synthetic 50,000-message mailbox and met; the numbers and what is still unverified are in the P1 status of the [roadmap](03-roadmap.md), and the later results in [Performance](08-performance.md).

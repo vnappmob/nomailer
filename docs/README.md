@@ -14,6 +14,8 @@ An open-source, offline-first client for mail, calendar and contacts, built on J
 | 4 | [Moving to NoMailer](04-moving-from-outlook.md) | How existing users, Outlook and webmail users among them, are expected to adopt NoMailer |
 | 5 | [Risks and decisions](05-risks-and-decisions.md) | Risk register, decision log, open questions |
 | 6 | [Design system](06-design-system.md) | Design tokens, components, density and theming of the user interface |
+| 7 | [Deploying the web client](07-deploying-the-web-client.md) | Hosting the web client beside a JMAP server |
+| 8 | [Performance](08-performance.md) | What is measured, how, the current results and the results of past releases |
 
 ## At a glance
 

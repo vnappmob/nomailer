@@ -88,7 +88,7 @@ Exit criteria:
 - Performance targets met on a 50,000-message mailbox.
 - Losing the network mid-operation loses no user action.
 
-Status of the exit criteria on 2026-11-22 (card p1-exit-01):
+Status of the exit criteria on 2026-11-22 (card p1-exit-01; later measurements of the store benchmark, across releases, are in [Performance](08-performance.md)):
 
 - **Daily use by a maintainer for two weeks:** not yet done; unverified.
 - **Performance on a 50,000-message mailbox:** met on the measurements below, on a synthetic mailbox on one Mac (Apple silicon). The store's share comes from `perf_50k` in a release build, on 50,000 messages spread over five folders and on 50,000 in one folder; the UI's share from `ui/e2e/large-folder.spec.ts` in Playwright's WebKit against the stub bridge, with two 50,000-row folders; memory from the debug desktop app opened on the spread mailbox. Both tests now fail when a step misses its budget. Two misses were found and fixed: a folder's conversation list sorted the whole folder for every page (97 ms for the first 200 conversations of a 50,000-message folder, now under 1 ms from an index, store schema version 10), and each page loaded while scrolling took longer as the list grew (175 ms at 45,000 rows, now about 30 ms at any length).

@@ -187,6 +187,7 @@ IMAP + SMTP, POP3, CalDAV and CardDAV were started early (D33, D34, D83) and con
 - [Risks and decisions](docs/05-risks-and-decisions.md)
 - [Design system](docs/06-design-system.md)
 - [Deploying the web client](docs/07-deploying-the-web-client.md)
+- [Performance](docs/08-performance.md): measured results on a synthetic 50,000-message mailbox, across releases
 
 ## 🤝 Contributing
 
