@@ -308,6 +308,11 @@ main {
   margin: 0;
   color: var(--fg2);
 }
+.points p.perf-line {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
 
 /* ---------- feature grid ---------- */
 .more {

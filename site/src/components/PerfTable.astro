@@ -1,0 +1,124 @@
+---
+// Tables of the performance results (D106): the current numbers against their budgets, the perf-01
+// before and after, and the history of the main steps. Data from ../perf, which reads results.json.
+import { after, before, current, entries, history, ms, names } from "../perf";
+
+interface Props {
+  part: "current" | "perf01" | "history";
+}
+const { part } = Astro.props;
+
+const currentRows = current
+  ? Object.entries(names)
+      .filter(([k]) => current.steps[k])
+      .map(([k, s]) => ({ name: s.name, group: s.group, ...current.steps[k] }))
+  : [];
+
+const changeRows =
+  before && after
+    ? Object.entries(names)
+        .filter(([k]) => before.steps[k] && after.steps[k])
+        .map(([k, s]) => {
+          const b = before.steps[k].median;
+          const a = after.steps[k].median;
+          return { name: s.name, b, a, change: b > 0 ? Math.round(((a - b) / b) * 100) : 0 };
+        })
+    : [];
+---
+
+{
+  part === "current" && (
+    <table>
+      <thead>
+        <tr>
+          <th>Step</th>
+          <th class="num">Median</th>
+          <th class="num">Runs</th>
+          <th class="num">Budget</th>
+        </tr>
+      </thead>
+      <tbody>
+        {currentRows.map((r) => (
+          <tr>
+            <td>{r.name}</td>
+            <td class="num">
+              <b>{ms(r.median)}</b>
+            </td>
+            <td class="num">
+              {ms(r.min)} to {ms(r.max)}
+            </td>
+            <td class="num">{r.budget ? ms(r.budget) : "none"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+{
+  part === "perf01" && before && after && (
+    <table>
+      <thead>
+        <tr>
+          <th>Step</th>
+          <th class="num">{before.label}</th>
+          <th class="num">{after.label}</th>
+          <th class="num">Change</th>
+        </tr>
+      </thead>
+      <tbody>
+        {changeRows.map((r) => (
+          <tr>
+            <td>{r.name}</td>
+            <td class="num">{ms(r.b)}</td>
+            <td class="num">{ms(r.a)}</td>
+            <td class="num">
+              {r.change > 0 ? "+" : ""}
+              {r.change} %
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+{
+  part === "history" && (
+    <table>
+      <thead>
+        <tr>
+          <th>Version</th>
+          {history.map((h) => (
+            <th class="num">{h.name}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {entries.map((e) => (
+          <tr>
+            <td>
+              {e.label}
+              <br />
+              <small>{e.commitDate}</small>
+            </td>
+            {e.status === "ok" ? (
+              history.map((h) => <td class="num">{ms(e.steps[h.key]?.median)}</td>)
+            ) : (
+              <td colspan={history.length}>Not measured: {e.reason}</td>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+<style>
+  .num {
+    text-align: end;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  small {
+    color: var(--sl-color-gray-3);
+  }
+</style>
