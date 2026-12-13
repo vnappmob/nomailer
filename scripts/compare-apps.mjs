@@ -304,7 +304,7 @@ function updateDoc() {
   const mb = data.mailbox;
   const lines = [
     mb
-      ? `Mailbox: ${mb.messages.toLocaleString("en-US")} synthetic messages in ${mb.folders.length} folders, ${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB, over IMAP with TLS.`
+      ? `Mailbox: a Gmail account used only for testing, holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} labels (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and the rest from earlier tests.`
       : "",
     entries[0]
       ? `Measured ${[...new Set(entries.map((e) => e.measured))].join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`

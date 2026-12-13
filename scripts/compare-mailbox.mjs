@@ -5,7 +5,7 @@
 //
 //   node scripts/compare-mailbox.mjs plan   [--count N] [--seed S] [--end YYYY-MM-DD] [--record]
 //   node scripts/compare-mailbox.mjs seed   [--count N] [--seed S] [--end YYYY-MM-DD] [--pace MS]
-//   node scripts/compare-mailbox.mjs status
+//   node scripts/compare-mailbox.mjs status [--record]
 //   node scripts/compare-mailbox.mjs clean
 //
 // The server and the account come from the environment only, as for the opt-in
@@ -18,8 +18,11 @@
 // each folder is filled in the generator's order, so a second run skips the messages
 // a folder already holds. Every seeded message carries the header
 // `X-NoMailer-Seed: perfcmp`; `clean` deletes exactly the messages with that header
-// in every folder (wherever an app moved them) and then the seeded folders, which
-// must be empty of anything else. `status` counts them.
+// in every folder (wherever an app moved them) and then every `perfcmp` folder that
+// is left empty. `status` counts them. On Gmail (`X-GM-EXT-1`) folders are labels and
+// a message is deleted only from Trash, so `status` counts in All Mail and `clean`
+// moves the seeded messages from All Mail to Trash and deletes them there. On Gmail,
+// `status --record` writes what All Mail holds in all, seeded or not, into the results.
 import fs from "node:fs";
 import path from "node:path";
 import tls from "node:tls";
@@ -36,13 +39,13 @@ const FOLDERS = [
   ["perfcmp Receipts", 0.05],
 ];
 const SEEDED_FOLDERS = FOLDERS.map(([f]) => f).filter((f) => f !== "INBOX");
-const ATTACHMENT_SHARE = 0.03;
+const ATTACHMENT_SHARE = 0.02;
 const DAYS = 730;
 
 // ---- arguments ------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { cmd: argv[0], count: 20000, seed: 1, end: null, pace: 0, record: false };
+  const args = { cmd: argv[0], count: 10000, seed: 1, end: null, pace: 0, record: false };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -381,9 +384,7 @@ function plan(args) {
   }
   console.log(`total ${args.count} messages, ${attachments} with an attachment, ${mb(total)}`);
   if (args.record) {
-    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../docs/performance/comparison.json");
-    const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { entries: [] };
-    data.mailbox = {
+    recordMailbox({
       generator: `scripts/compare-mailbox.mjs seed --count ${args.count} --seed ${args.seed}`,
       messages: args.count,
       withAttachment: attachments,
@@ -391,12 +392,18 @@ function plan(args) {
       spanDays: DAYS,
       newest: new Date(args.endMs).toISOString().slice(0, 10),
       folders: [...per].map(([name, p]) => ({ name, messages: p.count })),
-      protocol: "IMAP over TLS",
-    };
-    fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
-    console.log(`recorded the mailbox in ${path.relative(process.cwd(), file)}`);
+    });
   }
   return total;
+}
+
+/** Merges fields into the `mailbox` of docs/performance/comparison.json. */
+function recordMailbox(fields) {
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../docs/performance/comparison.json");
+  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { entries: [] };
+  data.mailbox = { ...(data.mailbox ?? {}), ...fields, recorded: new Date().toISOString().slice(0, 10) };
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+  console.log(`recorded the mailbox in ${path.relative(process.cwd(), file)}`);
 }
 
 async function quota(c) {
@@ -453,10 +460,29 @@ async function runSeed(args) {
   await c.logout();
 }
 
+function special(folders, attr) {
+  return folders.find((f) => new RegExp(`\\\\${attr}\\b`, "i").test(f.flags))?.name;
+}
+
 async function status() {
   const c = await connect();
   console.log(`quota: ${await quota(c)}`);
   let total = 0;
+  if (c.caps.has("X-GM-EXT-1")) {
+    const folders = await c.folders();
+    const all = special(folders, "All");
+    const st = await c.cmd(`STATUS ${quote(all)} (MESSAGES)`);
+    const n = (await c.seededUids(all)).length;
+    const totalAll = Number(/MESSAGES (\d+)/.exec(st.lines.join(" "))?.[1]);
+    console.log(`All Mail: ${n} seeded messages of ${totalAll}`);
+    if (args.record) {
+      const q = /used (\d+) MB/.exec(await quota(c));
+      recordMailbox({ provider: "Gmail", serverMessages: totalAll, seededOnServer: n, serverUsedMB: q ? Number(q[1]) : null });
+    }
+    for (const f of folders) if (f.name.startsWith(TAG)) console.log(`${f.name}: ${(await c.seededUids(f.name)).length}`);
+    await c.logout();
+    return;
+  }
   for (const f of await c.folders()) {
     if (/\\Noselect/i.test(f.flags)) continue;
     const n = (await c.seededUids(f.name)).length;
@@ -467,11 +493,29 @@ async function status() {
   await c.logout();
 }
 
+async function cleanGmail(c, folders) {
+  const all = special(folders, "All");
+  const trash = special(folders, "Trash");
+  if (!all || !trash || !c.caps.has("MOVE") || !c.caps.has("UIDPLUS")) throw new Error("Gmail without All Mail, Trash, MOVE or UIDPLUS");
+  const uids = await c.seededUids(all);
+  for (let i = 0; i < uids.length; i += 500) await c.cmd(`UID MOVE ${uids.slice(i, i + 500).join(",")} ${quote(trash)}`);
+  await c.cmd("CLOSE").catch(() => {});
+  const inTrash = await c.seededUids(trash);
+  for (let i = 0; i < inTrash.length; i += 500) {
+    const set = inTrash.slice(i, i + 500).join(",");
+    await c.cmd(`UID STORE ${set} +FLAGS.SILENT (\\Deleted)`);
+    await c.cmd(`UID EXPUNGE ${set}`);
+  }
+  await c.cmd("CLOSE").catch(() => {});
+  return Math.max(uids.length, inTrash.length);
+}
+
 async function clean() {
   const c = await connect();
   let total = 0;
   const folders = await c.folders();
-  for (const f of folders) {
+  if (c.caps.has("X-GM-EXT-1")) total = await cleanGmail(c, folders);
+  else for (const f of folders) {
     if (/\\Noselect/i.test(f.flags)) continue;
     const uids = await c.seededUids(f.name);
     for (let i = 0; i < uids.length; i += 500) {
@@ -484,9 +528,7 @@ async function clean() {
     await c.cmd("CLOSE").catch(() => {});
   }
   console.log(`deleted ${total} seeded messages`);
-  const names = new Set(folders.map((f) => f.name));
-  for (const f of SEEDED_FOLDERS) {
-    if (!names.has(f)) continue;
+  for (const f of folders.map((x) => x.name).filter((n) => n.startsWith(`${TAG} `))) {
     const st = await c.cmd(`STATUS ${quote(f)} (MESSAGES)`);
     const n = Number(/MESSAGES (\d+)/.exec(st.lines.join(" "))?.[1] ?? -1);
     if (n === 0) {

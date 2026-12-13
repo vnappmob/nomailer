@@ -24,6 +24,7 @@ interface Mailbox {
   withAttachment: number;
   sizeMiB: number;
   folders: { name: string; messages: number }[];
+  serverMessages?: number;
 }
 
 const order = ["NoMailer", "Apple Mail", "Thunderbird", "Outlook for Mac"];
@@ -42,9 +43,10 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
       <p>
         {mailbox && (
           <>
-            The same test mailbox for every app: {mailbox.messages.toLocaleString("en-US")} synthetic messages in{" "}
-            {mailbox.folders.length} folders, {mailbox.withAttachment} with an attachment,{" "}
-            {mailbox.sizeMiB.toLocaleString("en-US")} MiB, over IMAP.{" "}
+            The test mailbox, a Gmail account used only for testing, held{" "}
+            {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages:{" "}
+            {mailbox.messages.toLocaleString("en-US")} synthetic ones added for this comparison ({mailbox.withAttachment} with an
+            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest from earlier tests.{" "}
           </>
         )}
         Measured {dates} on {entries[0].machine.cpu}, {entries[0].machine.ramGB} GB of memory, {entries[0].machine.os}.

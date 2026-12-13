@@ -170,7 +170,7 @@ Before is the last release with the regression, after is the first commit with t
 
 ## Compared with other mail apps
 
-NoMailer is compared with Apple Mail, Thunderbird and Outlook for Mac under decision D107: the same Mac, the same IMAP test mailbox, each app with a fresh profile and its default settings, measured from outside the app with system tools only. The results are recorded by `scripts/compare-apps.mjs` in [`performance/comparison.json`](performance/comparison.json); the tables between the `compare:` markers are written from it.
+NoMailer is compared with Apple Mail, Thunderbird and Outlook for Mac under decision D107: the same Mac, the same test mailbox (a Gmail account used only for testing), each app with a fresh profile and its default settings, measured from outside the app with system tools only. The results are recorded by `scripts/compare-apps.mjs` in [`performance/comparison.json`](performance/comparison.json); the tables between the `compare:` markers are written from it.
 
 <!-- compare:results -->
 No comparison has been recorded yet.
@@ -178,7 +178,7 @@ No comparison has been recorded yet.
 
 ### Method
 
-- **Mailbox.** About 20,000 synthetic messages (`example.test` addresses) in the test mailbox, reached by every app over IMAP with TLS, spread over the Inbox and four folders and dated over two years; most messages are 5 to 50 KB of text and HTML, about 3 % carry one attachment of 100 KB to 2 MB, about 0.9 GB in all. `scripts/compare-mailbox.mjs` generates them from a fixed seed, appends them with IMAP `APPEND` (nothing is sent), and removes exactly them afterwards; the exact counts are in the results file.
+- **Mailbox.** A Gmail account used only for testing. 10,000 synthetic messages (`example.test` addresses) are added to it, in the Inbox and four labels, dated over two years; most are 5 to 50 KB of text and HTML, about 2 % carry one attachment of 100 KB to 2 MB, about 0.37 GB in all. `scripts/compare-mailbox.mjs` generates them from a fixed seed, appends them with IMAP `APPEND` (nothing is sent), and removes exactly them afterwards. The account also holds the messages of earlier tests; the results file gives the total the server reported. Since the server is Google's, the first sync also depends on Google's servers and the network at the time. Each app treats Gmail's labels in its own way: a message with two labels may be downloaded once or twice, and NoMailer syncs only All Mail, Trash and Spam and shows each message once (D81). How each app reached the account (IMAP from the Mac, or the maker's own service) is stated with its results.
 - **Apps.** Each app is the release a user would install, with its exact version recorded: NoMailer from its GitHub release, checked against `SHA256SUMS.txt` and run with `NOMAILER_DATA_DIR` set to an empty folder; the others from their makers. The account is added by a person through each app's own setup, with default settings. What each app keeps offline by default (headers only, recent message bodies, or every message) is recorded next to its results, because it decides most of the disk size and much of the first sync.
 - **One app at a time.** The other compared apps are quit; the load average is recorded at each phase.
 - **First sync.** From the app's first connection to the IMAP port (for Apple Mail, from the moment its folder for the new account appears) to the last change before the account's data on disk and the network traffic of the app's processes both stay still for 60 seconds. Measured once per app, so it is a single run, not a median.
@@ -195,9 +195,10 @@ The server and account come from the environment, as for the opt-in IMAP tests (
 ```bash
 node scripts/compare-mailbox.mjs plan --record     # what will be appended, and record it
 node scripts/compare-mailbox.mjs seed              # resumable; --pace <ms> slows it down
+node scripts/compare-mailbox.mjs status --record   # what the account holds, recorded
 node scripts/compare-apps.mjs measure --app NoMailer --bundle <NoMailer.app> --data <data dir> --offline "<policy>"
 node scripts/compare-apps.mjs measure --app "Apple Mail" --bundle /System/Applications/Mail.app --new-folder-in ~/Library/Mail/V* --no-process --offline "<policy>"
 node scripts/compare-mailbox.mjs clean             # deletes the seeded messages and folders
 ```
 
-Start `measure` before the account is added; it waits for the app and the first connection, then needs about 15 minutes after the first sync for the memory and idle samples.
+Load the variables of the test account first. Start `measure` before the account is added; it waits for the app and the first connection, then needs about 15 minutes after the first sync for the memory and idle samples.
