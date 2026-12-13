@@ -37,6 +37,81 @@
   },
   "entries": [
     {
+      "app": "Thunderbird",
+      "version": "162.0",
+      "build": "16226.12.3",
+      "offline": "Every message of every folder (default: messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail",
+      "measured": "2026-12-13",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        2.62,
+        1.62,
+        1.41,
+        2.08
+      ],
+      "metrics": {
+        "firstSyncSeconds": 2723.9,
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": 1510.1,
+          "samplesMiB": [
+            1510.1,
+            1510.1,
+            1510.1
+          ],
+          "processes": [
+            "plugin-container",
+            "plugin-container",
+            "plugin-container",
+            "plugin-container",
+            "Thunderbird GPU Helper",
+            "crashhelper",
+            "thunderbird"
+          ],
+          "activityMonitor": {
+            "medianMiB": 1571.5,
+            "samplesMiB": [
+              1571.5,
+              1571.5,
+              1571.5
+            ],
+            "processes": [
+              "plugin-container",
+              "plugin-container",
+              "com.apple.SafariPlatformSupport",
+              "MTLCompilerService",
+              "VTDecoderXPCService",
+              "plugin-container",
+              "plugin-container",
+              "Thunderbird GPU Helper",
+              "SetStoreUpdateService",
+              "crashhelper",
+              "thunderbird"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.3,
+          "activityMonitorPercent": 0.3,
+          "seconds": 600
+        },
+        "diskMiB": 2507.4,
+        "appMiB": 556.3
+      },
+      "method": {
+        "start": "first connection to port 993",
+        "quietSeconds": 60,
+        "endSignal": "data and network still",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "note": "Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step."
+    },
+    {
       "app": "NoMailer",
       "version": "0.1.32",
       "build": "0.1.32",
@@ -49,28 +124,36 @@
         "cores": 12
       },
       "load": [
-        1.44,
-        2.2,
-        1.36,
-        2.01
+        2.05,
+        1.94,
+        1.8,
+        2.79
       ],
       "metrics": {
-        "firstSyncSeconds": 336.7,
+        "firstSyncSeconds": 344,
         "firstSyncRuns": 1,
         "memory": {
-          "medianMiB": null,
-          "samplesMiB": [],
-          "processes": [],
+          "medianMiB": 126.6,
+          "samplesMiB": [
+            126.6,
+            126.6,
+            126.6
+          ],
+          "processes": [
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.GPU",
+            "nomailer-desktop"
+          ],
           "activityMonitor": {
-            "medianMiB": 159.4,
+            "medianMiB": 145.2,
             "samplesMiB": [
-              159.2,
-              159.4,
-              160.1
+              145.2,
+              145.2,
+              145.2
             ],
             "processes": [
               "com.apple.SafariPlatformSupport",
-              "MTLCompilerService",
               "com.apple.audio.SandboxHelper",
               "com.apple.WebKit.Networking",
               "com.apple.WebKit.WebContent",
@@ -81,8 +164,8 @@
           }
         },
         "idleCpu": {
-          "percentOfOneCore": null,
-          "activityMonitorPercent": 0.76,
+          "percentOfOneCore": 0.8,
+          "activityMonitorPercent": 0.8,
           "seconds": 600
         },
         "diskMiB": 120.1,
@@ -92,9 +175,9 @@
         "start": "first connection to port 993",
         "quietSeconds": 60,
         "endSignal": "data and network still",
-        "memory": "physical footprint, app and responsible processes"
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "note": "Own-process memory and processor use not separated in this run; to be measured again."
+      "note": "Second run on the same day; the first sync of the first run took 336.7 s."
     }
   ]
 }
