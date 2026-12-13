@@ -166,8 +166,38 @@ Before is the last release with the regression, after is the first commit with t
 - **The desktop app as a whole.** Single measurements from card perf-01 (2026-12-12, release build opened on the benchmark's spread mailbox, in the background, no network): the UI asked for its first sync 333 ms after the shell started, which it does once the first page is read; after 10 minutes idle the app's processes used about 129 MB in all (memory footprint) and about 0.24 % of one core on average. The time from a click on the app icon to pixels on screen is not measured.
 - **Windows and Linux.** Not measured; the builds are previews (D54).
 - **Real servers and real mailboxes.** The benchmark has no network and no real mail: it measures the local work only. Real mailboxes may have older or rarer unread and flagged mail, longer previews and more addresses than the synthetic ones.
-- **Other mail clients.** Not part of this benchmark; see the next section.
+- **Other mail apps.** Not part of this benchmark; see the next section.
 
 ## Compared with other mail apps
 
-Comparisons with other mail clients are a separate measurement with rules of their own, set by a later decision (D107, card perf-05). No comparison has been made yet, so this section has no numbers and names no other app.
+NoMailer is compared with Apple Mail, Thunderbird and Outlook for Mac under decision D107: the same Mac, the same IMAP test mailbox, each app with a fresh profile and its default settings, measured from outside the app with system tools only. The results are recorded by `scripts/compare-apps.mjs` in [`performance/comparison.json`](performance/comparison.json); the tables between the `compare:` markers are written from it.
+
+<!-- compare:results -->
+No comparison has been recorded yet.
+<!-- /compare:results -->
+
+### Method
+
+- **Mailbox.** About 20,000 synthetic messages (`example.test` addresses) on an IMAP server the maintainers run, reached over the internet with TLS, spread over the Inbox and four folders and dated over two years; most messages are 5 to 50 KB of text and HTML, about 3 % carry one attachment of 100 KB to 2 MB, about 0.9 GB in all. `scripts/compare-mailbox.mjs` generates them from a fixed seed, appends them with IMAP `APPEND` (nothing is sent), and removes exactly them afterwards; the exact counts are in the results file.
+- **Apps.** Each app is the release a user would install, with its exact version recorded: NoMailer from its GitHub release, checked against `SHA256SUMS.txt` and run with `NOMAILER_DATA_DIR` set to an empty folder; the others from their makers. The account is added by a person through each app's own setup, with default settings. What each app keeps offline by default (headers only, recent message bodies, or every message) is recorded next to its results, because it decides most of the disk size and much of the first sync.
+- **One app at a time.** The other compared apps are quit; the load average is recorded at each phase.
+- **First sync.** From the app's first connection to the IMAP port (for Apple Mail, from the moment its folder for the new account appears) to the last change before the account's data on disk and the network traffic of the app's processes both stay still for 60 seconds. Measured once per app, so it is a single run, not a median.
+- **Memory.** The physical footprint (the kernel's `phys_footprint`, as `footprint` reports it) summed over the app's processes: the app and every process macOS holds it responsible for, such as WebKit's helper processes, the grouping Activity Monitor uses. `scripts/compare-procinfo.c` reads it. Three samples one minute apart after the first sync; the median is kept.
+- **Idle processor use.** The processor time of the same processes over 10 minutes with the app open and untouched, as a percentage of one core.
+- **Disk.** The size on disk (`du`) of the app's data folder at the end: for NoMailer the `NOMAILER_DATA_DIR` folder, for the others the folder of the new profile or account named in the results. Caches an app keeps elsewhere are not counted.
+- **App size.** The size on disk of the app bundle.
+- **Apple Mail.** On the measuring Mac it also holds a maintainer's own accounts in the same process, so its memory and processor use are not measured; only its first sync and the size of the one folder that appears under `~/Library/Mail` when the test account is added. No other file of Apple Mail is read.
+
+### How to reproduce
+
+The server and account come from the environment, as for the opt-in IMAP tests (`NOMAILER_DEV_IMAP_HOST`, `NOMAILER_DEV_IMAP_PORT`, `NOMAILER_DEV_IMAP_USER`, `NOMAILER_DEV_IMAP_PASSWORD`); use a test mailbox only.
+
+```bash
+node scripts/compare-mailbox.mjs plan --record     # what will be appended, and record it
+node scripts/compare-mailbox.mjs seed              # resumable; --pace <ms> slows it down
+node scripts/compare-apps.mjs measure --app NoMailer --bundle <NoMailer.app> --data <data dir> --offline "<policy>"
+node scripts/compare-apps.mjs measure --app "Apple Mail" --bundle /System/Applications/Mail.app --new-folder-in ~/Library/Mail/V* --no-process --offline "<policy>"
+node scripts/compare-mailbox.mjs clean             # deletes the seeded messages and folders
+```
+
+Start `measure` before the account is added; it waits for the app and the first connection, then needs about 15 minutes after the first sync for the memory and idle samples.

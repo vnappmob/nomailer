@@ -1,0 +1,350 @@
+#!/usr/bin/env node
+// Measures one mail app from outside, for the comparison with other mail apps
+// (D107, card perf-05), and records the result in docs/performance/comparison.json.
+// macOS only. It never drives the app and never reads its data: it reads directory
+// sizes (`du`), process counters (scripts/compare-procinfo.c), network counters
+// (`nettop`) and the version in the app bundle's Info.plist.
+//
+//   node scripts/compare-apps.mjs measure --app <name> --bundle <App.app>
+//        (--data <dir> | --new-folder-in <dir>) --offline <text>
+//        [--start connection|data] [--port 993] [--no-process] [--quiet 60]
+//        [--samples 3] [--sample-gap 60] [--idle 600] [--note <text>] [--dry-run]
+//   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--note <text>]
+//   node scripts/compare-apps.mjs app-size --bundle <App.app>
+//   node scripts/compare-apps.mjs --update-doc
+//
+// Start the measurement before the account is added; it waits for the app.
+// 1. First sync: from the start signal to the last change before the account's
+//    data on disk and the network traffic of the app's processes both stay still
+//    for --quiet seconds. The start signal is the app's first TCP connection to
+//    --port (`--start connection`, the default), or the first change of the data
+//    (`--start data`), or, with --new-folder-in, the folder appearing. Measured once.
+// 2. Memory: physical footprint summed over the app's processes (the app and every
+//    process macOS holds it responsible for, such as WebKit's helpers), --samples
+//    samples --sample-gap seconds apart; the median is kept.
+// 3. Idle processor use: processor time of the same processes over --idle seconds,
+//    as a percentage of one core.
+// 4. Disk: the size of --data (or of the new folder) at the end.
+// 5. App size: the size of the bundle.
+// `annotate` changes only the text of a recorded entry (what the app keeps offline,
+// a note), for example once the app's documentation has been checked; no number.
+// --no-process skips 2 and 3 and uses the data on disk alone for 1, for an app whose
+// process also serves other accounts. --new-folder-in <dir> watches <dir>/* (one
+// level of wildcard: `~/Library/Mail/V*`) for a folder that was not there when the
+// measurement started, and measures only that folder; nothing in it is opened.
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const resultsFile = path.join(root, "docs/performance/comparison.json");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sh = (cmd, a) => execFileSync(cmd, a, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+
+function parseArgs(argv) {
+  const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, process: true };
+  const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
+    "--offline": "offline", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
+    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note" };
+  for (let i = 1; i < argv.length; i++) {
+    const k = argv[i];
+    if (k === "--no-process") a.process = false;
+    else if (k === "--dry-run") a.dryRun = true;
+    else if (take[k]) a[take[k]] = argv[++i];
+    else throw new Error(`unknown argument ${k}`);
+  }
+  for (const k of ["port", "quiet", "samples", "sampleGap", "idle"]) a[k] = Number(a[k]);
+  return a;
+}
+
+// ---- system readings --------------------------------------------------------
+
+let procinfoBin;
+function procinfo() {
+  if (!procinfoBin) {
+    procinfoBin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "compare-apps-")), "procinfo");
+    sh("cc", ["-O", "-o", procinfoBin, path.join(root, "scripts/compare-procinfo.c")]);
+  }
+  return sh(procinfoBin, [])
+    .split("\n")
+    .map((l) => l.split(" "))
+    .map(([pid, owner, fp, cpu, ...name]) => ({ pid: +pid, owner: +owner, footprint: +fp, cpuNs: +cpu, name: name.join(" ") }));
+}
+
+/** The app's main process: the bundle's executable (the oldest, if several). */
+function mainPid(bundle) {
+  const exe = path.join(bundle, "Contents/MacOS", plist(bundle, "CFBundleExecutable"));
+  const r = spawnSync("ps", ["-axo", "pid=,comm="], { encoding: "utf8", maxBuffer: 64 << 20 });
+  const pids = r.stdout
+    .split("\n")
+    .map((l) => /^\s*(\d+) (.*)$/.exec(l))
+    .filter((m) => m && path.resolve(m[2]) === exe)
+    .map((m) => Number(m[1]));
+  return pids.length ? Math.min(...pids) : null;
+}
+
+/** The app's processes: the main one and those macOS holds it responsible for. */
+function tree(pid) {
+  return procinfo().filter((p) => p.pid === pid || p.owner === pid);
+}
+
+function plist(bundle, key) {
+  return sh("plutil", ["-extract", key, "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")]);
+}
+
+function duBytes(dir) {
+  if (!fs.existsSync(dir)) return 0;
+  // -k: kilobytes allocated on disk; -x: stay on this file system.
+  const r = spawnSync("du", ["-skx", dir], { encoding: "utf8" });
+  return Number(r.stdout.split("\t")[0] || 0) * 1024;
+}
+
+/** Bytes in and out so far, summed over the given processes. */
+function netBytes(pids) {
+  const want = new Set(pids);
+  const r = spawnSync("nettop", ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"], { encoding: "utf8" });
+  let total = 0;
+  for (const line of r.stdout.split("\n")) {
+    const m = /^(.*)\.(\d+),(\d+),(\d+),/.exec(line);
+    if (m && want.has(Number(m[2]))) total += Number(m[3]) + Number(m[4]);
+  }
+  return total;
+}
+
+/** Whether any of the processes has a TCP connection to the port. */
+function hasConnection(pids, port) {
+  for (const pid of pids) {
+    const r = spawnSync("nettop", ["-m", "tcp", "-L", "1", "-n", "-x", "-p", String(pid)], { encoding: "utf8" });
+    if (new RegExp(`<->[^,]*[:.]${port},`).test(r.stdout)) return true;
+  }
+  return false;
+}
+
+function listDirs(pattern) {
+  // One wildcard level: "<base>/V*" lists the folders of every match.
+  const base = path.dirname(pattern);
+  const re = new RegExp(`^${path.basename(pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  const out = [];
+  if (!fs.existsSync(base)) return out;
+  for (const d of fs.readdirSync(base)) {
+    if (!re.test(d)) continue;
+    const full = path.join(base, d);
+    if (!fs.statSync(full).isDirectory()) continue;
+    for (const e of fs.readdirSync(full, { withFileTypes: true })) if (e.isDirectory()) out.push(path.join(full, e.name));
+  }
+  return out;
+}
+
+function machine() {
+  return {
+    cpu: sh("sysctl", ["-n", "machdep.cpu.brand_string"]),
+    ramGB: Math.round(os.totalmem() / 2 ** 30),
+    os: `macOS ${sh("sw_vers", ["-productVersion"])}`,
+    cores: os.cpus().length,
+  };
+}
+
+const load = () => Math.round(os.loadavg()[0] * 100) / 100;
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const mib = (b) => Math.round((b / 1048576) * 10) / 10;
+
+// ---- measurement -------------------------------------------------------------
+
+async function measure(a) {
+  if (!a.app || !a.bundle || !a.offline || (!a.data && !a.newFolderIn)) {
+    throw new Error("measure needs --app, --bundle, --offline and --data or --new-folder-in");
+  }
+  const bundle = path.resolve(a.bundle);
+  const version = plist(bundle, "CFBundleShortVersionString");
+  const build = spawnSync("plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")], { encoding: "utf8" }).stdout.trim();
+  const appBytes = duBytes(bundle);
+  log(`${a.app} ${version} (${build}); app ${mib(appBytes)} MiB; load ${load()}`);
+  const loads = [load()];
+
+  // Wait for the app.
+  let pid = null;
+  if (a.process) {
+    while (!(pid = mainPid(bundle))) await sleep(1000);
+    log(`app running (pid ${pid}); waiting for the account`);
+  }
+
+  // Start signal.
+  let dataDir = a.data ? path.resolve(a.data) : null;
+  let t0;
+  if (a.newFolderIn) {
+    const before = new Set(listDirs(a.newFolderIn));
+    log(`${before.size} folders there before; waiting for a new one`);
+    for (;;) {
+      const fresh = listDirs(a.newFolderIn).filter((d) => !before.has(d));
+      if (fresh.length > 1) throw new Error(`${fresh.length} new folders appeared; cannot tell which is the account's`);
+      if (fresh.length === 1) {
+        t0 = Date.now();
+        dataDir = fresh[0];
+        break;
+      }
+      await sleep(1000);
+    }
+    log("new folder found; sync started");
+  } else if (a.start === "data") {
+    const s0 = duBytes(dataDir);
+    while (Math.abs(duBytes(dataDir) - s0) < 64 * 1024) await sleep(1000);
+    t0 = Date.now();
+    log("data changed; sync started");
+  } else {
+    while (!hasConnection(tree(pid).map((p) => p.pid), a.port)) await sleep(500);
+    t0 = Date.now();
+    log(`first connection to port ${a.port}; sync started`);
+  }
+
+  // End: data and network both still for --quiet seconds.
+  let lastChange = Date.now();
+  let lastSize = duBytes(dataDir);
+  let lastNet = a.process ? netBytes(tree(pid).map((p) => p.pid)) : 0;
+  let lastLog = 0;
+  for (;;) {
+    await sleep(2000);
+    const size = duBytes(dataDir);
+    const net = a.process ? netBytes(tree(pid).map((p) => p.pid)) : 0;
+    // Keep-alives (IDLE, NOOP) move a few hundred bytes; 16 KB a sample is activity.
+    if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
+    lastSize = size;
+    lastNet = net;
+    if (Date.now() - lastLog > 30000) {
+      log(`data ${mib(size)} MiB, network ${mib(net)} MiB, still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
+      lastLog = Date.now();
+    }
+    if (Date.now() - lastChange >= a.quiet * 1000) break;
+  }
+  const syncSeconds = Math.round((lastChange - t0) / 100) / 10;
+  log(`first sync ${syncSeconds} s`);
+  loads.push(load());
+
+  // Memory, then idle processor use.
+  let memory = null;
+  let idle = null;
+  if (a.process) {
+    const samples = [];
+    for (let i = 0; i < a.samples; i++) {
+      if (i) await sleep(a.sampleGap * 1000);
+      const ps = tree(pid);
+      samples.push(ps.reduce((s, p) => s + p.footprint, 0));
+      log(`memory sample ${i + 1}: ${mib(samples.at(-1))} MiB over ${ps.length} processes`);
+    }
+    memory = { medianMiB: mib(median(samples)), samplesMiB: samples.map(mib), processes: tree(pid).map((p) => p.name) };
+    loads.push(load());
+    const cpu0 = new Map(tree(pid).map((p) => [p.pid, p.cpuNs]));
+    const w0 = Date.now();
+    await sleep(a.idle * 1000);
+    const end = tree(pid);
+    const wall = (Date.now() - w0) * 1e6;
+    let used = 0;
+    for (const p of end) used += p.cpuNs - (cpu0.get(p.pid) ?? 0);
+    idle = { percentOfOneCore: Math.round((used / wall) * 10000) / 100, seconds: Math.round(wall / 1e9) };
+    log(`idle processor use ${idle.percentOfOneCore} % of one core over ${idle.seconds} s`);
+    loads.push(load());
+  }
+
+  const diskBytes = duBytes(dataDir);
+  log(`data on disk ${mib(diskBytes)} MiB`);
+  const entry = {
+    app: a.app,
+    version,
+    build,
+    offline: a.offline,
+    measured: new Date().toISOString().slice(0, 10),
+    machine: machine(),
+    load: loads,
+    metrics: {
+      firstSyncSeconds: syncSeconds,
+      firstSyncRuns: 1,
+      memory,
+      idleCpu: idle,
+      diskMiB: mib(diskBytes),
+      appMiB: mib(appBytes),
+    },
+    method: {
+      start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : `first connection to port ${a.port}`,
+      quietSeconds: a.quiet,
+      endSignal: a.process ? "data and network still" : "data still",
+      memory: a.process ? "physical footprint, app and responsible processes" : "not measured",
+    },
+    ...(a.note ? { note: a.note } : {}),
+  };
+  if (a.dryRun) {
+    console.log(JSON.stringify(entry, null, 2));
+    return;
+  }
+  record(entry);
+}
+
+function record(entry) {
+  const data = fs.existsSync(resultsFile)
+    ? JSON.parse(fs.readFileSync(resultsFile, "utf8"))
+    : { about: "Comparison with other mail apps (D107). Written by scripts/compare-apps.mjs; do not edit by hand.", mailbox: null, entries: [] };
+  data.entries = data.entries.filter((e) => e.app !== entry.app);
+  data.entries.push(entry);
+  fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
+  log(`recorded ${entry.app} in ${path.relative(root, resultsFile)}`);
+}
+
+/** The table between the compare: markers of docs/08-performance.md. */
+function updateDoc() {
+  const docFile = path.join(root, "docs/08-performance.md");
+  const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
+  const order = ["NoMailer", "Apple Mail", "Thunderbird", "Outlook for Mac"];
+  const entries = [...data.entries].sort((x, y) => order.indexOf(x.app) - order.indexOf(y.app));
+  const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
+  const rows = entries.map((e) => {
+    const m = e.metrics;
+    return `| ${e.app} ${e.version} | ${e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+  });
+  const mb = data.mailbox;
+  const lines = [
+    mb
+      ? `Mailbox: ${mb.messages.toLocaleString("en-US")} synthetic messages in ${mb.folders.length} folders, ${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB, over IMAP with TLS.`
+      : "",
+    entries[0]
+      ? `Measured ${[...new Set(entries.map((e) => e.measured))].join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`
+      : "",
+    "",
+    "| App | Kept offline by default | First sync (one run) | Memory after sync (median of 3) | Idle processor use (10 min, one core) | Data on disk | App size |",
+    "|---|---|---|---|---|---|---|",
+    ...rows,
+  ].filter((l, i) => l !== "" || i === 2);
+  const notes = entries.filter((e) => e.note).map((e) => `- ${e.app}: ${e.note}`);
+  const block = [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
+  const doc = fs.readFileSync(docFile, "utf8");
+  const re = /(<!-- compare:results -->\n)[\s\S]*?(\n<!-- \/compare:results -->)/;
+  if (!re.test(doc)) throw new Error("compare:results markers not found");
+  fs.writeFileSync(docFile, doc.replace(re, `$1${block}$2`));
+  log("updated docs/08-performance.md");
+}
+
+if (process.argv[2] === "--update-doc") {
+  updateDoc();
+  process.exit(0);
+}
+const a = parseArgs(process.argv.slice(2));
+const commands = {
+  measure: () => measure(a),
+  annotate: async () => {
+    const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
+    const e = data.entries.find((x) => x.app === a.app);
+    if (!e) throw new Error(`no entry for ${a.app}`);
+    if (a.offline) e.offline = a.offline;
+    if (a.note) e.note = a.note;
+    fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
+  },
+  "app-size": async () => console.log(`${mib(duBytes(path.resolve(a.bundle)))} MiB`),
+};
+if (!commands[a.cmd]) {
+  console.error("usage: compare-apps.mjs measure|annotate|app-size [options]");
+  process.exit(2);
+}
+commands[a.cmd]().catch((e) => {
+  console.error(e.message);
+  process.exit(1);
+});
