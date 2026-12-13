@@ -27,6 +27,7 @@
 //   --parse <file>  print the steps parsed from a saved output and exit
 //   --names-only    rewrite the step names in the file from STEPS and exit
 //   --update-doc    rewrite the tables of docs/08-performance.md from the file
+//   --remove <sha>  remove the entry of a commit (for one recorded by mistake)
 //
 // Prints numbers only. No dependencies beyond Node.js.
 
@@ -183,6 +184,7 @@ function args(argv) {
     else if (a === "--parse") out.parse = next();
     else if (a === "--names-only") out.namesOnly = true;
     else if (a === "--update-doc") out.updateDoc = true;
+    else if (a === "--remove") out.remove = next();
     else throw new Error(`unknown argument ${a}`);
   }
   if (!Number.isInteger(out.runs) || out.runs < 1) throw new Error("--runs must be a positive integer");
@@ -350,6 +352,13 @@ function main() {
     for (const [k, v] of Object.entries(parse(fs.readFileSync(opt.parse, "utf8")))) {
       console.log(`${k}\t${v.ms}${v.budget ? `\t(budget ${v.budget})` : ""}`);
     }
+    return;
+  }
+  if (opt.remove) {
+    const data = readResults();
+    const keep = data.entries.filter((e) => !e.commit.startsWith(opt.remove));
+    console.log(`removed ${data.entries.length - keep.length} entries`);
+    fs.writeFileSync(RESULTS, `${JSON.stringify({ ...data, entries: keep }, null, 2)}\n`);
     return;
   }
   if (opt.updateDoc) {
