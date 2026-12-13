@@ -53,6 +53,7 @@ function parseArgs(argv) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
     else if (k === "--dry-run") a.dryRun = true;
+    else if (k === "--no-data") a.noData = true;
     else if (take[k]) a[take[k]] = argv[++i];
     else throw new Error(`unknown argument ${k}`);
   }
@@ -166,8 +167,8 @@ const mib = (b) => Math.round((b / 1048576) * 10) / 10;
 // ---- measurement -------------------------------------------------------------
 
 async function measure(a) {
-  if (!a.app || !a.bundle || !a.offline || (!a.data && !a.newFolderIn)) {
-    throw new Error("measure needs --app, --bundle, --offline and --data or --new-folder-in");
+  if (!a.app || !a.bundle || !a.offline || (!a.data && !a.newFolderIn && !a.noData)) {
+    throw new Error("measure needs --app, --bundle, --offline and --data, --new-folder-in or --no-data");
   }
   const bundle = path.resolve(a.bundle);
   const version = plist(bundle, "CFBundleShortVersionString");
@@ -200,6 +201,28 @@ async function measure(a) {
       await sleep(1000);
     }
     log("new folder found; sync started");
+  } else if (a.start === "network") {
+    // For an app that may sync through its maker's service rather than IMAP: wait
+    // until the app's network has been still for 30 s (the account not added yet),
+    // then start at the first 2 s sample that moves more than 256 KB.
+    const pids = () => tree(pid, bundle).map((p) => p.pid);
+    let prev = netBytes(pids());
+    let still = Date.now();
+    while (Date.now() - still < 30000) {
+      await sleep(2000);
+      const n = netBytes(pids());
+      if (n - prev > 16 * 1024) still = Date.now();
+      prev = n;
+    }
+    log("network still for 30 s; waiting for the account");
+    for (;;) {
+      await sleep(2000);
+      const n = netBytes(pids());
+      if (n - prev > 256 * 1024) break;
+      prev = n;
+    }
+    t0 = Date.now();
+    log("network traffic started; sync started");
   } else if (a.start === "data") {
     const s0 = duBytes(dataDir);
     while (Math.abs(duBytes(dataDir) - s0) < 64 * 1024) await sleep(1000);
@@ -213,12 +236,12 @@ async function measure(a) {
 
   // End: data and network both still for --quiet seconds.
   let lastChange = Date.now();
-  let lastSize = duBytes(dataDir);
+  let lastSize = dataDir ? duBytes(dataDir) : 0;
   let lastNet = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
   let lastLog = 0;
   for (;;) {
     await sleep(2000);
-    const size = duBytes(dataDir);
+    const size = dataDir ? duBytes(dataDir) : 0;
     const net = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
     // Keep-alives (IDLE, NOOP) move a few hundred bytes; 16 KB a sample is activity.
     if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
@@ -272,8 +295,8 @@ async function measure(a) {
     loads.push(load());
   }
 
-  const diskBytes = duBytes(dataDir);
-  log(`data on disk ${mib(diskBytes)} MiB`);
+  const diskBytes = dataDir ? duBytes(dataDir) : null;
+  log(`data on disk ${diskBytes === null ? "not measured" : `${mib(diskBytes)} MiB`}`);
   const entry = {
     app: a.app,
     version,
@@ -288,13 +311,13 @@ async function measure(a) {
       firstSyncRuns: 1,
       memory,
       idleCpu: idle,
-      diskMiB: mib(diskBytes),
+      diskMiB: diskBytes === null ? null : mib(diskBytes),
       appMiB: mib(appBytes),
     },
     method: {
-      start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : `first connection to port ${a.port}`,
+      start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : a.start === "network" ? "first network traffic of over 256 KB in 2 s after 30 s still" : `first connection to port ${a.port}`,
       quietSeconds: a.quiet,
-      endSignal: a.process ? "data and network still" : "data still",
+      endSignal: !dataDir ? "network still" : a.process ? "data and network still" : "data still",
       memory: a.process ? "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for" : "not measured",
     },
     ...(a.note ? { note: a.note } : {}),
