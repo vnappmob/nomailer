@@ -553,6 +553,7 @@ async function jmapStatus(args) {
       serverMiB: Math.round((bytes / 1048576) * 10) / 10,
       serverFolders: mailboxes.length,
       seededOnServer: seeded,
+      heldBeforeSeeding: total - seeded,
       serverUsedMB: used ? Number(used[1]) : null,
     });
   }

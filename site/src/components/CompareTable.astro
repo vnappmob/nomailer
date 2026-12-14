@@ -31,6 +31,7 @@ interface Mailbox {
   folders: { name: string; messages: number }[];
   serverMessages?: number;
   serverMiB?: number;
+  heldBeforeSeeding?: number;
 }
 
 // The same order as scripts/compare-apps.mjs: these apps in turn, each app's default row
@@ -78,7 +79,9 @@ const dates = [...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort(
             {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages
             {mailbox.serverMiB ? ` (${mailbox.serverMiB.toLocaleString("en-US")} MiB)` : ""}:{" "}
             {mailbox.messages.toLocaleString("en-US")} synthetic ones added for this comparison ({mailbox.withAttachment} with an
-            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.{" "}
+            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and{" "}
+            {mailbox.heldBeforeSeeding !== undefined ? `${mailbox.heldBeforeSeeding.toLocaleString("en-US")} messages` : "the rest"} held
+            before the seeding, which every app syncs too.{" "}
           </>
         )}
         Measured {dates} on {entries[0].machine.cpu}, {entries[0].machine.ramGB} GB of memory, {entries[0].machine.os}.

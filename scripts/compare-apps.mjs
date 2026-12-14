@@ -654,7 +654,7 @@ function updateDoc() {
   const mb = data.mailbox;
   const head = [
     mb
-      ? `Mailbox: a test mailbox holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all${mb.serverMiB ? ` (${mb.serverMiB.toLocaleString("en-US")} MiB)` : ""}: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} other folders (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.`
+      ? `Mailbox: a test mailbox holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all${mb.serverMiB ? ` (${mb.serverMiB.toLocaleString("en-US")} MiB)` : ""}: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} other folders (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and ${mb.heldBeforeSeeding !== undefined ? `${mb.heldBeforeSeeding.toLocaleString("en-US")} messages` : "the rest"} held before the seeding, which other tests of the project use and which are synced too.`
       : "",
     entries[0]
       ? `Measured ${[...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort().join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`
