@@ -1,5 +1,5 @@
 ---
-// The comparison with other mail apps (D107), read at build time from
+// The comparison with other mail apps (D107, D108), read at build time from
 // docs/performance/comparison.json, which scripts/compare-apps.mjs writes. Nothing here measures or
 // changes a number; it only picks and formats.
 import data from "../../../docs/performance/comparison.json";
@@ -49,17 +49,17 @@ const notes = entries
 const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
 ---
 
-{entries.length === 0 && <p>No comparison has been recorded yet.</p>}
+{entries.length === 0 && <p>No results are recorded yet.</p>}
 {
   entries.length > 0 && (
     <>
       <p>
         {mailbox && (
           <>
-            The test mailbox, a Gmail account used only for testing, held{" "}
+            The test mailbox held{" "}
             {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages:{" "}
             {mailbox.messages.toLocaleString("en-US")} synthetic ones added for this comparison ({mailbox.withAttachment} with an
-            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest from earlier tests.{" "}
+            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.{" "}
           </>
         )}
         Measured {dates} on {entries[0].machine.cpu}, {entries[0].machine.ramGB} GB of memory, {entries[0].machine.os}.
