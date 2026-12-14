@@ -8,7 +8,7 @@
 //   node scripts/compare-apps.mjs measure --app <name> --bundle <App.app>
 //        (--data <dir> | --new-folder-in <dir>) --offline <text>
 //        [--start connection|data] [--port 993] [--no-process] [--quiet 60]
-//        [--samples 3] [--sample-gap 60] [--idle 600] [--note <text>] [--dry-run]
+//        [--samples 3] [--sample-gap 60] [--idle 600] [--settle <s>] [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--offline-short <text>] [--note <text>]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
@@ -23,7 +23,11 @@
 //    process macOS holds it responsible for, such as WebKit's helpers), --samples
 //    samples --sample-gap seconds apart; the median is kept.
 // 3. Idle processor use: processor time of the same processes over --idle seconds,
-//    as a percentage of one core.
+//    as a percentage of one core. With --settle <s>, a first window starts right
+//    after the sync and is recorded apart (idleCpuAfterSync); the recorded window
+//    then starts once the data and the network have also been still for <s>
+//    seconds, so that work the app does in the background after the first sync
+//    (such as downloading message bodies) has ended.
 // 4. Disk: the size of --data (or of the new folder) at the end.
 // 5. App size: the size of the bundle.
 // `annotate` changes only the text of a recorded entry (what the app keeps offline,
@@ -48,7 +52,7 @@ function parseArgs(argv) {
   const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, process: true };
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
     "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
-    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync" };
+    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync", "--settle": "settle" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
@@ -59,6 +63,7 @@ function parseArgs(argv) {
   }
   for (const k of ["port", "quiet", "samples", "sampleGap", "idle"]) a[k] = Number(a[k]);
   if (a.maxSync !== undefined) a.maxSync = Number(a.maxSync);
+  if (a.settle !== undefined) a.settle = Number(a.settle);
   return a;
 }
 
@@ -275,6 +280,8 @@ async function measure(a) {
   // Memory, then idle processor use.
   let memory = null;
   let idle = null;
+  let idleAfterSync = null;
+  let settledAfter = null;
   if (a.process) {
     const own = [];
     const grouped = [];
@@ -293,20 +300,47 @@ async function measure(a) {
       activityMonitor: { medianMiB: mib(median(grouped)), samplesMiB: grouped.map(mib), processes: ps.map((p) => p.name) },
     };
     loads.push(load());
-    const start = tree(pid, bundle);
-    const cpu0 = new Map(start.map((p) => [p.pid, p.cpuNs]));
-    const w0 = Date.now();
-    await sleep(a.idle * 1000);
-    const end = tree(pid, bundle);
-    const wall = (Date.now() - w0) * 1e6;
-    const used = (list) => list.reduce((s, p) => s + p.cpuNs - (cpu0.get(p.pid) ?? 0), 0);
-    const pct = (ns) => Math.round((ns / wall) * 10000) / 100;
-    idle = {
-      percentOfOneCore: pct(used(end.filter((p) => p.own))),
-      activityMonitorPercent: pct(used(end)),
-      seconds: Math.round(wall / 1e9),
+    // Watches the data and the network every 2 s while it waits, for --settle.
+    const watch = async (ms) => {
+      const until = Date.now() + ms;
+      while (Date.now() < until) {
+        await sleep(Math.min(2000, until - Date.now()));
+        const size = dataDir ? duBytes(dataDir) : 0;
+        const net = netBytes(tree(pid, bundle).map((p) => p.pid));
+        if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
+        lastSize = size;
+        lastNet = net;
+      }
     };
-    log(`idle processor use ${idle.percentOfOneCore} % of one core over ${idle.seconds} s (${idle.activityMonitorPercent} % grouped)`);
+    const window = async () => {
+      const cpu0 = new Map(tree(pid, bundle).map((p) => [p.pid, p.cpuNs]));
+      const w0 = Date.now();
+      await watch(a.idle * 1000);
+      const end = tree(pid, bundle);
+      const wall = (Date.now() - w0) * 1e6;
+      const used = (list) => list.reduce((s, p) => s + p.cpuNs - (cpu0.get(p.pid) ?? 0), 0);
+      const pct = (ns) => Math.round((ns / wall) * 10000) / 100;
+      const w = { percentOfOneCore: pct(used(end.filter((p) => p.own))), activityMonitorPercent: pct(used(end)), seconds: Math.round(wall / 1e9) };
+      log(`processor use ${w.percentOfOneCore} % of one core over ${w.seconds} s (${w.activityMonitorPercent} % grouped)`);
+      return w;
+    };
+    if (a.settle) {
+      log("processor use right after the sync");
+      idleAfterSync = await window();
+      loads.push(load());
+      lastLog = 0;
+      while (Date.now() - lastChange < a.settle * 1000) {
+        await watch(2000);
+        if (Date.now() - lastLog > 300000) {
+          log(`waiting for the background work: still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
+          lastLog = Date.now();
+        }
+      }
+      settledAfter = Math.round((Date.now() - t0) / 1000);
+      log(`data and network still for ${a.settle} s, ${settledAfter} s after the start; idle processor use`);
+      loads.push(load());
+    }
+    idle = await window();
     loads.push(load());
   }
 
@@ -327,12 +361,14 @@ async function measure(a) {
       firstSyncRuns: 1,
       memory,
       idleCpu: idle,
+      ...(idleAfterSync ? { idleCpuAfterSync: idleAfterSync } : {}),
       diskMiB: diskBytes === null ? null : mib(diskBytes),
       appMiB: mib(appBytes),
     },
     method: {
       start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : a.start === "network" ? "first network traffic of over 256 KB in 2 s after 30 s still" : `first connection to port ${a.port}`,
       quietSeconds: a.quiet,
+      ...(a.settle ? { idleAfterStillSeconds: a.settle, idleStartedAfterSeconds: settledAfter } : {}),
       endSignal: !dataDir ? "network still" : a.process ? "data and network still" : "data still",
       memory: a.process ? "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for" : "not measured",
     },
