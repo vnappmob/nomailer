@@ -114,10 +114,11 @@
     },
     {
       "app": "NoMailer",
-      "version": "0.1.32",
-      "build": "0.1.32",
+      "version": "0.1.32 + CPU fix (main fa9857e, released as 0.1.33)",
+      "build": "fa9857e",
       "offline": "headers of every folder and message bodies of the last 3 months, up to 2 GiB (the default); on Gmail, only All Mail, Trash and Spam (D81)",
-      "measured": "2026-12-13",
+      "offlineShort": "Headers; bodies of the last 3 months",
+      "measured": "2026-12-14",
       "machine": {
         "cpu": "Apple M4 Pro",
         "ramGB": 24,
@@ -125,20 +126,19 @@
         "cores": 12
       },
       "load": [
-        2.05,
-        1.94,
-        1.8,
-        2.79
+        1.58,
+        2.03
       ],
       "metrics": {
         "firstSyncSeconds": 344,
+        "firstSyncFlag": "0.1.32 run",
         "firstSyncRuns": 1,
         "memory": {
-          "medianMiB": 126.6,
+          "medianMiB": 133.8,
           "samplesMiB": [
-            126.6,
-            126.6,
-            126.6
+            259.6,
+            133.5,
+            133.8
           ],
           "processes": [
             "com.apple.WebKit.Networking",
@@ -147,11 +147,11 @@
             "nomailer-desktop"
           ],
           "activityMonitor": {
-            "medianMiB": 145.2,
+            "medianMiB": 161.6,
             "samplesMiB": [
-              145.2,
-              145.2,
-              145.2
+              287.4,
+              161.3,
+              161.6
             ],
             "processes": [
               "com.apple.SafariPlatformSupport",
@@ -165,21 +165,21 @@
           }
         },
         "idleCpu": {
-          "percentOfOneCore": 0.8,
-          "activityMonitorPercent": 0.8,
-          "seconds": 600
+          "percentOfOneCore": 0.17,
+          "activityMonitorPercent": 0.17,
+          "seconds": 602
         },
         "diskMiB": 120.1,
         "appMiB": 64
       },
       "method": {
-        "start": "first connection to port 993",
+        "start": "first connection to port 993 (the first sync is that of the 0.1.32 run)",
         "quietSeconds": 60,
         "endSignal": "data and network still",
-        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for",
+        "idle": "window in front; started 7,644 s after the start, once the data and the network had been still for 360 s; not checked for keyboard or mouse input"
       },
-      "note": "Second run on the same day; the first sync of the first run took 336.7 s.",
-      "offlineShort": "Headers; bodies of the last 3 months"
+      "note": "A release build of main at fa9857e, whose code was released as 0.1.33, with its own bundle identifier; its app size is that of the 0.1.32 release bundle (this build, for Apple silicon only, is 32 MiB). First sync: the 0.1.32 run's, since the sync code did not change; this run's took 2,817 s while Gmail was limiting the test account. Idle processor use: the window was in front and the background work had ended, but the machine was not checked for input during those 10 minutes, and the two windows that were checked were dropped because the machine was used; anything else in that window could only add work, so 0.17 % is an upper bound. Card perf-02 measured 0.15 % for the same code with the window in front and untouched. The first memory sample, 60 s after the window came back to the front, was a short peak of the web engine's processes; the median leaves it out. The 0.1.32 release measured on 2026-12-13: 126.6 MiB, 0.8 % idle (145.2 MiB and 0.8 % grouped), 120.1 MiB on disk."
     },
     {
       "app": "Outlook for Mac",
