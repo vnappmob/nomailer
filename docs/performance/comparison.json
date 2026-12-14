@@ -246,6 +246,40 @@
       },
       "offlineShort": "Part of the mail (93 MiB downloaded)",
       "note": "Connected to Gmail over IMAP from this Mac, not through a Microsoft service. Gmail was limiting the download speed of the test account while it was measured (about 35 KB/s for most of the sync; other connections to the account were slow at the same time), after earlier runs had downloaded the mailbox, so its first sync is not directly comparable with the other apps'. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured."
+    },
+    {
+      "app": "Apple Mail",
+      "version": "16.0",
+      "build": "3901.300.60.1.1",
+      "offline": "not checked: it stored 310 MiB for a mailbox of about 922 MB on the server",
+      "measured": "2026-12-14",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        3.21,
+        1.74
+      ],
+      "metrics": {
+        "firstSyncSeconds": 2269.8,
+        "firstSyncRuns": 1,
+        "memory": null,
+        "idleCpu": null,
+        "diskMiB": 310.4,
+        "appMiB": 12.9,
+        "firstSyncFlag": "Gmail was limiting the test account"
+      },
+      "method": {
+        "start": "new data folder",
+        "quietSeconds": 300,
+        "endSignal": "data still",
+        "memory": "not measured"
+      },
+      "note": "Measured while Gmail was limiting the download speed of the test account, as for Outlook for Mac, so its first sync is not directly comparable. Apple Mail runs the test account in the same process as other accounts on the measuring Mac, so its memory and processor use were not measured.",
+      "offlineShort": "Not checked"
     }
   ]
 }
