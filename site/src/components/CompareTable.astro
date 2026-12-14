@@ -13,7 +13,8 @@ interface Entry {
   machine: { cpu: string; ramGB: number; os: string };
   note?: string;
   metrics: {
-    firstSyncSeconds: number;
+    firstSyncSeconds: number | null;
+    firstSyncUnfinished?: { afterSeconds: number; networkMiB: number };
     memory: { medianMiB: number | null; activityMonitor?: { medianMiB: number } } | null;
     idleCpu: { percentOfOneCore: number | null; activityMonitorPercent?: number } | null;
     diskMiB: number;
@@ -81,7 +82,11 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
                 {e.app} <span class="ver">{e.version}</span>
               </td>
               <td>{e.offlineShort ?? e.offline}</td>
-              <td class="num">{time(e.metrics.firstSyncSeconds)}</td>
+              <td class="num">
+                {e.metrics.firstSyncUnfinished
+                  ? `not finished after ${(e.metrics.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h`
+                  : time(e.metrics.firstSyncSeconds ?? 0)}
+              </td>
               <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
               <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
               <td class="num">{n(e.metrics.diskMiB, "MiB")}</td>

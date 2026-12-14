@@ -174,15 +174,17 @@ NoMailer is compared with Apple Mail, Thunderbird and Outlook for Mac under deci
 
 <!-- compare:results -->
 Mailbox: a Gmail account used only for testing, holding 17,682 messages in all: 10,000 synthetic ones added for the comparison in the Inbox and 4 labels (193 with an attachment, 374.4 MiB) and the rest from earlier tests.
-Measured 2026-12-13 on Apple M4 Pro, 24 GB of memory, macOS 27.3.
+Measured 2026-12-13, 2026-12-14 on Apple M4 Pro, 24 GB of memory, macOS 27.3.
 
 | App | Kept offline by default | First sync (one run) | Memory after sync (median of 3) | Idle processor use (10 min, one core) | Data on disk | App size |
 |---|---|---|---|---|---|---|
 | NoMailer 0.1.32 | Headers; bodies of the last 3 months | 344 s | 126.6 MiB | 0.8 % | 120.1 MiB | 64 MiB |
 | Thunderbird 162.0 | Every message | 2,723.9 s | 1,510.1 MiB | 0.3 % | 2,507.4 MiB | 556.3 MiB |
+| Outlook for Mac 16.115.3 | Part of the mail (93 MiB downloaded) | 1,220.9 s | 323.8 MiB | 0.16 % | not measured | 1,536.2 MiB |
 
 - NoMailer: Keeps offline: headers of every folder and message bodies of the last 3 months, up to 2 GiB (the default); on Gmail, only All Mail, Trash and Spam (D81). With every process macOS holds it responsible for, as Activity Monitor groups them: 145.2 MiB and 0.8 % idle. Second run on the same day; the first sync of the first run took 336.7 s.
 - Thunderbird: Keeps offline: every message of every folder (the default, messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail. With every process macOS holds it responsible for, as Activity Monitor groups them: 1,571.5 MiB and 0.3 % idle. Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step.
+- Outlook for Mac: Keeps offline: not every message: it downloaded about 93 MiB in all over IMAP, against about 922 MB on the server; which messages it keeps was not checked. With every process macOS holds it responsible for, as Activity Monitor groups them: 359.4 MiB and 0.16 % idle. Connected to Gmail over IMAP from this Mac, not through a Microsoft service. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short; the download ran at about 35 KB/s for most of it. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured.
 <!-- /compare:results -->
 
 ### Method

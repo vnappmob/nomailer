@@ -48,7 +48,7 @@ function parseArgs(argv) {
   const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, process: true };
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
     "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
-    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note" };
+    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
@@ -58,6 +58,7 @@ function parseArgs(argv) {
     else throw new Error(`unknown argument ${k}`);
   }
   for (const k of ["port", "quiet", "samples", "sampleGap", "idle"]) a[k] = Number(a[k]);
+  if (a.maxSync !== undefined) a.maxSync = Number(a.maxSync);
   return a;
 }
 
@@ -234,11 +235,21 @@ async function measure(a) {
     log(`first connection to port ${a.port}; sync started`);
   }
 
-  // End: data and network both still for --quiet seconds.
+  // --started-at replaces the start signal by a time seen otherwise (an ISO time),
+  // for a run restarted while the sync was already under way.
+  if (a.startedAt) {
+    t0 = Date.parse(a.startedAt);
+    if (Number.isNaN(t0)) throw new Error("--started-at needs an ISO time");
+    log(`start set to ${new Date(t0).toISOString()}`);
+  }
+
+  // End: data and network both still for --quiet seconds, or --max-sync seconds
+  // after the start, when the sync is recorded as not finished.
   let lastChange = Date.now();
   let lastSize = dataDir ? duBytes(dataDir) : 0;
   let lastNet = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
   let lastLog = 0;
+  let unfinished = null;
   for (;;) {
     await sleep(2000);
     const size = dataDir ? duBytes(dataDir) : 0;
@@ -252,9 +263,13 @@ async function measure(a) {
       lastLog = Date.now();
     }
     if (Date.now() - lastChange >= a.quiet * 1000) break;
+    if (a.maxSync && Date.now() - t0 >= a.maxSync * 1000) {
+      unfinished = { afterSeconds: Math.round((Date.now() - t0) / 1000), networkMiB: mib(net) };
+      break;
+    }
   }
-  const syncSeconds = Math.round((lastChange - t0) / 100) / 10;
-  log(`first sync ${syncSeconds} s`);
+  const syncSeconds = unfinished ? null : Math.round((lastChange - t0) / 100) / 10;
+  log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
   loads.push(load());
 
   // Memory, then idle processor use.
@@ -308,6 +323,7 @@ async function measure(a) {
     load: loads,
     metrics: {
       firstSyncSeconds: syncSeconds,
+      ...(unfinished ? { firstSyncUnfinished: unfinished } : {}),
       firstSyncRuns: 1,
       memory,
       idleCpu: idle,
@@ -356,7 +372,7 @@ function updateDoc() {
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
   const rows = entries.map((e) => {
     const m = e.metrics;
-    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${m.firstSyncUnfinished ? `not finished after ${(m.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h` : num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
   });
   const mb = data.mailbox;
   const lines = [

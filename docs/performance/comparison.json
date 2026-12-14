@@ -180,6 +180,71 @@
       },
       "note": "Second run on the same day; the first sync of the first run took 336.7 s.",
       "offlineShort": "Headers; bodies of the last 3 months"
+    },
+    {
+      "app": "Outlook for Mac",
+      "version": "16.115.3",
+      "build": "16.115.26112915",
+      "offline": "not every message: it downloaded about 93 MiB in all over IMAP, against about 922 MB on the server; which messages it keeps was not checked",
+      "measured": "2026-12-14",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        3.04,
+        2.19,
+        4.02,
+        1
+      ],
+      "metrics": {
+        "firstSyncSeconds": 1220.9,
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": 323.8,
+          "samplesMiB": [
+            323.8,
+            323.8,
+            323.8
+          ],
+          "processes": [
+            "Microsoft Outlook"
+          ],
+          "activityMonitor": {
+            "medianMiB": 359.4,
+            "samplesMiB": [
+              359.4,
+              359.4,
+              359.4
+            ],
+            "processes": [
+              "CredentialProviderExtensionHelp",
+              "com.apple.SafariPlatformSupport",
+              "MTLCompilerService",
+              "SpeechSynthesisServerXPC",
+              "SetStoreUpdateService",
+              "Microsoft Outlook"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.16,
+          "activityMonitorPercent": 0.16,
+          "seconds": 600
+        },
+        "diskMiB": null,
+        "appMiB": 1536.2
+      },
+      "method": {
+        "start": "first connection to port 993",
+        "quietSeconds": 60,
+        "endSignal": "network still",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "offlineShort": "Part of the mail (93 MiB downloaded)",
+      "note": "Connected to Gmail over IMAP from this Mac, not through a Microsoft service. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short; the download ran at about 35 KB/s for most of it. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured."
     }
   ]
 }
