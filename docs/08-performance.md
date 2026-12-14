@@ -192,15 +192,21 @@ No results are recorded yet.
 
 ### How to reproduce
 
-The server and account come from the environment, as for the opt-in IMAP tests (`NOMAILER_DEV_IMAP_HOST`, `NOMAILER_DEV_IMAP_PORT`, `NOMAILER_DEV_IMAP_USER`, `NOMAILER_DEV_IMAP_PASSWORD`); use a test mailbox only.
+The server and account come from the environment, as for the opt-in tests; use a test mailbox only. Over JMAP: `NOMAILER_DEV_URL`, `NOMAILER_DEV_USER`, `NOMAILER_DEV_PASSWORD`; over IMAP: `NOMAILER_DEV_IMAP_HOST`, `NOMAILER_DEV_IMAP_PORT`, `NOMAILER_DEV_IMAP_USER`, `NOMAILER_DEV_IMAP_PASSWORD`. Both seed the same messages, so the mailbox can be seeded over one protocol and measured over both.
 
 ```bash
-node scripts/compare-mailbox.mjs plan --record     # what will be appended, and record it
-node scripts/compare-mailbox.mjs seed              # resumable; --pace <ms> slows it down
-node scripts/compare-mailbox.mjs status --record   # what the account holds, recorded
-node scripts/compare-apps.mjs measure --app NoMailer --bundle <NoMailer.app> --data <data dir> --offline "<policy>" --settle 360 --user-idle 60
-node scripts/compare-apps.mjs measure --app "Apple Mail" --bundle /System/Applications/Mail.app --new-folder-in ~/Library/Mail/V* --no-process --offline "<policy>"
-node scripts/compare-mailbox.mjs clean             # deletes the seeded messages and folders
+node scripts/compare-mailbox.mjs plan --record           # what will be added, and record it
+node scripts/compare-mailbox.mjs status --jmap           # what the account holds before the seeding
+node scripts/compare-mailbox.mjs seed --jmap             # resumable; without --jmap it uses IMAP APPEND
+node scripts/compare-mailbox.mjs status --jmap --record  # what the account holds, recorded
+# JMAP round, three runs per app, each with a fresh profile (--sync-only skips memory and idle use):
+node scripts/compare-apps.mjs measure --app NoMailer --round JMAP --bundle <NoMailer.app> --data <data dir> --offline "<policy>" --port 443 --server-env NOMAILER_DEV_URL --settle 360 --user-idle 60
+node scripts/compare-apps.mjs measure --app NoMailer --round JMAP --bundle <NoMailer.app> --data <data dir> --offline "<policy>" --port 443 --server-env NOMAILER_DEV_URL --sync-only
+# IMAP round:
+node scripts/compare-apps.mjs measure --app Thunderbird --round IMAP --bundle /Applications/Thunderbird.app --data <profile dir> --offline "<policy>" --server-env NOMAILER_DEV_IMAP_HOST --settle 360 --user-idle 60
+node scripts/compare-apps.mjs measure --app "Apple Mail" --round IMAP --bundle /System/Applications/Mail.app --new-folder-in ~/Library/Mail/V* --no-process --offline "<policy>"
+node scripts/compare-apps.mjs --update-doc               # rewrites the tables above
+node scripts/compare-mailbox.mjs clean --jmap            # deletes the seeded messages and folders
 ```
 
-Load the variables of the test account first. Start `measure` before the account is added; it waits for the app and the first connection, then needs about 15 minutes after the first sync for the memory and idle samples, and with `--settle` the time the app's background work takes as well. `--port <n>` sets the port whose first connection starts the timing (993 by default), `--quiet <s>` lengthens the stillness that ends the first sync, `--max-sync <s>` caps it, and `--started-at <time>` sets the start by hand for a run restarted during the sync; the header of `scripts/compare-apps.mjs` describes every option.
+Load the variables of the test account first. Start `measure` before the account is added; it waits for the app and its first connection to the test server (`--server-env` names the variable that holds the server's address; it is resolved at the start and never printed or recorded), then needs about 40 minutes after the first sync for the memory samples and the three idle windows, and with `--settle` the time the app's background work takes as well. Each `measure` adds one run to the app's row; `--variant <text>` makes a second row for the same app, such as NoMailer keeping every message offline, and `--run <n>` measures run n again. `--port <n>` sets the port whose first connection starts the timing (993 by default), `--quiet <s>` lengthens the stillness that ends the first sync, `--max-sync <s>` caps it, and `--started-at <time>` sets the start by hand for a run restarted during the sync; the header of `scripts/compare-apps.mjs` describes every option.
