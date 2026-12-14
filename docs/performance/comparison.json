@@ -1,0 +1,285 @@
+{
+  "about": "Comparison with other mail apps (D107). Written by scripts/compare-apps.mjs and scripts/compare-mailbox.mjs; do not edit by hand.",
+  "mailbox": {
+    "generator": "scripts/compare-mailbox.mjs seed --count 10000 --seed 1",
+    "messages": 10000,
+    "withAttachment": 193,
+    "sizeMiB": 374.4,
+    "spanDays": 730,
+    "newest": "2026-12-13",
+    "folders": [
+      {
+        "name": "INBOX",
+        "messages": 4000
+      },
+      {
+        "name": "perfcmp Archive",
+        "messages": 3000
+      },
+      {
+        "name": "perfcmp Projects",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Newsletters",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Receipts",
+        "messages": 500
+      }
+    ],
+    "recorded": "2026-12-13",
+    "provider": "Gmail",
+    "serverMessages": 17682,
+    "seededOnServer": 10000,
+    "serverUsedMB": 922
+  },
+  "entries": [
+    {
+      "app": "Thunderbird",
+      "version": "162.0",
+      "build": "16226.12.3",
+      "offline": "every message of every folder (the default, messages kept on this computer), with a search index; on Gmail each label is a folder, so a message with a label is stored again under All Mail",
+      "measured": "2026-12-13",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        2.62,
+        1.62,
+        1.41,
+        2.08
+      ],
+      "metrics": {
+        "firstSyncSeconds": 2723.9,
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": 1510.1,
+          "samplesMiB": [
+            1510.1,
+            1510.1,
+            1510.1
+          ],
+          "processes": [
+            "plugin-container",
+            "plugin-container",
+            "plugin-container",
+            "plugin-container",
+            "Thunderbird GPU Helper",
+            "crashhelper",
+            "thunderbird"
+          ],
+          "activityMonitor": {
+            "medianMiB": 1571.5,
+            "samplesMiB": [
+              1571.5,
+              1571.5,
+              1571.5
+            ],
+            "processes": [
+              "plugin-container",
+              "plugin-container",
+              "com.apple.SafariPlatformSupport",
+              "MTLCompilerService",
+              "VTDecoderXPCService",
+              "plugin-container",
+              "plugin-container",
+              "Thunderbird GPU Helper",
+              "SetStoreUpdateService",
+              "crashhelper",
+              "thunderbird"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.3,
+          "activityMonitorPercent": 0.3,
+          "seconds": 600
+        },
+        "diskMiB": 2507.4,
+        "appMiB": 556.3
+      },
+      "method": {
+        "start": "first connection to port 993",
+        "quietSeconds": 60,
+        "endSignal": "data and network still",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "note": "Google Calendar and Contacts were also switched on when the account was added (under 2 MB of their data). The first sync starts at the first IMAP connection, which came before the Google sign-in was finished, so it includes about a minute of that step.",
+      "offlineShort": "Every message"
+    },
+    {
+      "app": "NoMailer",
+      "version": "0.1.32 + idle CPU fix (main at fa9857e, unreleased)",
+      "build": "fa9857e",
+      "offline": "headers of every folder and message bodies of the last 3 months, up to 2 GiB (the default); on Gmail, only All Mail, Trash and Spam (D81)",
+      "offlineShort": "Headers; bodies of the last 3 months",
+      "measured": "2026-12-14",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        1.58,
+        2.03
+      ],
+      "metrics": {
+        "firstSyncSeconds": 344,
+        "firstSyncFlag": "0.1.32 run",
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": 133.8,
+          "samplesMiB": [
+            259.6,
+            133.5,
+            133.8
+          ],
+          "processes": [
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.GPU",
+            "nomailer-desktop"
+          ],
+          "activityMonitor": {
+            "medianMiB": 161.6,
+            "samplesMiB": [
+              287.4,
+              161.3,
+              161.6
+            ],
+            "processes": [
+              "com.apple.SafariPlatformSupport",
+              "com.apple.audio.SandboxHelper",
+              "com.apple.WebKit.Networking",
+              "com.apple.WebKit.WebContent",
+              "com.apple.WebKit.GPU",
+              "SetStoreUpdateService",
+              "nomailer-desktop"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.17,
+          "activityMonitorPercent": 0.17,
+          "seconds": 602
+        },
+        "diskMiB": 120.1,
+        "appMiB": 64
+      },
+      "method": {
+        "start": "first connection to port 993 (the first sync is that of the 0.1.32 run)",
+        "quietSeconds": 60,
+        "endSignal": "data and network still",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for",
+        "idle": "window in front; started 7,644 s after the start, once the data and the network had been still for 360 s; not checked for keyboard or mouse input"
+      },
+      "note": "A release build of main at fa9857e, after 0.1.32; not released yet. It ran with its own bundle identifier; its app size is that of the 0.1.32 release bundle (this build, for Apple silicon only, is 32 MiB). First sync: the 0.1.32 run's, since the sync code did not change; this run's took 2,817 s while Gmail was limiting the test account. Idle processor use: the window was in front and the background work had ended, but the machine was not checked for input during those 10 minutes, and the two windows that were checked were dropped because the machine was used; anything else in that window could only add work, so 0.17 % is an upper bound. Card perf-02 measured 0.15 % for the same code with the window in front and untouched. The first memory sample, 60 s after the window came back to the front, was a short peak of the web engine's processes; the median leaves it out. The 0.1.32 release measured on 2026-12-13: 126.6 MiB, 0.8 % idle (145.2 MiB and 0.8 % grouped), 120.1 MiB on disk."
+    },
+    {
+      "app": "Outlook for Mac",
+      "version": "16.115.3",
+      "build": "16.115.26112915",
+      "offline": "not every message: it downloaded about 93 MiB in all over IMAP, against about 922 MB on the server; which messages it keeps was not checked",
+      "measured": "2026-12-14",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        3.04,
+        2.19,
+        4.02,
+        1
+      ],
+      "metrics": {
+        "firstSyncSeconds": 1220.9,
+        "firstSyncRuns": 1,
+        "memory": {
+          "medianMiB": 323.8,
+          "samplesMiB": [
+            323.8,
+            323.8,
+            323.8
+          ],
+          "processes": [
+            "Microsoft Outlook"
+          ],
+          "activityMonitor": {
+            "medianMiB": 359.4,
+            "samplesMiB": [
+              359.4,
+              359.4,
+              359.4
+            ],
+            "processes": [
+              "CredentialProviderExtensionHelp",
+              "com.apple.SafariPlatformSupport",
+              "MTLCompilerService",
+              "SpeechSynthesisServerXPC",
+              "SetStoreUpdateService",
+              "Microsoft Outlook"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.16,
+          "activityMonitorPercent": 0.16,
+          "seconds": 600
+        },
+        "diskMiB": null,
+        "appMiB": 1536.2,
+        "firstSyncFlag": "Gmail was limiting the test account"
+      },
+      "method": {
+        "start": "first connection to port 993",
+        "quietSeconds": 60,
+        "endSignal": "network still",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "offlineShort": "Part of the mail (93 MiB downloaded)",
+      "note": "Connected to Gmail over IMAP from this Mac, not through a Microsoft service. Gmail was limiting the download speed of the test account while it was measured (about 35 KB/s for most of the sync; other connections to the account were slow at the same time), after earlier runs had downloaded the mailbox, so its first sync is not directly comparable with the other apps'. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured."
+    },
+    {
+      "app": "Apple Mail",
+      "version": "16.0",
+      "build": "3901.300.60.1.1",
+      "offline": "not checked: it stored 310 MiB for a mailbox of about 922 MB on the server",
+      "measured": "2026-12-14",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "load": [
+        3.21,
+        1.74
+      ],
+      "metrics": {
+        "firstSyncSeconds": 2269.8,
+        "firstSyncRuns": 1,
+        "memory": null,
+        "idleCpu": null,
+        "diskMiB": 310.4,
+        "appMiB": 12.9,
+        "firstSyncFlag": "Gmail was limiting the test account"
+      },
+      "method": {
+        "start": "new data folder",
+        "quietSeconds": 300,
+        "endSignal": "data still",
+        "memory": "not measured"
+      },
+      "note": "Measured while Gmail was limiting the download speed of the test account, as for Outlook for Mac, so its first sync is not directly comparable. Apple Mail runs the test account in the same process as other accounts on the measuring Mac, so its memory and processor use were not measured.",
+      "offlineShort": "Not checked"
+    }
+  ]
+}

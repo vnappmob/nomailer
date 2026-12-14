@@ -1,0 +1,128 @@
+---
+// The comparison with other mail apps (D107), read at build time from
+// docs/performance/comparison.json, which scripts/compare-apps.mjs writes. Nothing here measures or
+// changes a number; it only picks and formats.
+import data from "../../../docs/performance/comparison.json";
+
+interface Entry {
+  app: string;
+  version: string;
+  offline: string;
+  offlineShort?: string;
+  measured: string;
+  machine: { cpu: string; ramGB: number; os: string };
+  note?: string;
+  metrics: {
+    firstSyncSeconds: number | null;
+    firstSyncUnfinished?: { afterSeconds: number; networkMiB: number };
+    firstSyncFlag?: string;
+    memory: { medianMiB: number | null; activityMonitor?: { medianMiB: number } } | null;
+    idleCpu: { percentOfOneCore: number | null; activityMonitorPercent?: number } | null;
+    diskMiB: number;
+    appMiB: number;
+  };
+}
+interface Mailbox {
+  messages: number;
+  withAttachment: number;
+  sizeMiB: number;
+  folders: { name: string; messages: number }[];
+  serverMessages?: number;
+}
+
+const order = ["NoMailer", "Apple Mail", "Thunderbird", "Outlook for Mac"];
+const entries = ([...(data.entries as Entry[])]).sort((a, b) => order.indexOf(a.app) - order.indexOf(b.app));
+const mailbox = data.mailbox as Mailbox | null;
+const n = (x: number | undefined | null, unit: string) =>
+  x === null || x === undefined ? "not measured" : `${x.toLocaleString("en-US")} ${unit}`;
+const time = (s: number) => (s >= 120 ? `${(s / 60).toFixed(1)} min` : `${s} s`);
+// The Activity Monitor grouping adds shared system services (D107); it goes in the notes.
+const grouped = (e: Entry) => {
+  const g = e.metrics.memory?.activityMonitor;
+  if (!g) return "";
+  const cpu = e.metrics.idleCpu?.activityMonitorPercent;
+  return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
+};
+const notes = entries
+  .map((e) => ({ app: e.app, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note].filter(Boolean).join(" ") }))
+  .filter((x) => x.text);
+const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
+---
+
+{entries.length === 0 && <p>No comparison has been recorded yet.</p>}
+{
+  entries.length > 0 && (
+    <>
+      <p>
+        {mailbox && (
+          <>
+            The test mailbox, a Gmail account used only for testing, held{" "}
+            {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages:{" "}
+            {mailbox.messages.toLocaleString("en-US")} synthetic ones added for this comparison ({mailbox.withAttachment} with an
+            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest from earlier tests.{" "}
+          </>
+        )}
+        Measured {dates} on {entries[0].machine.cpu}, {entries[0].machine.ramGB} GB of memory, {entries[0].machine.os}.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>App</th>
+            <th>Keeps offline by default</th>
+            <th class="num">First sync</th>
+            <th class="num">Memory</th>
+            <th class="num">Idle processor</th>
+            <th class="num">Data on disk</th>
+            <th class="num">App size</th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.map((e) => (
+            <tr>
+              <td>
+                {e.app} <span class="ver">{e.version}</span>
+              </td>
+              <td>{e.offlineShort ?? e.offline}</td>
+              <td class="num">
+                {e.metrics.firstSyncUnfinished
+                  ? `not finished after ${(e.metrics.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h`
+                  : time(e.metrics.firstSyncSeconds ?? 0)}
+                {e.metrics.firstSyncFlag && <span class="flag">{e.metrics.firstSyncFlag}</span>}
+              </td>
+              <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
+              <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
+              <td class="num">{n(e.metrics.diskMiB, "MiB")}</td>
+              <td class="num">{n(e.metrics.appMiB, "MiB")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {notes.length > 0 && (
+        <ul>
+          {notes.map((x) => (
+            <li>
+              {x.app}: {x.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  )
+}
+
+<style>
+  .num {
+    text-align: end;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .ver {
+    color: var(--sl-color-gray-3);
+  }
+  .flag {
+    display: block;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    white-space: normal;
+  }
+</style>
