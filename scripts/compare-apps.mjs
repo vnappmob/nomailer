@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Measures one mail app from outside, for the comparison with other mail apps
-// (D107, card perf-05), and records the result in docs/performance/comparison.json.
+// (D107, D108; cards perf-05, perf-06), and records the result in docs/performance/comparison.json.
 // macOS only. It never drives the app and never reads its data: it reads directory
 // sizes (`du`), process counters (scripts/compare-procinfo.c), network counters
 // (`nettop`) and the version in the app bundle's Info.plist.
@@ -439,7 +439,7 @@ async function measure(a) {
 function record(entry) {
   const data = fs.existsSync(resultsFile)
     ? JSON.parse(fs.readFileSync(resultsFile, "utf8"))
-    : { about: "Comparison with other mail apps (D107). Written by scripts/compare-apps.mjs; do not edit by hand.", mailbox: null, entries: [] };
+    : { about: "Comparison with other mail apps (D107, D108). Written by scripts/compare-apps.mjs and scripts/compare-mailbox.mjs; do not edit by hand.", mailbox: null, entries: [] };
   data.entries = data.entries.filter((e) => e.app !== entry.app);
   data.entries.push(entry);
   fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
@@ -468,7 +468,7 @@ function updateDoc() {
   const mb = data.mailbox;
   const lines = [
     mb
-      ? `Mailbox: a Gmail account used only for testing, holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} labels (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and the rest from earlier tests.`
+      ? `Mailbox: a test mailbox holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} other folders (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.`
       : "",
     entries[0]
       ? `Measured ${[...new Set(entries.map((e) => e.measured))].join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`
@@ -482,7 +482,10 @@ function updateDoc() {
     .map((e) => [e.app, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note].filter(Boolean))
     .filter((n) => n.length > 1)
     .map(([app, ...text]) => `- ${app}: ${text.join(" ")}`);
-  const block = [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
+  const block =
+    entries.length === 0
+      ? "No results are recorded yet."
+      : [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
   const doc = fs.readFileSync(docFile, "utf8");
   const re = /(<!-- compare:results -->\n)[\s\S]*?(\n<!-- \/compare:results -->)/;
   if (!re.test(doc)) throw new Error("compare:results markers not found");
