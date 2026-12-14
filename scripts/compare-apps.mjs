@@ -6,9 +6,10 @@
 // (`nettop`) and the version in the app bundle's Info.plist.
 //
 //   node scripts/compare-apps.mjs measure --app <name> --bundle <App.app>
-//        (--data <dir> | --new-folder-in <dir>) --offline <text>
-//        [--start connection|data] [--port 993] [--no-process] [--quiet 60]
-//        [--samples 3] [--sample-gap 60] [--idle 600] [--settle <s>] [--user-idle <s>] [--note <text>] [--dry-run]
+//        (--data <dir> | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
+//        [--start connection|data|network] [--started-at <ISO time>] [--port 993] [--no-process]
+//        [--quiet 60] [--max-sync <s>] [--samples 3] [--sample-gap 60] [--idle 600]
+//        [--settle <s>] [--user-idle <s>] [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--offline-short <text>] [--note <text>]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
@@ -462,7 +463,7 @@ function updateDoc() {
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
   const rows = entries.map((e) => {
     const m = e.metrics;
-    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${m.firstSyncUnfinished ? `not finished after ${(m.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h` : num(m.firstSyncSeconds, "s")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${m.firstSyncUnfinished ? `not finished after ${(m.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h` : num(m.firstSyncSeconds, "s")}${m.firstSyncFlag ? ` (${m.firstSyncFlag})` : ""} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
   });
   const mb = data.mailbox;
   const lines = [

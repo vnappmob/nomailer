@@ -15,6 +15,7 @@ interface Entry {
   metrics: {
     firstSyncSeconds: number | null;
     firstSyncUnfinished?: { afterSeconds: number; networkMiB: number };
+    firstSyncFlag?: string;
     memory: { medianMiB: number | null; activityMonitor?: { medianMiB: number } } | null;
     idleCpu: { percentOfOneCore: number | null; activityMonitorPercent?: number } | null;
     diskMiB: number;
@@ -86,6 +87,7 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
                 {e.metrics.firstSyncUnfinished
                   ? `not finished after ${(e.metrics.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h`
                   : time(e.metrics.firstSyncSeconds ?? 0)}
+                {e.metrics.firstSyncFlag && <span class="flag">{e.metrics.firstSyncFlag}</span>}
               </td>
               <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
               <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
@@ -117,5 +119,11 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
   .ver {
     color: var(--sl-color-gray-3);
     white-space: nowrap;
+  }
+  .flag {
+    display: block;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    white-space: normal;
   }
 </style>

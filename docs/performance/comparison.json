@@ -235,7 +235,8 @@
           "seconds": 600
         },
         "diskMiB": null,
-        "appMiB": 1536.2
+        "appMiB": 1536.2,
+        "firstSyncFlag": "Gmail was limiting the test account"
       },
       "method": {
         "start": "first connection to port 993",
@@ -244,7 +245,7 @@
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
       "offlineShort": "Part of the mail (93 MiB downloaded)",
-      "note": "Connected to Gmail over IMAP from this Mac, not through a Microsoft service. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short; the download ran at about 35 KB/s for most of it. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured."
+      "note": "Connected to Gmail over IMAP from this Mac, not through a Microsoft service. Gmail was limiting the download speed of the test account while it was measured (about 35 KB/s for most of the sync; other connections to the account were slow at the same time), after earlier runs had downloaded the mailbox, so its first sync is not directly comparable with the other apps'. The timing was started by hand at the first IMAP connection after a first start signal failed, so the first sync may be a few minutes short. Its data folder is in an app group container that macOS does not let other processes read, so its size on disk was not measured."
     }
   ]
 }
