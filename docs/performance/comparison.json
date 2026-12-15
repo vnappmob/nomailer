@@ -56,15 +56,15 @@
       "metrics": {
         "firstSyncSeconds": 505.8,
         "firstSync": {
-          "runs": 1,
-          "finishedRuns": 1,
+          "runs": 2,
+          "finishedRuns": 2,
           "medianSeconds": 505.8,
-          "minSeconds": 505.8,
+          "minSeconds": 481.4,
           "maxSeconds": 505.8
         },
         "receivedMiB": {
           "median": 109.2,
-          "min": 109.2,
+          "min": 109.1,
           "max": 109.2
         },
         "memory": {
@@ -136,9 +136,6 @@
       "method": {
         "start": "first connection to the test server on port 443",
         "quietSeconds": 60,
-        "idleAfterStillSeconds": 360,
-        "idleStartedAfterSeconds": 3963,
-        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
         "endSignal": "data and network still",
         "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
@@ -162,6 +159,17 @@
             1.18,
             1.3,
             1.71
+          ]
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-15",
+          "firstSyncSeconds": 481.4,
+          "receivedMiB": 109.1,
+          "diskMiBAtSyncEnd": 203.1,
+          "load": [
+            3.11,
+            1.19
           ]
         }
       ]
