@@ -200,11 +200,19 @@
         "cores": 12
       },
       "metrics": {
-        "firstSyncSeconds": null,
+        "firstSyncSeconds": 5132,
         "firstSync": {
-          "runs": 0,
-          "finishedRuns": 0,
-          "excludedRuns": 1
+          "runs": 1,
+          "finishedRuns": 1,
+          "excludedRuns": 1,
+          "medianSeconds": 5132,
+          "minSeconds": 5132,
+          "maxSeconds": 5132
+        },
+        "receivedMiB": {
+          "median": 658.4,
+          "min": 658.4,
+          "max": 658.4
         },
         "memory": {
           "medianMiB": 147.6,
@@ -275,14 +283,10 @@
       "method": {
         "start": "first connection to the test server on port 443",
         "quietSeconds": 60,
-        "idleAfterStillSeconds": 360,
-        "idleStartedAfterSeconds": 8052,
-        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
         "endSignal": "data and network still",
         "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). Offline mail is set to All and No limit in Settings right after the account is added, within the timed sync. The server's empty Templates folder is not stored, by design (D62).",
       "measured": "2026-12-15",
       "runs": [
         {
@@ -303,6 +307,17 @@
             2.36
           ],
           "syncExcluded": "Offline mail was set to All and No limit about 8 minutes after the sync started, when the default sync had nearly finished; its first sync and bytes are left out of the median, its memory and idle processor use are kept."
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-15",
+          "firstSyncSeconds": 5132,
+          "receivedMiB": 658.4,
+          "diskMiBAtSyncEnd": 923.1,
+          "load": [
+            8.48,
+            1.36
+          ]
         }
       ]
     }
