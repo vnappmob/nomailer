@@ -6,7 +6,7 @@
 // (`nettop`) and the version in the app bundle's Info.plist.
 //
 //   node scripts/compare-apps.mjs measure --app <name> --round JMAP|IMAP [--variant <text>] --bundle <App.app>
-//        (--data <dir> | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
+//        (--data <dir> [--data <dir>] | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
 //        [--start connection|data|network] [--server-env <VAR>] [--port 993] [--started-at <ISO time>]
 //        [--run <n>] [--sync-only] [--no-process] [--quiet 60] [--max-sync <s>] [--samples 3]
 //        [--sample-gap 60] [--idle 600] [--idle-windows 3] [--settle <s>] [--user-idle <s>]
@@ -88,6 +88,7 @@ function parseArgs(argv) {
     else if (k === "--dry-run") a.dryRun = true;
     else if (k === "--no-data") a.noData = true;
     else if (k === "--sync-only") a.syncOnly = true;
+    else if (k === "--data") (a.data ??= []).push(argv[++i]);
     else if (take[k]) a[take[k]] = argv[++i];
     else throw new Error(`unknown argument ${k}`);
   }
@@ -147,11 +148,17 @@ function plist(bundle, key) {
   return sh("plutil", ["-extract", key, "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")]);
 }
 
-function duBytes(dir) {
-  if (!fs.existsSync(dir)) return 0;
-  // -k: kilobytes allocated on disk; -x: stay on this file system.
-  const r = spawnSync("du", ["-skx", dir], { encoding: "utf8" });
-  return Number(r.stdout.split("\t")[0] || 0) * 1024;
+function duBytes(dirs) {
+  let total = 0;
+  for (const dir of [dirs].flat()) {
+    if (!fs.existsSync(dir)) continue;
+    // -k: kilobytes allocated on disk; -x: stay on this file system.
+    const r = spawnSync("du", ["-skx", dir], { encoding: "utf8" });
+    // An app's sandbox container needs Full Disk Access; a partial count would be wrong.
+    if (/Operation not permitted|Permission denied/.test(r.stderr)) throw new Error(`du cannot read all of ${dir}; give the terminal Full Disk Access`);
+    total += Number(r.stdout.split("\t")[0] || 0) * 1024;
+  }
+  return total;
 }
 
 /**
@@ -346,7 +353,7 @@ async function measureRun(a, traffic) {
   }
 
   // Start signal.
-  let dataDir = a.data ? path.resolve(a.data) : null;
+  let dataDir = a.data ? a.data.map((d) => path.resolve(d)) : null;
   let t0;
   if (a.newFolderIn) {
     const before = new Set(listDirs(a.newFolderIn));
