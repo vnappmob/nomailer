@@ -1,5 +1,43 @@
 {
   "about": "Comparison with other mail apps (D107, D108). Written by scripts/compare-apps.mjs and scripts/compare-mailbox.mjs; do not edit by hand.",
-  "mailbox": null,
+  "mailbox": {
+    "generator": "scripts/compare-mailbox.mjs seed --count 10000 --seed 1",
+    "messages": 10000,
+    "withAttachment": 193,
+    "sizeMiB": 374.4,
+    "spanDays": 730,
+    "newest": "2026-12-14",
+    "folders": [
+      {
+        "name": "INBOX",
+        "messages": 4000
+      },
+      {
+        "name": "perfcmp Archive",
+        "messages": 3000
+      },
+      {
+        "name": "perfcmp Projects",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Newsletters",
+        "messages": 1250
+      },
+      {
+        "name": "perfcmp Receipts",
+        "messages": 500
+      }
+    ],
+    "recorded": "2026-12-15",
+    "provider": "Stalwart",
+    "protocol": "JMAP",
+    "serverMessages": 60006,
+    "serverMiB": 584.9,
+    "serverFolders": 31,
+    "seededOnServer": 10000,
+    "heldBeforeSeeding": 50006,
+    "serverUsedMB": null
+  },
   "entries": []
 }
