@@ -12,7 +12,7 @@
 //        [--sample-gap 60] [--idle 600] [--idle-windows 3] [--settle <s>] [--user-idle <s>]
 //        [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs annotate --app <name> --round JMAP|IMAP [--variant <text>]
-//        [--offline <text>] [--offline-short <text>] [--note <text>]
+//        [--offline <text>] [--offline-short <text>] [--note <text>] [--run <n> --exclude-sync <reason>]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
 //
@@ -22,7 +22,9 @@
 // profile and is added to the entry's runs (--run <n> replaces run n instead); the
 // entry's first sync is the median of its runs, with the minimum and maximum. D108
 // asks for three. Memory, idle processor use and disk come from the last run measured
-// without --sync-only, which skips them.
+// without --sync-only, which skips them. `annotate --run <n> --exclude-sync <reason>`
+// keeps run n with the reason but leaves its first sync and bytes out of the median,
+// for a run whose sync was not measured as the row describes.
 //
 // Start the measurement before the account is added; it waits for the app.
 // 1. First sync: from the start signal to the last change before the account's
@@ -79,7 +81,7 @@ function parseArgs(argv) {
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
     "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
     "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync", "--settle": "settle", "--user-idle": "userIdle",
-    "--round": "round", "--variant": "variant", "--server-env": "serverEnv", "--run": "run", "--idle-windows": "idleWindows" };
+    "--round": "round", "--exclude-sync": "excludeSync", "--variant": "variant", "--server-env": "serverEnv", "--run": "run", "--idle-windows": "idleWindows" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
@@ -609,7 +611,8 @@ async function measureRun(a, traffic) {
 const key = (e) => `${e.app}\u0000${e.round ?? ""}\u0000${e.variant ?? ""}`;
 
 /** The first sync of an entry from its runs: median, minimum and maximum (D108). */
-function summarize(runs) {
+function summarize(all) {
+  const runs = all.filter((r) => !r.syncExcluded);
   const done = runs.filter((r) => r.firstSyncSeconds !== null);
   const secs = done.map((r) => r.firstSyncSeconds);
   const recv = done.map((r) => r.receivedMiB).filter((x) => x !== null);
@@ -618,6 +621,7 @@ function summarize(runs) {
     firstSync: {
       runs: runs.length,
       finishedRuns: done.length,
+      ...(all.length > runs.length ? { excludedRuns: all.length - runs.length } : {}),
       ...(secs.length ? { medianSeconds: median(secs), minSeconds: Math.min(...secs), maxSeconds: Math.max(...secs) } : {}),
     },
     ...(recv.length ? { receivedMiB: { median: median(recv), min: Math.min(...recv), max: Math.max(...recv) } } : {}),
@@ -746,6 +750,13 @@ const commands = {
     if (a.offline) e.offline = a.offline;
     if (a.offlineShort) e.offlineShort = a.offlineShort;
     if (a.note) e.note = a.note;
+    if (a.excludeSync) {
+      const r = e.runs?.[Number(a.run) - 1];
+      if (!r) throw new Error(`--run ${a.run}: the entry has ${e.runs?.length ?? 0} runs`);
+      r.syncExcluded = a.excludeSync;
+      delete e.metrics.receivedMiB;
+      Object.assign(e.metrics, summarize(e.runs));
+    }
     fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
   },
   "app-size": async () => console.log(`${mib(duBytes(path.resolve(a.bundle)))} MiB`),
