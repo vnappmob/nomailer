@@ -7,7 +7,7 @@
 //
 //   node scripts/compare-apps.mjs measure --app <name> --round JMAP|IMAP [--variant <text>] --bundle <App.app>
 //        (--data <dir> [--data <dir>] | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
-//        [--start connection|data|network] [--server-env <VAR>] [--port 993] [--started-at <ISO time>]
+//        [--start connection|quiet|data|network] [--server-env <VAR>] [--port 993] [--started-at <ISO time>]
 //        [--run <n>] [--sync-only] [--no-process] [--quiet 60] [--max-sync <s>] [--samples 3]
 //        [--sample-gap 60] [--idle 600] [--idle-windows 3] [--settle <s>] [--user-idle <s>]
 //        [--note <text>] [--dry-run]
@@ -31,7 +31,11 @@
 //    data on disk and the network traffic of the app's processes both stay still
 //    for --quiet seconds. The start signal is the app's first TCP connection to
 //    --port (`--start connection`, the default), or the first change of the data
-//    (`--start data`), or, with --new-folder-in, the folder appearing. With
+//    (`--start data`), or, with --new-folder-in, the folder appearing. For an app
+//    that connects to the server before an account is added, `--start quiet` waits
+//    until the app has held no connection to it for 60 s, prints that the account
+//    can be added, and starts at the next new connection; what was seen before is
+//    recorded with the run. With
 //    --server-env <VAR>, only a connection to an address of the test server counts:
 //    VAR names an environment variable holding the server's URL or host name, which
 //    is resolved when the run starts; neither it nor its addresses are printed or
@@ -355,6 +359,7 @@ async function measureRun(a, traffic) {
   // Start signal.
   let dataDir = a.data ? a.data.map((d) => path.resolve(d)) : null;
   let t0;
+  let preAccount = null;
   if (a.newFolderIn) {
     const before = new Set(listDirs(a.newFolderIn));
     log(`${before.size} folders there before; waiting for a new one`);
@@ -391,6 +396,31 @@ async function measureRun(a, traffic) {
     }
     t0 = Date.now();
     log("network traffic started; sync started");
+  } else if (a.start === "quiet") {
+    const launched = Date.now();
+    let seen = null;
+    let lastSeen = Date.now();
+    while (Date.now() - lastSeen < 60000) {
+      const pids = tree(pid, bundle).map((p) => p.pid);
+      if (hasConnection(sockets(pids), a.port, addrs)) {
+        lastSeen = Date.now();
+        if (seen === null) {
+          seen = Math.round((lastSeen - launched) / 1000);
+          log(`a connection to ${addrs ? "the test server" : `port ${a.port}`} before any account, ${seen} s after the wait began`);
+        }
+      }
+      await sleep(250);
+    }
+    preAccount = seen === null ? { connectionSeen: false } : { connectionSeen: true, firstSecondsAfterWait: seen, lastSecondsAfterWait: Math.round((lastSeen - launched) / 1000) };
+    log("no connection to the test server for 60 s; ready for the account");
+    for (;;) {
+      const pids = tree(pid, bundle).map((p) => p.pid);
+      traffic.track(pids);
+      if (hasConnection(sockets(pids), a.port, addrs)) break;
+      await sleep(250);
+    }
+    t0 = Date.now();
+    log("new connection to the test server; sync started");
   } else if (a.start === "data") {
     const s0 = duBytes(dataDir);
     while (Math.abs(duBytes(dataDir) - s0) < 64 * 1024) await sleep(1000);
@@ -407,7 +437,7 @@ async function measureRun(a, traffic) {
     t0 = Date.now();
     log(`first connection to ${addrs ? "the test server on " : ""}port ${a.port}; sync started`);
   }
-  if (a.process && a.start !== "connection") traffic.track(tree(pid, bundle).map((p) => p.pid));
+  if (a.process && !["connection", "quiet"].includes(a.start)) traffic.track(tree(pid, bundle).map((p) => p.pid));
   traffic.start();
 
   // --started-at replaces the start signal by a time seen otherwise (an ISO time),
@@ -574,6 +604,7 @@ async function measureRun(a, traffic) {
     receivedMiB: receivedBytes === null ? null : mib(receivedBytes),
     diskMiBAtSyncEnd: syncDiskBytes === null ? null : mib(syncDiskBytes),
     ...(a.startedAt ? { startSetByHand: true } : {}),
+    ...(preAccount ? { beforeAccount: preAccount } : {}),
     load: loads,
   };
   const full = !a.syncOnly && a.process;
@@ -598,7 +629,9 @@ async function measureRun(a, traffic) {
           ? "first change of the data"
           : a.start === "network"
             ? "first network traffic of over 256 KB in 2 s after 30 s still"
-            : `first connection to ${a.serverEnv ? "the test server on " : ""}port ${a.port}`,
+            : a.start === "quiet"
+              ? `first new connection to ${a.serverEnv ? "the test server on " : ""}port ${a.port} after 60 s without one`
+              : `first connection to ${a.serverEnv ? "the test server on " : ""}port ${a.port}`,
       quietSeconds: a.quiet,
       ...(a.settle ? { idleAfterStillSeconds: a.settle, idleStartedAfterSeconds: settledAfter, ...(backgroundUnfinished ? { backgroundUnfinished: true } : {}) } : {}),
       ...(a.userIdle ? { calm: `app in front and no keyboard or mouse input for ${a.userIdle} s, for the memory samples and every idle window` } : {}),
