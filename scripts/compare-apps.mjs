@@ -36,8 +36,8 @@
 //    recorded. Without it, a connection to the port anywhere counts, which on 443
 //    includes every HTTPS connection of the app. The bytes the app's processes
 //    received from the network from the start signal to the end of the sync are
-//    recorded with it (`nettop` counts per process, summed over the processes; a
-//    process that ends keeps its count).
+//    recorded with it (one `nettop -P` running throughout, whose counts keep what
+//    closed connections moved, summed over the app's processes; needs python3).
 // 2. Memory: physical footprint summed over the app's processes (the app and every
 //    process macOS holds it responsible for, such as WebKit's helpers), --samples
 //    samples --sample-gap seconds apart; the median is kept.
@@ -61,7 +61,7 @@
 // process also serves other accounts. --new-folder-in <dir> watches <dir>/* (one
 // level of wildcard: `~/Library/Mail/V*`) for a folder that was not there when the
 // measurement started, and measures only that folder; nothing in it is opened.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import dns from "node:dns/promises";
 import fs from "node:fs";
 import os from "node:os";
@@ -152,50 +152,92 @@ function duBytes(dir) {
   return Number(r.stdout.split("\t")[0] || 0) * 1024;
 }
 
-/** Bytes in and out so far of each of the given processes, by pid. */
-function netCounters(pids) {
-  const want = new Set(pids);
-  const r = spawnSync("nettop", ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"], { encoding: "utf8" });
+/**
+ * The sockets of the given processes right now, keyed by pid and socket, with their
+ * remote end; used to see the first connection to the test server. nettop for a
+ * list of pids answers in milliseconds.
+ */
+function sockets(pids) {
   const out = new Map();
-  for (const line of r.stdout.split("\n")) {
-    const m = /^(.*)\.(\d+),(\d+),(\d+),/.exec(line);
-    if (m && want.has(Number(m[2]))) out.set(Number(m[2]), { in: Number(m[3]), out: Number(m[4]) });
+  for (const pid of pids) {
+    const r = spawnSync("nettop", ["-m", "tcp", "-L", "1", "-n", "-x", "-p", String(pid)], { encoding: "utf8" });
+    for (const line of r.stdout.split("\n")) {
+      const f = line.split(",");
+      if (f.length >= 6 && /^tcp[46] /.test(f[1])) out.set(`${pid} ${f[1]}`, { socket: f[1] });
+    }
   }
   return out;
 }
 
-/** Bytes in and out so far, summed over the given processes. */
-function netBytes(pids) {
-  let total = 0;
-  for (const c of netCounters(pids).values()) total += c.in + c.out;
-  return total;
-}
+// Runs a command under a pseudo-terminal and copies its output to stdout as it comes:
+// nettop holds its output back when it does not write to a terminal.
+const PTY_RUN = `import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except OSError:
+        break
+    if not data:
+        break
+    sys.stdout.buffer.write(data.replace(b"\\r", b""))
+    sys.stdout.buffer.flush()`;
 
 /**
- * Bytes received by a set of processes since `start()`: nettop counts per process
- * from the moment it started, so each pid's highest count is kept (a process that
- * ends keeps what it received) and the count a pid had before the start is taken off.
+ * The traffic of the app's processes. One `nettop -P` runs for the whole measurement,
+ * printing every process's bytes once a second. In that mode the counts grow from the
+ * moment nettop started and keep what closed connections moved, which a single
+ * `nettop -L 1` sample does not: it counts only the sockets still open. `track()`
+ * adds the app's pids as they appear; `start()` takes each pid's count then as its
+ * baseline, and a pid first seen later counts from zero.
  */
-class Received {
+class Traffic {
   constructor() {
-    this.base = new Map();
-    this.max = new Map();
-    this.started = false;
+    this.counts = new Map();
+    this.pids = new Set();
+    this.base = null;
+    this.proc = spawn("python3", ["-c", PTY_RUN, "nettop", "-P", "-L", "0", "-s", "1", "-x", "-J", "bytes_in,bytes_out"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let rest = "";
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const m = /^(.*)\.(\d+),(\d+),(\d+),/.exec(line);
+        if (m) this.counts.set(Number(m[2]), { in: Number(m[3]), out: Number(m[4]) });
+      }
+    });
   }
-  /** Takes counters from netCounters(); before start(), they only move the baseline. */
-  update(counters) {
-    for (const [pid, c] of counters) {
-      if (!this.started) this.base.set(pid, c.in);
-      else this.max.set(pid, Math.max(this.max.get(pid) ?? 0, c.in));
-    }
+  track(pids) {
+    for (const pid of pids) this.pids.add(pid);
+    return this;
   }
   start() {
-    this.started = true;
+    this.base = new Map();
+    for (const pid of this.pids) this.base.set(pid, this.counts.get(pid) ?? { in: 0, out: 0 });
   }
-  get bytes() {
+  #sum(f) {
     let total = 0;
-    for (const [pid, n] of this.max) total += Math.max(0, n - (this.base.get(pid) ?? 0));
+    for (const pid of this.pids) {
+      const c = this.counts.get(pid);
+      if (c) total += f(c, this.base?.get(pid) ?? { in: 0, out: 0 });
+    }
     return total;
+  }
+  /** Bytes received by the tracked processes since start(). */
+  get received() {
+    return this.#sum((c, b) => Math.max(0, c.in - b.in));
+  }
+  /** Bytes moved in both directions by the tracked processes; only ever grows. */
+  get moved() {
+    return this.#sum((c) => c.in + c.out);
+  }
+  stop() {
+    this.proc.kill();
   }
 }
 
@@ -216,15 +258,14 @@ function frontPid() {
  * is given, to one of those addresses. nettop writes the remote end as
  * `1.2.3.4:443` for IPv4 and `2001:db8::1.443` for IPv6.
  */
-function hasConnection(pids, port, addrs) {
-  for (const pid of pids) {
-    const r = spawnSync("nettop", ["-m", "tcp", "-L", "1", "-n", "-x", "-p", String(pid)], { encoding: "utf8" });
-    for (const m of r.stdout.matchAll(/(tcp[46]) [^,]*<->([^,]*),/g)) {
-      const sep = m[1] === "tcp4" ? m[2].lastIndexOf(":") : m[2].lastIndexOf(".");
-      if (sep < 0 || m[2].slice(sep + 1) !== String(port)) continue;
-      const host = m[2].slice(0, sep).replace(/%.*$/, "").toLowerCase();
-      if (!addrs || addrs.has(host) || addrs.has(host.replace(/^::ffff:/, ""))) return true;
-    }
+function hasConnection(sample, port, addrs) {
+  for (const { socket } of sample.values()) {
+    const m = /^(tcp[46]) [^,]*<->(.*)$/.exec(socket);
+    if (!m) continue;
+    const sep = m[1] === "tcp4" ? m[2].lastIndexOf(":") : m[2].lastIndexOf(".");
+    if (sep < 0 || m[2].slice(sep + 1) !== String(port)) continue;
+    const host = m[2].slice(0, sep).replace(/%.*$/, "").toLowerCase();
+    if (!addrs || addrs.has(host) || addrs.has(host.replace(/^::ffff:/, ""))) return true;
   }
   return false;
 }
@@ -270,12 +311,20 @@ const mib = (b) => Math.round((b / 1048576) * 10) / 10;
 // ---- measurement -------------------------------------------------------------
 
 async function measure(a) {
+  const traffic = new Traffic();
+  try {
+    await measureRun(a, traffic);
+  } finally {
+    traffic.stop();
+  }
+}
+
+async function measureRun(a, traffic) {
   if (!a.app || !a.round || !a.bundle || !a.offline || (!a.data && !a.newFolderIn && !a.noData)) {
     throw new Error("measure needs --app, --round, --bundle, --offline and --data, --new-folder-in or --no-data");
   }
   const addrs = a.serverEnv ? await serverAddrs(a.serverEnv) : null;
   if (addrs) log(`test server resolved (${addrs.size} addresses, not shown)`);
-  const received = new Received();
   const bundle = path.resolve(a.bundle);
   const version = plist(bundle, "CFBundleShortVersionString");
   const build = spawnSync("plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")], { encoding: "utf8" }).stdout.trim();
@@ -311,19 +360,19 @@ async function measure(a) {
     // For an app that may sync through its maker's service rather than IMAP: wait
     // until the app's network has been still for 30 s (the account not added yet),
     // then start at the first 2 s sample that moves more than 256 KB.
-    const pids = () => tree(pid, bundle).map((p) => p.pid);
-    let prev = netBytes(pids());
+    const moved = () => traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
+    let prev = moved();
     let still = Date.now();
     while (Date.now() - still < 30000) {
       await sleep(2000);
-      const n = netBytes(pids());
+      const n = moved();
       if (n - prev > 16 * 1024) still = Date.now();
       prev = n;
     }
     log("network still for 30 s; waiting for the account");
     for (;;) {
       await sleep(2000);
-      const n = netBytes(pids());
+      const n = moved();
       if (n - prev > 256 * 1024) break;
       prev = n;
     }
@@ -336,17 +385,17 @@ async function measure(a) {
     log("data changed; sync started");
   } else {
     for (;;) {
+      // The counts when the connection is seen are the baseline.
       const pids = tree(pid, bundle).map((p) => p.pid);
-      // The counters read just before the connection is seen are the baseline.
-      received.update(netCounters(pids));
-      if (hasConnection(pids, a.port, addrs)) break;
-      await sleep(500);
+      traffic.track(pids);
+      if (hasConnection(sockets(pids), a.port, addrs)) break;
+      await sleep(250);
     }
     t0 = Date.now();
     log(`first connection to ${addrs ? "the test server on " : ""}port ${a.port}; sync started`);
   }
-  if (a.process && a.start !== "connection") received.update(netCounters(tree(pid, bundle).map((p) => p.pid)));
-  received.start();
+  if (a.process && a.start !== "connection") traffic.track(tree(pid, bundle).map((p) => p.pid));
+  traffic.start();
 
   // --started-at replaces the start signal by a time seen otherwise (an ISO time),
   // for a run restarted while the sync was already under way.
@@ -360,28 +409,26 @@ async function measure(a) {
   // after the start, when the sync is recorded as not finished.
   let lastChange = Date.now();
   let lastSize = dataDir ? duBytes(dataDir) : 0;
-  let lastNet = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
+  let lastNet = a.process ? traffic.moved : 0;
   let lastLog = 0;
   let unfinished = null;
   let receivedAtChange = 0;
   for (;;) {
-    await sleep(2000);
+    await sleep(1000);
     const size = dataDir ? duBytes(dataDir) : 0;
     let net = 0;
     if (a.process) {
-      const counters = netCounters(tree(pid, bundle).map((p) => p.pid));
-      received.update(counters);
-      for (const c of counters.values()) net += c.in + c.out;
+      net = traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
     }
     // Keep-alives (IDLE, NOOP) move a few hundred bytes; 16 KB a sample is activity.
     if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) {
       lastChange = Date.now();
-      receivedAtChange = received.bytes;
+      receivedAtChange = traffic.received;
     }
     lastSize = size;
     lastNet = net;
     if (Date.now() - lastLog > 30000) {
-      log(`data ${mib(size)} MiB, received ${mib(received.bytes)} MiB, still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
+      log(`data ${mib(size)} MiB, received ${mib(traffic.received)} MiB, still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
       lastLog = Date.now();
     }
     if (Date.now() - lastChange >= a.quiet * 1000) break;
@@ -392,7 +439,7 @@ async function measure(a) {
   }
   const syncSeconds = unfinished ? null : Math.round((lastChange - t0) / 100) / 10;
   // The bytes received up to the last change, so that the still period adds nothing.
-  const receivedBytes = a.process ? (unfinished ? received.bytes : receivedAtChange) : null;
+  const receivedBytes = a.process ? (unfinished ? traffic.received : receivedAtChange) : null;
   const syncDiskBytes = dataDir ? duBytes(dataDir) : null;
   log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
   if (receivedBytes !== null) log(`received during the first sync: ${mib(receivedBytes)} MiB`);
@@ -414,7 +461,7 @@ async function measure(a) {
       while (Date.now() < until) {
         await sleep(Math.min(2000, until - Date.now()));
         const size = dataDir ? duBytes(dataDir) : 0;
-        const net = netBytes(tree(pid, bundle).map((p) => p.pid));
+        const net = traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
         if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
         lastSize = size;
         lastNet = net;
@@ -543,7 +590,7 @@ async function measure(a) {
       ...(a.settle ? { idleAfterStillSeconds: a.settle, idleStartedAfterSeconds: settledAfter, ...(backgroundUnfinished ? { backgroundUnfinished: true } : {}) } : {}),
       ...(a.userIdle ? { calm: `app in front and no keyboard or mouse input for ${a.userIdle} s, for the memory samples and every idle window` } : {}),
       endSignal: !dataDir ? "network still" : a.process ? "data and network still" : "data still",
-      received: a.process ? "bytes received by the app's processes (nettop, per process) from the start to the last change" : "not measured",
+      received: a.process ? "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change" : "not measured",
       memory: a.process ? "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for" : "not measured",
     },
     ...(a.note ? { note: a.note } : {}),
