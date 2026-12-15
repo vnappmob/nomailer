@@ -683,6 +683,8 @@ function record(entry, run, replace) {
   if (old && old.version === entry.version && old.build === entry.build) {
     runs = old.runs ?? [];
     for (const k of ["memory", "idleCpu", "idleCpuAfterSync", "diskMiB"]) if (old.metrics?.[k] !== undefined) kept[k] = old.metrics[k];
+    // A note added with annotate describes the entry, not one run, so a later run without --note keeps it.
+    if (entry.note === undefined && old.note !== undefined) entry.note = old.note;
   } else if (old) {
     log(`the recorded ${entry.app} entry is of another version; starting it again`);
   }

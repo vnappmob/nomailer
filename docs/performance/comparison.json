@@ -341,7 +341,8 @@
             1.31
           ]
         }
-      ]
+      ],
+      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). Offline mail is set to All and No limit in Settings right after the account is added, within the timed sync. The server's empty Templates folder is not stored, by design (D62)."
     },
     {
       "app": "Allodia",
@@ -476,7 +477,8 @@
             1.65
           ]
         }
-      ]
+      ],
+      "note": "In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. Its offline policy is the default and is not documented publicly."
     }
   ]
 }
