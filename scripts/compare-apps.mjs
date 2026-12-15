@@ -305,7 +305,11 @@ function machine() {
 }
 
 const load = () => Math.round(os.loadavg()[0] * 100) / 100;
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : Math.round(((s[m - 1] + s[m]) / 2) * 100) / 100;
+};
 const mib = (b) => Math.round((b / 1048576) * 10) / 10;
 
 // ---- measurement -------------------------------------------------------------
