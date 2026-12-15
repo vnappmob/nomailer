@@ -349,8 +349,8 @@
       "round": "JMAP",
       "version": "0.17.0",
       "build": "2026.1109.2024",
-      "offline": "Allodia's default; not documented publicly",
-      "offlineShort": "Default",
+      "offline": "Allodia's default, unchanged: Sync depth 6 months, Message size Any size (as its account settings show)",
+      "offlineShort": "Last 6 months",
       "machine": {
         "cpu": "Apple M4 Pro",
         "ramGB": 24,
@@ -478,7 +478,7 @@
           ]
         }
       ],
-      "note": "In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. Its offline policy is the default and is not documented publicly."
+      "note": "In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. NoMailer's default keeps the headers of every message and the contents of the last 3 months; Allodia's default sync depth is 6 months. Whether Allodia keeps the headers of messages older than 6 months is not verified."
     }
   ]
 }
