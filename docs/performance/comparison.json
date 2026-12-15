@@ -140,7 +140,7 @@
         "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32).",
+      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). The server's empty Templates folder is not stored, by design (D62).",
       "measured": "2026-12-15",
       "runs": [
         {
@@ -182,6 +182,127 @@
             1.64,
             2.96
           ]
+        }
+      ]
+    },
+    {
+      "app": "NoMailer",
+      "round": "JMAP",
+      "variant": "every message kept offline, not the default",
+      "version": "0.1.32",
+      "build": "0.1.32",
+      "offline": "Every message's contents kept offline (Offline mail set to All and No limit right after the account was added); not the default",
+      "offlineShort": "All messages",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "metrics": {
+        "firstSyncSeconds": null,
+        "firstSync": {
+          "runs": 0,
+          "finishedRuns": 0,
+          "excludedRuns": 1
+        },
+        "memory": {
+          "medianMiB": 147.6,
+          "samplesMiB": [
+            147.5,
+            147.6,
+            147.6
+          ],
+          "processes": [
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.GPU",
+            "nomailer-desktop"
+          ],
+          "activityMonitor": {
+            "medianMiB": 171.8,
+            "samplesMiB": [
+              171.7,
+              171.8,
+              171.9
+            ],
+            "processes": [
+              "com.apple.SafariPlatformSupport",
+              "com.apple.audio.SandboxHelper",
+              "com.apple.WebKit.Networking",
+              "com.apple.WebKit.WebContent",
+              "com.apple.WebKit.GPU",
+              "SetStoreUpdateService",
+              "nomailer-desktop"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.09,
+          "activityMonitorPercent": 0.1,
+          "windowSeconds": 600,
+          "windows": [
+            {
+              "percentOfOneCore": 0.09,
+              "activityMonitorPercent": 0.1,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.1,
+              "activityMonitorPercent": 0.1,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.08,
+              "activityMonitorPercent": 0.08,
+              "seconds": 600,
+              "calmThroughout": true
+            }
+          ],
+          "droppedWindows": 1
+        },
+        "idleCpuAfterSync": {
+          "percentOfOneCore": 0.08,
+          "activityMonitorPercent": 0.08,
+          "seconds": 600,
+          "calmThroughout": true
+        },
+        "diskMiB": 923.1,
+        "appMiB": 32.1
+      },
+      "method": {
+        "start": "first connection to the test server on port 443",
+        "quietSeconds": 60,
+        "idleAfterStillSeconds": 360,
+        "idleStartedAfterSeconds": 8052,
+        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
+        "endSignal": "data and network still",
+        "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). Offline mail is set to All and No limit in Settings right after the account is added, within the timed sync. The server's empty Templates folder is not stored, by design (D62).",
+      "measured": "2026-12-15",
+      "runs": [
+        {
+          "run": 1,
+          "measured": "2026-12-15",
+          "firstSyncSeconds": 5368.6,
+          "receivedMiB": 658.5,
+          "diskMiBAtSyncEnd": 923.1,
+          "load": [
+            8.82,
+            2.09,
+            1.61,
+            1.47,
+            1.47,
+            1.59,
+            1.4,
+            1.91,
+            2.36
+          ],
+          "syncExcluded": "Offline mail was set to All and No limit about 8 minutes after the sync started, when the default sync had nearly finished; its first sync and bytes are left out of the median, its memory and idle processor use are kept."
         }
       ]
     }
