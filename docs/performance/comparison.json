@@ -342,6 +342,131 @@
           ]
         }
       ]
+    },
+    {
+      "app": "Allodia",
+      "round": "JMAP",
+      "version": "0.17.0",
+      "build": "2026.1109.2024",
+      "offline": "Allodia's default; not documented publicly",
+      "offlineShort": "Default",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "metrics": {
+        "firstSyncSeconds": 19.5,
+        "firstSync": {
+          "runs": 1,
+          "finishedRuns": 1,
+          "medianSeconds": 19.5,
+          "minSeconds": 19.5,
+          "maxSeconds": 19.5
+        },
+        "receivedMiB": {
+          "median": 168.2,
+          "min": 168.2,
+          "max": 168.2
+        },
+        "memory": {
+          "medianMiB": 140.3,
+          "samplesMiB": [
+            140.3,
+            140.3,
+            140.3
+          ],
+          "processes": [
+            "AllodiaMail"
+          ],
+          "activityMonitor": {
+            "medianMiB": 160.9,
+            "samplesMiB": [
+              160.9,
+              160.9,
+              161
+            ],
+            "processes": [
+              "SetStoreUpdateService",
+              "CredentialProviderExtensionHelp",
+              "com.apple.SafariPlatformSupport",
+              "SetStoreUpdateService",
+              "AllodiaMail"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.01,
+          "activityMonitorPercent": 0.01,
+          "windowSeconds": 600,
+          "windows": [
+            {
+              "percentOfOneCore": 0,
+              "activityMonitorPercent": 0,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.01,
+              "activityMonitorPercent": 0.01,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.01,
+              "activityMonitorPercent": 0.01,
+              "seconds": 600,
+              "calmThroughout": true
+            }
+          ],
+          "droppedWindows": 0
+        },
+        "idleCpuAfterSync": {
+          "percentOfOneCore": 0.01,
+          "activityMonitorPercent": 0.01,
+          "seconds": 600,
+          "calmThroughout": true
+        },
+        "diskMiB": 305.9,
+        "appMiB": 28.2
+      },
+      "method": {
+        "start": "first new connection to the test server on port 443 after 60 s without one",
+        "quietSeconds": 60,
+        "idleAfterStillSeconds": 360,
+        "idleStartedAfterSeconds": 1105,
+        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
+        "endSignal": "data and network still",
+        "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "measured": "2026-12-15",
+      "runs": [
+        {
+          "run": 1,
+          "measured": "2026-12-15",
+          "firstSyncSeconds": 19.5,
+          "receivedMiB": 168.2,
+          "diskMiBAtSyncEnd": 305.9,
+          "beforeAccount": {
+            "connectionSeen": true,
+            "firstSecondsAfterWait": 1,
+            "lastSecondsAfterWait": 181
+          },
+          "load": [
+            5.97,
+            4.67,
+            1.54,
+            1.59,
+            1.59,
+            1.15,
+            1.29,
+            1.74
+          ]
+        }
+      ],
+      "note": "Allodia connects to the test server about a second after it starts, before any account is added, and holds the connection for about three minutes; each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. Its offline policy is the default and is not documented publicly."
     }
   ]
 }
