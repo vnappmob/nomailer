@@ -357,13 +357,13 @@
         "cores": 12
       },
       "metrics": {
-        "firstSyncSeconds": 19.5,
+        "firstSyncSeconds": 22.1,
         "firstSync": {
-          "runs": 1,
-          "finishedRuns": 1,
-          "medianSeconds": 19.5,
+          "runs": 2,
+          "finishedRuns": 2,
+          "medianSeconds": 22.1,
           "minSeconds": 19.5,
-          "maxSeconds": 19.5
+          "maxSeconds": 24.7
         },
         "receivedMiB": {
           "median": 168.2,
@@ -434,9 +434,6 @@
       "method": {
         "start": "first new connection to the test server on port 443 after 60 s without one",
         "quietSeconds": 60,
-        "idleAfterStillSeconds": 360,
-        "idleStartedAfterSeconds": 1105,
-        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
         "endSignal": "data and network still",
         "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
@@ -464,9 +461,22 @@
             1.29,
             1.74
           ]
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-15",
+          "firstSyncSeconds": 24.7,
+          "receivedMiB": 168.2,
+          "diskMiBAtSyncEnd": 306.1,
+          "beforeAccount": {
+            "connectionSeen": false
+          },
+          "load": [
+            2.11,
+            1.65
+          ]
         }
-      ],
-      "note": "Allodia connects to the test server about a second after it starts, before any account is added, and holds the connection for about three minutes; each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. Its offline policy is the default and is not documented publicly."
+      ]
     }
   ]
 }
