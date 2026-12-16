@@ -358,17 +358,17 @@
         "cores": 12
       },
       "metrics": {
-        "firstSyncSeconds": 22.1,
+        "firstSyncSeconds": 21.6,
         "firstSync": {
-          "runs": 2,
-          "finishedRuns": 2,
-          "medianSeconds": 22.1,
+          "runs": 3,
+          "finishedRuns": 3,
+          "medianSeconds": 21.6,
           "minSeconds": 19.5,
           "maxSeconds": 24.7
         },
         "receivedMiB": {
           "median": 168.2,
-          "min": 168.2,
+          "min": 166.1,
           "max": 168.2
         },
         "memory": {
@@ -439,7 +439,8 @@
         "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
         "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
       },
-      "measured": "2026-12-15",
+      "note": "In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. NoMailer's default keeps the headers of every message and the contents of the last 3 months; Allodia's default sync depth is 6 months. Whether Allodia keeps the headers of messages older than 6 months is not verified.",
+      "measured": "2026-12-15, 2026-12-16",
       "runs": [
         {
           "run": 1,
@@ -476,9 +477,22 @@
             2.11,
             1.65
           ]
+        },
+        {
+          "run": 3,
+          "measured": "2026-12-16",
+          "firstSyncSeconds": 21.6,
+          "receivedMiB": 166.1,
+          "diskMiBAtSyncEnd": 303.5,
+          "beforeAccount": {
+            "connectionSeen": false
+          },
+          "load": [
+            4.69,
+            2.81
+          ]
         }
-      ],
-      "note": "In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. NoMailer's default keeps the headers of every message and the contents of the last 3 months; Allodia's default sync depth is 6 months. Whether Allodia keeps the headers of messages older than 6 months is not verified."
+      ]
     }
   ]
 }
