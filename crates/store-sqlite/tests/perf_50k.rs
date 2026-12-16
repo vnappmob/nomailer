@@ -709,6 +709,7 @@ fn prefetch(dir: &Path, r: &mut Report) {
         skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
         max_size: nomailer_core::prefetch::MAX_PREFETCH_SIZE,
         limit: 200,
+        mailbox: None,
     };
     let queries = |r: &mut Report, when: &str| {
         let found = r.timed(

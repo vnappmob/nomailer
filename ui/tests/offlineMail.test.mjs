@@ -4,10 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   LIMITS,
+  SPEEDS,
+  SPEED_NOTE,
   WINDOWS,
   limitNotice,
   searchHint,
   searchIndexText,
+  speedSummary,
   statusLine,
   updatingText,
   usagePercent,
@@ -26,6 +29,7 @@ const base = {
   complete: false,
   state: "downloading",
   slow: false,
+  speed: "standard",
   cutAt: null,
   serverSearch: true,
 };
@@ -112,4 +116,26 @@ test("the search hint follows what the account can do", () => {
   assert.equal(searchHint(null, false, true), "Searched on the server.");
   assert.equal(searchHint({ ...done, kind: "downloads" }, false, false), null);
   assert.equal(searchHint(null, false, false), null);
+});
+
+// Card perf-07 (D109): the words of the approved screen settings-offline-speed.
+test("the download speeds are worded as the design says", () => {
+  assert.deepEqual(
+    SPEEDS.map((s) => [s.speed, s.label]),
+    [
+      ["fast", "Fast"],
+      ["standard", "Standard (recommended)"],
+      ["slow", "Slow"],
+    ],
+  );
+  assert.equal(SPEEDS[0].description, "Downloads without pausing. Some servers may slow down or briefly block the account.");
+  assert.equal(SPEEDS[1].description, "Pauses briefly between downloads. Suits most servers.");
+  assert.equal(SPEEDS[2].description, "One download at a time. For servers with strict limits, or shared by many people.");
+  assert.equal(
+    SPEED_NOTE,
+    "Recent mail in the Inbox is always downloaded first, as fast as possible, whatever you choose here.",
+  );
+  assert.equal(speedSummary("standard"), null);
+  assert.equal(speedSummary("fast"), "Download speed: Fast");
+  assert.equal(speedSummary("slow"), "Download speed: Slow");
 });

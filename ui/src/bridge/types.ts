@@ -498,6 +498,11 @@ export interface CoreBridge {
    */
   setBodyPolicy(accountId: number, windowMonths: number, cacheMb: number | null): Promise<void>;
   /**
+   * Sets how fast the account's background work downloads (card perf-07,
+   * D109); applies from the next background step.
+   */
+  setDownloadSpeed(accountId: number, speed: DownloadSpeed): Promise<void>;
+  /**
    * The account's automatic replies as the store holds them. `supported` is
    * false for accounts whose server offers none; the UI then shows nothing.
    */
@@ -2063,13 +2068,18 @@ export interface OfflineMail {
   /** Every folder's list is complete. */
   complete: boolean;
   state: OfflineState;
-  /** On battery: the background work goes at a quarter of the speed. */
+  /** On battery: the battery slows the chosen speed (never Fast). */
   slow: boolean;
+  /** How fast the background downloads (card perf-07, D109). */
+  speed: DownloadSpeed;
   /** Mail received before this time (Unix seconds) is not downloaded ahead because the limit was reached. */
   cutAt: number | null;
   /** The server can search message contents. */
   serverSearch: boolean;
 }
+
+/** The background download speed of an account (card perf-07, D109). */
+export type DownloadSpeed = "fast" | "standard" | "slow";
 
 export type OfflineState = "complete" | "downloading" | "waiting" | "waiting-network" | "slow-down" | "low-power" | "metered";
 

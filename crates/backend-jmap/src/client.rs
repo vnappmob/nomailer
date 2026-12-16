@@ -24,6 +24,9 @@ pub const CAP_PRINCIPALS: &str = "urn:ietf:params:jmap:principals";
 pub const CAP_AVAILABILITY: &str = "urn:ietf:params:jmap:principals:availability";
 pub const CAP_MAIL_SHARE: &str = "urn:ietf:params:jmap:mail:share";
 pub const CAP_PRINCIPALS_OWNER: &str = "urn:ietf:params:jmap:principals:owner";
+/// Blob management (RFC 9404): `Blob/get` returns blob contents in a
+/// method response (card perf-07, D109).
+pub const CAP_BLOB: &str = "urn:ietf:params:jmap:blob";
 
 /// Username and password for HTTP Basic authentication. `Debug` never shows
 /// the password.
@@ -87,6 +90,12 @@ pub struct Session {
     /// Most objects one `get` may ask for (`maxObjectsInGet` of the core
     /// capability), when the server says so.
     pub max_objects_in_get: Option<u64>,
+    /// Most requests the server handles at once for the user
+    /// (`maxConcurrentRequests` of the core capability), when it says so.
+    pub max_concurrent_requests: Option<u64>,
+    /// The server and the mail account both offer blob management
+    /// (RFC 9404), so `Blob/get` can return raw messages (card perf-07).
+    pub can_blob: bool,
     /// URI template of the push stream (RFC 8620 section 7.3), on the
     /// session's origin; `None` when the server offers no push over
     /// EventSource.
@@ -433,6 +442,16 @@ impl<H: HttpClient> JmapClient<H> {
                 .get(CAP_CORE)
                 .and_then(|c| c.get("maxObjectsInGet"))
                 .and_then(Value::as_u64),
+            max_concurrent_requests: doc
+                .capabilities
+                .get(CAP_CORE)
+                .and_then(|c| c.get("maxConcurrentRequests"))
+                .and_then(Value::as_u64),
+            can_blob: doc.capabilities.contains_key(CAP_BLOB)
+                && doc
+                    .accounts
+                    .get(&account_id)
+                    .is_some_and(|a| a.account_capabilities.contains_key(CAP_BLOB)),
             can_sieve: sieve.is_some(),
             sieve_extensions: sieve
                 .and_then(|c| c.get("sieveExtensions"))
@@ -524,6 +543,7 @@ impl<H: HttpClient> JmapClient<H> {
         s.contacts_account_id = other.has(CAP_CONTACTS).then(|| other.id.clone());
         s.can_share_mail = other.has(CAP_MAIL_SHARE);
         s.can_principals = s.can_principals && other.has(CAP_PRINCIPALS);
+        s.can_blob = s.can_blob && other.has(CAP_BLOB);
         Ok(())
     }
 

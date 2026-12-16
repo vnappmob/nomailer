@@ -4,7 +4,7 @@
  * docs/06-design-system.md; the behaviour in "Mail sync coverage" in
  * docs/02-architecture.md.
  */
-import type { OfflineMail } from "../bridge/types";
+import type { DownloadSpeed, OfflineMail } from "../bridge/types";
 import { fileSize } from "./format.ts";
 
 const MIB = 1024 * 1024;
@@ -27,6 +27,34 @@ export const LIMITS: readonly { mb: number | null; label: string }[] = [
   { mb: 10240, label: "10 GB" },
   { mb: null, label: "No limit" },
 ];
+
+/**
+ * The choices of "Download speed" (card perf-07, D109), as the Design
+ * Reference words them (settings-offline-speed).
+ */
+export const SPEEDS: readonly { speed: DownloadSpeed; label: string; description: string }[] = [
+  {
+    speed: "fast",
+    label: "Fast",
+    description: "Downloads without pausing. Some servers may slow down or briefly block the account.",
+  },
+  { speed: "standard", label: "Standard (recommended)", description: "Pauses briefly between downloads. Suits most servers." },
+  {
+    speed: "slow",
+    label: "Slow",
+    description: "One download at a time. For servers with strict limits, or shared by many people.",
+  },
+];
+
+/** The note under the speeds. */
+export const SPEED_NOTE =
+  "Recent mail in the Inbox is always downloaded first, as fast as possible, whatever you choose here.";
+
+/** What the folded Advanced row adds: "Download speed: Fast" or "Download speed: Slow"; null for Standard. */
+export function speedSummary(speed: DownloadSpeed): string | null {
+  if (speed === "standard") return null;
+  return `Download speed: ${speed === "fast" ? "Fast" : "Slow"}`;
+}
 
 const count = (n: number) => n.toLocaleString("en-US");
 

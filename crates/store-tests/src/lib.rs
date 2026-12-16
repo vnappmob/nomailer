@@ -31,10 +31,10 @@ use nomailer_core::backend::submit::{
 };
 use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
-    AccountId, ArrivalState, DraftContent, DraftId, DraftSource, DraftStatus, IdentityId, ListSort,
-    LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind, OperationState, PendingReport,
-    QuotaStatus, QuotaUsage, Quote, ReadFilter, ReceiptRequests, ReplySignature, RulesSave,
-    RulesScript, SearchFilters, SortKey,
+    AccountId, ArrivalState, DownloadSpeed, DraftContent, DraftId, DraftSource, DraftStatus,
+    IdentityId, ListSort, LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind,
+    OperationState, PendingReport, QuotaStatus, QuotaUsage, Quote, ReadFilter, ReceiptRequests,
+    ReplySignature, RulesSave, RulesScript, SearchFilters, SortKey,
 };
 use nomailer_core::pim::PimStore;
 use nomailer_core::prefetch::{Background, PauseReason, Step};
@@ -87,6 +87,7 @@ macro_rules! conformance {
             raw_bodies_are_kept,
             shown_images_are_remembered_per_email,
             emails_without_body_follow_the_query,
+            a_batch_of_bodies_is_stored_whole,
             body_policy_is_kept_on_the_parent,
             eviction_follows_the_designed_order,
             email_changes_adjust_counts,
@@ -2374,6 +2375,7 @@ pub fn emails_without_body_follow_the_query<S: Store>(store: &S) {
                     skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
                     max_size: 1_000,
                     limit,
+                    mailbox: None,
                 },
             )
             .unwrap()
@@ -2398,11 +2400,82 @@ pub fn emails_without_body_follow_the_query<S: Store>(store: &S) {
                 skip_roles: Vec::new(),
                 max_size: 1_000,
                 limit: 10,
+                mailbox: None,
             },
         )
         .unwrap();
     assert_eq!(candidate.len(), 1);
     assert_eq!(candidate[0].received_at, Some(40));
+    // One folder only (the recent mail of the Inbox, card perf-07): e4 is
+    // in the Inbox and Deleted Items, e2 only in Projects.
+    let inbox = local(store, account, "a");
+    let in_inbox: Vec<_> = store
+        .emails_without_body(
+            account,
+            &BodyQuery {
+                received_since: Some(15),
+                skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
+                max_size: 1_000,
+                limit: 10,
+                mailbox: Some(inbox),
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .map(|c| c.email)
+        .collect();
+    assert_eq!(in_inbox, [id("e4")]);
+}
+
+/// A batch of bodies is stored with its search text as the single calls
+/// store them (card perf-07, D109); the SQLite store does it in one
+/// transaction.
+pub fn a_batch_of_bodies_is_stored_whole<S: Store>(store: &S) {
+    use nomailer_core::shell::persistence::BodyWrite;
+    let account = account(store);
+    store
+        .replace_mailboxes(account, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    store
+        .upsert_emails(
+            account,
+            &[
+                email("b1", &["a"], Some(10), false),
+                email("b2", &["a"], Some(20), false),
+            ],
+        )
+        .unwrap();
+    let id = |remote: &str| {
+        store
+            .email_by_remote(account, &rid(remote))
+            .unwrap()
+            .unwrap()
+    };
+    let (b1, b2) = (id("b1"), id("b2"));
+    store
+        .set_raw_bodies(
+            &[
+                BodyWrite {
+                    email: b1,
+                    raw: b"Subject: one\r\n\r\nfirst",
+                    text: "first",
+                },
+                BodyWrite {
+                    email: b2,
+                    raw: b"Subject: two\r\n\r\nsecond",
+                    text: "second",
+                },
+            ],
+            30,
+        )
+        .unwrap();
+    assert_eq!(
+        store.raw_body(b1).unwrap().as_deref(),
+        Some(&b"Subject: one\r\n\r\nfirst"[..])
+    );
+    assert!(store.raw_body(b2).unwrap().is_some());
+    assert_eq!(store.body_usage(account).unwrap(), 21 + 22);
+    store.set_raw_bodies(&[], 31).unwrap();
 }
 
 fn account_named<S: Store>(store: &S, name: &str) -> AccountId {
@@ -2439,16 +2512,27 @@ pub fn body_policy_is_kept_on_the_parent<S: Store>(store: &S) {
         BodyPolicy {
             window_months: 3,
             cache_mb: 2048,
-            cut: None
+            cut: None,
+            speed: DownloadSpeed::Standard,
         }
     );
     store.set_body_cut(linked, Some(500)).unwrap();
+    assert_eq!(store.body_policy(parent).unwrap().cut, Some(500));
+    // The speed (card perf-07) lives on the parent too and keeps the cut.
+    store
+        .set_download_speed(linked, DownloadSpeed::Fast)
+        .unwrap();
+    assert_eq!(
+        store.body_policy(parent).unwrap().speed,
+        DownloadSpeed::Fast
+    );
     assert_eq!(store.body_policy(parent).unwrap().cut, Some(500));
     store.set_body_policy(linked, 12, 512).unwrap();
     let expected = BodyPolicy {
         window_months: 12,
         cache_mb: 512,
         cut: None,
+        speed: DownloadSpeed::Fast,
     };
     assert_eq!(store.body_policy(parent).unwrap(), expected);
     assert_eq!(store.body_policy(linked).unwrap(), expected);
@@ -5230,10 +5314,12 @@ fn body_of<S: Store>(store: &S, account: AccountId, remote: &str) -> bool {
     store.raw_body(id).unwrap().is_some()
 }
 
-/// The order of work of D49: the Inbox's (or the open folder's) header
-/// backfill; bodies of the last 7 days; the other folders' backfill;
-/// bodies within the window; then nothing. Junk-only and Deleted Items-only
-/// mail, mail outside the window and mail over 5 MB are not prefetched.
+/// The order of work of D49, after recent mail (D109): the Inbox's first
+/// page and the bodies of the Inbox's last 7 days, even with another folder
+/// open; then the open folder's (or the Inbox's) header backfill; bodies of
+/// the last 7 days; the other folders' backfill; bodies within the window;
+/// then nothing. Junk-only and Deleted Items-only mail, mail outside the
+/// window and mail over 5 MB are not prefetched.
 pub fn background_work_follows_the_designed_order<S: Store>(store: &S) {
     let account = account(store);
     let mut backend = Fetching::new(vec![
@@ -5251,25 +5337,49 @@ pub fn background_work_follows_the_designed_order<S: Store>(store: &S) {
     let inbox = local(store, account, "a");
     let projects = local(store, account, "p");
 
-    // The open folder comes first, then the Inbox.
+    // Recent mail first, whatever folder is open: the Inbox's first page.
     let first = step(&mut work, &mut backend, store, account, Some(projects));
     assert!(
-        matches!(first, Step::Backfill { mailbox, done: true, .. } if mailbox == projects),
-        "{first:?} {projects:?}"
+        matches!(first, Step::Backfill { mailbox, done: true, recent: true, .. } if mailbox == inbox),
+        "{first:?}"
     );
-    let second = step(&mut work, &mut backend, store, account, None);
-    assert!(matches!(second, Step::Backfill { mailbox, done: true, .. } if mailbox == inbox));
+    // Then the Inbox's bodies of the last 7 days, and no other folder's.
+    let second = step(&mut work, &mut backend, store, account, Some(projects));
+    assert!(
+        matches!(
+            second,
+            Step::Bodies {
+                stored: 1,
+                bytes: 1_000,
+                recent: true,
+                ..
+            }
+        ),
+        "{second:?}"
+    );
+    assert_eq!(backend.batches, [vec![rid("i1")]]);
+    // The open folder comes next.
+    let third = step(&mut work, &mut backend, store, account, Some(projects));
+    assert!(
+        matches!(third, Step::Backfill { mailbox, done: true, recent: false, .. } if mailbox == projects),
+        "{third:?} {projects:?}"
+    );
     // Bodies of the last 7 days, newest first, before the other folders.
-    let third = step(&mut work, &mut backend, store, account, None);
-    assert_eq!(
-        third,
-        Step::Bodies {
-            stored: 2,
-            bytes: 2_000,
-            evicted: 0
-        }
+    let fourth = step(&mut work, &mut backend, store, account, None);
+    assert!(
+        matches!(
+            fourth,
+            Step::Bodies {
+                stored: 1,
+                bytes: 1_000,
+                evicted: 0,
+                recent: false,
+                ..
+            }
+        ),
+        "{fourth:?}"
     );
-    assert_eq!(backend.batches, [vec![rid("i1"), rid("s1")]]);
+    assert_eq!(backend.batches[1], [rid("s1")]);
     // Sent and Deleted Items are listed next.
     for _ in 0..2 {
         assert!(matches!(
@@ -5280,7 +5390,7 @@ pub fn background_work_follows_the_designed_order<S: Store>(store: &S) {
     // Then the rest of the window.
     let rest = step(&mut work, &mut backend, store, account, None);
     assert!(matches!(rest, Step::Bodies { stored: 2, .. }), "{rest:?}");
-    assert_eq!(backend.batches[1], [rid("i2"), rid("p1")]);
+    assert_eq!(backend.batches[2], [rid("i2"), rid("p1")]);
     assert_eq!(
         step(&mut work, &mut backend, store, account, None),
         Step::Done
