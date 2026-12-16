@@ -509,12 +509,12 @@
         "cores": 12
       },
       "metrics": {
-        "firstSyncSeconds": 889.4,
+        "firstSyncSeconds": 888.35,
         "firstSync": {
-          "runs": 1,
-          "finishedRuns": 1,
-          "medianSeconds": 889.4,
-          "minSeconds": 889.4,
+          "runs": 2,
+          "finishedRuns": 2,
+          "medianSeconds": 888.35,
+          "minSeconds": 887.3,
           "maxSeconds": 889.4
         },
         "receivedMiB": {
@@ -546,6 +546,17 @@
           "load": [
             2.85,
             3.1
+          ]
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-16",
+          "firstSyncSeconds": 887.3,
+          "receivedMiB": 176.5,
+          "diskMiBAtSyncEnd": 283.1,
+          "load": [
+            2.27,
+            1.46
           ]
         }
       ]
