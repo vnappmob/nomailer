@@ -270,6 +270,7 @@ export const nativeBridge: CoreBridge = {
     invoke<OfflineMail | null>("offline_mail", { accountId, detail: detail ?? false }),
   setBodyPolicy: (accountId, windowMonths, cacheMb) =>
     invoke<void>("set_body_policy", { accountId, windowMonths, cacheMb }),
+  setDownloadSpeed: (accountId, speed) => invoke<void>("set_download_speed", { accountId, speed }),
   onMailCoverage: (handler) => listen<MailCoverage>("mail-coverage", (event) => handler(event.payload)),
   getAutoReplies: (accountId) => invoke<AutoReplies>("get_auto_replies", { accountId }),
   setAutoReplies: (accountId, fields) => invoke<void>("set_auto_replies", { accountId, fields }),

@@ -23,6 +23,7 @@
     type LinkedSummary,
     type LocalMailStatus,
     type Mailbox,
+    type DownloadSpeed,
     type OfflineMail,
     type Quota,
     type QuotaUnlimited,
@@ -88,7 +89,18 @@
   import { messages } from "../lib/accountSettings";
   import { isLimited, quotaAdvice, quotaLineHelp, quotaStatusText } from "../lib/quota";
   import { loadQuotaLine, saveQuotaLine } from "../lib/quotaPref";
-  import { LIMITS, WINDOWS, limitNotice, searchIndexText, statusLine, usagePercent, usageText } from "../lib/offlineMail";
+  import {
+    LIMITS,
+    SPEEDS,
+    SPEED_NOTE,
+    WINDOWS,
+    limitNotice,
+    searchIndexText,
+    speedSummary,
+    statusLine,
+    usagePercent,
+    usageText,
+  } from "../lib/offlineMail";
   import { longDate } from "../lib/format";
   import {
     DEFAULT_WORK_HOURS,
@@ -837,6 +849,7 @@
     nameDraft = a.name;
     detailsTab = tab ?? (signInErrors[id] !== undefined && hasMail(a) ? "server" : (lastTab[id] ?? "general"));
     leaving = null;
+    speedOpen = false;
     detailsFor = id;
   }
 
@@ -1105,6 +1118,23 @@
       offlineTimer = undefined;
       void loadOffline();
     }, 1000);
+  }
+
+  /** The Advanced disclosure of Offline mail: folded each time a sheet opens (card perf-07). */
+  let speedOpen = $state(false);
+
+  async function changeSpeed(a: Account, speed: DownloadSpeed) {
+    if (!bridge) return;
+    const o = offlineMail[a.id];
+    // Shown at once; read again from the store below.
+    if (o) offlineMail[a.id] = { ...o, speed };
+    try {
+      await bridge.setDownloadSpeed(a.id, speed);
+      delete offlineError[a.id];
+    } catch (e) {
+      offlineError[a.id] = errorText(e);
+    }
+    await loadOffline();
   }
 
   async function changePolicy(a: Account, windowMonths: number, cacheMb: number | null) {
@@ -2333,6 +2363,38 @@
                               {#if offlineError[a.id]}
                                 <div></div>
                                 <div class="af-c"><span class="af-help error" role="alert">{offlineError[a.id]}</span></div>
+                              {/if}
+                              <!-- Download speed under Advanced, folded each time the sheet opens (card perf-07, settings-offline-speed). -->
+                              {@const summary = speedSummary(o.speed)}
+                              <button
+                                type="button"
+                                class="sp-disc"
+                                aria-expanded={speedOpen}
+                                data-offline-advanced={a.id}
+                                onclick={() => (speedOpen = !speedOpen)}
+                                ><Icon name="chevronRight" size={12} />Advanced{#if !speedOpen && summary}<span
+                                    class="sp-sum">{summary}</span
+                                  >{/if}</button
+                              >
+                              {#if speedOpen}
+                                <div class="af-l" id="ad-offline-speed">Download speed</div>
+                                <div class="af-c">
+                                  <div class="sp-list" role="radiogroup" aria-labelledby="ad-offline-speed" data-offline-speed={a.id}>
+                                    {#each SPEEDS as sp (sp.speed)}
+                                      <label class="sp-r">
+                                        <input
+                                          type="radio"
+                                          name="ad-offline-speed-{a.id}"
+                                          value={sp.speed}
+                                          checked={o.speed === sp.speed}
+                                          onchange={() => void changeSpeed(a, sp.speed)}
+                                        />
+                                        <span class="sp-t"><span>{sp.label}</span><small>{sp.description}</small></span>
+                                      </label>
+                                    {/each}
+                                  </div>
+                                  <span class="af-help" data-offline-speed-note={a.id}>{SPEED_NOTE}</span>
+                                </div>
                               {/if}
                             {/if}
                           </div>
@@ -4500,6 +4562,63 @@
   }
   .limit-notice {
     display: block;
+  }
+  /* Advanced of Offline mail (card perf-07, settings-offline-speed): the
+     Disclosure of the design system, a row across both columns. */
+  .sp-disc {
+    grid-column: 1 / -1;
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    margin-left: -2px;
+    padding: 0 6px 0 2px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    box-shadow: none;
+    color: var(--text-secondary);
+    font-size: var(--text-md);
+    font-weight: var(--weight-medium);
+  }
+  .sp-disc[aria-expanded="true"] :global(.icon) {
+    transform: rotate(90deg);
+  }
+  .sp-sum {
+    margin-left: 6px;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+  .sp-list {
+    display: grid;
+    gap: 8px;
+    padding-top: 5px;
+  }
+  .sp-r {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 10px;
+    align-items: start;
+  }
+  .sp-r input {
+    margin-top: 2px;
+  }
+  .sp-t {
+    display: grid;
+    gap: 1px;
+  }
+  .sp-t > span {
+    color: var(--text);
+    font-size: var(--text-md);
+    line-height: 1.35;
+  }
+  .sp-t small {
+    max-width: 440px;
+    color: var(--text-tertiary);
+    font-size: var(--text-sm);
+    line-height: 1.4;
   }
   .af-v.ad-cols {
     justify-content: flex-start;
