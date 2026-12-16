@@ -14,7 +14,7 @@ use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_core::backend::mail::{
     ChangeTracking, ChangesOutcome, EmailChange, Keyword, MailBackend, MailChanges, MailError,
     MailboxRole, PageCursor, PageRequest, RawFetch, RemoteEmailId, RemoteMailboxId, Removed,
-    SyncScope, SyncScopeKind, SyncToken,
+    ServerBudget, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
@@ -417,7 +417,8 @@ fn raw_fetch_follows_the_session() {
         backend.raw_fetch(),
         RawFetch {
             batched: true,
-            max_parallel: 4
+            max_parallel: 4,
+            budget: ServerBudget::Measured,
         }
     );
     let http = Scripted::default();
@@ -426,7 +427,8 @@ fn raw_fetch_follows_the_session() {
         without.raw_fetch(),
         RawFetch {
             batched: false,
-            max_parallel: 4
+            max_parallel: 4,
+            budget: ServerBudget::Measured,
         }
     );
     // Asking for `Blob/get` cannot turn it on where the server lacks it.
@@ -495,13 +497,15 @@ fn a_refused_blob_get_falls_back_to_downloads() {
         br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"}],"notFound":[]},"0"],["error",{"type":"unknownMethod"},"1"]],"sessionState":"e6a7c6e2"}"#,
     );
     http.push(200, b"Subject: one\r\n\r\nfirst");
-    let ids = [RemoteEmailId("e1".into())];
-    let got = now(backend.fetch_raws(&ids, 8 * 1024 * 1024)).unwrap();
+    let ids = vec![RemoteEmailId("e1".into())];
+    let got = now(backend.fetch_raw_groups(std::slice::from_ref(&ids), 8 * 1024 * 1024));
     assert_eq!(
-        got,
-        vec![(ids[0].clone(), b"Subject: one\r\n\r\nfirst".to_vec())]
+        got.groups[0].as_ref().unwrap(),
+        &vec![(ids[0].clone(), b"Subject: one\r\n\r\nfirst".to_vec())]
     );
     assert!(http.sent.borrow()[2].url.contains("/jmap/download/c/b1/"));
+    // The download counts against the speed's requests a minute (D109).
+    assert_eq!(got.requests, 2);
 }
 
 /// Groups are answered each on its own (card perf-07): a group whose
@@ -534,12 +538,15 @@ fn groups_are_answered_each_on_their_own() {
             vec![RemoteEmailId("e2".into())],
         ];
         let answers = now(backend.fetch_raw_groups(&groups, 8 * 1024 * 1024));
-        assert_eq!(answers.len(), 2);
+        assert_eq!(answers.groups.len(), 2);
         assert_eq!(
-            answers[0].as_ref().unwrap(),
+            answers.groups[0].as_ref().unwrap(),
             &vec![(groups[0][0].clone(), b"Subject: one\r\n\r\nfirst".to_vec())]
         );
-        assert!(answers[1].is_err(), "{blob}");
+        assert!(answers.groups[1].is_err(), "{blob}");
+        // Blob/get: one request a group; downloads: the Email/get and the
+        // download of the first group, the failed Email/get of the second.
+        assert_eq!(answers.requests, if blob { 2 } else { 3 });
     }
 }
 

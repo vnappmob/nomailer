@@ -3,13 +3,14 @@
 //! Server ids are JMAP ids, the sync token is the `Email` state (one per
 //! account) and page cursors are query positions.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailAddress, EmailChange, EmailPage, EmailSummary,
     IdCount, IdPage, Keyword, MailBackend, MailCapabilities, MailChanges, MailError, MailboxChange,
-    MailboxRole, PageCursor, PageRequest, RawFetch, RawGroup, RemoteEmailId, RemoteMailbox,
-    RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
+    MailboxRole, PageCursor, PageRequest, RawFetch, RawGroup, RawGroups, RemoteEmailId,
+    RemoteMailbox, RemoteMailboxId, Removed, ServerBudget, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use nomailer_core::shell::HttpClient;
@@ -485,11 +486,18 @@ impl<H: HttpClient> JmapMailBackend<H> {
 
     /// One group of the prefetch: through `Blob/get` when the server offers
     /// it, otherwise one download per message.
-    async fn fetch_group(&self, ids: &[RemoteEmailId], max_bytes: u64) -> RawGroup {
+    /// Every request made, the downloads of a fallback included, is
+    /// counted in `requests` (D109).
+    async fn fetch_group(
+        &self,
+        ids: &[RemoteEmailId],
+        max_bytes: u64,
+        requests: &Cell<u32>,
+    ) -> RawGroup {
         if self.blob_get {
-            self.fetch_raws_by_blob_get(ids).await
+            self.fetch_raws_by_blob_get(ids, requests).await
         } else {
-            self.fetch_raws_by_download(ids, max_bytes).await
+            self.fetch_raws_by_download(ids, max_bytes, requests).await
         }
     }
 
@@ -499,6 +507,7 @@ impl<H: HttpClient> JmapMailBackend<H> {
         &self,
         ids: &[RemoteEmailId],
         max_bytes: u64,
+        requests: &Cell<u32>,
     ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
         let mut out = Vec::with_capacity(ids.len());
         let mut received: u64 = 0;
@@ -509,6 +518,7 @@ impl<H: HttpClient> JmapMailBackend<H> {
             let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
             let args =
                 json!({ "accountId": self.account(), "ids": asked, "properties": ["blobId"] });
+            count(requests);
             let mut results = self.client.call(&[("Email/get", args)]).await?;
             let value = expect_ok(results.remove(0), "Email/get")?;
             let blobs = blob_ids(&value);
@@ -520,6 +530,7 @@ impl<H: HttpClient> JmapMailBackend<H> {
                 let Some(blob) = blobs.get(id.0.as_str()) else {
                     continue;
                 };
+                count(requests);
                 match self.download_raw(blob).await {
                     Ok(raw) => {
                         received = received.saturating_add(raw.len() as u64);
@@ -548,6 +559,7 @@ impl<H: HttpClient> JmapMailBackend<H> {
     async fn fetch_raws_by_blob_get(
         &self,
         ids: &[RemoteEmailId],
+        requests: &Cell<u32>,
     ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
         use base64::Engine as _;
         let mut out = Vec::with_capacity(ids.len());
@@ -568,6 +580,7 @@ impl<H: HttpClient> JmapMailBackend<H> {
                     }),
                 ),
             ];
+            count(requests);
             let mut results = self
                 .client
                 .call_using(&[crate::client::CAP_BLOB], &calls)
@@ -603,11 +616,14 @@ impl<H: HttpClient> JmapMailBackend<H> {
                     Some(raw) => out.push((id.clone(), raw)),
                     // Not returned at all: gone from the server.
                     None if !refused && !contents.contains_key(blob) => {}
-                    None => match self.download_raw(blob).await {
-                        Ok(raw) => out.push((id.clone(), raw)),
-                        Err(MailError::NotFound) => {}
-                        Err(e) => return Err(e),
-                    },
+                    None => {
+                        count(requests);
+                        match self.download_raw(blob).await {
+                            Ok(raw) => out.push((id.clone(), raw)),
+                            Err(MailError::NotFound) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
                 }
             }
         }
@@ -670,6 +686,11 @@ impl<H: HttpClient> JmapMailBackend<H> {
             .collect();
         Ok((emails, ids.len(), total))
     }
+}
+
+/// Counts one request of the prefetch (D109).
+fn count(requests: &Cell<u32>) {
+    requests.set(requests.get().saturating_add(1));
 }
 
 /// The `Email/set` arguments for a change to one email.
@@ -1027,7 +1048,7 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
         ids: &[RemoteEmailId],
         max_bytes: u64,
     ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
-        self.fetch_group(ids, max_bytes).await
+        self.fetch_group(ids, max_bytes, &Cell::new(0)).await
     }
 
     /// `Blob/get` makes a group one request when the server offers it; the
@@ -1043,6 +1064,8 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(4)
                 .max(1),
+            // Measured against the reference server (D109).
+            budget: ServerBudget::Measured,
         }
     }
 
@@ -1050,18 +1073,22 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
         &mut self,
         groups: &[Vec<RemoteEmailId>],
         max_bytes: u64,
-    ) -> Vec<RawGroup> {
+    ) -> RawGroups {
         let at_once = usize::try_from(self.raw_fetch().max_parallel).unwrap_or(1);
         let mut out = Vec::with_capacity(groups.len());
+        let requests = Cell::new(0);
         for wave in groups.chunks(at_once) {
             let this = &*self;
             let running: Vec<_> = wave
                 .iter()
-                .map(|g| this.fetch_group(g, max_bytes))
+                .map(|g| this.fetch_group(g, max_bytes, &requests))
                 .collect();
             out.extend(nomailer_core::join::join_all(running).await);
         }
-        out
+        RawGroups {
+            groups: out,
+            requests: requests.get(),
+        }
     }
 
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {

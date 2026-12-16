@@ -601,6 +601,8 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
         nomailer_core::backend::mail::RawFetch {
             batched: true,
             max_parallel: 1,
+            // No IMAP server was measured at the speeds of D109.
+            budget: nomailer_core::backend::mail::ServerBudget::Unmeasured,
         }
     }
 

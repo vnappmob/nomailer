@@ -132,8 +132,12 @@ fn dev_server_download_speed() {
             let started = Instant::now();
             let single = backend.fetch_raw_groups(&groups, u64::MAX).await;
             let single_ms = started.elapsed().as_millis();
+            println!(
+                "requests: blob_get={} downloads={}",
+                batched.requests, single.requests
+            );
             let (mut same, mut differ, mut bytes) = (0usize, 0usize, 0usize);
-            for (a, b) in batched.into_iter().zip(single) {
+            for (a, b) in batched.groups.into_iter().zip(single.groups) {
                 let a = a.expect("Blob/get group");
                 let b = b.expect("download group");
                 let mut b: std::collections::HashMap<_, _> = b.into_iter().collect();

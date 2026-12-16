@@ -629,7 +629,7 @@ ALTER TABLE drafts ADD COLUMN plain_text INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE drafts ADD COLUMN sensitivity INTEGER NOT NULL DEFAULT 0;
 ",
-    // Version 36: how fast the account's background work downloads (card
+    // Version 39: how fast the account's background work downloads (card
     // perf-07, D109), a preference of this device: `fast`, `standard` or
     // `slow`.
     r"

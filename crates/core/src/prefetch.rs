@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::backend::mail::{MailBackend, MailboxRole, RemoteEmailId};
+use crate::backend::mail::{MailBackend, MailboxRole, RawFetch, RemoteEmailId, ServerBudget};
 use crate::model::{AccountId, DownloadSpeed, EmailId, MailboxId};
 use crate::pim::edit::{civil_from_days, days_from_civil};
 use crate::shell::persistence::{
@@ -53,7 +53,8 @@ const MIB: u64 = 1024 * 1024;
 const DAY: i64 = 86_400;
 
 /// Requests at once at the Fast speed, and for recent mail, when the
-/// backend allows that many (card perf-07, D109).
+/// backend allows that many (card perf-07, D109); background work always
+/// leaves one of the backend's requests to the user ([`background_parallel`]).
 pub const FAST_PARALLEL: u32 = 4;
 /// The Standard speed (D109): the pause after a step, the requests at
 /// once, and the most requests a minute, about half of the reference
@@ -65,6 +66,17 @@ pub const STANDARD_PER_MINUTE: u32 = 450;
 pub const SLOW_WAIT_MS: u64 = 1_000;
 /// On battery, Standard and Slow go at a quarter of their rates (D49).
 const BATTERY_FACTOR: u32 = 4;
+/// The pause after a step at the Fast speed on a server whose budget was
+/// not measured (D109).
+pub const UNMEASURED_FAST_WAIT_MS: u64 = 250;
+
+/// Requests at once for background work: the speed's `wanted`, never more
+/// than the backend allows less one, which is left for the user opening a
+/// message and for the operation queue (D109), and at least one.
+#[must_use]
+pub fn background_parallel(fetch: RawFetch, wanted: u32) -> u32 {
+    wanted.min(fetch.max_parallel.saturating_sub(1)).max(1)
+}
 
 /// How background work is paced while it runs (card perf-07, D109). The
 /// shell sleeps [`Pacing::wait_after`] after each step.
@@ -90,9 +102,12 @@ impl Pacing {
         battery_slowed: false,
     };
 
-    /// The pacing of a speed, on battery or not.
+    /// The pacing of a speed, on battery or not, against a server whose
+    /// budget is `budget`. Where it was not measured, Standard keeps the
+    /// pace of D49 (as Slow) and Fast pauses [`UNMEASURED_FAST_WAIT_MS`]
+    /// with one request at a time (D109).
     #[must_use]
-    pub fn of(speed: DownloadSpeed, on_battery: bool) -> Self {
+    pub fn of(speed: DownloadSpeed, on_battery: bool, budget: ServerBudget) -> Self {
         let slowed = |wait_ms: u64, parallel: u32, per_minute: Option<u32>| {
             if on_battery {
                 Self {
@@ -110,14 +125,20 @@ impl Pacing {
                 }
             }
         };
-        match speed {
-            DownloadSpeed::Fast => Self::FAST,
-            DownloadSpeed::Standard => slowed(
+        match (speed, budget) {
+            (DownloadSpeed::Fast, ServerBudget::Measured) => Self::FAST,
+            (DownloadSpeed::Fast, ServerBudget::Unmeasured) => Self {
+                wait_ms: UNMEASURED_FAST_WAIT_MS,
+                parallel: 1,
+                per_minute: None,
+                battery_slowed: false,
+            },
+            (DownloadSpeed::Standard, ServerBudget::Measured) => slowed(
                 STANDARD_WAIT_MS,
                 STANDARD_PARALLEL,
                 Some(STANDARD_PER_MINUTE),
             ),
-            DownloadSpeed::Slow => slowed(SLOW_WAIT_MS, 1, None),
+            (DownloadSpeed::Standard | DownloadSpeed::Slow, _) => slowed(SLOW_WAIT_MS, 1, None),
         }
     }
 
@@ -156,7 +177,11 @@ pub enum PauseReason {
 /// Mode and a constrained or expensive network pause every speed; the
 /// battery slows Standard and Slow but not Fast.
 #[must_use]
-pub fn pace(conditions: &impl BackgroundConditions, speed: DownloadSpeed) -> Pace {
+pub fn pace(
+    conditions: &impl BackgroundConditions,
+    speed: DownloadSpeed,
+    budget: ServerBudget,
+) -> Pace {
     let yes = |v: Option<bool>| v == Some(true);
     if yes(conditions.low_power()) {
         Pace::Paused(PauseReason::LowPower)
@@ -165,32 +190,34 @@ pub fn pace(conditions: &impl BackgroundConditions, speed: DownloadSpeed) -> Pac
     } else if yes(conditions.expensive_network()) {
         Pace::Paused(PauseReason::ExpensiveNetwork)
     } else {
-        Pace::Run(Pacing::of(speed, yes(conditions.on_battery())))
+        Pace::Run(Pacing::of(speed, yes(conditions.on_battery()), budget))
     }
 }
 
 /// The pause, in milliseconds, the shell sleeps after `step` took
-/// `elapsed_ms` at `pace`: none after recent mail (D109), the pacing's
-/// otherwise. `None` after a step that did no work (the shell then waits
+/// `elapsed_ms`: the pacing the core chose for that step (D109), none after
+/// recent mail. `None` after a step that did no work (the shell then waits
 /// for a wake-up or the conditions).
 #[must_use]
-pub fn wait_after(pace: Pace, step: &Step, elapsed_ms: u64) -> Option<u64> {
-    let (requests, recent) = match *step {
+pub fn wait_after(step: &Step, elapsed_ms: u64) -> Option<u64> {
+    match *step {
         Step::Backfill {
-            requests, recent, ..
+            requests, pacing, ..
         }
         | Step::Bodies {
-            requests, recent, ..
-        } => (requests, recent),
-        Step::Done | Step::Waiting | Step::Paused(_) => return None,
-    };
-    Some(match pace {
-        _ if recent => 0,
-        Pace::Run(p) => p.wait_after(requests, elapsed_ms),
-        // The demanded folder's backfill while paused: the pace of D49.
-        Pace::Paused(_) => Pacing::of(DownloadSpeed::Slow, false).wait_after(requests, elapsed_ms),
-    })
+            requests, pacing, ..
+        } => Some(pacing.wait_after(requests, elapsed_ms)),
+        Step::Done | Step::Waiting | Step::Paused(_) => None,
+    }
 }
+
+/// The pacing of recent mail (D109): no pause, as many requests as Fast.
+const RECENT: Pacing = Pacing {
+    wait_ms: 0,
+    parallel: FAST_PARALLEL,
+    per_minute: None,
+    battery_slowed: false,
+};
 
 /// The start of the body window: the same time of day `months` calendar
 /// months before `now` (Unix seconds, UTC; the day is clamped to the
@@ -218,8 +245,10 @@ pub enum Step {
         done: bool,
         /// Requests made, as the core counts them.
         requests: u32,
-        /// Recent mail (D109): the shell takes the next step at once.
+        /// Recent mail (D109).
         recent: bool,
+        /// How the shell paces the next step (D109).
+        pacing: Pacing,
     },
     /// Bodies were stored, or evicted to keep within the limit.
     Bodies {
@@ -228,8 +257,10 @@ pub enum Step {
         evicted: usize,
         /// Requests made, as the core counts them.
         requests: u32,
-        /// Recent mail (D109): the shell takes the next step at once.
+        /// Recent mail (D109).
         recent: bool,
+        /// How the shell paces the next step (D109).
+        pacing: Pacing,
     },
     /// Nothing is left to do until the next sync.
     Done,
@@ -263,8 +294,8 @@ pub struct Background {
 struct BodyAsk {
     since: Option<i64>,
     mailbox: Option<MailboxId>,
-    parallel: u32,
     recent: bool,
+    pacing: Pacing,
 }
 
 impl Background {
@@ -324,12 +355,16 @@ impl Background {
         let mailboxes = store.mailboxes(account)?;
         let order = backfill_order(&mailboxes, focus);
         let speed = store.body_policy(account)?.speed;
-        let pacing = match pace(conditions, speed) {
+        let budget = backend.raw_fetch().budget;
+        let pacing = match pace(conditions, speed, budget) {
             Pace::Paused(reason) => {
                 return match demanded {
+                    // The demanded folder's backfill while paused: the pace
+                    // of D49.
                     Some(id) if order.contains(&id) => Ok(backfill(
                         backfill_step(backend, store, account, Some(id)).await?,
                         false,
+                        Pacing::of(DownloadSpeed::Slow, false, budget),
                     )),
                     _ => Ok(Step::Paused(reason)),
                 };
@@ -349,14 +384,15 @@ impl Background {
                 return Ok(backfill(
                     backfill_step(backend, store, account, Some(inbox)).await?,
                     true,
+                    RECENT,
                 ));
             }
             if !self.recent_done {
                 let ask = BodyAsk {
                     since: Some(now - RECENT_DAYS * DAY),
                     mailbox: Some(inbox),
-                    parallel: Pacing::FAST.parallel,
                     recent: true,
+                    pacing: RECENT,
                 };
                 if let Some(step) = self.bodies(backend, store, account, now, ask).await? {
                     return Ok(step);
@@ -372,14 +408,15 @@ impl Background {
             return Ok(backfill(
                 backfill_step(backend, store, account, focus).await?,
                 false,
+                pacing,
             ));
         }
         // 3. Bodies of the last days.
         let ask = BodyAsk {
             since: Some(now - RECENT_DAYS * DAY),
             mailbox: None,
-            parallel: pacing.parallel,
             recent: false,
+            pacing,
         };
         if let Some(step) = self.bodies(backend, store, account, now, ask).await? {
             return Ok(step);
@@ -389,6 +426,7 @@ impl Background {
             return Ok(backfill(
                 backfill_step(backend, store, account, focus).await?,
                 false,
+                pacing,
             ));
         }
         // 5. Bodies within the window.
@@ -453,6 +491,7 @@ impl Background {
                 evicted,
                 requests: 0,
                 recent: ask.recent,
+                pacing: ask.pacing,
             })
         };
         let Some(newest) = candidates.first().copied() else {
@@ -462,7 +501,7 @@ impl Background {
         let (groups_most, per_group) = if self.narrow {
             (1, 1)
         } else {
-            let parallel = ask.parallel.min(how.max_parallel).max(1);
+            let parallel = background_parallel(how, ask.pacing.parallel);
             (usize::try_from(parallel).unwrap_or(1), BATCH_COUNT)
         };
         let mut batch: Vec<BodyCandidate> = group(&candidates, groups_most, per_group)
@@ -508,6 +547,7 @@ impl Background {
                         evicted,
                         requests: 0,
                         recent: ask.recent,
+                        pacing: ask.pacing,
                     }));
                 }
                 return Ok(idle(evicted));
@@ -544,20 +584,16 @@ impl Background {
                 evicted,
                 requests: 0,
                 recent: ask.recent,
+                pacing: ask.pacing,
             }));
         }
         let max_bytes = BATCH_BYTES.max(group_bytes);
-        let asked_count: usize = ids.iter().map(Vec::len).sum();
-        let requests = if how.batched {
-            ids.len()
-        } else {
-            asked_count + ids.len()
-        };
-        let requests = u32::try_from(requests).unwrap_or(u32::MAX);
+        // The backend's own count, its fallbacks included.
         let answers = backend.fetch_raw_groups(&ids, max_bytes).await;
+        let requests = answers.requests;
         let mut failure = None;
         let mut got: Vec<(EmailId, Vec<u8>)> = Vec::new();
-        for (list, answer) in ids.iter().zip(answers) {
+        for (list, answer) in ids.iter().zip(answers.groups) {
             match answer {
                 Ok(raws) => {
                     let mut received: u64 = 0;
@@ -601,8 +637,7 @@ impl Background {
             .iter()
             .map(|(_, raw)| raw.len() as u64)
             .fold(0, u64::saturating_add);
-        let stored = got.len();
-        store_bodies(store, &got, now)?;
+        let stored = self.store_bodies(store, &got, now)?;
         if let Some(e) = failure {
             return Err(e.into());
         }
@@ -613,7 +648,21 @@ impl Background {
             evicted,
             requests,
             recent: ask.recent,
+            pacing: ask.pacing,
         }))
+    }
+
+    /// Stores a batch with [`store_batch`]; a body that could not be
+    /// stored is left until the next sync.
+    fn store_bodies<S: Store>(
+        &mut self,
+        store: &S,
+        got: &[(EmailId, Vec<u8>)],
+        now: i64,
+    ) -> Result<usize, StoreError> {
+        let stored = store_batch(store, got, now)?;
+        self.gone.extend(stored.failed);
+        Ok(stored.count)
     }
 }
 
@@ -642,15 +691,34 @@ fn group(candidates: &[BodyCandidate], most: usize, per_group: usize) -> Vec<Vec
     groups
 }
 
+/// What [`store_batch`] stored.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub count: usize,
+    /// Emails whose body could not be stored on its own.
+    pub failed: Vec<EmailId>,
+}
+
 /// Stores a batch of bodies with their search text in one store call (one
-/// transaction where the store can).
-fn store_bodies<S: Store>(
+/// transaction where the store can, D109). When the batch fails, each body
+/// is written on its own, so one that cannot be stored (its email removed
+/// meanwhile) does not lose the rest. Fails only when none could be stored,
+/// with the batch's error.
+///
+/// # Errors
+///
+/// The store's failure when no body of the batch could be stored.
+pub fn store_batch<S: Store>(
     store: &S,
     got: &[(EmailId, Vec<u8>)],
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<Stored, StoreError> {
+    let mut stored = Stored {
+        count: 0,
+        failed: Vec::new(),
+    };
     if got.is_empty() {
-        return Ok(());
+        return Ok(stored);
     }
     let texts: Vec<String> = got
         .iter()
@@ -665,10 +733,27 @@ fn store_bodies<S: Store>(
             text,
         })
         .collect();
-    store.set_raw_bodies(&writes, now)
+    let Err(batch) = store.set_raw_bodies(&writes, now) else {
+        stored.count = writes.len();
+        return Ok(stored);
+    };
+    for write in &writes {
+        if store
+            .set_raw_bodies(std::slice::from_ref(write), now)
+            .is_ok()
+        {
+            stored.count += 1;
+        } else {
+            stored.failed.push(write.email);
+        }
+    }
+    if stored.count == 0 {
+        return Err(batch);
+    }
+    Ok(stored)
 }
 
-fn backfill(step: BackfillStep, recent: bool) -> Step {
+fn backfill(step: BackfillStep, recent: bool, pacing: Pacing) -> Step {
     match step {
         BackfillStep::More {
             mailbox,
@@ -681,6 +766,7 @@ fn backfill(step: BackfillStep, recent: bool) -> Step {
             // The listing, and the get of the summaries the store lacked.
             requests: 1 + u32::from(stored > 0),
             recent,
+            pacing,
         },
         BackfillStep::Done => Step::Done,
         BackfillStep::Waiting => Step::Waiting,
@@ -757,31 +843,35 @@ mod tests {
         }
     }
 
+    use ServerBudget::{Measured, Unmeasured};
+
     #[test]
     fn conditions_pause_or_slow_the_background() {
         use DownloadSpeed::{Fast, Slow, Standard};
         let (t, f) = (Some(true), Some(false));
-        let run = |speed| Pace::Run(Pacing::of(speed, false));
-        assert_eq!(pace(&Given([None; 4]), Standard), run(Standard));
-        assert_eq!(pace(&Given([f, f, f, f]), Slow), run(Slow));
+        let run = |speed| Pace::Run(Pacing::of(speed, false, Measured));
+        assert_eq!(pace(&Given([None; 4]), Standard, Measured), run(Standard));
+        assert_eq!(pace(&Given([f, f, f, f]), Slow, Measured), run(Slow));
         for speed in [Fast, Standard, Slow] {
-            assert_eq!(
-                pace(&Given([t, t, None, None]), speed),
-                Pace::Paused(PauseReason::LowPower)
-            );
-            assert_eq!(
-                pace(&Given([f, t, t, None]), speed),
-                Pace::Paused(PauseReason::ConstrainedNetwork)
-            );
-            assert_eq!(
-                pace(&Given([None, None, None, t]), speed),
-                Pace::Paused(PauseReason::ExpensiveNetwork)
-            );
+            for budget in [Measured, Unmeasured] {
+                assert_eq!(
+                    pace(&Given([t, t, None, None]), speed, budget),
+                    Pace::Paused(PauseReason::LowPower)
+                );
+                assert_eq!(
+                    pace(&Given([f, t, t, None]), speed, budget),
+                    Pace::Paused(PauseReason::ConstrainedNetwork)
+                );
+                assert_eq!(
+                    pace(&Given([None, None, None, t]), speed, budget),
+                    Pace::Paused(PauseReason::ExpensiveNetwork)
+                );
+            }
         }
         // The battery slows Standard and Slow by four, never Fast.
         let battery = Given([None, t, f, f]);
-        assert_eq!(pace(&battery, Fast), Pace::Run(Pacing::FAST));
-        let Pace::Run(standard) = pace(&battery, Standard) else {
+        assert_eq!(pace(&battery, Fast, Measured), Pace::Run(Pacing::FAST));
+        let Pace::Run(standard) = pace(&battery, Standard, Measured) else {
             panic!("standard runs on battery");
         };
         assert_eq!(
@@ -792,7 +882,7 @@ mod tests {
             ),
             (STANDARD_WAIT_MS * 4, Some(STANDARD_PER_MINUTE / 4), true)
         );
-        let Pace::Run(slow) = pace(&battery, Slow) else {
+        let Pace::Run(slow) = pace(&battery, Slow, Measured) else {
             panic!("slow runs on battery");
         };
         assert_eq!((slow.wait_ms, slow.parallel), (4_000, 1));
@@ -801,14 +891,14 @@ mod tests {
     /// The three speeds of D109, and Slow as D49 paced the background.
     #[test]
     fn each_speed_has_its_pacing() {
-        let fast = Pacing::of(DownloadSpeed::Fast, false);
+        let fast = Pacing::of(DownloadSpeed::Fast, false, Measured);
         assert_eq!((fast.wait_ms, fast.parallel, fast.per_minute), (0, 4, None));
-        let standard = Pacing::of(DownloadSpeed::Standard, false);
+        let standard = Pacing::of(DownloadSpeed::Standard, false, Measured);
         assert_eq!(
             (standard.wait_ms, standard.parallel, standard.per_minute),
             (250, 2, Some(450))
         );
-        let slow = Pacing::of(DownloadSpeed::Slow, false);
+        let slow = Pacing::of(DownloadSpeed::Slow, false, Measured);
         assert_eq!(
             (slow.wait_ms, slow.parallel, slow.per_minute),
             (1_000, 1, None)
@@ -816,11 +906,55 @@ mod tests {
         assert!(!fast.battery_slowed && !standard.battery_slowed && !slow.battery_slowed);
     }
 
+    /// A server whose budget was not measured: Standard keeps D49's pace
+    /// (a step a second, four on battery), Fast pauses 250 ms, one request
+    /// at a time and never slowed by the battery (D109).
+    #[test]
+    fn an_unmeasured_server_keeps_the_pace_of_d49() {
+        for on_battery in [false, true] {
+            assert_eq!(
+                Pacing::of(DownloadSpeed::Standard, on_battery, Unmeasured),
+                Pacing::of(DownloadSpeed::Slow, on_battery, Measured)
+            );
+        }
+        let standard = Pacing::of(DownloadSpeed::Standard, true, Unmeasured);
+        assert_eq!((standard.wait_ms, standard.parallel), (4_000, 1));
+        for on_battery in [false, true] {
+            let fast = Pacing::of(DownloadSpeed::Fast, on_battery, Unmeasured);
+            assert_eq!(
+                (
+                    fast.wait_ms,
+                    fast.parallel,
+                    fast.per_minute,
+                    fast.battery_slowed
+                ),
+                (UNMEASURED_FAST_WAIT_MS, 1, None, false)
+            );
+        }
+    }
+
+    /// Background work leaves one of the backend's requests to the user,
+    /// and always runs at least one (D109).
+    #[test]
+    fn background_work_leaves_a_request_free() {
+        let fetch = |max_parallel| RawFetch {
+            batched: true,
+            max_parallel,
+            budget: Measured,
+        };
+        assert_eq!(background_parallel(fetch(4), FAST_PARALLEL), 3);
+        assert_eq!(background_parallel(fetch(8), FAST_PARALLEL), 4);
+        assert_eq!(background_parallel(fetch(4), STANDARD_PARALLEL), 2);
+        assert_eq!(background_parallel(fetch(2), STANDARD_PARALLEL), 1);
+        assert_eq!(background_parallel(fetch(1), FAST_PARALLEL), 1);
+        assert_eq!(background_parallel(fetch(0), FAST_PARALLEL), 1);
+    }
+
     /// The pause keeps the requests within the cap, and is never shorter
     /// than the speed's own.
     #[test]
     fn the_wait_keeps_within_the_requests_a_minute() {
-        let standard = Pacing::of(DownloadSpeed::Standard, false);
+        let standard = Pacing::of(DownloadSpeed::Standard, false, Measured);
         // Two requests in 100 ms: 450 a minute allow one every 134 ms.
         assert_eq!(standard.wait_after(2, 100), 250);
         // Ten requests in 200 ms need 1,334 ms in all.
@@ -829,36 +963,36 @@ mod tests {
         assert_eq!(standard.wait_after(10, 5_000), 250);
         assert_eq!(Pacing::FAST.wait_after(100, 0), 0);
         assert_eq!(
-            Pacing::of(DownloadSpeed::Slow, true).wait_after(26, 0),
+            Pacing::of(DownloadSpeed::Slow, true, Measured).wait_after(26, 0),
             4_000
         );
     }
 
-    /// Recent mail goes at once at every speed; a step without work leaves
-    /// the wait to the shell; a demanded folder while paused goes at D49's
-    /// pace.
+    /// A step carries the pacing of the next one; a step without work
+    /// leaves the wait to the shell.
     #[test]
-    fn recent_mail_never_waits() {
-        let slow = Pace::Run(Pacing::of(DownloadSpeed::Slow, true));
-        let bodies = |recent| Step::Bodies {
+    fn the_step_says_how_long_to_wait() {
+        let slow = Pacing::of(DownloadSpeed::Slow, true, Measured);
+        let bodies = |pacing| Step::Bodies {
             stored: 25,
             bytes: 1,
             evicted: 0,
             requests: 1,
-            recent,
+            recent: false,
+            pacing,
         };
-        assert_eq!(wait_after(slow, &bodies(true), 0), Some(0));
-        assert_eq!(wait_after(slow, &bodies(false), 0), Some(4_000));
-        assert_eq!(wait_after(slow, &Step::Done, 0), None);
-        let paused = Pace::Paused(PauseReason::LowPower);
+        assert_eq!(wait_after(&bodies(RECENT), 0), Some(0));
+        assert_eq!(wait_after(&bodies(slow), 0), Some(4_000));
+        assert_eq!(wait_after(&Step::Done, 0), None);
         let page = Step::Backfill {
             mailbox: MailboxId(1),
             stored: 0,
             done: false,
             requests: 1,
             recent: false,
+            pacing: Pacing::of(DownloadSpeed::Slow, false, Unmeasured),
         };
-        assert_eq!(wait_after(paused, &page, 0), Some(1_000));
+        assert_eq!(wait_after(&page, 0), Some(1_000));
     }
 
     fn candidate(id: i64, size: u64) -> BodyCandidate {

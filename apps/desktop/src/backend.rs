@@ -225,7 +225,7 @@ impl MailBackend for AccountBackend {
         &mut self,
         groups: &[Vec<RemoteEmailId>],
         max_bytes: u64,
-    ) -> Vec<nomailer_core::backend::mail::RawGroup> {
+    ) -> nomailer_core::backend::mail::RawGroups {
         forward!(self, b => b.fetch_raw_groups(groups, max_bytes).await)
     }
 

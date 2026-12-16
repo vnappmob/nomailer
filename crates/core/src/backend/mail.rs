@@ -265,8 +265,25 @@ pub struct RawFetch {
     /// One group of [`MailBackend::fetch_raw_groups`] costs one request
     /// (JMAP `Blob/get`, an IMAP `UID FETCH`), not one per message.
     pub batched: bool,
-    /// Requests the backend may run at once; at least 1.
+    /// Requests the backend may run at once; at least 1. Background work
+    /// leaves one of them to the user (D109).
     pub max_parallel: u32,
+    /// Whether the speeds of D109 were measured against servers of this
+    /// backend; the core paces background work by it.
+    pub budget: ServerBudget,
+}
+
+/// How hard background work may press a backend's server (card perf-07,
+/// D109). A capability the backend declares; the core decides the pacing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ServerBudget {
+    /// The speeds were measured against this kind of server: Standard and
+    /// Fast as D109 tables them.
+    Measured,
+    /// Not measured yet: Standard keeps the pace of D49 and Fast pauses a
+    /// little after each step, one request at a time.
+    #[default]
+    Unmeasured,
 }
 
 impl Default for RawFetch {
@@ -274,12 +291,22 @@ impl Default for RawFetch {
         Self {
             batched: false,
             max_parallel: 1,
+            budget: ServerBudget::Unmeasured,
         }
     }
 }
 
 /// What one group of [`MailBackend::fetch_raw_groups`] brought.
 pub type RawGroup = Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError>;
+
+/// The answer of [`MailBackend::fetch_raw_groups`]: each group's, and the
+/// requests the backend made for all of them, its fallbacks included, so
+/// that the core keeps them within the speed's requests a minute (D109).
+#[derive(Debug)]
+pub struct RawGroups {
+    pub groups: Vec<RawGroup>,
+    pub requests: u32,
+}
 
 /// How emails were removed since the previous state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -452,18 +479,33 @@ pub trait MailBackend {
     /// group, and answers each group on its own, in the order given: a
     /// group that failed does not lose the others. A backend whose
     /// [`RawFetch::max_parallel`] is above 1 may fetch groups at once. The
-    /// default fetches them one after another.
+    /// default fetches them one after another, and counts one request per
+    /// group when [`RawFetch::batched`], otherwise one per message and one
+    /// per group.
     fn fetch_raw_groups(
         &mut self,
         groups: &[Vec<RemoteEmailId>],
         max_bytes: u64,
-    ) -> impl Future<Output = Vec<RawGroup>> {
+    ) -> impl Future<Output = RawGroups> {
         async move {
+            let batched = self.raw_fetch().batched;
             let mut out = Vec::with_capacity(groups.len());
+            let mut requests: u32 = 0;
             for group in groups {
+                let per = if batched {
+                    1
+                } else {
+                    u32::try_from(group.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1)
+                };
+                requests = requests.saturating_add(per);
                 out.push(self.fetch_raws(group, max_bytes).await);
             }
-            out
+            RawGroups {
+                groups: out,
+                requests,
+            }
         }
     }
 

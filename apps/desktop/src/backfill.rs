@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use nomailer_core::backend::mail::ErrorKind;
+use nomailer_core::backend::mail::{ErrorKind, MailBackend, ServerBudget};
 use nomailer_core::model::{AccountId, MailboxId};
 use nomailer_core::prefetch::{self, Background, Pace, Step};
 use nomailer_core::reconcile::{self, CheckMemo, Repair, RepairStep};
@@ -334,14 +334,18 @@ impl Idle {
 }
 
 /// The pace of an account's background work now: the conditions, read at
-/// every step, and its download speed (D109).
-fn account_pace(app: &App, id: AccountId) -> Pace {
+/// every step, its download speed and its server's budget, as the
+/// connected backend declares it (D109; unmeasured before it connects).
+/// The step itself says how to pace the next one; this decides whether the
+/// conditions pause the account and how its checks are paced.
+fn account_pace(app: &App, id: AccountId, backend: Option<&AccountBackend>) -> Pace {
     let speed = app
         .store
         .body_policy(id)
         .map(|p| p.speed)
         .unwrap_or_default();
-    prefetch::pace(&SystemConditions, speed)
+    let budget = backend.map(|b| b.raw_fetch().budget).unwrap_or_default();
+    prefetch::pace(&SystemConditions, speed, budget)
 }
 
 fn run(app: &App, woken: &Receiver<Wake>) {
@@ -369,7 +373,7 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                 continue;
             }
             // Read before every step; the core decides what they mean.
-            let pace = account_pace(app, id);
+            let pace = account_pace(app, id, backends.get(&id));
             let reconciling = idle.has_reconcile_work(id) && !matches!(pace, Pace::Paused(_));
             if !reconciling && idle.settled.contains(&id) {
                 idle.due.remove(&id);
@@ -404,7 +408,7 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                     }
                 }
                 Ok(Some(step)) => {
-                    if let Some(ms) = prefetch::wait_after(pace, &step, elapsed) {
+                    if let Some(ms) = prefetch::wait_after(&step, elapsed) {
                         next(ms);
                     }
                     match step {
@@ -770,8 +774,6 @@ pub struct PacedRun {
 #[cfg(test)]
 pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
     use nomailer_core::shell::UnknownConditions;
-    let speed = app.store.body_policy(id).map_err(|e| e.to_string())?.speed;
-    let pace = prefetch::pace(&UnknownConditions, speed);
     let mut backend = mail::connect_account(app, id)
         .await
         .map_err(|e| e.message)?;
@@ -829,7 +831,7 @@ pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
             }
             Step::Done | Step::Waiting | Step::Paused(_) => break,
         }
-        let ms = prefetch::wait_after(pace, &step, elapsed).unwrap_or(0);
+        let ms = prefetch::wait_after(&step, elapsed).unwrap_or(0);
         tokio::time::sleep(Duration::from_millis(ms).max(LOCK_YIELD)).await;
     }
     run.elapsed = start.elapsed();
@@ -965,7 +967,9 @@ pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<Offli
         complete && synced,
         synced,
         pause_of(account, Instant::now()),
-        prefetch::pace(&SystemConditions, policy.speed),
+        // Only whether the battery slows the speed is read here, which
+        // does not depend on the server's budget.
+        prefetch::pace(&SystemConditions, policy.speed, ServerBudget::default()),
     );
     Ok(OfflineMailDto {
         kind: if downloads { "downloads" } else { "offline" },
@@ -1016,7 +1020,11 @@ mod tests {
     fn the_offline_state_follows_the_list_then_the_failure_then_the_conditions() {
         use prefetch::PauseReason::{ExpensiveNetwork, LowPower};
         let state = |c, s, w, p| offline_state(c, s, w, p).0;
-        let normal = Pace::Run(Pacing::of(DownloadSpeed::Standard, false));
+        let normal = Pace::Run(Pacing::of(
+            DownloadSpeed::Standard,
+            false,
+            ServerBudget::Measured,
+        ));
         assert_eq!(state(true, true, None, normal), "complete");
         assert_eq!(
             state(true, true, Some(Waiting::Network), Pace::Paused(LowPower)),
@@ -1047,7 +1055,12 @@ mod tests {
             (DownloadSpeed::Fast, false),
         ] {
             assert_eq!(
-                offline_state(false, true, None, Pace::Run(Pacing::of(speed, true))),
+                offline_state(
+                    false,
+                    true,
+                    None,
+                    Pace::Run(Pacing::of(speed, true, ServerBudget::Measured))
+                ),
                 ("downloading", slow)
             );
         }
