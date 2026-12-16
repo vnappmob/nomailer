@@ -4,11 +4,13 @@
 //! One thread takes one step per account in turn through
 //! [`nomailer_core::prefetch::Background::step`], under the same lock as a
 //! sync, so a sync or a server search never interleaves with a step. The
-//! core decides what to list or fetch and in which order, and what the power
-//! and network conditions allow; this module only paces it (four times
-//! slower on battery), waits while the account cannot be reached or the
-//! conditions pause it, and tells the UI how far each folder has come. See
-//! "Mail sync coverage" in the architecture document.
+//! core decides what to list or fetch and in which order, what the power
+//! and network conditions allow, and how long to wait after each step at
+//! the account's download speed (card perf-07, D109); this module keeps a
+//! due time per account and sleeps until the earliest, waits while the
+//! account cannot be reached or the conditions pause it, and tells the UI
+//! how far each folder has come. See "Mail sync coverage" and "Download
+//! speed" in the architecture document.
 //!
 //! The same thread checks complete folders against the server after each
 //! sync of an account and repairs a folder whose counts differ, a page at a
@@ -34,14 +36,10 @@ use crate::conditions::SystemConditions;
 use crate::logging;
 use crate::mail::{self, App};
 
-/// Time between two rounds of steps. A backfill page is at most two JMAP
-/// requests (the ids, then the summaries the store lacks), and a batch of
-/// bodies one JMAP request and its downloads or one IMAP `UID FETCH`, so one
-/// round a second keeps each account at about 120 background requests a
-/// minute for the backfill.
-const PAGE_INTERVAL: Duration = Duration::from_secs(1);
-/// On battery the background goes at a quarter of the rate (D49).
-const SLOW_INTERVAL: Duration = Duration::from_secs(4);
+/// After a step the thread lets go of the sync lock at least this long,
+/// also when the core asks for no pause (Fast, recent mail), so that a
+/// sync waiting for the lock gets it.
+const LOCK_YIELD: Duration = Duration::from_millis(10);
 /// While the conditions pause the background, how often they are read
 /// again, so it resumes soon after they end.
 const CONDITIONS_POLL: Duration = Duration::from_secs(30);
@@ -225,6 +223,9 @@ struct Idle {
     work: HashMap<AccountId, Background>,
     /// Waiting for the conditions to allow background work.
     held: HashSet<AccountId>,
+    /// When each account working in the background may take its next
+    /// step, as the core's pace says (D109).
+    due: HashMap<AccountId, Instant>,
 }
 
 impl Idle {
@@ -332,6 +333,17 @@ impl Idle {
     }
 }
 
+/// The pace of an account's background work now: the conditions, read at
+/// every step, and its download speed (D109).
+fn account_pace(app: &App, id: AccountId) -> Pace {
+    let speed = app
+        .store
+        .body_policy(id)
+        .map(|p| p.speed)
+        .unwrap_or_default();
+    prefetch::pace(&SystemConditions, speed)
+}
+
 fn run(app: &App, woken: &Receiver<Wake>) {
     let mut idle = Idle::default();
     let mut backends: HashMap<AccountId, AccountBackend> = HashMap::new();
@@ -339,9 +351,6 @@ fn run(app: &App, woken: &Receiver<Wake>) {
         let now = Instant::now();
         // Accounts without mail have nothing to fill (D59).
         let accounts = mail::mail_accounts(app.store.accounts().unwrap_or_default());
-        let mut worked = false;
-        // Read once per round; the core decides what they mean.
-        let pace = prefetch::pace(&SystemConditions);
         idle.held.clear();
         for account in accounts {
             let id = account.id;
@@ -352,12 +361,21 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                 || idle.unsupported.contains(&id)
                 || idle.is_paused(id, now)
             {
+                idle.due.remove(&id);
                 continue;
             }
+            // Its pause after the last step has not passed yet.
+            if idle.due.get(&id).is_some_and(|due| *due > now) {
+                continue;
+            }
+            // Read before every step; the core decides what they mean.
+            let pace = account_pace(app, id);
             let reconciling = idle.has_reconcile_work(id) && !matches!(pace, Pace::Paused(_));
             if !reconciling && idle.settled.contains(&id) {
+                idle.due.remove(&id);
                 continue;
             }
+            let started = Instant::now();
             let result = if reconciling {
                 tauri::async_runtime::handle()
                     .block_on(reconcile_step(app, id, &mut idle, &mut backends))
@@ -368,34 +386,50 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                     .block_on(step(app, id, work, pace, &mut backends))
                     .map(Some)
             };
+            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let mut next = |ms: u64| {
+                let wait = Duration::from_millis(ms).max(LOCK_YIELD);
+                idle.due.insert(id, Instant::now() + wait);
+            };
             match result {
                 Ok(None) => {
-                    worked = true;
+                    // A check or a repair page: at most a few requests.
+                    if let Pace::Run(p) = pace {
+                        next(p.wait_after(2, elapsed));
+                    }
                     // A settled account keeps no connection once its
                     // checks and repairs are done.
                     if idle.settled.contains(&id) && !idle.has_reconcile_work(id) {
                         backends.remove(&id);
                     }
                 }
-                Ok(Some(Step::Backfill { mailbox, .. })) => {
-                    worked = true;
-                    announce(app, id, mailbox);
-                }
-                Ok(Some(Step::Bodies { .. })) => worked = true,
-                Ok(Some(Step::Done | Step::Waiting)) => {
-                    idle.settled.insert(id);
-                    backends.remove(&id);
-                }
-                Ok(Some(Step::Paused(_))) => {
-                    // No connection is kept while the conditions last.
-                    idle.held.insert(id);
-                    backends.remove(&id);
+                Ok(Some(step)) => {
+                    if let Some(ms) = prefetch::wait_after(pace, &step, elapsed) {
+                        next(ms);
+                    }
+                    match step {
+                        Step::Backfill { mailbox, .. } => announce(app, id, mailbox),
+                        Step::Bodies { .. } => {}
+                        Step::Done | Step::Waiting => {
+                            idle.settled.insert(id);
+                            idle.due.remove(&id);
+                            backends.remove(&id);
+                        }
+                        Step::Paused(_) => {
+                            // No connection is kept while the conditions last.
+                            idle.held.insert(id);
+                            idle.due.remove(&id);
+                            backends.remove(&id);
+                        }
+                    }
                 }
                 Err(Failure::Unsupported) => {
                     idle.unsupported.insert(id);
+                    idle.due.remove(&id);
                     backends.remove(&id);
                 }
                 Err(Failure::Other { kind, message }) => {
+                    idle.due.remove(&id);
                     backends.remove(&id);
                     let pause = if kind == ErrorKind::Network {
                         NETWORK_PAUSE
@@ -420,26 +454,27 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                 }
             }
         }
-        let wait = if worked {
-            if pace == Pace::Slow {
-                SLOW_INTERVAL
-            } else {
-                PAGE_INTERVAL
-            }
-        } else {
-            // Until the first pause ends, the conditions are read again, or
-            // the idle wait.
-            let limit = if idle.held.is_empty() {
-                IDLE
-            } else {
-                CONDITIONS_POLL
-            };
-            idle.paused
+        // Accounts with work go again at their due time; otherwise until
+        // the first pause ends, the conditions are read again, or the idle
+        // wait.
+        let working = !idle.due.is_empty();
+        let limit = if working {
+            idle.due
                 .values()
-                .filter_map(|until| until.checked_duration_since(Instant::now()))
+                .map(|due| due.saturating_duration_since(Instant::now()))
                 .min()
-                .map_or(limit, |d| d.min(limit))
+                .unwrap_or(IDLE)
+        } else if idle.held.is_empty() {
+            IDLE
+        } else {
+            CONDITIONS_POLL
         };
+        let wait = idle
+            .paused
+            .values()
+            .filter_map(|until| until.checked_duration_since(Instant::now()))
+            .min()
+            .map_or(limit, |d| d.min(limit));
         match woken.recv_timeout(wait) {
             Ok(why) => {
                 idle.woken(why);
@@ -450,7 +485,7 @@ fn run(app: &App, woken: &Receiver<Wake>) {
             }
             // A folder the server added without a sync waking the thread
             // is still filled; a pause ends by its time.
-            Err(RecvTimeoutError::Timeout) if !worked => idle.settled.clear(),
+            Err(RecvTimeoutError::Timeout) if !working => idle.settled.clear(),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -635,6 +670,7 @@ async fn step(
                     mailbox,
                     stored,
                     done,
+                    ..
                 } => logging::debug(
                     "timing",
                     &format!(
@@ -648,6 +684,7 @@ async fn step(
                     stored,
                     bytes,
                     evicted,
+                    ..
                 } => logging::debug(
                     "timing",
                     &format!(
@@ -754,8 +791,10 @@ pub struct OfflineMailDto {
     pub state: &'static str,
     /// The server can search message contents (capability, not protocol).
     pub server_search: bool,
-    /// Also on battery: the work goes at a quarter of the speed.
+    /// The battery slows the chosen speed (never Fast, D109).
     pub slow: bool,
+    /// The download speed: `fast`, `standard` or `slow` (card perf-07).
+    pub speed: &'static str,
     /// Mail received before this time (Unix seconds) is not downloaded ahead
     /// because the storage limit was reached.
     pub cut_at: Option<i64>,
@@ -774,7 +813,7 @@ fn offline_state(
     waiting: Option<Waiting>,
     pace: Pace,
 ) -> (&'static str, bool) {
-    let slow = pace == Pace::Slow;
+    let slow = matches!(pace, Pace::Run(p) if p.battery_slowed);
     let state = if complete {
         "complete"
     } else if !synced {
@@ -836,7 +875,7 @@ pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<Offli
         complete && synced,
         synced,
         pause_of(account, Instant::now()),
-        prefetch::pace(&SystemConditions),
+        prefetch::pace(&SystemConditions, policy.speed),
     );
     Ok(OfflineMailDto {
         kind: if downloads { "downloads" } else { "offline" },
@@ -849,6 +888,7 @@ pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<Offli
         complete: state == "complete",
         state,
         slow,
+        speed: policy.speed.as_str(),
         cut_at: policy.cut,
         server_search: app
             .settings
@@ -858,8 +898,7 @@ pub fn offline_mail(app: &App, account: AccountId, detail: bool) -> Result<Offli
     })
 }
 
-/// Tells the UI how far a folder has come. A round takes at least
-/// [`PAGE_INTERVAL`], so this runs at most once a second per account.
+/// Tells the UI how far a folder has come, after each backfill page.
 fn announce(app: &App, account: AccountId, mailbox: MailboxId) {
     use tauri::Emitter;
     let (Some(handle), Some(dto)) = (app.handle.get(), coverage(app, account, mailbox)) else {
@@ -871,6 +910,8 @@ fn announce(app: &App, account: AccountId, mailbox: MailboxId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nomailer_core::model::DownloadSpeed;
+    use nomailer_core::prefetch::Pacing;
 
     fn refused() -> Failure {
         Failure::Other {
@@ -885,15 +926,16 @@ mod tests {
     fn the_offline_state_follows_the_list_then_the_failure_then_the_conditions() {
         use prefetch::PauseReason::{ExpensiveNetwork, LowPower};
         let state = |c, s, w, p| offline_state(c, s, w, p).0;
-        assert_eq!(state(true, true, None, Pace::Normal), "complete");
+        let normal = Pace::Run(Pacing::of(DownloadSpeed::Standard, false));
+        assert_eq!(state(true, true, None, normal), "complete");
         assert_eq!(
             state(true, true, Some(Waiting::Network), Pace::Paused(LowPower)),
             "complete"
         );
-        assert_eq!(state(false, false, None, Pace::Normal), "waiting");
-        assert_eq!(state(false, true, None, Pace::Normal), "downloading");
+        assert_eq!(state(false, false, None, normal), "waiting");
+        assert_eq!(state(false, true, None, normal), "downloading");
         assert_eq!(
-            state(false, true, Some(Waiting::Network), Pace::Normal),
+            state(false, true, Some(Waiting::Network), normal),
             "waiting-network"
         );
         assert_eq!(
@@ -908,10 +950,17 @@ mod tests {
             state(false, true, None, Pace::Paused(ExpensiveNetwork)),
             "metered"
         );
-        assert_eq!(
-            offline_state(false, true, None, Pace::Slow),
-            ("downloading", true)
-        );
+        // On battery: slower at Standard and Slow, never at Fast (D109).
+        for (speed, slow) in [
+            (DownloadSpeed::Standard, true),
+            (DownloadSpeed::Slow, true),
+            (DownloadSpeed::Fast, false),
+        ] {
+            assert_eq!(
+                offline_state(false, true, None, Pace::Run(Pacing::of(speed, true))),
+                ("downloading", slow)
+            );
+        }
     }
 
     /// A repair page the server refuses holds back that folder's repair

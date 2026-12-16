@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_core::backend::mail::{
     ChangeTracking, ChangesOutcome, EmailChange, Keyword, MailBackend, MailChanges, MailError,
-    MailboxRole, PageCursor, PageRequest, RemoteEmailId, RemoteMailboxId, Removed, SyncScope,
-    SyncScopeKind, SyncToken,
+    MailboxRole, PageCursor, PageRequest, RawFetch, RemoteEmailId, RemoteMailboxId, Removed,
+    SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
@@ -329,6 +329,9 @@ fn raw_message_download() {
 fn raw_messages_in_one_get() {
     let http = Scripted::default();
     let mut backend = connect(&http);
+    // The path of a server without blob management (card perf-07).
+    backend.set_blob_get(false);
+    assert!(!backend.raw_fetch().batched);
     http.push(
         200,
         br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b2","id":"e2"},{"blobId":"b1","id":"e1"}],"notFound":["e3"]},"0"]],"sessionState":"e6a7c6e2"}"#,
@@ -372,6 +375,7 @@ fn raw_messages_in_one_get() {
 fn raw_messages_stop_at_the_byte_limit() {
     let http = Scripted::default();
     let mut backend = connect(&http);
+    backend.set_blob_get(false);
     http.push(
         200,
         br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"},{"blobId":"b2","id":"e2"}],"notFound":[]},"0"]],"sessionState":"e6a7c6e2"}"#,
@@ -384,6 +388,159 @@ fn raw_messages_stop_at_the_byte_limit() {
     let got = now(backend.fetch_raws(&ids, 10)).unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(http.sent.borrow().len(), 3);
+}
+
+/// The session of `session.json` without blob management (RFC 9404).
+fn connect_without_blob(http: &Scripted) -> JmapMailBackend<&Scripted> {
+    let mut session: Value = serde_json::from_slice(fixture!("session.json")).unwrap();
+    let blob = "urn:ietf:params:jmap:blob";
+    session["capabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove(blob);
+    session["accounts"]["c"]["accountCapabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove(blob);
+    http.push(200, &serde_json::to_vec(&session).unwrap());
+    now(JmapMailBackend::connect(http, SERVER, &credentials())).unwrap()
+}
+
+/// What the prefetch is told (card perf-07, D109): with blob management a
+/// group is one request; the groups run up to `maxConcurrentRequests` at
+/// once (4 in the session). Without it, one request per message.
+#[test]
+fn raw_fetch_follows_the_session() {
+    let http = Scripted::default();
+    let backend = connect(&http);
+    assert_eq!(
+        backend.raw_fetch(),
+        RawFetch {
+            batched: true,
+            max_parallel: 4
+        }
+    );
+    let http = Scripted::default();
+    let mut without = connect_without_blob(&http);
+    assert_eq!(
+        without.raw_fetch(),
+        RawFetch {
+            batched: false,
+            max_parallel: 4
+        }
+    );
+    // Asking for `Blob/get` cannot turn it on where the server lacks it.
+    without.set_blob_get(true);
+    assert!(!without.raw_fetch().batched);
+}
+
+/// A group through `Blob/get` (card perf-07, D109): one request with
+/// `Email/get` of the blob ids and `Blob/get` by a result reference, the
+/// blob capability named in `using`. A blob returned whole is decoded; one
+/// returned truncated is downloaded on its own; one the server does not
+/// return is left out. Synthetic answers in the shape of RFC 9404.
+#[test]
+fn raw_messages_through_blob_get() {
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    // "Subject: one\r\n\r\nfirst" in base64.
+    http.push(
+        200,
+        br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"},{"blobId":"b2","id":"e2"},{"blobId":"b3","id":"e3"}],"notFound":["e4"]},"0"],["Blob/get",{"accountId":"c","list":[{"id":"b1","data:asBase64":"U3ViamVjdDogb25lDQoNCmZpcnN0","size":21},{"id":"b2","data:asBase64":"U3Vi","isTruncated":true,"size":23}],"notFound":["b3"]},"1"]],"sessionState":"e6a7c6e2"}"#,
+    );
+    http.push(200, b"Subject: two\r\n\r\nsecond");
+    let ids: Vec<RemoteEmailId> = ["e1", "e2", "e3", "e4"]
+        .iter()
+        .map(|i| RemoteEmailId((*i).into()))
+        .collect();
+    let got = now(backend.fetch_raws(&ids, 8 * 1024 * 1024)).unwrap();
+    assert_eq!(
+        got,
+        vec![
+            (ids[0].clone(), b"Subject: one\r\n\r\nfirst".to_vec()),
+            (ids[1].clone(), b"Subject: two\r\n\r\nsecond".to_vec()),
+        ]
+    );
+    assert_eq!(
+        http.sent.borrow().len(),
+        3,
+        "the session, one call, one download"
+    );
+    let body = http.body(1);
+    assert!(
+        body["using"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("urn:ietf:params:jmap:blob"))
+    );
+    assert_eq!(methods(&http, 1), ["Email/get", "Blob/get"]);
+    let blob = &body["methodCalls"][1][1];
+    assert_eq!(blob["#ids"]["resultOf"], "0");
+    assert_eq!(blob["#ids"]["path"], "/list/*/blobId");
+    assert_eq!(
+        blob["properties"],
+        serde_json::json!(["data:asBase64", "size"])
+    );
+    assert!(http.sent.borrow()[2].url.contains("/jmap/download/c/b2/"));
+}
+
+/// A server that refuses `Blob/get` still gives the blob ids: the group is
+/// downloaded one message at a time.
+#[test]
+fn a_refused_blob_get_falls_back_to_downloads() {
+    let http = Scripted::default();
+    let mut backend = connect(&http);
+    http.push(
+        200,
+        br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"}],"notFound":[]},"0"],["error",{"type":"unknownMethod"},"1"]],"sessionState":"e6a7c6e2"}"#,
+    );
+    http.push(200, b"Subject: one\r\n\r\nfirst");
+    let ids = [RemoteEmailId("e1".into())];
+    let got = now(backend.fetch_raws(&ids, 8 * 1024 * 1024)).unwrap();
+    assert_eq!(
+        got,
+        vec![(ids[0].clone(), b"Subject: one\r\n\r\nfirst".to_vec())]
+    );
+    assert!(http.sent.borrow()[2].url.contains("/jmap/download/c/b1/"));
+}
+
+/// Groups are answered each on its own (card perf-07): a group whose
+/// request fails does not lose the one that came, with or without blob
+/// management.
+#[test]
+fn groups_are_answered_each_on_their_own() {
+    for blob in [true, false] {
+        let http = Scripted::default();
+        let mut backend = if blob {
+            connect(&http)
+        } else {
+            connect_without_blob(&http)
+        };
+        if blob {
+            http.push(
+                200,
+                br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"}],"notFound":[]},"0"],["Blob/get",{"accountId":"c","list":[{"id":"b1","data:asBase64":"U3ViamVjdDogb25lDQoNCmZpcnN0","size":21}],"notFound":[]},"1"]],"sessionState":"e6a7c6e2"}"#,
+            );
+        } else {
+            http.push(
+                200,
+                br#"{"methodResponses":[["Email/get",{"accountId":"c","state":"saq","list":[{"blobId":"b1","id":"e1"}],"notFound":[]},"0"]],"sessionState":"e6a7c6e2"}"#,
+            );
+            http.push(200, b"Subject: one\r\n\r\nfirst");
+        }
+        http.push(500, b"");
+        let groups = vec![
+            vec![RemoteEmailId("e1".into())],
+            vec![RemoteEmailId("e2".into())],
+        ];
+        let answers = now(backend.fetch_raw_groups(&groups, 8 * 1024 * 1024));
+        assert_eq!(answers.len(), 2);
+        assert_eq!(
+            answers[0].as_ref().unwrap(),
+            &vec![(groups[0][0].clone(), b"Subject: one\r\n\r\nfirst".to_vec())]
+        );
+        assert!(answers[1].is_err(), "{blob}");
+    }
 }
 
 #[test]

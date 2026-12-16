@@ -17,6 +17,44 @@ use crate::pim::{CollectionId, ObjectId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AccountId(pub i64);
 
+/// How fast an account's background work downloads (card perf-07, D109):
+/// one per account, kept on this computer. What each means is decided by
+/// [`crate::prefetch::pace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DownloadSpeed {
+    /// No pause between steps, several requests at once, not slowed on
+    /// battery.
+    Fast,
+    /// The default: short pauses, two requests at once.
+    #[default]
+    Standard,
+    /// The pacing of D49: one step a second, one request at a time.
+    Slow,
+}
+
+impl DownloadSpeed {
+    /// The name the store and the bridge use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Standard => "standard",
+            Self::Slow => "slow",
+        }
+    }
+
+    /// The speed a name stands for; `None` for an unknown name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "fast" => Some(Self::Fast),
+            "standard" => Some(Self::Standard),
+            "slow" => Some(Self::Slow),
+            _ => None,
+        }
+    }
+}
+
 /// Local id of a mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MailboxId(pub i64);

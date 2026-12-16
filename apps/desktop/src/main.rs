@@ -514,6 +514,7 @@ fn main() {
             commands::focus_mailbox,
             commands::offline_mail,
             commands::set_body_policy,
+            commands::set_download_speed,
             commands::save_attachment,
             commands::save_all_attachments,
             commands::attachment_data,

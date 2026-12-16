@@ -8,8 +8,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailAddress, EmailChange, EmailPage, EmailSummary,
     IdCount, IdPage, Keyword, MailBackend, MailCapabilities, MailChanges, MailError, MailboxChange,
-    MailboxRole, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed,
-    SyncScope, SyncScopeKind, SyncToken,
+    MailboxRole, PageCursor, PageRequest, RawFetch, RawGroup, RemoteEmailId, RemoteMailbox,
+    RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use nomailer_core::shell::HttpClient;
@@ -62,6 +62,17 @@ const MAX_ID_PAGE: u32 = 500;
 /// accept (unverified against the text), and what the reference server
 /// states.
 const DEFAULT_OBJECTS_IN_GET: usize = 500;
+
+/// The `blobId` of each email of an `Email/get` answer, by email id.
+fn blob_ids(value: &Value) -> HashMap<&str, &str> {
+    value
+        .get("list")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((e.get("id")?.as_str()?, e.get("blobId")?.as_str()?)))
+        .collect()
+}
 
 /// Upper bound on `Email/changes` calls in one sync, so a server that keeps
 /// reporting more changes cannot loop forever.
@@ -339,6 +350,9 @@ pub fn parse_utc_date(s: &str) -> Option<i64> {
 pub struct JmapMailBackend<H> {
     client: JmapClient<H>,
     caps: MailCapabilities,
+    /// Raw messages for the prefetch come through `Blob/get` (card
+    /// perf-07, D109): set when the session offers blob management.
+    blob_get: bool,
 }
 
 impl<H> std::fmt::Debug for JmapMailBackend<H> {
@@ -423,7 +437,9 @@ impl<H: HttpClient> JmapMailBackend<H> {
 
     #[must_use]
     pub fn new(client: JmapClient<H>) -> Self {
+        let blob_get = client.session().can_blob;
         Self {
+            blob_get,
             client,
             caps: MailCapabilities {
                 mailboxes: true,
@@ -448,6 +464,154 @@ impl<H: HttpClient> JmapMailBackend<H> {
 
     fn account(&self) -> &str {
         &self.client.session().account_id
+    }
+
+    /// Turns the `Blob/get` path of the prefetch off (or back on when the
+    /// session offers it), so that a test can compare it with the
+    /// downloads one message at a time (card perf-07).
+    pub fn set_blob_get(&mut self, on: bool) {
+        self.blob_get = on && self.client.session().can_blob;
+    }
+
+    /// Most `get` ids in one call.
+    fn per_get(&self) -> usize {
+        self.client
+            .session()
+            .max_objects_in_get
+            .and_then(|m| usize::try_from(m).ok())
+            .unwrap_or(DEFAULT_OBJECTS_IN_GET)
+            .max(1)
+    }
+
+    /// One group of the prefetch: through `Blob/get` when the server offers
+    /// it, otherwise one download per message.
+    async fn fetch_group(&self, ids: &[RemoteEmailId], max_bytes: u64) -> RawGroup {
+        if self.blob_get {
+            self.fetch_raws_by_blob_get(ids).await
+        } else {
+            self.fetch_raws_by_download(ids, max_bytes).await
+        }
+    }
+
+    /// One `Email/get` of the blob ids for every `maxObjectsInGet` ids,
+    /// then one download per message (card ux-35).
+    async fn fetch_raws_by_download(
+        &self,
+        ids: &[RemoteEmailId],
+        max_bytes: u64,
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        let mut out = Vec::with_capacity(ids.len());
+        let mut received: u64 = 0;
+        for chunk in ids.chunks(self.per_get()) {
+            if received >= max_bytes {
+                break;
+            }
+            let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
+            let args =
+                json!({ "accountId": self.account(), "ids": asked, "properties": ["blobId"] });
+            let mut results = self.client.call(&[("Email/get", args)]).await?;
+            let value = expect_ok(results.remove(0), "Email/get")?;
+            let blobs = blob_ids(&value);
+            // In the order asked, which is the caller's (newest first).
+            for id in chunk {
+                if received >= max_bytes {
+                    break;
+                }
+                let Some(blob) = blobs.get(id.0.as_str()) else {
+                    continue;
+                };
+                match self.download_raw(blob).await {
+                    Ok(raw) => {
+                        received = received.saturating_add(raw.len() as u64);
+                        out.push((id.clone(), raw));
+                    }
+                    Err(MailError::NotFound) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn download_raw(&self, blob: &str) -> Result<Vec<u8>, MailError> {
+        self.client
+            .download(blob, "message.eml", "message/rfc822")
+            .await
+    }
+
+    /// One request for every `maxObjectsInGet` ids (card perf-07, D109):
+    /// `Email/get` of their blob ids, and `Blob/get` of those blobs'
+    /// contents by a result reference (RFC 8620 section 3.7, RFC 9404).
+    /// A blob the server returns truncated, or that cannot be decoded, is
+    /// downloaded on its own; when the server refuses `Blob/get` itself, the
+    /// group is downloaded one message at a time from the blob ids it gave.
+    async fn fetch_raws_by_blob_get(
+        &self,
+        ids: &[RemoteEmailId],
+    ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
+        use base64::Engine as _;
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(self.per_get()) {
+            let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
+            let account = self.account();
+            let calls = [
+                (
+                    "Email/get",
+                    json!({ "accountId": account, "ids": asked, "properties": ["blobId"] }),
+                ),
+                (
+                    "Blob/get",
+                    json!({
+                        "accountId": account,
+                        "#ids": { "resultOf": "0", "name": "Email/get", "path": "/list/*/blobId" },
+                        "properties": ["data:asBase64", "size"],
+                    }),
+                ),
+            ];
+            let mut results = self
+                .client
+                .call_using(&[crate::client::CAP_BLOB], &calls)
+                .await?;
+            let blob_result = results.pop();
+            let value = expect_ok(results.remove(0), "Email/get")?;
+            let blobs = blob_ids(&value);
+            let contents: HashMap<&str, &Value> = match &blob_result {
+                Some(Ok(v)) => v
+                    .get("list")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| Some((b.get("id")?.as_str()?, b)))
+                    .collect(),
+                // Refused: every blob is downloaded instead.
+                _ => HashMap::new(),
+            };
+            let refused = !matches!(blob_result, Some(Ok(_)));
+            for id in chunk {
+                let Some(blob) = blobs.get(id.0.as_str()) else {
+                    continue;
+                };
+                let data = contents.get(blob).and_then(|b| {
+                    let flag = |name: &str| b.get(name).and_then(Value::as_bool) == Some(true);
+                    if flag("isTruncated") || flag("isEncodingProblem") {
+                        return None;
+                    }
+                    let text = b.get("data:asBase64").and_then(Value::as_str)?;
+                    base64::engine::general_purpose::STANDARD.decode(text).ok()
+                });
+                match data {
+                    Some(raw) => out.push((id.clone(), raw)),
+                    // Not returned at all: gone from the server.
+                    None if !refused && !contents.contains_key(blob) => {}
+                    None => match self.download_raw(blob).await {
+                        Ok(raw) => out.push((id.clone(), raw)),
+                        Err(MailError::NotFound) => {}
+                        Err(e) => return Err(e),
+                    },
+                }
+            }
+        }
+        Ok(out)
     }
 
     async fn email_get(
@@ -858,61 +1022,46 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
             .await
     }
 
-    /// One `Email/get` of the blob ids for every `maxObjectsInGet` ids,
-    /// then one download per message (card ux-35).
     async fn fetch_raws(
         &mut self,
         ids: &[RemoteEmailId],
         max_bytes: u64,
     ) -> Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError> {
-        let per_get = self
-            .client
-            .session()
-            .max_objects_in_get
-            .and_then(|m| usize::try_from(m).ok())
-            .unwrap_or(ids.len())
-            .max(1);
-        let mut out = Vec::with_capacity(ids.len());
-        let mut received: u64 = 0;
-        for chunk in ids.chunks(per_get) {
-            if received >= max_bytes {
-                break;
-            }
-            let asked: Vec<&str> = chunk.iter().map(|i| i.0.as_str()).collect();
-            let args =
-                json!({ "accountId": self.account(), "ids": asked, "properties": ["blobId"] });
-            let mut results = self.client.call(&[("Email/get", args)]).await?;
-            let value = expect_ok(results.remove(0), "Email/get")?;
-            let blobs: HashMap<&str, &str> = value
-                .get("list")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|e| Some((e.get("id")?.as_str()?, e.get("blobId")?.as_str()?)))
-                .collect();
-            // In the order asked, which is the caller's (newest first).
-            for id in chunk {
-                if received >= max_bytes {
-                    break;
-                }
-                let Some(blob) = blobs.get(id.0.as_str()) else {
-                    continue;
-                };
-                match self
-                    .client
-                    .download(blob, "message.eml", "message/rfc822")
-                    .await
-                {
-                    Ok(raw) => {
-                        received = received.saturating_add(raw.len() as u64);
-                        out.push((id.clone(), raw));
-                    }
-                    Err(MailError::NotFound) => {}
-                    Err(e) => return Err(e),
-                }
-            }
+        self.fetch_group(ids, max_bytes).await
+    }
+
+    /// `Blob/get` makes a group one request when the server offers it; the
+    /// groups run at once up to the server's `maxConcurrentRequests` (4
+    /// when it says nothing) (card perf-07, D109).
+    fn raw_fetch(&self) -> RawFetch {
+        RawFetch {
+            batched: self.blob_get,
+            max_parallel: self
+                .client
+                .session()
+                .max_concurrent_requests
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(4)
+                .max(1),
         }
-        Ok(out)
+    }
+
+    async fn fetch_raw_groups(
+        &mut self,
+        groups: &[Vec<RemoteEmailId>],
+        max_bytes: u64,
+    ) -> Vec<RawGroup> {
+        let at_once = usize::try_from(self.raw_fetch().max_parallel).unwrap_or(1);
+        let mut out = Vec::with_capacity(groups.len());
+        for wave in groups.chunks(at_once) {
+            let this = &*self;
+            let running: Vec<_> = wave
+                .iter()
+                .map(|g| this.fetch_group(g, max_bytes))
+                .collect();
+            out.extend(nomailer_core::join::join_all(running).await);
+        }
+        out
     }
 
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {

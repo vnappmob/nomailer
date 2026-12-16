@@ -595,6 +595,15 @@ impl<C: StreamConnector, R, K> MailBackend for ImapAccount<C, R, K> {
         read!(self, |b| b.fetch_raws(ids, max_bytes).await)
     }
 
+    /// One `UID FETCH` per group on the one session, so groups are not
+    /// fetched at once (card perf-07, D109).
+    fn raw_fetch(&self) -> nomailer_core::backend::mail::RawFetch {
+        nomailer_core::backend::mail::RawFetch {
+            batched: true,
+            max_parallel: 1,
+        }
+    }
+
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
         read!(self, |b| b.current_state(scope).await)
     }

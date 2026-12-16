@@ -258,6 +258,29 @@ pub struct MailCapabilities {
     pub list_ids: bool,
 }
 
+/// How a backend fetches raw messages for the prefetch (card perf-07,
+/// D109). A capability: the core branches on it, never on the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawFetch {
+    /// One group of [`MailBackend::fetch_raw_groups`] costs one request
+    /// (JMAP `Blob/get`, an IMAP `UID FETCH`), not one per message.
+    pub batched: bool,
+    /// Requests the backend may run at once; at least 1.
+    pub max_parallel: u32,
+}
+
+impl Default for RawFetch {
+    fn default() -> Self {
+        Self {
+            batched: false,
+            max_parallel: 1,
+        }
+    }
+}
+
+/// What one group of [`MailBackend::fetch_raw_groups`] brought.
+pub type RawGroup = Result<Vec<(RemoteEmailId, Vec<u8>)>, MailError>;
+
 /// How emails were removed since the previous state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removed {
@@ -415,6 +438,34 @@ pub trait MailBackend {
     /// The raw RFC 5322 message.
     fn fetch_raw(&mut self, id: &RemoteEmailId)
     -> impl Future<Output = Result<Vec<u8>, MailError>>;
+
+    /// How this backend fetches raw messages for the prefetch (card perf-07,
+    /// D109): whether one group of [`Self::fetch_raw_groups`] is one request,
+    /// and how many requests it may run at once. The default: one request
+    /// per message, one at a time.
+    fn raw_fetch(&self) -> RawFetch {
+        RawFetch::default()
+    }
+
+    /// Fetches several groups of raw messages, each as
+    /// [`Self::fetch_raws`] fetches one, with at most `max_bytes` per
+    /// group, and answers each group on its own, in the order given: a
+    /// group that failed does not lose the others. A backend whose
+    /// [`RawFetch::max_parallel`] is above 1 may fetch groups at once. The
+    /// default fetches them one after another.
+    fn fetch_raw_groups(
+        &mut self,
+        groups: &[Vec<RemoteEmailId>],
+        max_bytes: u64,
+    ) -> impl Future<Output = Vec<RawGroup>> {
+        async move {
+            let mut out = Vec::with_capacity(groups.len());
+            for group in groups {
+                out.push(self.fetch_raws(group, max_bytes).await);
+            }
+            out
+        }
+    }
 
     /// Several raw messages at once, for the body prefetch (card ux-35,
     /// D49). The caller chooses `ids` so that their sizes as the server

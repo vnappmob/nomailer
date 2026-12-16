@@ -1696,6 +1696,7 @@ impl Store for MemStore {
                             .received_since
                             .is_none_or(|since| e.received_at.is_some_and(|at| at >= since))
                         && !s.bodies.contains_key(id)
+                        && query.mailbox.is_none_or(|m| e.mailboxes.contains(&m))
                         && e.mailboxes.iter().any(|m| {
                             s.mailboxes.get(m).is_some_and(|m| {
                                 m.role.is_none_or(|r| !query.skip_roles.contains(&r))
@@ -1732,14 +1733,33 @@ impl Store for MemStore {
         self.with(|s| {
             let root = s.body_root(account);
             if s.accounts.contains_key(&root) {
+                let speed = s
+                    .body_policies
+                    .get(&root)
+                    .map(|p| p.speed)
+                    .unwrap_or_default();
                 s.body_policies.insert(
                     root,
                     BodyPolicy {
                         window_months,
                         cache_mb,
                         cut: None,
+                        speed,
                     },
                 );
+            }
+        })
+    }
+
+    fn set_download_speed(
+        &self,
+        account: AccountId,
+        speed: nomailer_core::model::DownloadSpeed,
+    ) -> Result<(), StoreError> {
+        self.with(|s| {
+            let root = s.body_root(account);
+            if s.accounts.contains_key(&root) {
+                s.body_policies.entry(root).or_default().speed = speed;
             }
         })
     }

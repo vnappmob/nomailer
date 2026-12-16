@@ -629,6 +629,12 @@ ALTER TABLE drafts ADD COLUMN plain_text INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE drafts ADD COLUMN sensitivity INTEGER NOT NULL DEFAULT 0;
 ",
+    // Version 36: how fast the account's background work downloads (card
+    // perf-07, D109), a preference of this device: `fast`, `standard` or
+    // `slow`.
+    r"
+ALTER TABLE accounts ADD COLUMN download_speed TEXT NOT NULL DEFAULT 'standard';
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -2195,6 +2201,22 @@ impl Store for SqliteStore {
 
     fn set_body_cut(&self, account: AccountId, cut: Option<i64>) -> Result<(), StoreError> {
         bodies::set_body_cut(&*self.conn()?, account, cut)
+    }
+
+    fn set_download_speed(
+        &self,
+        account: AccountId,
+        speed: nomailer_core::model::DownloadSpeed,
+    ) -> Result<(), StoreError> {
+        bodies::set_download_speed(&*self.conn()?, account, speed)
+    }
+
+    fn set_raw_bodies(
+        &self,
+        bodies: &[nomailer_core::shell::persistence::BodyWrite<'_>],
+        fetched_at: i64,
+    ) -> Result<(), StoreError> {
+        bodies::set_raw_bodies(&mut *self.conn()?, bodies, fetched_at)
     }
 
     fn body_usage(&self, account: AccountId) -> Result<u64, StoreError> {
@@ -3954,22 +3976,33 @@ mod tests {
                 .collect::<Result<_, _>>()
                 .unwrap()
         };
-        let args: [&dyn rusqlite::ToSql; 5] = [&1, &Some(5_i64), &10, &"[]", &10];
-        let with_time = plan(&bodies::without_body_query(true), &args);
+        let none: Option<i64> = None;
+        let args: [&dyn rusqlite::ToSql; 6] = [&1, &Some(5_i64), &10, &"[]", &10, &none];
+        let with_time = plan(&bodies::without_body_query(true, false), &args);
         assert!(
             with_time.iter().any(|s| s.starts_with(
                 "SEARCH e USING INDEX emails_without_body (account_id=? AND received_at>?)"
             )),
             "{with_time:?}"
         );
-        let any_time = plan(&bodies::without_body_query(false), &args);
+        // The recent mail of one folder (card perf-07) walks the same range.
+        let args_inbox: [&dyn rusqlite::ToSql; 6] =
+            [&1, &Some(5_i64), &10, &"[]", &10, &Some(3_i64)];
+        let in_folder = plan(&bodies::without_body_query(true, true), &args_inbox);
+        assert!(
+            in_folder.iter().any(|s| s.starts_with(
+                "SEARCH e USING INDEX emails_without_body (account_id=? AND received_at>?)"
+            )),
+            "{in_folder:?}"
+        );
+        let any_time = plan(&bodies::without_body_query(false, false), &args);
         assert!(
             any_time
                 .iter()
                 .any(|s| s.starts_with("SEARCH e USING INDEX emails_without_body (account_id=?)")),
             "{any_time:?}"
         );
-        for steps in [&with_time, &any_time] {
+        for steps in [&with_time, &in_folder, &any_time] {
             assert!(
                 !steps
                     .iter()
