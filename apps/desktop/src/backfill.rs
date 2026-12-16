@@ -746,6 +746,96 @@ pub async fn run_to_done(
     }
 }
 
+/// What [`run_paced`] measured: each step's time from the start and the
+/// requests the core counted for it, and the totals.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct PacedRun {
+    /// (time since the start, requests) of every step that worked.
+    pub steps: Vec<(Duration, u32)>,
+    pub bodies: usize,
+    pub pages: usize,
+    /// When the last step of recent mail ended (D109).
+    pub recent_until: Option<Duration>,
+    /// Network or server failures, each followed by the thread's pause.
+    pub failures: u32,
+    pub elapsed: Duration,
+}
+
+/// Runs the account's background work to the end as the thread paces it
+/// at the account's download speed (card perf-07, D109), for the opt-in
+/// tests: the core's pause after each step, at least [`LOCK_YIELD`], and
+/// [`NETWORK_PAUSE`] after a failure (at most three). The conditions count
+/// as unknown, so the battery slows nothing.
+#[cfg(test)]
+pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
+    use nomailer_core::shell::UnknownConditions;
+    let speed = app.store.body_policy(id).map_err(|e| e.to_string())?.speed;
+    let pace = prefetch::pace(&UnknownConditions, speed);
+    let mut backend = mail::connect_account(app, id)
+        .await
+        .map_err(|e| e.message)?;
+    let mut work = Background::new();
+    let mut run = PacedRun::default();
+    let start = Instant::now();
+    loop {
+        let started = Instant::now();
+        let step = match work
+            .step(
+                &mut backend,
+                &app.store,
+                id,
+                None,
+                None,
+                &UnknownConditions,
+                crate::platform::unix_seconds(),
+            )
+            .await
+        {
+            Ok(step) => step,
+            Err(e) if run.failures < 3 && e.kind() != ErrorKind::Auth => {
+                run.failures += 1;
+                println!("step failed ({:?}), waiting as the thread does", e.kind());
+                tokio::time::sleep(NETWORK_PAUSE).await;
+                backend = mail::connect_account(app, id)
+                    .await
+                    .map_err(|e| e.message)?;
+                continue;
+            }
+            Err(e) => return Err(format!("{e}")),
+        };
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match step {
+            Step::Backfill {
+                requests, recent, ..
+            } => {
+                run.pages += 1;
+                run.steps.push((start.elapsed(), requests));
+                if recent {
+                    run.recent_until = Some(start.elapsed());
+                }
+            }
+            Step::Bodies {
+                stored,
+                requests,
+                recent,
+                ..
+            } => {
+                run.bodies += stored;
+                run.steps.push((start.elapsed(), requests));
+                if recent {
+                    run.recent_until = Some(start.elapsed());
+                }
+            }
+            Step::Done | Step::Waiting | Step::Paused(_) => break,
+        }
+        let ms = prefetch::wait_after(pace, &step, elapsed).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(ms).max(LOCK_YIELD)).await;
+    }
+    run.elapsed = start.elapsed();
+    Ok(run)
+}
+
 /// The coverage of one folder, from the store.
 pub fn coverage(app: &App, account: AccountId, mailbox: MailboxId) -> Option<CoverageDto> {
     let stored = app

@@ -58,6 +58,8 @@ mod dev_server_directory_test;
 #[cfg(test)]
 mod dev_server_discovery_test;
 #[cfg(test)]
+mod dev_server_download_speed_test;
+#[cfg(test)]
 mod dev_server_files_test;
 #[cfg(test)]
 mod dev_server_folders_test;
