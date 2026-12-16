@@ -431,6 +431,8 @@ export const bridge: CoreBridge = {
   onMailCoverage: () => Promise.resolve(() => {}),
   offlineMail: () => Promise.resolve(null),
   setBodyPolicy: () => Promise.resolve(),
+  // The web client has no background download (D49), so no speed.
+  setDownloadSpeed: () => Promise.resolve(),
   onMailChanged: async (handler) => {
     await ready;
     core.setMailChangedHandler(handler);

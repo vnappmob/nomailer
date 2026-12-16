@@ -1699,6 +1699,20 @@ pub fn set_body_policy(
     Ok(())
 }
 
+/// Sets how fast an account's background work downloads: `fast`,
+/// `standard` or `slow` (card perf-07, D109). A linked account's parent is
+/// changed; the next background step uses it.
+#[tauri::command]
+pub fn set_download_speed(app: AppState<'_>, account_id: i64, speed: String) -> Result<(), String> {
+    let speed = nomailer_core::model::DownloadSpeed::parse(&speed)
+        .ok_or_else(|| "Choose one of the listed speeds.".to_string())?;
+    app.store
+        .set_download_speed(AccountId(account_id), speed)
+        .map_err(|e| store_error(&e))?;
+    crate::backfill::policy_changed();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_emails(
     app: AppState<'_>,

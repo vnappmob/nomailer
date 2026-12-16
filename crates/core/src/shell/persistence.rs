@@ -87,6 +87,19 @@ pub struct BodyQuery {
     pub max_size: u64,
     /// At most this many emails, newest first.
     pub limit: u32,
+    /// Only emails in this mailbox, when set (the recent mail of the Inbox,
+    /// card perf-07, D109).
+    pub mailbox: Option<MailboxId>,
+}
+
+/// One body of a batch for [`Store::set_raw_bodies`].
+#[derive(Debug, Clone, Copy)]
+pub struct BodyWrite<'a> {
+    pub email: EmailId,
+    /// The raw RFC 5322 message.
+    pub raw: &'a [u8],
+    /// Its search text, as [`crate::message::search_text`] gives it.
+    pub text: &'a str,
 }
 
 /// One email [`Store::emails_without_body`] returned.
@@ -114,6 +127,9 @@ pub struct BodyPolicy {
     /// prefetched, so the window is in effect shorter. Cleared when the
     /// window or the limit changes.
     pub cut: Option<i64>,
+    /// How fast the background downloads (card perf-07, D109); set apart
+    /// from the window and the limit, and never clears the cut.
+    pub speed: crate::model::DownloadSpeed,
 }
 
 impl Default for BodyPolicy {
@@ -122,6 +138,7 @@ impl Default for BodyPolicy {
             window_months: 3,
             cache_mb: 2048,
             cut: None,
+            speed: crate::model::DownloadSpeed::Standard,
         }
     }
 }
@@ -507,6 +524,27 @@ pub trait Store {
         window_months: u32,
         cache_mb: u64,
     ) -> Result<(), StoreError>;
+
+    /// Sets how fast the account's background work downloads (a linked
+    /// account's parent's), without clearing the cut (card perf-07, D109).
+    /// Unknown accounts are ignored.
+    fn set_download_speed(
+        &self,
+        account: AccountId,
+        speed: crate::model::DownloadSpeed,
+    ) -> Result<(), StoreError>;
+
+    /// Stores a batch of raw messages fetched at `fetched_at`, each with its
+    /// search text, as [`Store::set_raw_body`] and [`Store::set_body_text`]
+    /// do one at a time (card perf-07, D109). A store that can, writes the
+    /// whole batch in one transaction; the default stores them one by one.
+    fn set_raw_bodies(&self, bodies: &[BodyWrite<'_>], fetched_at: i64) -> Result<(), StoreError> {
+        for b in bodies {
+            self.set_raw_body(b.email, b.raw, fetched_at)?;
+            self.set_body_text(b.email, b.text)?;
+        }
+        Ok(())
+    }
 
     /// Records the cut of [`BodyPolicy::cut`] on the account (a linked
     /// account's parent).

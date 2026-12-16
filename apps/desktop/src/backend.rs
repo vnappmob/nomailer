@@ -217,6 +217,18 @@ impl MailBackend for AccountBackend {
         forward!(self, b => b.fetch_raws(ids, max_bytes).await)
     }
 
+    fn raw_fetch(&self) -> nomailer_core::backend::mail::RawFetch {
+        forward!(self, b => b.raw_fetch())
+    }
+
+    async fn fetch_raw_groups(
+        &mut self,
+        groups: &[Vec<RemoteEmailId>],
+        max_bytes: u64,
+    ) -> nomailer_core::backend::mail::RawGroups {
+        forward!(self, b => b.fetch_raw_groups(groups, max_bytes).await)
+    }
+
     async fn current_state(&mut self, scope: &SyncScope) -> Result<SyncToken, MailError> {
         forward!(self, b => b.current_state(scope).await)
     }

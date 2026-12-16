@@ -1327,6 +1327,16 @@ where
         }
     }
 
+    /// One `UID FETCH` per group, one group at a time (card perf-07, D109).
+    fn raw_fetch(&self) -> nomailer_core::backend::mail::RawFetch {
+        nomailer_core::backend::mail::RawFetch {
+            batched: true,
+            max_parallel: 1,
+            // No IMAP server was measured at the speeds of D109.
+            budget: nomailer_core::backend::mail::ServerBudget::Unmeasured,
+        }
+    }
+
     /// One `UID FETCH … BODY.PEEK[]` per mailbox of the batch (card ux-35);
     /// the caller keeps a batch within its byte limit by the sizes the
     /// server reported, so the limit is not checked again here.

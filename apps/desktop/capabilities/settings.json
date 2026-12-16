@@ -33,6 +33,7 @@
     "allow-account-quota",
     "allow-offline-mail",
     "allow-set-body-policy",
+    "allow-set-download-speed",
     "allow-get-category-list",
     "allow-set-category-list",
     "allow-get-notifications",

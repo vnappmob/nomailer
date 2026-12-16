@@ -61,6 +61,7 @@ fn dev_server_prefetch() {
                         skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
                         max_size: MAX_PREFETCH_SIZE,
                         limit: 100_000,
+                        mailbox: None,
                     },
                 )
                 .unwrap()
@@ -106,6 +107,7 @@ fn dev_server_prefetch() {
                     skip_roles: vec![MailboxRole::Junk, MailboxRole::Trash],
                     max_size: MAX_PREFETCH_SIZE,
                     limit: 1,
+                    mailbox: None,
                 },
             )
             .unwrap();

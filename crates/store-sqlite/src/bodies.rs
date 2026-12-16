@@ -3,9 +3,9 @@
 //! eviction" in the architecture document.
 
 use nomailer_core::importance::Importance;
-use nomailer_core::model::{AccountId, EmailId};
+use nomailer_core::model::{AccountId, DownloadSpeed, EmailId};
 use nomailer_core::shell::persistence::{
-    BodyCandidate, BodyPolicy, BodyQuery, Evicted, Eviction, StoreError,
+    BodyCandidate, BodyPolicy, BodyQuery, BodyWrite, Evicted, Eviction, StoreError,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -53,6 +53,21 @@ pub(crate) fn set_raw_body(
     Ok(())
 }
 
+/// Stores a batch of bodies with their search text in one transaction
+/// (card perf-07, D109), instead of three autocommits per body.
+pub(crate) fn set_raw_bodies(
+    conn: &mut Connection,
+    bodies: &[BodyWrite<'_>],
+    fetched_at: i64,
+) -> Result<(), StoreError> {
+    let tx = conn.transaction().map_err(err)?;
+    for b in bodies {
+        set_raw_body(&tx, b.email, b.raw, fetched_at)?;
+        crate::changes::set_body_text(&tx, b.email, b.text)?;
+    }
+    tx.commit().map_err(err)
+}
+
 pub(crate) fn set_body_opened(
     conn: &Connection,
     email: EmailId,
@@ -70,16 +85,23 @@ pub(crate) fn set_body_opened(
 /// of emails without a body (schema 34) newest first, so the emails that
 /// already have theirs are never read. With a time, the walk starts at the
 /// newest email and stops at that time instead of reading the older ones.
-pub(crate) fn without_body_query(since: bool) -> String {
+pub(crate) fn without_body_query(since: bool, mailbox: bool) -> String {
     let since = if since {
         "AND e.received_at >= ?2"
     } else {
         "AND ?2 IS NULL"
     };
+    // One folder only (the recent mail of the Inbox, card perf-07).
+    let mailbox = if mailbox {
+        "AND EXISTS (SELECT 1 FROM email_mailboxes f WHERE f.email_id = e.id AND f.mailbox_id = ?6)"
+    } else {
+        "AND ?6 IS NULL"
+    };
     format!(
         "SELECT e.id, e.size, e.received_at FROM emails e INDEXED BY emails_without_body
          WHERE e.account_id = ?1 AND e.body_size IS NULL
            {since}
+           {mailbox}
            AND e.size <= ?3
            AND EXISTS (SELECT 1 FROM email_mailboxes m JOIN mailboxes x ON x.id = m.mailbox_id
                        WHERE m.email_id = e.id
@@ -99,10 +121,20 @@ pub(crate) fn emails_without_body(
     let skip = serde_json::to_string(&skip).map_err(err)?;
     let max = i64::try_from(query.max_size).unwrap_or(i64::MAX);
     let mut stmt = conn
-        .prepare_cached(&without_body_query(query.received_since.is_some()))
+        .prepare_cached(&without_body_query(
+            query.received_since.is_some(),
+            query.mailbox.is_some(),
+        ))
         .map_err(err)?;
     stmt.query_map(
-        params![account.0, query.received_since, max, skip, query.limit],
+        params![
+            account.0,
+            query.received_since,
+            max,
+            skip,
+            query.limit,
+            query.mailbox.map(|m| m.0)
+        ],
         |r| {
             Ok(BodyCandidate {
                 email: EmailId(r.get(0)?),
@@ -120,13 +152,15 @@ pub(crate) fn body_policy(conn: &Connection, account: AccountId) -> Result<BodyP
     let root = root(conn, account)?;
     Ok(conn
         .query_row(
-            "SELECT body_window_months, body_cache_mb, body_cut FROM accounts WHERE id = ?1",
+            "SELECT body_window_months, body_cache_mb, body_cut, download_speed
+             FROM accounts WHERE id = ?1",
             [root],
             |r| {
                 Ok(BodyPolicy {
                     window_months: u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
                     cache_mb: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
                     cut: r.get(2)?,
+                    speed: DownloadSpeed::parse(&r.get::<_, String>(3)?).unwrap_or_default(),
                 })
             },
         )
@@ -150,6 +184,20 @@ pub(crate) fn set_body_policy(
             window_months,
             i64::try_from(cache_mb).unwrap_or(i64::MAX)
         ],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub(crate) fn set_download_speed(
+    conn: &Connection,
+    account: AccountId,
+    speed: DownloadSpeed,
+) -> Result<(), StoreError> {
+    let root = root(conn, account)?;
+    conn.execute(
+        "UPDATE accounts SET download_speed = ?2 WHERE id = ?1",
+        params![root, speed.as_str()],
     )
     .map_err(err)?;
     Ok(())

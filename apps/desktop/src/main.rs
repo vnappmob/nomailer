@@ -58,6 +58,8 @@ mod dev_server_directory_test;
 #[cfg(test)]
 mod dev_server_discovery_test;
 #[cfg(test)]
+mod dev_server_download_speed_test;
+#[cfg(test)]
 mod dev_server_files_test;
 #[cfg(test)]
 mod dev_server_folders_test;
@@ -514,6 +516,7 @@ fn main() {
             commands::focus_mailbox,
             commands::offline_mail,
             commands::set_body_policy,
+            commands::set_download_speed,
             commands::save_attachment,
             commands::save_all_attachments,
             commands::attachment_data,
