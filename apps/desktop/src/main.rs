@@ -154,6 +154,8 @@ mod notify;
 mod oauth;
 mod oauth_sign_in;
 mod os_notify;
+#[cfg(test)]
+mod perf_seed_account_test;
 mod platform;
 mod push;
 mod quit;

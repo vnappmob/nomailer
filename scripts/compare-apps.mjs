@@ -8,7 +8,7 @@
 //   node scripts/compare-apps.mjs measure --app <name> --round JMAP|IMAP [--variant <text>] --bundle <App.app>
 //        (--data <dir> [--data <dir>] | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
 //        [--start connection|quiet|data|network] [--server-env <VAR>] [--port 993] [--started-at <ISO time>]
-//        [--run <n>] [--sync-only] [--no-process] [--quiet 60] [--max-sync <s>] [--samples 3]
+//        [--run <n>] [--sync-only | --idle-only] [--no-process] [--quiet 60] [--max-sync <s>] [--samples 3]
 //        [--sample-gap 60] [--idle 600] [--idle-windows 3] [--settle <s>] [--user-idle <s>]
 //        [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs annotate --app <name> --round JMAP|IMAP [--variant <text>]
@@ -25,6 +25,12 @@
 // without --sync-only, which skips them. `annotate --run <n> --exclude-sync <reason>`
 // keeps run n with the reason but leaves its first sync and bytes out of the median,
 // for a run whose sync was not measured as the row describes.
+// `measure --idle-only` takes only memory, idle processor use and disk, on an app
+// already running whose first sync is over, and records them on the entry without
+// adding a run, for a full run whose idle windows were stopped part way.
+// An entry with `"unpublished": true` (set by hand in the JSON file) is kept with its
+// runs but left out of the tables --update-doc writes and of the website's table:
+// a row the maintainers have not decided to publish yet. A later run keeps the flag.
 //
 // Start the measurement before the account is added; it waits for the app.
 // 1. First sync: from the start signal to the last change before the account's
@@ -92,6 +98,7 @@ function parseArgs(argv) {
     else if (k === "--dry-run") a.dryRun = true;
     else if (k === "--no-data") a.noData = true;
     else if (k === "--sync-only") a.syncOnly = true;
+    else if (k === "--idle-only") a.idleOnly = true;
     else if (k === "--data") (a.data ??= []).push(argv[++i]);
     else if (take[k]) a[take[k]] = argv[++i];
     else throw new Error(`unknown argument ${k}`);
@@ -352,15 +359,21 @@ async function measureRun(a, traffic) {
   // Wait for the app.
   let pid = null;
   if (a.process) {
-    while (!(pid = mainPid(bundle))) await sleep(1000);
-    log(`app running (pid ${pid}); waiting for the account`);
+    // Checked often: an app whose account is already added connects within a second of starting.
+    while (!(pid = mainPid(bundle))) await sleep(200);
+    log(`app running (pid ${pid})${a.idleOnly ? "" : "; waiting for the account"}`);
   }
 
   // Start signal.
   let dataDir = a.data ? a.data.map((d) => path.resolve(d)) : null;
   let t0;
   let preAccount = null;
-  if (a.newFolderIn) {
+  if (a.idleOnly) {
+    // The app's first sync was measured by an earlier run; only memory and idle
+    // processor use are taken now, on the app as it runs.
+    t0 = Date.now();
+    log("idle only: no start signal, no sync");
+  } else if (a.newFolderIn) {
     const before = new Set(listDirs(a.newFolderIn));
     log(`${before.size} folders there before; waiting for a new one`);
     for (;;) {
@@ -456,7 +469,7 @@ async function measureRun(a, traffic) {
   let lastLog = 0;
   let unfinished = null;
   let receivedAtChange = 0;
-  for (;;) {
+  while (!a.idleOnly) {
     await sleep(1000);
     const size = dataDir ? duBytes(dataDir) : 0;
     let net = 0;
@@ -480,12 +493,12 @@ async function measureRun(a, traffic) {
       break;
     }
   }
-  const syncSeconds = unfinished ? null : Math.round((lastChange - t0) / 100) / 10;
+  const syncSeconds = unfinished || a.idleOnly ? null : Math.round((lastChange - t0) / 100) / 10;
   // The bytes received up to the last change, so that the still period adds nothing.
   const receivedBytes = a.process ? (unfinished ? traffic.received : receivedAtChange) : null;
   const syncDiskBytes = dataDir ? duBytes(dataDir) : null;
-  log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
-  if (receivedBytes !== null) log(`received during the first sync: ${mib(receivedBytes)} MiB`);
+  if (!a.idleOnly) log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
+  if (receivedBytes !== null && !a.idleOnly) log(`received during the first sync: ${mib(receivedBytes)} MiB`);
   loads.push(load());
 
   // Memory, then idle processor use.
@@ -645,7 +658,7 @@ async function measureRun(a, traffic) {
     console.log(JSON.stringify({ entry, run }, null, 2));
     return;
   }
-  record(entry, run, a.run);
+  record(entry, a.idleOnly ? null : run, a.run);
 }
 
 const key = (e) => `${e.app}\u0000${e.round ?? ""}\u0000${e.variant ?? ""}`;
@@ -685,10 +698,14 @@ function record(entry, run, replace) {
     for (const k of ["memory", "idleCpu", "idleCpuAfterSync", "diskMiB"]) if (old.metrics?.[k] !== undefined) kept[k] = old.metrics[k];
     // A note added with annotate describes the entry, not one run, so a later run without --note keeps it.
     if (entry.note === undefined && old.note !== undefined) entry.note = old.note;
-  } else if (old) {
+  }
+  if (old?.unpublished) entry.unpublished = true;
+  if (old && !(old.version === entry.version && old.build === entry.build)) {
     log(`the recorded ${entry.app} entry is of another version; starting it again`);
   }
-  if (replace) {
+  if (!run) {
+    // --idle-only: the entry's memory and idle processor use change; its runs do not.
+  } else if (replace) {
     if (replace < 1 || replace > runs.length + 1) throw new Error(`--run ${replace}: the entry has ${runs.length} runs`);
     runs[replace - 1] = { run: replace, ...run };
   } else {
@@ -704,7 +721,7 @@ function record(entry, run, replace) {
   data.entries = data.entries.filter((e) => key(e) !== key(entry));
   data.entries.push(out);
   fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
-  log(`recorded run ${replace ?? runs.length} of ${label(out)} in ${path.relative(root, resultsFile)} (${runs.length} runs)`);
+  log(run ? `recorded run ${replace ?? runs.length} of ${label(out)} in ${path.relative(root, resultsFile)} (${runs.length} runs)` : `recorded memory and idle processor use of ${label(out)} in ${path.relative(root, resultsFile)} (${runs.length} runs)`);
 }
 
 /** The row's name: the app and, for a second row of the same app, its variant. */
@@ -742,7 +759,7 @@ function firstSyncCell(m) {
 function updateDoc() {
   const docFile = path.join(root, "docs/08-performance.md");
   const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
-  const entries = [...data.entries].sort((x, y) => rank(x) - rank(y));
+  const entries = data.entries.filter((e) => !e.unpublished).sort((x, y) => rank(x) - rank(y));
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
   const row = (e) => {
     const m = e.metrics;
