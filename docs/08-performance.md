@@ -174,7 +174,22 @@ Before is the last release with the regression, after is the first commit with t
 NoMailer is compared with other mail apps under decisions D107, D108 and D109: the same Mac, the same test mailbox on a Stalwart test server run by the maintainers, each app with a fresh profile and its default settings, measured from outside the app with system tools only. The comparison is being measured again on that server; the results measured earlier on a Gmail account were withdrawn because the conditions differed between the apps (D108). Results are recorded by `scripts/compare-apps.mjs` in [`performance/comparison.json`](performance/comparison.json); the tables between the `compare:` markers are written from it.
 
 <!-- compare:results -->
-No results are recorded yet.
+Mailbox: a test mailbox holding 60,006 messages in all (584.9 MiB): 10,000 synthetic ones added for the comparison in the Inbox and 4 other folders (193 with an attachment, 374.4 MiB) and 50,006 messages held before the seeding, which other tests of the project use and which are synced too.
+Measured 2026-12-15, 2026-12-16, 2026-12-17 on Apple M4 Pro, 24 GB of memory, macOS 27.3.
+
+JMAP round:
+
+| App | Kept offline by default | First sync (median of 3 runs, min to max) | Received during first sync (median) | Memory after sync (median of 3) | Idle processor use (median of three 10-min windows, one core) | Data on disk | App size |
+|---|---|---|---|---|---|---|---|
+| NoMailer build 5470297, after 0.1.32 | Last 3 months | 100.5 s (99.5 to 100.6) | 123.7 MiB | 167.3 MiB | 0.1 % | 186.6 MiB | 32.1 MiB |
+| NoMailer build e30b09a, after 0.1.32 (every message kept offline, not the default) | All messages | 4,948.8 s (4,909.9 to 5,132) | 658.4 MiB | 147.6 MiB | 0.09 % | 923.1 MiB | 32.1 MiB |
+| NoMailer build 5470297, after 0.1.32 (Download speed: Fast, not the default) | Last 3 months, Fast | 46.1 s (45.1 to 83.1) | 123.7 MiB | 177.3 MiB | 0.12 % | 186.6 MiB | 32.1 MiB |
+| Allodia 0.17.0 | Last 6 months | 21.6 s (19.5 to 24.7) | 168.2 MiB | 140.3 MiB | 0.01 % | 305.9 MiB | 28.2 MiB |
+
+- NoMailer, JMAP round: Keeps offline: Message contents of the last 3 months, up to 2 GB; older ones when opened. With every process macOS holds it responsible for, as Activity Monitor groups them: 174.7 MiB and 0.1 % idle. Release build of main at 5470297 (unreleased; its bundle reads 0.1.32). The test account was already added when the app was opened (a way of starting it, not a change of method). The server's empty Templates folder is not stored, by design (D62).
+- NoMailer (every message kept offline, not the default), JMAP round: Keeps offline: Every message's contents kept offline (Offline mail set to All and No limit right after the account was added); not the default. With every process macOS holds it responsible for, as Activity Monitor groups them: 171.8 MiB and 0.1 % idle. Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). Offline mail is set to All and No limit in Settings right after the account is added, within the timed sync. The server's empty Templates folder is not stored, by design (D62).
+- NoMailer (Download speed: Fast, not the default), JMAP round: Keeps offline: Message contents of the last 3 months, up to 2 GB; older ones when opened (Download speed set to Fast; not the default). With every process macOS holds it responsible for, as Activity Monitor groups them: 184.8 MiB and 0.12 % idle. Release build of main at 5470297 (unreleased; its bundle reads 0.1.32). The test account was already added when the app was opened, with Download speed set to Fast before it started (a way of starting it, not a change of method). Run 1 was the first connection to the server after several idle hours. The server's empty Templates folder is not stored, by design (D62).
+- Allodia, JMAP round: Keeps offline: Allodia's default, unchanged: Sync depth 6 months, Message size Any size (as its account settings show). With every process macOS holds it responsible for, as Activity Monitor groups them: 160.9 MiB and 0.01 % idle. In its first run Allodia connected to the test server about a second after it started, before any account was added, and held the connection for about three minutes; in its second run it did not. Each run is timed from the first new connection after 60 s without one, and its bytes are counted from then. NoMailer's default keeps the headers of every message and the contents of the last 3 months; Allodia's default sync depth is 6 months. Whether Allodia keeps the headers of messages older than 6 months is not verified.
 <!-- /compare:results -->
 
 ### Method

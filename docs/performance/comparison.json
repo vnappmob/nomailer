@@ -43,154 +43,9 @@
     {
       "app": "NoMailer",
       "round": "JMAP",
-      "version": "0.1.32",
-      "build": "0.1.32",
-      "offline": "Message contents of the last 3 months, up to 2 GB; older ones when opened",
-      "offlineShort": "Last 3 months",
-      "machine": {
-        "cpu": "Apple M4 Pro",
-        "ramGB": 24,
-        "os": "macOS 27.3",
-        "cores": 12
-      },
-      "metrics": {
-        "firstSyncSeconds": 481.4,
-        "firstSync": {
-          "runs": 3,
-          "finishedRuns": 3,
-          "medianSeconds": 481.4,
-          "minSeconds": 480.1,
-          "maxSeconds": 505.8
-        },
-        "receivedMiB": {
-          "median": 109.1,
-          "min": 109.1,
-          "max": 109.2
-        },
-        "memory": {
-          "medianMiB": 145.3,
-          "samplesMiB": [
-            141.6,
-            145.3,
-            145.6
-          ],
-          "processes": [
-            "com.apple.WebKit.Networking",
-            "com.apple.WebKit.WebContent",
-            "com.apple.WebKit.GPU",
-            "nomailer-desktop"
-          ],
-          "activityMonitor": {
-            "medianMiB": 168,
-            "samplesMiB": [
-              164.2,
-              168,
-              168.2
-            ],
-            "processes": [
-              "com.apple.SafariPlatformSupport",
-              "com.apple.audio.SandboxHelper",
-              "com.apple.WebKit.Networking",
-              "com.apple.WebKit.WebContent",
-              "com.apple.WebKit.GPU",
-              "SetStoreUpdateService",
-              "nomailer-desktop"
-            ]
-          }
-        },
-        "idleCpu": {
-          "percentOfOneCore": 0.1,
-          "activityMonitorPercent": 0.11,
-          "windowSeconds": 600,
-          "windows": [
-            {
-              "percentOfOneCore": 0.11,
-              "activityMonitorPercent": 0.11,
-              "seconds": 600,
-              "calmThroughout": true
-            },
-            {
-              "percentOfOneCore": 0.1,
-              "activityMonitorPercent": 0.1,
-              "seconds": 600,
-              "calmThroughout": true
-            },
-            {
-              "percentOfOneCore": 0.1,
-              "activityMonitorPercent": 0.11,
-              "seconds": 600,
-              "calmThroughout": true
-            }
-          ],
-          "droppedWindows": 1
-        },
-        "idleCpuAfterSync": {
-          "percentOfOneCore": 0.16,
-          "activityMonitorPercent": 0.16,
-          "seconds": 600,
-          "calmThroughout": false
-        },
-        "diskMiB": 203.1,
-        "appMiB": 32.1
-      },
-      "method": {
-        "start": "first connection to the test server on port 443",
-        "quietSeconds": 60,
-        "endSignal": "data and network still",
-        "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
-        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
-      },
-      "note": "Release build of main at e30b09a (unreleased; its bundle reads 0.1.32). The server's empty Templates folder is not stored, by design (D62).",
-      "measured": "2026-12-15",
-      "runs": [
-        {
-          "run": 1,
-          "measured": "2026-12-15",
-          "firstSyncSeconds": 505.8,
-          "receivedMiB": 109.2,
-          "diskMiBAtSyncEnd": 203.1,
-          "load": [
-            2.6,
-            3.05,
-            0.88,
-            3.41,
-            1.65,
-            1.37,
-            1.18,
-            1.3,
-            1.71
-          ]
-        },
-        {
-          "run": 2,
-          "measured": "2026-12-15",
-          "firstSyncSeconds": 481.4,
-          "receivedMiB": 109.1,
-          "diskMiBAtSyncEnd": 203.1,
-          "load": [
-            3.11,
-            1.19
-          ]
-        },
-        {
-          "run": 3,
-          "measured": "2026-12-15",
-          "firstSyncSeconds": 480.1,
-          "receivedMiB": 109.1,
-          "diskMiBAtSyncEnd": 203.1,
-          "load": [
-            1.64,
-            2.96
-          ]
-        }
-      ]
-    },
-    {
-      "app": "NoMailer",
-      "round": "JMAP",
       "variant": "every message kept offline, not the default",
-      "version": "0.1.32",
-      "build": "0.1.32",
+      "version": "build e30b09a, after 0.1.32",
+      "build": "e30b09a",
       "offline": "Every message's contents kept offline (Offline mail set to All and No limit right after the account was added); not the default",
       "offlineShort": "All messages",
       "machine": {
@@ -498,8 +353,9 @@
       "app": "NoMailer",
       "round": "JMAP",
       "variant": "same settings as Allodia (6 months, no limit)",
-      "version": "0.1.32",
-      "build": "0.1.32",
+      "unpublished": true,
+      "version": "build e30b09a, after 0.1.32",
+      "build": "e30b09a",
       "offline": "Message contents of the last 6 months, no storage limit (Offline mail set to Last 6 months and No limit right after the account was added, as Allodia's default); not the default",
       "offlineShort": "Last 6 months",
       "machine": {
@@ -557,6 +413,285 @@
           "load": [
             2.27,
             1.46
+          ]
+        }
+      ]
+    },
+    {
+      "app": "NoMailer",
+      "round": "JMAP",
+      "variant": "Download speed: Fast, not the default",
+      "version": "build 5470297, after 0.1.32",
+      "build": "5470297",
+      "offline": "Message contents of the last 3 months, up to 2 GB; older ones when opened (Download speed set to Fast; not the default)",
+      "offlineShort": "Last 3 months, Fast",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "metrics": {
+        "firstSyncSeconds": 46.1,
+        "firstSync": {
+          "runs": 3,
+          "finishedRuns": 3,
+          "medianSeconds": 46.1,
+          "minSeconds": 45.1,
+          "maxSeconds": 83.1
+        },
+        "receivedMiB": {
+          "median": 123.7,
+          "min": 123.7,
+          "max": 123.7
+        },
+        "memory": {
+          "medianMiB": 177.3,
+          "samplesMiB": [
+            177.3,
+            177.3,
+            177.4
+          ],
+          "processes": [
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.GPU",
+            "nomailer-desktop"
+          ],
+          "activityMonitor": {
+            "medianMiB": 184.8,
+            "samplesMiB": [
+              184.8,
+              184.8,
+              185
+            ],
+            "processes": [
+              "com.apple.audio.SandboxHelper",
+              "com.apple.WebKit.Networking",
+              "com.apple.WebKit.WebContent",
+              "com.apple.WebKit.GPU",
+              "SetStoreUpdateService",
+              "nomailer-desktop"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.12,
+          "activityMonitorPercent": 0.12,
+          "windowSeconds": 600,
+          "windows": [
+            {
+              "percentOfOneCore": 0.13,
+              "activityMonitorPercent": 0.13,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.12,
+              "activityMonitorPercent": 0.12,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.12,
+              "activityMonitorPercent": 0.12,
+              "seconds": 600,
+              "calmThroughout": true
+            }
+          ],
+          "droppedWindows": 0
+        },
+        "diskMiB": 186.6,
+        "appMiB": 32.1
+      },
+      "method": {
+        "start": "first connection to the test server on port 443",
+        "quietSeconds": 60,
+        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
+        "endSignal": "data and network still",
+        "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "measured": "2026-12-17",
+      "runs": [
+        {
+          "run": 1,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 83.1,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 187.1,
+          "load": [
+            0.75,
+            1.1
+          ]
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 45.1,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 187.1,
+          "load": [
+            0.96,
+            1.16
+          ]
+        },
+        {
+          "run": 3,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 46.1,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 186.6,
+          "load": [
+            1.25,
+            1.14
+          ]
+        }
+      ],
+      "note": "Release build of main at 5470297 (unreleased; its bundle reads 0.1.32). The test account was already added when the app was opened, with Download speed set to Fast before it started (a way of starting it, not a change of method). Run 1 was the first connection to the server after several idle hours. The server's empty Templates folder is not stored, by design (D62)."
+    },
+    {
+      "app": "NoMailer",
+      "round": "JMAP",
+      "version": "build 5470297, after 0.1.32",
+      "build": "5470297",
+      "offline": "Message contents of the last 3 months, up to 2 GB; older ones when opened",
+      "offlineShort": "Last 3 months",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.3",
+        "cores": 12
+      },
+      "metrics": {
+        "firstSyncSeconds": 100.5,
+        "firstSync": {
+          "runs": 3,
+          "finishedRuns": 3,
+          "medianSeconds": 100.5,
+          "minSeconds": 99.5,
+          "maxSeconds": 100.6
+        },
+        "receivedMiB": {
+          "median": 123.7,
+          "min": 123.7,
+          "max": 123.7
+        },
+        "memory": {
+          "medianMiB": 167.3,
+          "samplesMiB": [
+            167.3,
+            167.3,
+            167.2
+          ],
+          "processes": [
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.GPU",
+            "nomailer-desktop"
+          ],
+          "activityMonitor": {
+            "medianMiB": 174.7,
+            "samplesMiB": [
+              174.7,
+              174.7,
+              174.6
+            ],
+            "processes": [
+              "com.apple.audio.SandboxHelper",
+              "com.apple.WebKit.Networking",
+              "com.apple.WebKit.WebContent",
+              "com.apple.WebKit.GPU",
+              "SetStoreUpdateService",
+              "nomailer-desktop"
+            ]
+          }
+        },
+        "idleCpu": {
+          "percentOfOneCore": 0.1,
+          "activityMonitorPercent": 0.1,
+          "windowSeconds": 600,
+          "windows": [
+            {
+              "percentOfOneCore": 0.1,
+              "activityMonitorPercent": 0.1,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.1,
+              "activityMonitorPercent": 0.1,
+              "seconds": 600,
+              "calmThroughout": true
+            },
+            {
+              "percentOfOneCore": 0.1,
+              "activityMonitorPercent": 0.1,
+              "seconds": 600,
+              "calmThroughout": true
+            }
+          ],
+          "droppedWindows": 0
+        },
+        "idleCpuAfterSync": {
+          "percentOfOneCore": 0.12,
+          "activityMonitorPercent": 0.12,
+          "seconds": 600,
+          "calmThroughout": true
+        },
+        "diskMiB": 186.6,
+        "appMiB": 32.1
+      },
+      "method": {
+        "start": "first connection to the test server on port 443",
+        "quietSeconds": 60,
+        "idleAfterStillSeconds": 360,
+        "idleStartedAfterSeconds": 880,
+        "calm": "app in front and no keyboard or mouse input for 60 s, for the memory samples and every idle window",
+        "endSignal": "data and network still",
+        "received": "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change",
+        "memory": "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for"
+      },
+      "note": "Release build of main at 5470297 (unreleased; its bundle reads 0.1.32). The test account was already added when the app was opened (a way of starting it, not a change of method). The server's empty Templates folder is not stored, by design (D62).",
+      "measured": "2026-12-17",
+      "runs": [
+        {
+          "run": 1,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 99.5,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 186.6,
+          "load": [
+            1.61,
+            1.15,
+            0.88,
+            1.53,
+            1.53,
+            1.1,
+            1.34,
+            0.59
+          ]
+        },
+        {
+          "run": 2,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 100.6,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 186.6,
+          "load": [
+            1.18,
+            1.78
+          ]
+        },
+        {
+          "run": 3,
+          "measured": "2026-12-17",
+          "firstSyncSeconds": 100.5,
+          "receivedMiB": 123.7,
+          "diskMiBAtSyncEnd": 187.1,
+          "load": [
+            1.73,
+            0.96
           ]
         }
       ]
