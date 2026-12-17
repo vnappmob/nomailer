@@ -6,6 +6,10 @@ import data from "../../../docs/performance/comparison.json";
 
 interface Entry {
   app: string;
+  round: "JMAP" | "IMAP";
+  variant?: string;
+  // A row the maintainers have not decided to publish yet (see scripts/compare-apps.mjs).
+  unpublished?: boolean;
   version: string;
   offline: string;
   offlineShort?: string;
@@ -14,11 +18,11 @@ interface Entry {
   note?: string;
   metrics: {
     firstSyncSeconds: number | null;
-    firstSyncUnfinished?: { afterSeconds: number; networkMiB: number };
-    firstSyncFlag?: string;
+    firstSync?: { runs: number; finishedRuns: number; medianSeconds?: number; minSeconds?: number; maxSeconds?: number };
+    receivedMiB?: { median: number; min: number; max: number };
     memory: { medianMiB: number | null; activityMonitor?: { medianMiB: number } } | null;
     idleCpu: { percentOfOneCore: number | null; activityMonitorPercent?: number } | null;
-    diskMiB: number;
+    diskMiB: number | null;
     appMiB: number;
   };
 }
@@ -28,14 +32,31 @@ interface Mailbox {
   sizeMiB: number;
   folders: { name: string; messages: number }[];
   serverMessages?: number;
+  serverMiB?: number;
+  heldBeforeSeeding?: number;
 }
 
-const order = ["NoMailer", "Apple Mail", "Thunderbird", "Outlook for Mac"];
-const entries = ([...(data.entries as Entry[])]).sort((a, b) => order.indexOf(a.app) - order.indexOf(b.app));
+// The same order as scripts/compare-apps.mjs: these apps in turn, each app's default row
+// before its variants (such as NoMailer keeping every message offline).
+const order = ["NoMailer", "Allodia Mail & Calendar", "Thunderbird", "Outlook for Mac", "Apple Mail"];
+const rank = (e: Entry) => (order.indexOf(e.app) < 0 ? order.length : order.indexOf(e.app)) * 2 + (e.variant ? 1 : 0);
+const entries = (data.entries as unknown as Entry[]).filter((e) => !e.unpublished).sort((a, b) => rank(a) - rank(b));
+const rounds = (["JMAP", "IMAP"] as const).filter((r) => entries.some((e) => e.round === r));
+const label = (e: Entry) => `${e.app}${e.variant ? ` (${e.variant})` : ""}`;
 const mailbox = data.mailbox as Mailbox | null;
 const n = (x: number | undefined | null, unit: string) =>
   x === null || x === undefined ? "not measured" : `${x.toLocaleString("en-US")} ${unit}`;
 const time = (s: number) => (s >= 120 ? `${(s / 60).toFixed(1)} min` : `${s} s`);
+// The median of the runs, the range and how many of the three runs D108 asks for are recorded.
+const firstSync = (e: Entry) => {
+  const f = e.metrics.firstSync;
+  if (!f || f.medianSeconds === undefined) return { main: f && f.finishedRuns < f.runs ? "not finished" : "not measured", sub: "" };
+  const parts = [];
+  if (f.runs > 1) parts.push(`${time(f.minSeconds ?? 0)} to ${time(f.maxSeconds ?? 0)}`);
+  if (f.runs < 3) parts.push(`${f.runs} of 3 runs`);
+  if (f.finishedRuns < f.runs) parts.push(`${f.runs - f.finishedRuns} not finished`);
+  return { main: time(f.medianSeconds), sub: parts.join(", ") };
+};
 // The Activity Monitor grouping adds shared system services (D107); it goes in the notes.
 const grouped = (e: Entry) => {
   const g = e.metrics.memory?.activityMonitor;
@@ -44,9 +65,9 @@ const grouped = (e: Entry) => {
   return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
 };
 const notes = entries
-  .map((e) => ({ app: e.app, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note].filter(Boolean).join(" ") }))
+  .map((e) => ({ app: `${label(e)}, ${e.round} round`, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note].filter(Boolean).join(" ") }))
   .filter((x) => x.text);
-const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
+const dates = [...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort().join(", ");
 ---
 
 {entries.length === 0 && <p>No results are recorded yet.</p>}
@@ -57,46 +78,57 @@ const dates = [...new Set(entries.map((e) => e.measured))].join(", ");
         {mailbox && (
           <>
             The test mailbox held{" "}
-            {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages:{" "}
+            {(mailbox.serverMessages ?? mailbox.messages).toLocaleString("en-US")} messages
+            {mailbox.serverMiB ? ` (${mailbox.serverMiB.toLocaleString("en-US")} MiB)` : ""}:{" "}
             {mailbox.messages.toLocaleString("en-US")} synthetic ones added for this comparison ({mailbox.withAttachment} with an
-            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.{" "}
+            attachment, {mailbox.sizeMiB.toLocaleString("en-US")} MiB) and{" "}
+            {mailbox.heldBeforeSeeding !== undefined ? `${mailbox.heldBeforeSeeding.toLocaleString("en-US")} messages` : "the rest"} held
+            before the seeding, which every app syncs too.{" "}
           </>
         )}
         Measured {dates} on {entries[0].machine.cpu}, {entries[0].machine.ramGB} GB of memory, {entries[0].machine.os}.
       </p>
-      <table>
-        <thead>
-          <tr>
-            <th>App</th>
-            <th>Keeps offline by default</th>
-            <th class="num">First sync</th>
-            <th class="num">Memory</th>
-            <th class="num">Idle processor</th>
-            <th class="num">Data on disk</th>
-            <th class="num">App size</th>
-          </tr>
-        </thead>
-        <tbody>
-          {entries.map((e) => (
-            <tr>
-              <td>
-                {e.app} <span class="ver">{e.version}</span>
-              </td>
-              <td>{e.offlineShort ?? e.offline}</td>
-              <td class="num">
-                {e.metrics.firstSyncUnfinished
-                  ? `not finished after ${(e.metrics.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h`
-                  : time(e.metrics.firstSyncSeconds ?? 0)}
-                {e.metrics.firstSyncFlag && <span class="flag">{e.metrics.firstSyncFlag}</span>}
-              </td>
-              <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
-              <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
-              <td class="num">{n(e.metrics.diskMiB, "MiB")}</td>
-              <td class="num">{n(e.metrics.appMiB, "MiB")}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {rounds.map((r) => (
+        <>
+          <h4>{r} round</h4>
+          <table>
+            <thead>
+              <tr>
+                <th>App</th>
+                <th>Keeps offline by default</th>
+                <th class="num">First sync (median of 3)</th>
+                <th class="num">Received</th>
+                <th class="num">Memory</th>
+                <th class="num">Idle processor</th>
+                <th class="num">Data on disk</th>
+                <th class="num">App size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries
+                .filter((e) => e.round === r)
+                .map((e) => (
+                  <tr>
+                    <td>
+                      {e.app} <span class="ver">{e.version}</span>
+                      {e.variant && <span class="flag">{e.variant}</span>}
+                    </td>
+                    <td>{e.offlineShort ?? e.offline}</td>
+                    <td class="num">
+                      {firstSync(e).main}
+                      {firstSync(e).sub && <span class="flag">{firstSync(e).sub}</span>}
+                    </td>
+                    <td class="num">{n(e.metrics.receivedMiB?.median, "MiB")}</td>
+                    <td class="num">{n(e.metrics.memory?.medianMiB, "MiB")}</td>
+                    <td class="num">{e.metrics.idleCpu?.percentOfOneCore != null ? `${e.metrics.idleCpu.percentOfOneCore} %` : "not measured"}</td>
+                    <td class="num">{n(e.metrics.diskMiB, "MiB")}</td>
+                    <td class="num">{n(e.metrics.appMiB, "MiB")}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </>
+      ))}
       {notes.length > 0 && (
         <ul>
           {notes.map((x) => (

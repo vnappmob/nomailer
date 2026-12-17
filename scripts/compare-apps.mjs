@@ -5,26 +5,57 @@
 // sizes (`du`), process counters (scripts/compare-procinfo.c), network counters
 // (`nettop`) and the version in the app bundle's Info.plist.
 //
-//   node scripts/compare-apps.mjs measure --app <name> --bundle <App.app>
-//        (--data <dir> | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
-//        [--start connection|data|network] [--started-at <ISO time>] [--port 993] [--no-process]
-//        [--quiet 60] [--max-sync <s>] [--samples 3] [--sample-gap 60] [--idle 600]
-//        [--settle <s>] [--user-idle <s>] [--note <text>] [--dry-run]
-//   node scripts/compare-apps.mjs annotate --app <name> [--offline <text>] [--offline-short <text>] [--note <text>]
+//   node scripts/compare-apps.mjs measure --app <name> --round JMAP|IMAP [--variant <text>] --bundle <App.app>
+//        (--data <dir> [--data <dir>] | --new-folder-in <dir> | --no-data) --offline <text> [--offline-short <text>]
+//        [--start connection|quiet|data|network] [--server-env <VAR>] [--port 993] [--started-at <ISO time>]
+//        [--run <n>] [--sync-only | --idle-only] [--no-process] [--quiet 60] [--max-sync <s>] [--samples 3]
+//        [--sample-gap 60] [--idle 600] [--idle-windows 3] [--settle <s>] [--user-idle <s>]
+//        [--note <text>] [--dry-run]
+//   node scripts/compare-apps.mjs annotate --app <name> --round JMAP|IMAP [--variant <text>]
+//        [--offline <text>] [--offline-short <text>] [--note <text>] [--run <n> --exclude-sync <reason>]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
+//
+// An entry is one row of the results: an app in a round (JMAP or IMAP, D108), with an
+// optional variant label for a second row of the same app (such as NoMailer keeping
+// every message offline). Each `measure` is one run of the first sync with a fresh
+// profile and is added to the entry's runs (--run <n> replaces run n instead); the
+// entry's first sync is the median of its runs, with the minimum and maximum. D108
+// asks for three. Memory, idle processor use and disk come from the last run measured
+// without --sync-only, which skips them. `annotate --run <n> --exclude-sync <reason>`
+// keeps run n with the reason but leaves its first sync and bytes out of the median,
+// for a run whose sync was not measured as the row describes.
+// `measure --idle-only` takes only memory, idle processor use and disk, on an app
+// already running whose first sync is over, and records them on the entry without
+// adding a run, for a full run whose idle windows were stopped part way.
+// An entry with `"unpublished": true` (set by hand in the JSON file) is kept with its
+// runs but left out of the tables --update-doc writes and of the website's table:
+// a row the maintainers have not decided to publish yet. A later run keeps the flag.
 //
 // Start the measurement before the account is added; it waits for the app.
 // 1. First sync: from the start signal to the last change before the account's
 //    data on disk and the network traffic of the app's processes both stay still
 //    for --quiet seconds. The start signal is the app's first TCP connection to
 //    --port (`--start connection`, the default), or the first change of the data
-//    (`--start data`), or, with --new-folder-in, the folder appearing. Measured once.
+//    (`--start data`), or, with --new-folder-in, the folder appearing. For an app
+//    that connects to the server before an account is added, `--start quiet` waits
+//    until the app has held no connection to it for 60 s, prints that the account
+//    can be added, and starts at the next new connection; what was seen before is
+//    recorded with the run. With
+//    --server-env <VAR>, only a connection to an address of the test server counts:
+//    VAR names an environment variable holding the server's URL or host name, which
+//    is resolved when the run starts; neither it nor its addresses are printed or
+//    recorded. Without it, a connection to the port anywhere counts, which on 443
+//    includes every HTTPS connection of the app. The bytes the app's processes
+//    received from the network from the start signal to the end of the sync are
+//    recorded with it (one `nettop -P` running throughout, whose counts keep what
+//    closed connections moved, summed over the app's processes; needs python3).
 // 2. Memory: physical footprint summed over the app's processes (the app and every
 //    process macOS holds it responsible for, such as WebKit's helpers), --samples
 //    samples --sample-gap seconds apart; the median is kept.
 // 3. Idle processor use: processor time of the same processes over --idle seconds,
-//    as a percentage of one core. With --settle <s>, a first window starts right
+//    as a percentage of one core, in --idle-windows windows one after the other; the
+//    median is kept. With --settle <s>, a first window starts right
 //    after the sync and is recorded apart (idleCpuAfterSync); the recorded window
 //    then starts once the data and the network have also been still for <s>
 //    seconds, so that work the app does in the background after the first sync
@@ -32,7 +63,8 @@
 //    samples and the recorded window are taken only while the app is the front
 //    app and nobody has used the keyboard or mouse for <s> seconds; a window in
 //    which that stops holding is dropped and taken again later. With --max-sync,
-//    the wait for the background work ends at that time too.
+//    the wait for the background work ends at that time too. --settle and the
+//    calm conditions apply before the first window only; later windows follow it.
 // 4. Disk: the size of --data (or of the new folder) at the end.
 // 5. App size: the size of the bundle.
 // `annotate` changes only the text of a recorded entry (what the app keeps offline,
@@ -41,7 +73,8 @@
 // process also serves other accounts. --new-folder-in <dir> watches <dir>/* (one
 // level of wildcard: `~/Library/Mail/V*`) for a folder that was not there when the
 // measurement started, and measures only that folder; nothing in it is opened.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -54,19 +87,25 @@ const sh = (cmd, a) => execFileSync(cmd, a, { encoding: "utf8", maxBuffer: 64 <<
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 function parseArgs(argv) {
-  const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, process: true };
+  const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, idleWindows: 3, process: true };
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
     "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
-    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync", "--settle": "settle", "--user-idle": "userIdle" };
+    "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync", "--settle": "settle", "--user-idle": "userIdle",
+    "--round": "round", "--exclude-sync": "excludeSync", "--variant": "variant", "--server-env": "serverEnv", "--run": "run", "--idle-windows": "idleWindows" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
     else if (k === "--dry-run") a.dryRun = true;
     else if (k === "--no-data") a.noData = true;
+    else if (k === "--sync-only") a.syncOnly = true;
+    else if (k === "--idle-only") a.idleOnly = true;
+    else if (k === "--data") (a.data ??= []).push(argv[++i]);
     else if (take[k]) a[take[k]] = argv[++i];
     else throw new Error(`unknown argument ${k}`);
   }
-  for (const k of ["port", "quiet", "samples", "sampleGap", "idle"]) a[k] = Number(a[k]);
+  for (const k of ["port", "quiet", "samples", "sampleGap", "idle", "idleWindows"]) a[k] = Number(a[k]);
+  if (a.run !== undefined) a.run = Number(a.run);
+  if (a.round !== undefined && !["JMAP", "IMAP"].includes(a.round)) throw new Error("--round must be JMAP or IMAP");
   if (a.maxSync !== undefined) a.maxSync = Number(a.maxSync);
   if (a.settle !== undefined) a.settle = Number(a.settle);
   if (a.userIdle !== undefined) a.userIdle = Number(a.userIdle);
@@ -120,23 +159,106 @@ function plist(bundle, key) {
   return sh("plutil", ["-extract", key, "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")]);
 }
 
-function duBytes(dir) {
-  if (!fs.existsSync(dir)) return 0;
-  // -k: kilobytes allocated on disk; -x: stay on this file system.
-  const r = spawnSync("du", ["-skx", dir], { encoding: "utf8" });
-  return Number(r.stdout.split("\t")[0] || 0) * 1024;
-}
-
-/** Bytes in and out so far, summed over the given processes. */
-function netBytes(pids) {
-  const want = new Set(pids);
-  const r = spawnSync("nettop", ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"], { encoding: "utf8" });
+function duBytes(dirs) {
   let total = 0;
-  for (const line of r.stdout.split("\n")) {
-    const m = /^(.*)\.(\d+),(\d+),(\d+),/.exec(line);
-    if (m && want.has(Number(m[2]))) total += Number(m[3]) + Number(m[4]);
+  for (const dir of [dirs].flat()) {
+    if (!fs.existsSync(dir)) continue;
+    // -k: kilobytes allocated on disk; -x: stay on this file system.
+    const r = spawnSync("du", ["-skx", dir], { encoding: "utf8" });
+    // An app's sandbox container needs Full Disk Access; a partial count would be wrong.
+    if (/Operation not permitted|Permission denied/.test(r.stderr)) throw new Error(`du cannot read all of ${dir}; give the terminal Full Disk Access`);
+    total += Number(r.stdout.split("\t")[0] || 0) * 1024;
   }
   return total;
+}
+
+/**
+ * The sockets of the given processes right now, keyed by pid and socket, with their
+ * remote end; used to see the first connection to the test server. nettop for a
+ * list of pids answers in milliseconds.
+ */
+function sockets(pids) {
+  const out = new Map();
+  for (const pid of pids) {
+    const r = spawnSync("nettop", ["-m", "tcp", "-L", "1", "-n", "-x", "-p", String(pid)], { encoding: "utf8" });
+    for (const line of r.stdout.split("\n")) {
+      const f = line.split(",");
+      if (f.length >= 6 && /^tcp[46] /.test(f[1])) out.set(`${pid} ${f[1]}`, { socket: f[1] });
+    }
+  }
+  return out;
+}
+
+// Runs a command under a pseudo-terminal and copies its output to stdout as it comes:
+// nettop holds its output back when it does not write to a terminal.
+const PTY_RUN = `import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except OSError:
+        break
+    if not data:
+        break
+    sys.stdout.buffer.write(data.replace(b"\\r", b""))
+    sys.stdout.buffer.flush()`;
+
+/**
+ * The traffic of the app's processes. One `nettop -P` runs for the whole measurement,
+ * printing every process's bytes once a second. In that mode the counts grow from the
+ * moment nettop started and keep what closed connections moved, which a single
+ * `nettop -L 1` sample does not: it counts only the sockets still open. `track()`
+ * adds the app's pids as they appear; `start()` takes each pid's count then as its
+ * baseline, and a pid first seen later counts from zero.
+ */
+class Traffic {
+  constructor() {
+    this.counts = new Map();
+    this.pids = new Set();
+    this.base = null;
+    this.proc = spawn("python3", ["-c", PTY_RUN, "nettop", "-P", "-L", "0", "-s", "1", "-x", "-J", "bytes_in,bytes_out"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let rest = "";
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk) => {
+      const lines = (rest + chunk).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        const m = /^(.*)\.(\d+),(\d+),(\d+),/.exec(line);
+        if (m) this.counts.set(Number(m[2]), { in: Number(m[3]), out: Number(m[4]) });
+      }
+    });
+  }
+  track(pids) {
+    for (const pid of pids) this.pids.add(pid);
+    return this;
+  }
+  start() {
+    this.base = new Map();
+    for (const pid of this.pids) this.base.set(pid, this.counts.get(pid) ?? { in: 0, out: 0 });
+  }
+  #sum(f) {
+    let total = 0;
+    for (const pid of this.pids) {
+      const c = this.counts.get(pid);
+      if (c) total += f(c, this.base?.get(pid) ?? { in: 0, out: 0 });
+    }
+    return total;
+  }
+  /** Bytes received by the tracked processes since start(). */
+  get received() {
+    return this.#sum((c, b) => Math.max(0, c.in - b.in));
+  }
+  /** Bytes moved in both directions by the tracked processes; only ever grows. */
+  get moved() {
+    return this.#sum((c) => c.in + c.out);
+  }
+  stop() {
+    this.proc.kill();
+  }
 }
 
 /** Whether any of the processes has a TCP connection to the port. */
@@ -151,12 +273,31 @@ function frontPid() {
   const m = /pid = (\d+)/.exec(sh("lsappinfo", ["info", "-only", "pid", asn]));
   return m ? Number(m[1]) : null;
 }
-function hasConnection(pids, port) {
-  for (const pid of pids) {
-    const r = spawnSync("nettop", ["-m", "tcp", "-L", "1", "-n", "-x", "-p", String(pid)], { encoding: "utf8" });
-    if (new RegExp(`<->[^,]*[:.]${port},`).test(r.stdout)) return true;
+/**
+ * Whether any of the processes has a TCP connection to the port, and, when `addrs`
+ * is given, to one of those addresses. nettop writes the remote end as
+ * `1.2.3.4:443` for IPv4 and `2001:db8::1.443` for IPv6.
+ */
+function hasConnection(sample, port, addrs) {
+  for (const { socket } of sample.values()) {
+    const m = /^(tcp[46]) [^,]*<->(.*)$/.exec(socket);
+    if (!m) continue;
+    const sep = m[1] === "tcp4" ? m[2].lastIndexOf(":") : m[2].lastIndexOf(".");
+    if (sep < 0 || m[2].slice(sep + 1) !== String(port)) continue;
+    const host = m[2].slice(0, sep).replace(/%.*$/, "").toLowerCase();
+    if (!addrs || addrs.has(host) || addrs.has(host.replace(/^::ffff:/, ""))) return true;
   }
   return false;
+}
+
+/** The addresses of the server named (as a URL or a host) by an environment variable. */
+async function serverAddrs(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`--server-env: ${name} is not set`);
+  const host = /^[a-z]+:\/\//i.test(value) ? new URL(value).hostname : value.replace(/[:/].*$/, "");
+  const found = await dns.lookup(host, { all: true });
+  if (!found.length) throw new Error(`--server-env: ${name} did not resolve`);
+  return new Set(found.map((x) => x.address.toLowerCase()));
 }
 
 function listDirs(pattern) {
@@ -184,15 +325,30 @@ function machine() {
 }
 
 const load = () => Math.round(os.loadavg()[0] * 100) / 100;
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : Math.round(((s[m - 1] + s[m]) / 2) * 100) / 100;
+};
 const mib = (b) => Math.round((b / 1048576) * 10) / 10;
 
 // ---- measurement -------------------------------------------------------------
 
 async function measure(a) {
-  if (!a.app || !a.bundle || !a.offline || (!a.data && !a.newFolderIn && !a.noData)) {
-    throw new Error("measure needs --app, --bundle, --offline and --data, --new-folder-in or --no-data");
+  const traffic = new Traffic();
+  try {
+    await measureRun(a, traffic);
+  } finally {
+    traffic.stop();
   }
+}
+
+async function measureRun(a, traffic) {
+  if (!a.app || !a.round || !a.bundle || !a.offline || (!a.data && !a.newFolderIn && !a.noData)) {
+    throw new Error("measure needs --app, --round, --bundle, --offline and --data, --new-folder-in or --no-data");
+  }
+  const addrs = a.serverEnv ? await serverAddrs(a.serverEnv) : null;
+  if (addrs) log(`test server resolved (${addrs.size} addresses, not shown)`);
   const bundle = path.resolve(a.bundle);
   const version = plist(bundle, "CFBundleShortVersionString");
   const build = spawnSync("plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")], { encoding: "utf8" }).stdout.trim();
@@ -203,14 +359,21 @@ async function measure(a) {
   // Wait for the app.
   let pid = null;
   if (a.process) {
-    while (!(pid = mainPid(bundle))) await sleep(1000);
-    log(`app running (pid ${pid}); waiting for the account`);
+    // Checked often: an app whose account is already added connects within a second of starting.
+    while (!(pid = mainPid(bundle))) await sleep(200);
+    log(`app running (pid ${pid})${a.idleOnly ? "" : "; waiting for the account"}`);
   }
 
   // Start signal.
-  let dataDir = a.data ? path.resolve(a.data) : null;
+  let dataDir = a.data ? a.data.map((d) => path.resolve(d)) : null;
   let t0;
-  if (a.newFolderIn) {
+  let preAccount = null;
+  if (a.idleOnly) {
+    // The app's first sync was measured by an earlier run; only memory and idle
+    // processor use are taken now, on the app as it runs.
+    t0 = Date.now();
+    log("idle only: no start signal, no sync");
+  } else if (a.newFolderIn) {
     const before = new Set(listDirs(a.newFolderIn));
     log(`${before.size} folders there before; waiting for a new one`);
     for (;;) {
@@ -228,34 +391,67 @@ async function measure(a) {
     // For an app that may sync through its maker's service rather than IMAP: wait
     // until the app's network has been still for 30 s (the account not added yet),
     // then start at the first 2 s sample that moves more than 256 KB.
-    const pids = () => tree(pid, bundle).map((p) => p.pid);
-    let prev = netBytes(pids());
+    const moved = () => traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
+    let prev = moved();
     let still = Date.now();
     while (Date.now() - still < 30000) {
       await sleep(2000);
-      const n = netBytes(pids());
+      const n = moved();
       if (n - prev > 16 * 1024) still = Date.now();
       prev = n;
     }
     log("network still for 30 s; waiting for the account");
     for (;;) {
       await sleep(2000);
-      const n = netBytes(pids());
+      const n = moved();
       if (n - prev > 256 * 1024) break;
       prev = n;
     }
     t0 = Date.now();
     log("network traffic started; sync started");
+  } else if (a.start === "quiet") {
+    const launched = Date.now();
+    let seen = null;
+    let lastSeen = Date.now();
+    while (Date.now() - lastSeen < 60000) {
+      const pids = tree(pid, bundle).map((p) => p.pid);
+      if (hasConnection(sockets(pids), a.port, addrs)) {
+        lastSeen = Date.now();
+        if (seen === null) {
+          seen = Math.round((lastSeen - launched) / 1000);
+          log(`a connection to ${addrs ? "the test server" : `port ${a.port}`} before any account, ${seen} s after the wait began`);
+        }
+      }
+      await sleep(250);
+    }
+    preAccount = seen === null ? { connectionSeen: false } : { connectionSeen: true, firstSecondsAfterWait: seen, lastSecondsAfterWait: Math.round((lastSeen - launched) / 1000) };
+    log("no connection to the test server for 60 s; ready for the account");
+    for (;;) {
+      const pids = tree(pid, bundle).map((p) => p.pid);
+      traffic.track(pids);
+      if (hasConnection(sockets(pids), a.port, addrs)) break;
+      await sleep(250);
+    }
+    t0 = Date.now();
+    log("new connection to the test server; sync started");
   } else if (a.start === "data") {
     const s0 = duBytes(dataDir);
     while (Math.abs(duBytes(dataDir) - s0) < 64 * 1024) await sleep(1000);
     t0 = Date.now();
     log("data changed; sync started");
   } else {
-    while (!hasConnection(tree(pid, bundle).map((p) => p.pid), a.port)) await sleep(500);
+    for (;;) {
+      // The counts when the connection is seen are the baseline.
+      const pids = tree(pid, bundle).map((p) => p.pid);
+      traffic.track(pids);
+      if (hasConnection(sockets(pids), a.port, addrs)) break;
+      await sleep(250);
+    }
     t0 = Date.now();
-    log(`first connection to port ${a.port}; sync started`);
+    log(`first connection to ${addrs ? "the test server on " : ""}port ${a.port}; sync started`);
   }
+  if (a.process && !["connection", "quiet"].includes(a.start)) traffic.track(tree(pid, bundle).map((p) => p.pid));
+  traffic.start();
 
   // --started-at replaces the start signal by a time seen otherwise (an ISO time),
   // for a run restarted while the sync was already under way.
@@ -269,19 +465,26 @@ async function measure(a) {
   // after the start, when the sync is recorded as not finished.
   let lastChange = Date.now();
   let lastSize = dataDir ? duBytes(dataDir) : 0;
-  let lastNet = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
+  let lastNet = a.process ? traffic.moved : 0;
   let lastLog = 0;
   let unfinished = null;
-  for (;;) {
-    await sleep(2000);
+  let receivedAtChange = 0;
+  while (!a.idleOnly) {
+    await sleep(1000);
     const size = dataDir ? duBytes(dataDir) : 0;
-    const net = a.process ? netBytes(tree(pid, bundle).map((p) => p.pid)) : 0;
+    let net = 0;
+    if (a.process) {
+      net = traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
+    }
     // Keep-alives (IDLE, NOOP) move a few hundred bytes; 16 KB a sample is activity.
-    if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
+    if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) {
+      lastChange = Date.now();
+      receivedAtChange = traffic.received;
+    }
     lastSize = size;
     lastNet = net;
     if (Date.now() - lastLog > 30000) {
-      log(`data ${mib(size)} MiB, network ${mib(net)} MiB, still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
+      log(`data ${mib(size)} MiB, received ${mib(traffic.received)} MiB, still for ${Math.round((Date.now() - lastChange) / 1000)} s`);
       lastLog = Date.now();
     }
     if (Date.now() - lastChange >= a.quiet * 1000) break;
@@ -290,8 +493,12 @@ async function measure(a) {
       break;
     }
   }
-  const syncSeconds = unfinished ? null : Math.round((lastChange - t0) / 100) / 10;
-  log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
+  const syncSeconds = unfinished || a.idleOnly ? null : Math.round((lastChange - t0) / 100) / 10;
+  // The bytes received up to the last change, so that the still period adds nothing.
+  const receivedBytes = a.process ? (unfinished ? traffic.received : receivedAtChange) : null;
+  const syncDiskBytes = dataDir ? duBytes(dataDir) : null;
+  if (!a.idleOnly) log(unfinished ? `first sync not finished after ${unfinished.afterSeconds} s (${unfinished.networkMiB} MiB moved)` : `first sync ${syncSeconds} s`);
+  if (receivedBytes !== null && !a.idleOnly) log(`received during the first sync: ${mib(receivedBytes)} MiB`);
   loads.push(load());
 
   // Memory, then idle processor use.
@@ -300,7 +507,7 @@ async function measure(a) {
   let idleAfterSync = null;
   let settledAfter = null;
   let backgroundUnfinished = false;
-  if (a.process) {
+  if (a.process && !a.syncOnly) {
     // Watches the data and the network every 2 s while it waits, for --settle.
     // Returns false as soon as the machine stops being calm when `strict`.
     const calm = () => !a.userIdle || (frontPid() === pid && userIdleSeconds() >= a.userIdle);
@@ -310,7 +517,7 @@ async function measure(a) {
       while (Date.now() < until) {
         await sleep(Math.min(2000, until - Date.now()));
         const size = dataDir ? duBytes(dataDir) : 0;
-        const net = netBytes(tree(pid, bundle).map((p) => p.pid));
+        const net = traffic.track(tree(pid, bundle).map((p) => p.pid)).moved;
         if (Math.abs(size - lastSize) > 0 || net - lastNet > 16 * 1024) lastChange = Date.now();
         lastSize = size;
         lastNet = net;
@@ -389,62 +596,137 @@ async function measure(a) {
       log(`background work ${backgroundUnfinished ? "not finished" : `ended (still for ${a.settle} s)`}, ${settledAfter} s after the start`);
       loads.push(load());
     }
-    for (;;) {
+    const windows = [];
+    while (windows.length < a.idleWindows) {
       await waitCalm();
-      idle = await window(Boolean(a.userIdle));
-      if (idle) break;
+      const w = await window(Boolean(a.userIdle));
+      if (w) windows.push(w);
+      loads.push(load());
     }
+    const med = (k) => median(windows.map((w) => w[k]));
+    idle = { percentOfOneCore: med("percentOfOneCore"), activityMonitorPercent: med("activityMonitorPercent"), windowSeconds: a.idle, windows };
     if (a.userIdle) idle.droppedWindows = dropped;
-    loads.push(load());
   }
 
-  const diskBytes = dataDir ? duBytes(dataDir) : null;
-  log(`data on disk ${diskBytes === null ? "not measured" : `${mib(diskBytes)} MiB`}`);
+  const diskBytes = a.syncOnly ? null : dataDir ? duBytes(dataDir) : null;
+  if (!a.syncOnly) log(`data on disk ${diskBytes === null ? "not measured" : `${mib(diskBytes)} MiB`}`);
+  const run = {
+    measured: new Date().toISOString().slice(0, 10),
+    firstSyncSeconds: syncSeconds,
+    ...(unfinished ? { firstSyncUnfinished: unfinished } : {}),
+    receivedMiB: receivedBytes === null ? null : mib(receivedBytes),
+    diskMiBAtSyncEnd: syncDiskBytes === null ? null : mib(syncDiskBytes),
+    ...(a.startedAt ? { startSetByHand: true } : {}),
+    ...(preAccount ? { beforeAccount: preAccount } : {}),
+    load: loads,
+  };
+  const full = !a.syncOnly && a.process;
   const entry = {
     app: a.app,
+    round: a.round,
+    ...(a.variant ? { variant: a.variant } : {}),
     version,
     build,
     offline: a.offline,
     ...(a.offlineShort ? { offlineShort: a.offlineShort } : {}),
-    measured: new Date().toISOString().slice(0, 10),
     machine: machine(),
-    load: loads,
     metrics: {
-      firstSyncSeconds: syncSeconds,
-      ...(unfinished ? { firstSyncUnfinished: unfinished } : {}),
-      firstSyncRuns: 1,
-      memory,
-      idleCpu: idle,
-      ...(idleAfterSync ? { idleCpuAfterSync: idleAfterSync } : {}),
-      diskMiB: diskBytes === null ? null : mib(diskBytes),
+      ...(full ? { memory, idleCpu: idle, ...(idleAfterSync ? { idleCpuAfterSync: idleAfterSync } : {}) } : {}),
+      ...(a.syncOnly ? {} : { diskMiB: diskBytes === null ? null : mib(diskBytes) }),
       appMiB: mib(appBytes),
     },
     method: {
-      start: a.newFolderIn ? "new data folder" : a.start === "data" ? "first change of the data" : a.start === "network" ? "first network traffic of over 256 KB in 2 s after 30 s still" : `first connection to port ${a.port}`,
+      start: a.newFolderIn
+        ? "new data folder"
+        : a.start === "data"
+          ? "first change of the data"
+          : a.start === "network"
+            ? "first network traffic of over 256 KB in 2 s after 30 s still"
+            : a.start === "quiet"
+              ? `first new connection to ${a.serverEnv ? "the test server on " : ""}port ${a.port} after 60 s without one`
+              : `first connection to ${a.serverEnv ? "the test server on " : ""}port ${a.port}`,
       quietSeconds: a.quiet,
       ...(a.settle ? { idleAfterStillSeconds: a.settle, idleStartedAfterSeconds: settledAfter, ...(backgroundUnfinished ? { backgroundUnfinished: true } : {}) } : {}),
-      ...(a.userIdle ? { calm: `app in front and no keyboard or mouse input for ${a.userIdle} s, for the memory samples and the whole idle window` } : {}),
+      ...(a.userIdle ? { calm: `app in front and no keyboard or mouse input for ${a.userIdle} s, for the memory samples and every idle window` } : {}),
       endSignal: !dataDir ? "network still" : a.process ? "data and network still" : "data still",
+      received: a.process ? "bytes received by the app's processes (nettop, running throughout, summed over the processes) from the start to the last change" : "not measured",
       memory: a.process ? "physical footprint of the app's own processes (its bundle and WebKit services); activityMonitor: every process macOS holds it responsible for" : "not measured",
     },
     ...(a.note ? { note: a.note } : {}),
   };
   if (a.dryRun) {
-    console.log(JSON.stringify(entry, null, 2));
+    console.log(JSON.stringify({ entry, run }, null, 2));
     return;
   }
-  record(entry);
+  record(entry, a.idleOnly ? null : run, a.run);
 }
 
-function record(entry) {
+const key = (e) => `${e.app}\u0000${e.round ?? ""}\u0000${e.variant ?? ""}`;
+
+/** The first sync of an entry from its runs: median, minimum and maximum (D108). */
+function summarize(all) {
+  const runs = all.filter((r) => !r.syncExcluded);
+  const done = runs.filter((r) => r.firstSyncSeconds !== null);
+  const secs = done.map((r) => r.firstSyncSeconds);
+  const recv = done.map((r) => r.receivedMiB).filter((x) => x !== null);
+  return {
+    firstSyncSeconds: secs.length ? median(secs) : null,
+    firstSync: {
+      runs: runs.length,
+      finishedRuns: done.length,
+      ...(all.length > runs.length ? { excludedRuns: all.length - runs.length } : {}),
+      ...(secs.length ? { medianSeconds: median(secs), minSeconds: Math.min(...secs), maxSeconds: Math.max(...secs) } : {}),
+    },
+    ...(recv.length ? { receivedMiB: { median: median(recv), min: Math.min(...recv), max: Math.max(...recv) } } : {}),
+  };
+}
+
+/**
+ * Adds a run to the entry of its row (app, round, variant), or replaces run `replace`
+ * (1-based). A run of another version starts the entry again. Memory, idle processor
+ * use and disk of a sync-only run keep the values of the entry's last full run.
+ */
+function record(entry, run, replace) {
   const data = fs.existsSync(resultsFile)
     ? JSON.parse(fs.readFileSync(resultsFile, "utf8"))
     : { about: "Comparison with other mail apps (D107, D108). Written by scripts/compare-apps.mjs and scripts/compare-mailbox.mjs; do not edit by hand.", mailbox: null, entries: [] };
-  data.entries = data.entries.filter((e) => e.app !== entry.app);
-  data.entries.push(entry);
+  const old = data.entries.find((e) => key(e) === key(entry));
+  let runs = [];
+  let kept = {};
+  if (old && old.version === entry.version && old.build === entry.build) {
+    runs = old.runs ?? [];
+    for (const k of ["memory", "idleCpu", "idleCpuAfterSync", "diskMiB"]) if (old.metrics?.[k] !== undefined) kept[k] = old.metrics[k];
+    // A note added with annotate describes the entry, not one run, so a later run without --note keeps it.
+    if (entry.note === undefined && old.note !== undefined) entry.note = old.note;
+  }
+  if (old?.unpublished) entry.unpublished = true;
+  if (old && !(old.version === entry.version && old.build === entry.build)) {
+    log(`the recorded ${entry.app} entry is of another version; starting it again`);
+  }
+  if (!run) {
+    // --idle-only: the entry's memory and idle processor use change; its runs do not.
+  } else if (replace) {
+    if (replace < 1 || replace > runs.length + 1) throw new Error(`--run ${replace}: the entry has ${runs.length} runs`);
+    runs[replace - 1] = { run: replace, ...run };
+  } else {
+    runs.push({ run: runs.length + 1, ...run });
+  }
+  const metrics = { ...kept, ...entry.metrics };
+  const out = {
+    ...entry,
+    measured: [...new Set(runs.map((r) => r.measured))].join(", "),
+    metrics: { ...summarize(runs), memory: metrics.memory ?? null, idleCpu: metrics.idleCpu ?? null, ...(metrics.idleCpuAfterSync ? { idleCpuAfterSync: metrics.idleCpuAfterSync } : {}), diskMiB: metrics.diskMiB ?? null, appMiB: metrics.appMiB },
+    runs,
+  };
+  data.entries = data.entries.filter((e) => key(e) !== key(entry));
+  data.entries.push(out);
   fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
-  log(`recorded ${entry.app} in ${path.relative(root, resultsFile)}`);
+  log(run ? `recorded run ${replace ?? runs.length} of ${label(out)} in ${path.relative(root, resultsFile)} (${runs.length} runs)` : `recorded memory and idle processor use of ${label(out)} in ${path.relative(root, resultsFile)} (${runs.length} runs)`);
 }
+
+/** The row's name: the app and, for a second row of the same app, its variant. */
+const label = (e) => `${e.app}${e.variant ? ` (${e.variant})` : ""}`;
+
 
 /** The Activity Monitor grouping of an entry, for the notes under the table. */
 function groupedNote(e) {
@@ -454,38 +736,57 @@ function groupedNote(e) {
   return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
 }
 
-/** The table between the compare: markers of docs/08-performance.md. */
+/** Row order: the apps in this order, and for each app its default row before its variants. */
+const APP_ORDER = ["NoMailer", "Allodia Mail & Calendar", "Thunderbird", "Outlook for Mac", "Apple Mail"];
+const ROUNDS = ["JMAP", "IMAP"];
+const rank = (e) => {
+  const i = APP_ORDER.indexOf(e.app);
+  return (i < 0 ? APP_ORDER.length : i) * 2 + (e.variant ? 1 : 0);
+};
+
+/** "95 s (90 to 102)", with the number of runs when it is not yet three (D108). */
+function firstSyncCell(m) {
+  const f = m.firstSync;
+  const unfinished = (f?.runs ?? 1) > (f?.finishedRuns ?? 1);
+  if (!f || f.medianSeconds === undefined) return unfinished ? "not finished" : "not measured";
+  const range = f.runs > 1 ? ` (${f.minSeconds.toLocaleString("en-US")} to ${f.maxSeconds.toLocaleString("en-US")})` : "";
+  const runs = f.runs < 3 ? `, ${f.runs} of 3 runs` : "";
+  const notDone = unfinished ? `, ${f.runs - f.finishedRuns} not finished` : "";
+  return `${f.medianSeconds.toLocaleString("en-US")} s${range}${runs}${notDone}`;
+}
+
+/** The tables between the compare: markers of docs/08-performance.md, one per round. */
 function updateDoc() {
   const docFile = path.join(root, "docs/08-performance.md");
   const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
-  const order = ["NoMailer", "Apple Mail", "Thunderbird", "Outlook for Mac"];
-  const entries = [...data.entries].sort((x, y) => order.indexOf(x.app) - order.indexOf(y.app));
+  const entries = data.entries.filter((e) => !e.unpublished).sort((x, y) => rank(x) - rank(y));
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
-  const rows = entries.map((e) => {
+  const row = (e) => {
     const m = e.metrics;
-    return `| ${e.app} ${e.version} | ${e.offlineShort ?? e.offline} | ${m.firstSyncUnfinished ? `not finished after ${(m.firstSyncUnfinished.afterSeconds / 3600).toFixed(1)} h` : num(m.firstSyncSeconds, "s")}${m.firstSyncFlag ? ` (${m.firstSyncFlag})` : ""} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
-  });
+    return `| ${e.app} ${e.version}${e.variant ? ` (${e.variant})` : ""} | ${e.offlineShort ?? e.offline} | ${firstSyncCell(m)} | ${num(m.receivedMiB?.median, "MiB")} | ${num(m.memory?.medianMiB, "MiB")} | ${m.idleCpu?.percentOfOneCore != null ? `${m.idleCpu.percentOfOneCore} %` : "not measured"} | ${num(m.diskMiB, "MiB")} | ${num(m.appMiB, "MiB")} |`;
+  };
   const mb = data.mailbox;
-  const lines = [
+  const head = [
     mb
-      ? `Mailbox: a test mailbox holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} other folders (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and the rest held before the seeding.`
+      ? `Mailbox: a test mailbox holding ${(mb.serverMessages ?? mb.messages).toLocaleString("en-US")} messages in all${mb.serverMiB ? ` (${mb.serverMiB.toLocaleString("en-US")} MiB)` : ""}: ${mb.messages.toLocaleString("en-US")} synthetic ones added for the comparison in the Inbox and ${mb.folders.length - 1} other folders (${mb.withAttachment} with an attachment, ${mb.sizeMiB.toLocaleString("en-US")} MiB) and ${mb.heldBeforeSeeding !== undefined ? `${mb.heldBeforeSeeding.toLocaleString("en-US")} messages` : "the rest"} held before the seeding, which other tests of the project use and which are synced too.`
       : "",
     entries[0]
-      ? `Measured ${[...new Set(entries.map((e) => e.measured))].join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`
+      ? `Measured ${[...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort().join(", ")} on ${entries[0].machine.cpu}, ${entries[0].machine.ramGB} GB of memory, ${entries[0].machine.os}.`
       : "",
+  ].filter(Boolean);
+  const tables = ROUNDS.filter((r) => entries.some((e) => e.round === r)).flatMap((r) => [
     "",
-    "| App | Kept offline by default | First sync (one run) | Memory after sync (median of 3) | Idle processor use (10 min, one core) | Data on disk | App size |",
-    "|---|---|---|---|---|---|---|",
-    ...rows,
-  ].filter((l, i) => l !== "" || i === 2);
+    `${r} round:`,
+    "",
+    "| App | Kept offline by default | First sync (median of 3 runs, min to max) | Received during first sync (median) | Memory after sync (median of 3) | Idle processor use (median of three 10-min windows, one core) | Data on disk | App size |",
+    "|---|---|---|---|---|---|---|---|",
+    ...entries.filter((e) => e.round === r).map(row),
+  ]);
   const notes = entries
-    .map((e) => [e.app, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note].filter(Boolean))
+    .map((e) => [`${label(e)}, ${e.round} round`, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note].filter(Boolean))
     .filter((n) => n.length > 1)
-    .map(([app, ...text]) => `- ${app}: ${text.join(" ")}`);
-  const block =
-    entries.length === 0
-      ? "No results are recorded yet."
-      : [...lines, ...(notes.length ? ["", ...notes] : [])].join("\n");
+    .map(([name, ...text]) => `- ${name}: ${text.join(" ")}`);
+  const block = entries.length === 0 ? "No results are recorded yet." : [...head, ...tables, ...(notes.length ? ["", ...notes] : [])].join("\n");
   const doc = fs.readFileSync(docFile, "utf8");
   const re = /(<!-- compare:results -->\n)[\s\S]*?(\n<!-- \/compare:results -->)/;
   if (!re.test(doc)) throw new Error("compare:results markers not found");
@@ -502,11 +803,19 @@ const commands = {
   measure: () => measure(a),
   annotate: async () => {
     const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
-    const e = data.entries.find((x) => x.app === a.app);
-    if (!e) throw new Error(`no entry for ${a.app}`);
+    if (!a.round) throw new Error("annotate needs --app and --round");
+    const e = data.entries.find((x) => key(x) === key(a));
+    if (!e) throw new Error(`no entry for ${label(a)} in the ${a.round} round`);
     if (a.offline) e.offline = a.offline;
     if (a.offlineShort) e.offlineShort = a.offlineShort;
     if (a.note) e.note = a.note;
+    if (a.excludeSync) {
+      const r = e.runs?.[Number(a.run) - 1];
+      if (!r) throw new Error(`--run ${a.run}: the entry has ${e.runs?.length ?? 0} runs`);
+      r.syncExcluded = a.excludeSync;
+      delete e.metrics.receivedMiB;
+      Object.assign(e.metrics, summarize(e.runs));
+    }
     fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
   },
   "app-size": async () => console.log(`${mib(duBytes(path.resolve(a.bundle)))} MiB`),

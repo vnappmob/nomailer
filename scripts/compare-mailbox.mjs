@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 // Seeds and removes the synthetic test mailbox of the comparison with other mail
-// apps (D107, card perf-05). Synthetic messages only, with example.test addresses;
-// nothing is sent: every message is placed with IMAP APPEND.
+// apps (D107, D108; cards perf-05, perf-06). Synthetic messages only, with example.test
+// addresses; nothing is sent: every message is placed with IMAP APPEND or, with
+// --jmap, uploaded as a blob and placed with JMAP Email/import.
 //
 //   node scripts/compare-mailbox.mjs plan   [--count N] [--seed S] [--end YYYY-MM-DD] [--record]
-//   node scripts/compare-mailbox.mjs seed   [--count N] [--seed S] [--end YYYY-MM-DD] [--pace MS] [--connections N]
-//   node scripts/compare-mailbox.mjs status [--record]
-//   node scripts/compare-mailbox.mjs clean
+//   node scripts/compare-mailbox.mjs seed   [--jmap] [--count N] [--seed S] [--end YYYY-MM-DD] [--pace MS] [--connections N]
+//   node scripts/compare-mailbox.mjs status [--jmap] [--record]
+//   node scripts/compare-mailbox.mjs clean  [--jmap]
 //
 // The server and the account come from the environment only, as for the opt-in
-// IMAP tests: NOMAILER_DEV_IMAP_HOST, NOMAILER_DEV_IMAP_PORT (default 993,
-// implicit TLS), NOMAILER_DEV_IMAP_USER, NOMAILER_DEV_IMAP_PASSWORD. They are never
-// printed. Output is counts, sizes and folder names of the seeded folders only.
+// tests. IMAP: NOMAILER_DEV_IMAP_HOST, NOMAILER_DEV_IMAP_PORT (default 993,
+// implicit TLS), NOMAILER_DEV_IMAP_USER, NOMAILER_DEV_IMAP_PASSWORD. JMAP (--jmap):
+// NOMAILER_DEV_URL (the session URL, or a base URL to which /.well-known/jmap is
+// added), NOMAILER_DEV_USER, NOMAILER_DEV_PASSWORD. They are never printed. Output is
+// counts, sizes and folder names of the seeded folders only. Both protocols produce
+// the same messages for the same --seed, --count and --end, so a mailbox seeded over
+// one can be checked and cleaned over the other.
 //
 // `seed` appends over --connections connections at once (default 4), each waiting
 // for the server before its next message.
@@ -20,7 +25,10 @@
 // a second run skips the messages whose Message-ID is already there. Every seeded message carries the header
 // `X-NoMailer-Seed: perfcmp`; `clean` deletes exactly the messages with that header
 // in every folder (wherever an app moved them) and then every `perfcmp` folder that
-// is left empty. `status` counts them. On Gmail (`X-GM-EXT-1`) folders are labels and
+// is left empty. `status` counts them, and says how many messages the account holds
+// in all and how much of its storage limit is used, if the server reports one. With
+// --jmap, `seed` uploads over --connections uploads at once and imports in batches;
+// `clean` destroys the seeded messages and then the empty `perfcmp` folders. On Gmail (`X-GM-EXT-1`) folders are labels and
 // a message is deleted only from Trash, so `status` counts in All Mail and `clean`
 // moves the seeded messages from All Mail to Trash and deletes them there. On Gmail,
 // `status --record` writes what All Mail holds in all, seeded or not, into the results.
@@ -46,7 +54,7 @@ const DAYS = 730;
 // ---- arguments ------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { cmd: argv[0], count: 10000, seed: 1, end: null, pace: 0, record: false, connections: 4 };
+  const args = { cmd: argv[0], count: 10000, seed: 1, end: null, pace: 0, record: false, connections: 4, jmap: false };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -55,6 +63,7 @@ function parseArgs(argv) {
     else if (k === "--end") (args.end = v), i++;
     else if (k === "--pace") (args.pace = Number(v)), i++;
     else if (k === "--record") args.record = true;
+    else if (k === "--jmap") args.jmap = true;
     else if (k === "--connections") (args.connections = Number(v)), i++;
     else throw new Error(`unknown argument ${k}`);
   }
@@ -367,6 +376,259 @@ function imapDate(d) {
 const mb = (n) => `${(n / 1048576).toFixed(1)} MB`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---- JMAP ------------------------------------------------------------------
+
+const JMAP_USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+const QUOTA_CAP = "urn:ietf:params:jmap:quota";
+
+class Jmap {
+  static async connect() {
+    const url = process.env.NOMAILER_DEV_URL;
+    const user = process.env.NOMAILER_DEV_USER;
+    const password = process.env.NOMAILER_DEV_PASSWORD;
+    if (!url || !user || !password) throw new Error("set NOMAILER_DEV_URL, NOMAILER_DEV_USER and NOMAILER_DEV_PASSWORD");
+    const c = new Jmap();
+    c.auth = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+    const sessionUrl = /\/\.well-known\/jmap|\/jmap/.test(new URL(url).pathname) ? url : `${url.replace(/\/$/, "")}/.well-known/jmap`;
+    const res = await fetch(sessionUrl, { headers: { authorization: c.auth } });
+    if (!res.ok) throw new Error(`JMAP session: HTTP ${res.status}`);
+    c.session = await res.json();
+    c.accountId = c.session.primaryAccounts["urn:ietf:params:jmap:mail"];
+    if (!c.accountId) throw new Error("the JMAP session names no mail account");
+    // The session's URLs may name the server's own host; resolve them against the session URL.
+    c.apiUrl = new URL(c.session.apiUrl, res.url).href;
+    c.uploadUrl = new URL(c.session.uploadUrl.replace("{accountId}", encodeURIComponent(c.accountId)), res.url).href;
+    const core = c.session.capabilities["urn:ietf:params:jmap:core"] ?? {};
+    c.maxGet = Math.min(500, core.maxObjectsInGet ?? 500);
+    c.maxSet = Math.min(100, core.maxObjectsInSet ?? 100);
+    c.maxUploads = core.maxConcurrentUpload ?? 4;
+    c.hasQuota = Boolean(c.session.capabilities[QUOTA_CAP]);
+    return c;
+  }
+
+  /** Sends method calls; returns their responses in order, failing on any error response. */
+  async call(calls, using = JMAP_USING) {
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(this.apiUrl, {
+        method: "POST",
+        headers: { authorization: this.auth, "content-type": "application/json" },
+        body: JSON.stringify({ using, methodCalls: calls.map((c, i) => [c[0], { accountId: this.accountId, ...c[1] }, `c${i}`]) }),
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+        console.log(`retry after HTTP ${res.status}`);
+        await sleep(5000 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) throw new Error(`JMAP: HTTP ${res.status}`);
+      const out = (await res.json()).methodResponses;
+      for (const [name, body] of out) if (name === "error") throw new Error(`JMAP ${body.type}${body.description ? `: ${body.description.slice(0, 200)}` : ""}`);
+      return out.map(([, body]) => body);
+    }
+  }
+
+  async upload(raw) {
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(this.uploadUrl, { method: "POST", headers: { authorization: this.auth, "content-type": "message/rfc822" }, body: raw });
+      if (res.ok) return (await res.json()).blobId;
+      // A server may count uploads against a quota for a while after they are used
+      // (Stalwart: 1000 files or 50 MB until they expire); wait for it, as long as it takes.
+      if (res.status === 429 && /quota/i.test(await res.text())) {
+        if (!this.quotaWait) console.log("the server's upload quota is used up; waiting for it, checking every 2 minutes");
+        this.quotaWait = (this.quotaWait ?? 0) + 1;
+        await sleep(120000);
+        attempt = -1;
+        continue;
+      }
+      if (this.quotaWait) {
+        console.log(`upload quota free again after ${this.quotaWait * 2} minutes`);
+        this.quotaWait = 0;
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+        console.log(`upload retry after HTTP ${res.status}`);
+        await sleep(5000 * 2 ** attempt);
+        continue;
+      }
+      throw new Error(`JMAP upload: HTTP ${res.status}`);
+    }
+  }
+
+  async mailboxes() {
+    const [r] = await this.call([["Mailbox/get", { properties: ["name", "role", "parentId", "totalEmails"] }]]);
+    return r.list;
+  }
+
+  /** Ids of every email matching the filter, a page at a time. */
+  async queryAll(filter) {
+    const ids = [];
+    for (;;) {
+      const [r] = await this.call([["Email/query", { filter, position: ids.length, limit: this.maxGet }]]);
+      ids.push(...r.ids);
+      if (r.ids.length === 0 || r.ids.length < this.maxGet) return ids;
+    }
+  }
+
+  /** Total size in bytes of every email matching the filter. */
+  async size(filter) {
+    const ids = await this.queryAll(filter);
+    let bytes = 0;
+    for (let i = 0; i < ids.length; i += this.maxGet) {
+      const [r] = await this.call([["Email/get", { ids: ids.slice(i, i + this.maxGet), properties: ["size"] }]]);
+      for (const e of r.list) bytes += e.size;
+    }
+    return bytes;
+  }
+
+  /** "storage used X MB of Y MB", as the IMAP variant says it. */
+  async quota() {
+    if (!this.hasQuota) return "the server offers no JMAP quota";
+    const [r] = await this.call([["Quota/get", { ids: null }]], ["urn:ietf:params:jmap:core", QUOTA_CAP]);
+    const q = r.list.find((x) => x.resourceType === "octets" && (x.types ?? []).includes("Mail")) ?? r.list.find((x) => x.resourceType === "octets");
+    if (!q) return "no storage limit reported";
+    return `storage used ${Math.round(q.used / 1048576)} MB of ${q.hardLimit ? `${Math.round(q.hardLimit / 1048576)} MB` : "no limit"}`;
+  }
+}
+
+/**
+ * The seeded messages of the account: every message whose header HEADER is TAG, with
+ * its Message-ID and folders. Read from every message's header rather than with an
+ * Email/query header filter, which not every server answers for a header of its own
+ * (Stalwart 1.1 matches none).
+ */
+async function seededEmails(c) {
+  const ids = await c.queryAll({});
+  const out = [];
+  const prop = `header:${HEADER}:asText`;
+  for (let i = 0; i < ids.length; i += c.maxGet) {
+    const [r] = await c.call([["Email/get", { ids: ids.slice(i, i + c.maxGet), properties: ["messageId", "mailboxIds", prop] }]]);
+    for (const e of r.list) if ((e[prop] ?? "").trim() === TAG) out.push({ id: e.id, messageIds: e.messageId ?? [], mailboxIds: Object.keys(e.mailboxIds ?? {}) });
+  }
+  return { all: ids.length, seeded: out };
+}
+
+/** Mailbox ids of the seeded folders by name, creating the missing ones when `create`. */
+async function jmapFolders(c, create) {
+  const list = await c.mailboxes();
+  const ids = new Map();
+  const inbox = list.find((m) => m.role === "inbox");
+  if (!inbox) throw new Error("the account has no Inbox");
+  ids.set("INBOX", inbox.id);
+  const missing = [];
+  for (const f of SEEDED_FOLDERS) {
+    const m = list.find((x) => x.name === f && !x.parentId);
+    if (m) ids.set(f, m.id);
+    else missing.push(f);
+  }
+  if (missing.length && create) {
+    const [r] = await c.call([["Mailbox/set", { create: Object.fromEntries(missing.map((f, i) => [`f${i}`, { name: f, parentId: null }])) }]]);
+    missing.forEach((f, i) => {
+      const made = r.created?.[`f${i}`];
+      if (!made) throw new Error(`could not create the folder ${f}`);
+      ids.set(f, made.id);
+    });
+  }
+  return { ids, list };
+}
+
+async function jmapStatus(args) {
+  const c = await Jmap.connect();
+  const q = await c.quota();
+  console.log(`quota: ${q}`);
+  const { all: total, seeded: list } = await seededEmails(c);
+  const seeded = list.length;
+  const bytes = await c.size({});
+  console.log(`the account holds ${total} messages (${mb(bytes)}), ${seeded} of them seeded`);
+  const mailboxes = await c.mailboxes();
+  console.log(`${mailboxes.length} folders; the largest hold ${mailboxes.map((m) => m.totalEmails).sort((x, y) => y - x).slice(0, 5).join(", ")} messages`);
+  const { ids } = await jmapFolders(c, false);
+  for (const [f, id] of ids) console.log(`${f}: ${list.filter((e) => e.mailboxIds.includes(id)).length} seeded messages`);
+  const known = new Set(ids.values());
+  const elsewhere = list.filter((e) => !e.mailboxIds.some((m) => known.has(m))).length;
+  if (elsewhere) console.log(`(other folders of the account): ${elsewhere} seeded messages`);
+  if (args.record) {
+    const used = /used (\d+) MB/.exec(q);
+    recordMailbox({
+      provider: "Stalwart",
+      protocol: "JMAP",
+      serverMessages: total,
+      serverMiB: Math.round((bytes / 1048576) * 10) / 10,
+      serverFolders: mailboxes.length,
+      seededOnServer: seeded,
+      heldBeforeSeeding: total - seeded,
+      serverUsedMB: used ? Number(used[1]) : null,
+    });
+  }
+}
+
+async function jmapSeed(args) {
+  plan(args);
+  const c = await Jmap.connect();
+  console.log(`quota: ${await c.quota()}`);
+  const { ids: folders } = await jmapFolders(c, true);
+  const have = new Set();
+  for (const e of (await seededEmails(c)).seeded) for (const id of e.messageIds) have.add(`<${id}>`);
+  const todo = [];
+  for (let i = 0; i < args.count; i++) if (!have.has(`<${TAG}-${args.seed}-${i}@example.test>`)) todo.push(i);
+  const conns = Math.min(args.connections, c.maxUploads);
+  console.log(`${have.size} already there, ${todo.length} to import, uploading over ${conns} connections`);
+  const t0 = Date.now();
+  let imported = 0;
+  let bytes = 0;
+  // Batches of c.maxSet messages: upload them in parallel, then one Email/import.
+  for (let b = 0; b < todo.length; b += c.maxSet) {
+    const batch = todo.slice(b, b + c.maxSet).map((i) => ({ i, m: message(args, i) }));
+    let next = 0;
+    const worker = async () => {
+      while (next < batch.length) {
+        const x = batch[next++];
+        x.blobId = await c.upload(x.m.raw);
+      }
+    };
+    await Promise.all(Array.from({ length: conns }, worker));
+    const emails = Object.fromEntries(
+      batch.map(({ i, m, blobId }) => [
+        `m${i}`,
+        {
+          blobId,
+          mailboxIds: { [folders.get(m.folder)]: true },
+          keywords: Object.fromEntries(m.flags.map((f) => [f === "\\Seen" ? "$seen" : "$flagged", true])),
+          receivedAt: m.date.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        },
+      ]),
+    );
+    const [r] = await c.call([["Email/import", { emails }]]);
+    const failed = Object.entries(r.notCreated ?? {});
+    if (failed.length) throw new Error(`Email/import refused ${failed.length} messages: ${failed[0][1].type}`);
+    imported += batch.length;
+    bytes += batch.reduce((s, x) => s + x.m.raw.length, 0);
+    if (imported % 500 < c.maxSet) console.log(`imported ${imported} (${mb(bytes)}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+    if (args.pace) await sleep(args.pace);
+  }
+  console.log(`done: imported ${imported} messages (${mb(bytes)}) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  console.log(`quota: ${await c.quota()}`);
+}
+
+async function jmapClean() {
+  const c = await Jmap.connect();
+  const ids = (await seededEmails(c)).seeded.map((e) => e.id);
+  let destroyed = 0;
+  for (let i = 0; i < ids.length; i += c.maxSet) {
+    const [r] = await c.call([["Email/set", { destroy: ids.slice(i, i + c.maxSet) }]]);
+    destroyed += (r.destroyed ?? []).length;
+    const failed = Object.keys(r.notDestroyed ?? {}).length;
+    if (failed) throw new Error(`Email/set could not destroy ${failed} messages`);
+  }
+  console.log(`deleted ${destroyed} seeded messages`);
+  for (const m of await c.mailboxes()) {
+    if (!m.name.startsWith(`${TAG} `) || m.parentId) continue;
+    if (m.totalEmails === 0) {
+      await c.call([["Mailbox/set", { destroy: [m.id], onDestroyRemoveEmails: false }]]);
+      console.log(`deleted folder ${m.name}`);
+    } else {
+      console.log(`kept folder ${m.name}: it holds ${m.totalEmails} messages that were not seeded`);
+    }
+  }
+}
+
 // ---- commands -------------------------------------------------------------
 
 function plan(args) {
@@ -572,7 +834,9 @@ async function clean() {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const run = { plan: async () => plan(args), seed: () => runSeed(args), status, clean }[args.cmd];
+const run = args.jmap
+  ? { plan: async () => plan(args), seed: () => jmapSeed(args), status: () => jmapStatus(args), clean: jmapClean }[args.cmd]
+  : { plan: async () => plan(args), seed: () => runSeed(args), status, clean }[args.cmd];
 run().catch((e) => {
   console.error(e.message);
   process.exit(1);
