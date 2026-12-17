@@ -3773,11 +3773,12 @@ pub async fn preview_problem_report(app: AppState<'_>) -> Result<String, String>
 
 /// Writes one line about an uncaught error of a page (card p2-41) to the log
 /// at `Error` level with target `ui`, so it appears in the problem report.
-/// The line is cut and redacted like every other (invariant 8).
+/// The line is cut and redacted like every other (invariant 8). At most 60
+/// lines a minute are written, whatever the pages send (sec-05).
 #[tauri::command]
 pub fn log_ui_error(line: String) {
     if let Some(log) = crate::logging::get() {
-        crate::logging::write_ui_error(log, &line);
+        crate::logging::write_ui_error_limited(log, &line);
     }
 }
 
