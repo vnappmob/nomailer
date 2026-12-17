@@ -233,12 +233,16 @@ impl TokenBucket {
     fn allow(&mut self, now_ms: i64) -> bool {
         let full = i64::from(self.capacity) * 1000;
         if let Some(last) = self.last_ms {
-            let elapsed = (now_ms - last).max(0);
+            // Saturating, and capped at one full refill: a wild clock must
+            // neither overflow nor refill more than the capacity.
+            let elapsed = now_ms.saturating_sub(last).clamp(0, self.per_ms);
             self.milli_tokens = (self.milli_tokens
                 + elapsed * i64::from(self.capacity) * 1000 / self.per_ms)
                 .min(full);
         }
-        self.last_ms = Some(now_ms);
+        // Keep the latest time seen, so a clock that goes back and returns
+        // does not refill the bucket.
+        self.last_ms = Some(self.last_ms.map_or(now_ms, |l| l.max(now_ms)));
         if self.milli_tokens >= 1000 {
             self.milli_tokens -= 1000;
             true
@@ -504,6 +508,18 @@ mod tests {
         assert!(!b.allow(later));
         // A clock that goes back adds nothing.
         assert!(!b.allow(later - 10_000));
+    }
+
+    #[test]
+    fn qa_a_clock_that_goes_back_and_returns_adds_nothing() {
+        let mut b = TokenBucket::new(60, 60_000);
+        let t0 = 5_000_000;
+        assert!((0..60).all(|_| b.allow(t0)));
+        assert!(!b.allow(t0 - 10_000));
+        // Back at t0: no time has passed since the bucket was emptied.
+        assert!(!b.allow(t0));
+        // A jump far ahead must not overflow.
+        assert!(b.allow(i64::MAX / 2));
     }
 
     #[test]

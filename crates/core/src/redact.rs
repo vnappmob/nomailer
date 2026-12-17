@@ -223,7 +223,8 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
                 && lower[..start]
                     .chars()
                     .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    // `_` does not glue: `SMTP_PASS=` is a name.
+                    .is_some_and(char::is_alphanumeric);
             if glued {
                 search = start + name.len();
                 continue;
@@ -299,6 +300,14 @@ fn urls(text: &str) -> String {
     out
 }
 
+/// Byte index of the last `"` not escaped by a backslash.
+fn last_unescaped_quote(s: &str) -> Option<usize> {
+    s.char_indices()
+        .rev()
+        .find(|&(i, c)| c == '"' && !s[..i].ends_with('\\'))
+        .map(|(i, _)| i)
+}
+
 fn is_local(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
 }
@@ -325,7 +334,7 @@ fn emails(text: &str) -> String {
         }
         if domain_end > i + 1 && out.ends_with('"') {
             let body = &out[..out.len() - 1];
-            if let Some(open) = body.rfind('"')
+            if let Some(open) = last_unescaped_quote(body)
                 && body[open..].chars().count() <= 66
                 && !body[open..].contains('\n')
             {
@@ -409,7 +418,10 @@ fn flush_ipv6(out: &mut String, run: &mut String, before: Option<char>, after: O
 
 fn is_ipv6(s: &str) -> bool {
     let colons = s.matches(':').count();
-    if colons < 2 || !(s.contains("::") || colons >= 7) || s.matches("::").count() > 1 {
+    // Eight groups in full; an IPv4 tail stands for two of them.
+    let v4_tail = s.rsplit(':').next().is_some_and(is_ipv4);
+    let full = colons >= 7 || colons == 6 && v4_tail;
+    if colons < 2 || !(s.contains("::") || full) || s.matches("::").count() > 1 {
         return false;
     }
     if s.contains(":::") || !s.chars().any(|c| c.is_ascii_hexdigit()) {
@@ -625,6 +637,26 @@ mod tests {
         assert_eq!(r.redact("to \"a@b\"@example.test."), "to <email>.");
         // Quotes with no address after them stay.
         assert_eq!(r.redact("say \"hi\" @ home"), "say \"hi\" @ home");
+    }
+
+    #[test]
+    fn qa_escaped_quotes_in_a_quoted_local_part_go_whole() {
+        let r = Redactor::new();
+        assert_eq!(r.redact(r#"to "a\"b c"@example.test."#), "to <email>.");
+    }
+
+    #[test]
+    fn qa_env_style_secret_names_with_underscores_go() {
+        let r = Redactor::new();
+        assert_eq!(r.redact("SMTP_PASS=hunter2 x"), "SMTP_PASS=<secret> x");
+        assert_eq!(r.redact("db_pwd: hunter2"), "db_pwd: <secret>");
+        assert_eq!(r.redact("bypass: on"), "bypass: on");
+    }
+
+    #[test]
+    fn qa_ipv6_with_six_groups_and_an_ipv4_tail_goes_whole() {
+        let r = Redactor::new();
+        assert_eq!(r.redact("a 1:2:3:4:5:6:1.2.3.4 b"), "a <ip> b");
     }
 
     #[test]
