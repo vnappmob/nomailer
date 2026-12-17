@@ -32,7 +32,13 @@ const SECRET_NAMES: &[&str] = &[
     "apikey",
     "api key",
     "credential",
+    // Short names count only as whole words (`bypass:` is not one).
+    "pass",
+    "pwd",
 ];
+
+/// Names that must not be the tail of a longer word.
+const WHOLE_WORD_NAMES: &[&str] = &["pass", "pwd"];
 
 #[derive(Debug, Default, Clone)]
 pub struct Redactor {
@@ -92,6 +98,7 @@ impl Redactor {
         let text = urls(&text);
         let text = token_words(&text);
         let text = emails(&text);
+        let text = ipv6(&text);
         // Host names first, so a learned domain cannot leave its other
         // labels behind (`mail.<redacted>`).
         let text = hosts(&text);
@@ -208,11 +215,24 @@ fn next_secret_name(lower: &str, from: usize) -> Option<(usize, usize, bool)> {
         ("xoauth2", false),
     ]);
     for (name, whole_line) in names {
-        if let Some(found) = lower[from..].find(name) {
-            let start = from + found;
+        let whole_word = WHOLE_WORD_NAMES.contains(&name);
+        let mut search = from;
+        while let Some(found) = lower[search..].find(name) {
+            let start = search + found;
+            let glued = whole_word
+                && lower[..start]
+                    .chars()
+                    .next_back()
+                    // `_` does not glue: `SMTP_PASS=` is a name.
+                    .is_some_and(char::is_alphanumeric);
+            if glued {
+                search = start + name.len();
+                continue;
+            }
             if best.is_none_or(|(b, _, _)| start < b) {
                 best = Some((start, start + name.len(), whole_line));
             }
+            break;
         }
     }
     best
@@ -280,6 +300,14 @@ fn urls(text: &str) -> String {
     out
 }
 
+/// Byte index of the last `"` not escaped by a backslash.
+fn last_unescaped_quote(s: &str) -> Option<usize> {
+    s.char_indices()
+        .rev()
+        .find(|&(i, c)| c == '"' && !s[..i].ends_with('\\'))
+        .map(|(i, _)| i)
+}
+
 fn is_local(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
 }
@@ -297,6 +325,28 @@ fn emails(text: &str) -> String {
             out.push(chars[i]);
             i += 1;
             continue;
+        }
+        // A quoted local part (`"John Doe"@example.test`) may hold spaces and
+        // other characters; it goes whole when a domain follows.
+        let mut domain_end = i + 1;
+        while domain_end < chars.len() && is_domain(chars[domain_end]) {
+            domain_end += 1;
+        }
+        if domain_end > i + 1 && out.ends_with('"') {
+            let body = &out[..out.len() - 1];
+            if let Some(open) = last_unescaped_quote(body)
+                && body[open..].chars().count() <= 66
+                && !body[open..].contains('\n')
+            {
+                out.truncate(open);
+                out.push_str("<email>");
+                let mut end = domain_end;
+                while end > i + 1 && chars[end - 1] == '.' {
+                    end -= 1;
+                }
+                i = end;
+                continue;
+            }
         }
         // Take back the local part already copied.
         let mut local = 0;
@@ -329,6 +379,67 @@ fn emails(text: &str) -> String {
         i = end;
     }
     out
+}
+
+/// Replaces IPv6 literals (`fe80::1`, `2001:db8::7`, `::ffff:10.0.0.1`).
+/// Only shapes that cannot be a clock time or a counter qualify: a `::` or
+/// the full eight groups.
+fn ipv6(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let mut before: Option<char> = None;
+    for c in text.chars() {
+        if c.is_ascii_hexdigit() || c == ':' || c == '.' && !run.is_empty() {
+            run.push(c);
+            continue;
+        }
+        flush_ipv6(&mut out, &mut run, before, Some(c));
+        out.push(c);
+        before = Some(c);
+    }
+    flush_ipv6(&mut out, &mut run, before, None);
+    out
+}
+
+fn flush_ipv6(out: &mut String, run: &mut String, before: Option<char>, after: Option<char>) {
+    if run.is_empty() {
+        return;
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let trimmed = run.trim_end_matches('.');
+    if !word(before) && !word(after) && is_ipv6(trimmed) {
+        out.push_str("<ip>");
+        out.push_str(&run[trimmed.len()..]);
+    } else {
+        out.push_str(run);
+    }
+    run.clear();
+}
+
+fn is_ipv6(s: &str) -> bool {
+    let colons = s.matches(':').count();
+    // Eight groups in full; an IPv4 tail stands for two of them.
+    let v4_tail = s.rsplit(':').next().is_some_and(is_ipv4);
+    let full = colons >= 7 || colons == 6 && v4_tail;
+    if colons < 2 || !(s.contains("::") || full) || s.matches("::").count() > 1 {
+        return false;
+    }
+    if s.contains(":::") || !s.chars().any(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let groups: Vec<&str> = s.split(':').collect();
+    let last = groups.len() - 1;
+    groups.iter().enumerate().all(|(n, g)| {
+        g.chars().all(|c| c.is_ascii_hexdigit()) && g.len() <= 4 || n == last && is_ipv4(g)
+    })
+}
+
+fn is_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A character of a host name, internationalized ones included: a name cut
@@ -376,7 +487,10 @@ fn flush_token(out: &mut String, token: &mut String) {
             Some("<ip>")
         } else {
             let last = labels[labels.len() - 1];
-            (last.chars().count() >= 2 && last.chars().all(char::is_alphabetic)).then_some("<host>")
+            // A punycode TLD (`xn--p1ai`) holds digits and hyphens.
+            let punycode = last.len() > 4 && last.as_bytes()[..4].eq_ignore_ascii_case(b"xn--");
+            (punycode || last.chars().count() >= 2 && last.chars().all(char::is_alphabetic))
+                .then_some("<host>")
         }
     } else {
         None
@@ -448,6 +562,101 @@ mod tests {
         assert!(!out.contains("h\u{f2}m"), "{out}");
         let text = "\u{0110}\u{e3} \u{111}\u{1ed3}ng b\u{1ed9} 12 th\u{1b0}, xong.";
         assert_eq!(Redactor::new().redact(text), text);
+    }
+
+    #[test]
+    fn ipv6_literals_go_by_shape() {
+        // sec-05 P1: only learned, bracketed ones went before.
+        let r = Redactor::new();
+        for (input, want) in [
+            (
+                "connect to [2001:db8::7]:993 failed",
+                "connect to [<ip>]:993 failed",
+            ),
+            ("peer fe80::1 gone", "peer <ip> gone"),
+            ("peer ::1.", "peer <ip>."),
+            (
+                "addr 2001:0db8:85a3:0000:0000:8a2e:0370:7334 down",
+                "addr <ip> down",
+            ),
+            ("mapped ::ffff:10.0.12.7 refused", "mapped <ip> refused"),
+        ] {
+            assert_eq!(r.redact(input), want, "{input}");
+        }
+        // Times, ratios and Rust paths stay.
+        let kept = "at 12:30:45.123 ratio 3:1 std::io::Error key a:b";
+        assert_eq!(r.redact(kept), kept);
+        assert_eq!(r.redact(&r.redact("peer fe80::1 gone")), "peer <ip> gone");
+    }
+
+    #[test]
+    fn punycode_top_level_domains_go() {
+        // sec-05 P2: `xn--p1ai` holds digits, so it was not "letters".
+        let r = Redactor::new();
+        assert_eq!(
+            r.redact("TLS failed for mail.example.xn--p1ai now"),
+            "TLS failed for <host> now"
+        );
+        assert_eq!(r.redact("host xn--80ak6aa92e.xn--p1ai."), "host <host>.");
+        assert_eq!(r.redact("host MAIL.EXAMPLE.XN--P1AI"), "host <host>");
+    }
+
+    #[test]
+    fn short_secret_names_count_as_whole_words() {
+        // sec-05 P3.
+        let r = Redactor::new();
+        assert_eq!(
+            r.redact("login pass: hunter2 ok"),
+            "login pass: <secret> ok"
+        );
+        assert_eq!(
+            r.redact("url?user=a&pwd=hunter2&x=1"),
+            "url?user=a&pwd=<secret>&x=1"
+        );
+        assert_eq!(r.redact("PWD = 'two words'"), "PWD = '<secret>'");
+        // Words that only end in the name, or have no value, stay.
+        for kept in [
+            "bypass: on",
+            "tests passed: 5",
+            "pass the salt",
+            "compwd=1",
+            "pass",
+        ] {
+            assert_eq!(r.redact(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_quoted_local_part_goes_whole() {
+        // sec-05 P3: the name inside the quotes was kept.
+        let r = Redactor::new();
+        assert_eq!(
+            r.redact("rejected \"John Doe\"@example.test by server"),
+            "rejected <email> by server"
+        );
+        assert_eq!(r.redact("to \"a@b\"@example.test."), "to <email>.");
+        // Quotes with no address after them stay.
+        assert_eq!(r.redact("say \"hi\" @ home"), "say \"hi\" @ home");
+    }
+
+    #[test]
+    fn qa_escaped_quotes_in_a_quoted_local_part_go_whole() {
+        let r = Redactor::new();
+        assert_eq!(r.redact(r#"to "a\"b c"@example.test."#), "to <email>.");
+    }
+
+    #[test]
+    fn qa_env_style_secret_names_with_underscores_go() {
+        let r = Redactor::new();
+        assert_eq!(r.redact("SMTP_PASS=hunter2 x"), "SMTP_PASS=<secret> x");
+        assert_eq!(r.redact("db_pwd: hunter2"), "db_pwd: <secret>");
+        assert_eq!(r.redact("bypass: on"), "bypass: on");
+    }
+
+    #[test]
+    fn qa_ipv6_with_six_groups_and_an_ipv4_tail_goes_whole() {
+        let r = Redactor::new();
+        assert_eq!(r.redact("a 1:2:3:4:5:6:1.2.3.4 b"), "a <ip> b");
     }
 
     #[test]

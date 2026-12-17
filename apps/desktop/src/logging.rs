@@ -203,6 +203,76 @@ pub fn write_ui_error(log: &FileLog, line: &str) {
     log.log(Level::Error, "ui", &line);
 }
 
+/// Lines a page may write through `log_ui_error` in one minute, all windows
+/// together (sec-05 P4). The page limits itself to 20 lines a minute per
+/// window, but the command must not depend on the page: one that is
+/// compromised could otherwise roll the whole log with its own lines.
+const UI_ERRORS_PER_MINUTE: u32 = 60;
+
+/// A token bucket: `capacity` tokens, refilled evenly over `per_ms`.
+struct TokenBucket {
+    capacity: u32,
+    per_ms: i64,
+    /// Tokens held, in thousandths of a token.
+    milli_tokens: i64,
+    last_ms: Option<i64>,
+}
+
+impl TokenBucket {
+    fn new(capacity: u32, per_ms: i64) -> Self {
+        Self {
+            capacity,
+            per_ms,
+            milli_tokens: i64::from(capacity) * 1000,
+            last_ms: None,
+        }
+    }
+
+    /// Takes one token if there is one. A clock that went backwards adds
+    /// nothing.
+    fn allow(&mut self, now_ms: i64) -> bool {
+        let full = i64::from(self.capacity) * 1000;
+        if let Some(last) = self.last_ms {
+            // Saturating, and capped at one full refill: a wild clock must
+            // neither overflow nor refill more than the capacity.
+            let elapsed = now_ms.saturating_sub(last).clamp(0, self.per_ms);
+            self.milli_tokens = (self.milli_tokens
+                + elapsed * i64::from(self.capacity) * 1000 / self.per_ms)
+                .min(full);
+        }
+        // Keep the latest time seen, so a clock that goes back and returns
+        // does not refill the bucket.
+        self.last_ms = Some(self.last_ms.map_or(now_ms, |l| l.max(now_ms)));
+        if self.milli_tokens >= 1000 {
+            self.milli_tokens -= 1000;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+static UI_ERROR_BUCKET: Mutex<Option<TokenBucket>> = Mutex::new(None);
+
+/// `write_ui_error` behind the process-wide limit. Returns whether the line
+/// was written; a line over the limit is dropped without a trace.
+pub fn write_ui_error_limited(log: &FileLog, line: &str) -> bool {
+    let now = SystemClock.now_unix_millis();
+    let allowed = UI_ERROR_BUCKET
+        .lock()
+        .map(|mut bucket| {
+            bucket
+                .get_or_insert_with(|| TokenBucket::new(UI_ERRORS_PER_MINUTE, 60_000))
+                .allow(now)
+        })
+        // A poisoned lock must not turn the limit off.
+        .unwrap_or(false);
+    if allowed {
+        write_ui_error(log, line);
+    }
+    allowed
+}
+
 /// Targets of libraries that log raw protocol traffic. `async-imap` 0.12.0
 /// records every command (the `LOGIN` password included) and every response
 /// (message content included) at `trace`. They are capped at `warn` whatever
@@ -418,6 +488,51 @@ mod tests {
         }
         // Timestamp, level and target are added after the cut message.
         assert!(lines[1].len() < 460, "{}", lines[1].len());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_token_bucket_allows_a_burst_then_refills() {
+        // sec-05 P4.
+        let mut b = TokenBucket::new(60, 60_000);
+        let t0 = 1_000_000;
+        assert!((0..60).all(|_| b.allow(t0)));
+        assert!(!b.allow(t0));
+        assert!(!b.allow(t0 + 500));
+        // One token a second.
+        assert!(b.allow(t0 + 1_000));
+        assert!(!b.allow(t0 + 1_000));
+        // Never more than the capacity after a long pause.
+        let later = t0 + 3_600_000;
+        assert!((0..60).all(|_| b.allow(later)));
+        assert!(!b.allow(later));
+        // A clock that goes back adds nothing.
+        assert!(!b.allow(later - 10_000));
+    }
+
+    #[test]
+    fn qa_a_clock_that_goes_back_and_returns_adds_nothing() {
+        let mut b = TokenBucket::new(60, 60_000);
+        let t0 = 5_000_000;
+        assert!((0..60).all(|_| b.allow(t0)));
+        assert!(!b.allow(t0 - 10_000));
+        // Back at t0: no time has passed since the bucket was emptied.
+        assert!(!b.allow(t0));
+        // A jump far ahead must not overflow.
+        assert!(b.allow(i64::MAX / 2));
+    }
+
+    #[test]
+    fn the_command_path_drops_lines_over_the_limit() {
+        let d = dir("ui-limit");
+        let log = FileLog::open(&d);
+        let written = (0..200)
+            .filter(|n| write_ui_error_limited(&log, &format!("error: n{n}")))
+            .count();
+        // The bucket is process-wide and other tests may have used it, so
+        // check the bound, not an exact count.
+        assert!(written <= 61, "{written}");
+        assert!(log.recent_lines(500).len() <= 61);
         let _ = std::fs::remove_dir_all(&d);
     }
 
