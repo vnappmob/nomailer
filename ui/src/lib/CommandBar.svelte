@@ -44,7 +44,7 @@
   import Icon from "./Icon.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import { rovingToolbar } from "./roving";
-  import { hiddenFor, type BarModel } from "./commandFit";
+  import { commandShape, hiddenFor, type BarModel } from "./commandFit";
 
   /**
    * The command bar under the title bar (D28): the primary command first,
@@ -186,8 +186,13 @@
   });
 
   // Labels, the selection and the busy state change the buttons' widths.
+  // Only a change of what the buttons say or whether they are enabled can change their widths; a
+  // rebuilt list of the same commands (an outbox read again, a poll) measures nothing (card perf-09).
+  let fitted = "";
   $effect(() => {
-    void [primary, sync, groups, trailing];
+    const shape = commandShape([primary, sync, ...groups.flat(), ...trailing]);
+    if (shape === fitted) return;
+    fitted = shape;
     queueMicrotask(fit);
   });
 </script>

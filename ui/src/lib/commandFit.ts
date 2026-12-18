@@ -93,3 +93,30 @@ export function withOverflow(hidden: MenuItem[], own: MenuItem[]): MenuItem[] {
   if (hidden.length === 0) return own;
   return [...hidden, ...own.map((item, i) => (i === 0 ? { ...item, separator: true } : item))];
 }
+
+/** The parts of a command that can change the width of its button. */
+export interface ShapedCommand {
+  id: string;
+  label: string;
+  icon?: string;
+  disabled?: boolean;
+  pressed?: boolean;
+  busy?: boolean;
+  danger?: boolean;
+  keep?: boolean;
+  overflowOnly?: boolean;
+  menu?: unknown;
+}
+
+/**
+ * A key that changes exactly when a command bar must be measured again (card perf-09): the
+ * commands, their labels and states. The bar is rebuilt as new objects whenever the page
+ * re-evaluates it, so comparing the objects themselves would measure it for nothing.
+ */
+export function commandShape(commands: readonly (ShapedCommand | undefined)[]): string {
+  return commands
+    .map((c) =>
+      c ? [c.id, c.label, c.icon ?? "", c.disabled ? 1 : 0, c.pressed ? 1 : 0, c.busy ? 1 : 0, c.danger ? 1 : 0, c.keep ? 1 : 0, c.overflowOnly ? 1 : 0, c.menu ? 1 : 0].join("\u0001") : "-",
+    )
+    .join("\u0002");
+}

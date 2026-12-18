@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { getBridge, type CoreBridge, type Reminder, type ReminderRef } from "../bridge";
   import Icon from "../lib/Icon.svelte";
+  import { visiblePoll } from "../lib/visiblePoll";
   import { DEFAULT_SNOOZE, SNOOZE_CHOICES, dueIn, select, snoozeUntil } from "./logic";
 
   /**
@@ -115,7 +116,7 @@
   }
 
   let stop: (() => void) | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopTick: (() => void) | undefined;
   onMount(async () => {
     try {
       bridge = await getBridge();
@@ -125,14 +126,19 @@
       error = String(e);
     }
     // The "Due in" column counts down; the list is read again in case an event moved.
-    timer = setInterval(() => {
-      now = Date.now();
-      void load();
-    }, 15_000);
+    // Only while the window shows (card perf-09).
+    stopTick = visiblePoll(
+      () => {
+        now = Date.now();
+        void load();
+      },
+      15_000,
+      document,
+    );
   });
   onDestroy(() => {
     stop?.();
-    clearInterval(timer);
+    stopTick?.();
   });
 </script>
 

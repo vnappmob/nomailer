@@ -132,3 +132,22 @@ test("a kept trailing command (My Day, ux-118) never leaves the bar", () => {
   assert.equal(hidden.has("myDay"), false);
   assert.ok(hidden.has("autoReplies"));
 });
+
+test("a rebuilt bar of the same commands has the same shape, a changed one does not (card perf-09)", async () => {
+  const { commandShape } = await import("../src/lib/commandFit.ts");
+  const bar = () => [
+    { id: "new", label: "New message", icon: "mail", menu: {} },
+    { id: "reply", label: "Reply", icon: "reply", disabled: true, run() {} },
+    undefined,
+  ];
+  assert.equal(commandShape(bar()), commandShape(bar()));
+  const enabled = bar();
+  enabled[1] = { ...enabled[1], disabled: false };
+  assert.notEqual(commandShape(enabled), commandShape(bar()));
+  const relabelled = bar();
+  relabelled[0] = { ...relabelled[0], label: "New" };
+  assert.notEqual(commandShape(relabelled), commandShape(bar()));
+  const busy = bar();
+  busy[1] = { ...busy[1], busy: true };
+  assert.notEqual(commandShape(busy), commandShape(bar()));
+});

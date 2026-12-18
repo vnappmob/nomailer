@@ -256,6 +256,7 @@
   import { STEP_OPEN_MS, extendSelection, nextAfterRemoval, selectAllRows, undoable, type LastUndo } from "./lib/listKeys";
   import { beginDragSelect, cancelDragSelect, dragTo, finishDragSelect, type DragKeys, type DragSession } from "./lib/dragSelect";
   import { visiblePoll } from "./lib/visiblePoll";
+  import { keepIfSame } from "./lib/unchanged";
 
   const PAGE = 200;
   /** How often the outbox and refused changes are read from the store while
@@ -1921,13 +1922,16 @@
       const queueEvents = (await b.onQueueChanged?.(coalesce(refreshOutbox))) ?? undefined;
       stopQueueChanged = queueEvents;
       stopOutboxPoll = visiblePoll(() => void refreshOutbox(), queueEvents ? OUTBOX_FALLBACK_MS : OUTBOX_POLL_MS, document);
-      snoozePoll = setInterval(async () => {
-        try {
-          if ((await b.wakeSnoozed()) > 0) await refresh();
-        } catch {
-          // Tried again at the next tick.
-        }
-      }, 30_000);
+      // The desktop shell wakes snoozed mail on its own deadline and tells the window
+      // (card perf-09); only a core that runs in the page needs this timer.
+      if (b.shellWakesSnoozed !== true)
+        snoozePoll = setInterval(async () => {
+          try {
+            if ((await b.wakeSnoozed()) > 0) await refresh();
+          } catch {
+            // Tried again at the next tick.
+          }
+        }, 30_000);
       stopMailChanged = await b.onMailChanged((id) => void mailChanged(id));
       // A page of the background download of message lists (D49).
       stopCoverage = await b.onMailCoverage((e) => void coverageChanged(e));
@@ -2089,7 +2093,7 @@
       const next = mergeByAccount(await Promise.all(listed.map(async (a) => [a.id, await b.listOutbox(a.id)] as const)));
       const left = outbox.some((o) => !next.some((n) => n.draftId === o.draftId));
       noticeScheduled(next);
-      outbox = next;
+      outbox = keepIfSame(outbox, next);
       // The report left the Outbox: the queue sent it (card ux-127).
       if (pendingReport !== null && !next.some((n) => n.draftId === pendingReport)) {
         pendingReport = null;
