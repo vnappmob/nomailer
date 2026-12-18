@@ -19,3 +19,14 @@ test("keepIfSame keeps the old value so a state assigned it does not change", ()
   const next = [{ id: 2 }];
   assert.equal(keepIfSame(current, next), next);
 });
+
+test("the minute poll's other states: records, nested state and a first value of null", () => {
+  const quotas = { 1: { used: 5, limit: 10 } };
+  assert.equal(keepIfSame(quotas, { 1: { used: 5, limit: 10 } }), quotas);
+  const replies = { pending: false, error: null, rules: [{ id: "a" }] };
+  assert.equal(keepIfSame(replies, { pending: false, error: null, rules: [{ id: "a" }] }), replies);
+  const changed = { pending: true, error: null, rules: [{ id: "a" }] };
+  assert.equal(keepIfSame(replies, changed), changed);
+  const first = { pending: [], error: null };
+  assert.equal(keepIfSame(null, first), first);
+});

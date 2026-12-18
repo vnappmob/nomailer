@@ -2111,19 +2111,19 @@
       await loadQuotas();
       const failed = mergeByAccount(await Promise.all(listed.map(async (a) => [a.id, await b.listFailedChanges(a.id)] as const)));
       const refused = failed.some((f) => !failedChanges.some((o) => o.operationId === f.operationId));
-      failedChanges = failed;
+      failedChanges = keepIfSame(failedChanges, failed);
       const replies = await bridge.getAutoReplies(account.id);
       // A sync or a send that finished may have changed what the server holds.
       if (autoReplies?.pending && !replies.pending) await refresh();
-      autoReplies = replies;
+      autoReplies = keepIfSame(autoReplies, replies);
       const signatures = await bridge.getSignatureState(account.id);
       // A saved or refused signature changes what the server holds.
       const signaturesSettled = signatureState.pending.length > 0 && signatures.pending.length === 0;
-      signatureState = signatures;
+      signatureState = keepIfSame(signatureState, signatures);
       if (signaturesSettled) fromGroups = await loadFromGroups(bridge, composing?.accountId ?? account.id);
       const nextRules = await bridge.getRules(account.id);
       if (rulesState?.pending && !nextRules.pending) await refresh();
-      rulesState = nextRules;
+      rulesState = keepIfSame(rulesState, nextRules);
       if (left || refused) {
         await refresh();
         await loadFolderSets();
@@ -2398,8 +2398,8 @@
       // A server that sets no limit shows no line, like one that reports none (card p5-11).
       if (q && isLimited(q)) read[a.id] = q;
     }
-    quotas = read;
-    quotaLineOn = Object.fromEntries(accounts.map((a) => [a.id, loadQuotaLine(() => localStorage, a.id)]));
+    quotas = keepIfSame(quotas, read);
+    quotaLineOn = keepIfSame(quotaLineOn, Object.fromEntries(accounts.map((a) => [a.id, loadQuotaLine(() => localStorage, a.id)])));
   }
 
   function setQuotaLine(id: number, on: boolean) {
