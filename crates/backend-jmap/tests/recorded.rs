@@ -2807,3 +2807,30 @@ fn the_users_own_account_does_not_hide_an_unsupported_method() {
     http.push(200, fixture!("calendar-get-not-shared.json"));
     assert!(now(backend.list_collections(PimKind::Calendar)).is_err());
 }
+
+/// A page that failed among pages sent at once (card perf-08): the pages
+/// after it are dropped although they came, so the cursor never passes
+/// the failed page; when the first page failed, the folder fails.
+#[test]
+fn a_failed_page_among_pages_at_once_stops_the_folder_there() {
+    let http = Scripted::default();
+    let mut backend = connect_with_get_limit(&http, 25);
+    http.push(200, &summary_page(&span(40, 16), 40, 0));
+    http.push(500, b"");
+    http.push(200, &summary_page(&span(10, 1), 40, 30));
+    let ask = PageAsk {
+        mailbox: RemoteMailboxId("a".into()),
+        cursor: None,
+        pages: 3,
+    };
+    let listed = now(backend.list_pages(std::slice::from_ref(&ask), 500));
+    assert_eq!(listed.requests, 3);
+    let pages = listed.mailboxes.into_iter().next().unwrap().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].page.next.as_ref().unwrap().0, "1795165216:1");
+
+    http.push(500, b"");
+    http.push(200, &summary_page(&span(25, 1), 40, 15));
+    let listed = now(backend.list_pages(&[PageAsk { pages: 2, ..ask }], 500));
+    assert!(listed.mailboxes[0].is_err());
+}
