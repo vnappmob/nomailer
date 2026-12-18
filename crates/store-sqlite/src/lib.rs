@@ -698,13 +698,8 @@ impl SqliteStore {
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
-        // An 8 MiB page cache: with SQLite's default of about 2 MiB a
-        // round of 1,500 backfilled summaries spills dirty pages before its
-        // commit (card perf-08).
-        conn.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA cache_size = -8192;",
-        )
-        .map_err(err)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
+            .map_err(err)?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;
@@ -745,6 +740,42 @@ impl SqliteStore {
         self.conn
             .lock()
             .map_err(|_| StoreError("the store was poisoned by an earlier failure".into()))
+    }
+}
+
+/// Rows in one write from which the page cache is enlarged for the write.
+const LARGE_WRITE_ROWS: usize = 500;
+
+/// A larger page cache for one large write (card perf-08): with SQLite's
+/// default of about 2 MiB, a round of 1,500 backfilled summaries spills
+/// dirty pages before its commit, and the writes took about a fifth of the
+/// backfill's time. The cache goes back to the default after the write,
+/// which frees the pages above it, so the app's memory after a sync is
+/// what it was. A write that fails leaves the larger cache until the next
+/// large write.
+struct LargeCache(bool);
+
+impl LargeCache {
+    /// The cache size for large writes, in KiB (SQLite's negative form).
+    const LARGE: i64 = -8192;
+    /// SQLite's default cache size.
+    const DEFAULT: i64 = -2000;
+
+    fn for_rows(conn: &Connection, rows: usize) -> Result<Self, StoreError> {
+        if rows < LARGE_WRITE_ROWS {
+            return Ok(Self(false));
+        }
+        conn.pragma_update(None, "cache_size", Self::LARGE)
+            .map_err(err)?;
+        Ok(Self(true))
+    }
+
+    fn restore(self, conn: &Connection) -> Result<(), StoreError> {
+        if self.0 {
+            conn.pragma_update(None, "cache_size", Self::DEFAULT)
+                .map_err(err)?;
+        }
+        Ok(())
     }
 }
 
@@ -1739,6 +1770,7 @@ impl Store for SqliteStore {
 
     fn upsert_emails(&self, account: AccountId, emails: &[EmailSummary]) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
+        let large = LargeCache::for_rows(&conn, emails.len())?;
         let tx = conn.transaction().map_err(err)?;
         {
             let mut upsert = tx
@@ -1816,7 +1848,8 @@ impl Store for SqliteStore {
                 }
             }
         }
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        large.restore(&conn)
     }
 
     fn remove_emails(
@@ -4192,6 +4225,50 @@ mod tests {
         assert_eq!(fts_rows(&store), 2);
         store.clear_emails(account).unwrap();
         assert_eq!(fts_rows(&store), 0);
+    }
+
+    /// A large write runs with the larger page cache and leaves the default
+    /// behind it, so the memory a backfill used is given back (card perf-08).
+    #[test]
+    fn a_large_write_puts_the_page_cache_back() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let account = store
+            .create_account(&NewAccount {
+                name: "a".into(),
+                session_url: "u".into(),
+                username: "a".into(),
+            })
+            .unwrap();
+        let cache = |store: &SqliteStore| -> i64 {
+            store
+                .conn()
+                .unwrap()
+                .query_row("PRAGMA cache_size", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(cache(&store), LargeCache::DEFAULT);
+        let emails: Vec<EmailSummary> = (0..LARGE_WRITE_ROWS)
+            .map(|n| EmailSummary {
+                importance: Default::default(),
+                cc: Vec::new(),
+                id: RemoteEmailId(format!("e{n}")),
+                mailboxes: Vec::new(),
+                message_id: None,
+                thread_id: None,
+                references: Vec::new(),
+                subject: Some("Budget".into()),
+                from: Vec::new(),
+                to: Vec::new(),
+                received_at: Some(1),
+                keywords: BTreeSet::new(),
+                size: 1,
+                preview: None,
+                has_attachment: false,
+            })
+            .collect();
+        store.upsert_emails(account, &emails).unwrap();
+        assert_eq!(cache(&store), LargeCache::DEFAULT);
+        assert_eq!(fts_rows(&store), LARGE_WRITE_ROWS as i64);
     }
     #[test]
     fn version_31_drafts_read_as_html_after_the_plain_text_column() {

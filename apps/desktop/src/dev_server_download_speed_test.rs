@@ -12,6 +12,9 @@
 //! thread paces it, and the time, the requests the core counted, the
 //! requests a minute overall and in the busiest minute are printed.
 //!
+//! `NOMAILER_DEV_SPEED_HOLD_S=<n>` keeps the store open n seconds after each
+//! speed's run, for a reading of the process's memory from outside.
+//!
 //! `NOMAILER_DEV_URL=… NOMAILER_DEV_USER=… NOMAILER_DEV_PASSWORD=…
 //! cargo test -p nomailer-desktop --bin nomailer-desktop -- --ignored
 //! --nocapture dev_server_download_speed`
@@ -197,6 +200,16 @@ fn dev_server_download_speed() {
                 run.asleep.as_secs_f64(),
                 run.body_bytes as f64 / 1_048_576.0,
             );
+            // `NOMAILER_DEV_SPEED_HOLD_S=<n>` keeps the account and its
+            // store open for n seconds after the run, so that the process's
+            // memory can be read from outside (card perf-08).
+            if let Some(hold) = std::env::var("NOMAILER_DEV_SPEED_HOLD_S")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                println!("holding pid={} for {hold} s", std::process::id());
+                tokio::time::sleep(Duration::from_secs(hold)).await;
+            }
             mail::remove_account(&app, id).await.unwrap();
             drop(app);
             let _ = std::fs::remove_dir_all(&dir);

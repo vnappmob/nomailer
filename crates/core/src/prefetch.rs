@@ -44,7 +44,7 @@ pub const EVICT_TO_PERCENT: u64 = 90;
 const SKIP_ROLES: [MailboxRole; 2] = [MailboxRole::Junk, MailboxRole::Trash];
 
 /// Emails asked of the store per step; a batch takes the newest that fit.
-const CANDIDATES: u32 = 300;
+const CANDIDATES: u32 = 200;
 
 /// At most this many messages in one group, whatever their sizes: a step
 /// holds the account's sync lock, and a backend that downloads one message
@@ -57,12 +57,6 @@ pub const BATCH_COUNT: usize = 25;
 /// round's requests run, so a step holds the sync lock for about two
 /// rounds of requests.
 pub const HEADER_WAVES: u32 = 3;
-
-/// At most this many messages in one group where a group is one request
-/// ([`RawFetch::batched`]) and the pacing has no pause and no cap (Fast,
-/// and recent mail): a step then holds the sync lock for a few requests at
-/// once, not for many downloads (card perf-08).
-pub const BATCHED_FAST_COUNT: usize = 100;
 
 const MIB: u64 = 1024 * 1024;
 const DAY: i64 = 86_400;
@@ -513,13 +507,7 @@ impl Background {
             (1, 1)
         } else {
             let parallel = background_parallel(how, ask.pacing.parallel);
-            let unpaced = ask.pacing.wait_ms == 0 && ask.pacing.per_minute.is_none();
-            let per_group = if how.batched && unpaced {
-                BATCHED_FAST_COUNT
-            } else {
-                BATCH_COUNT
-            };
-            (usize::try_from(parallel).unwrap_or(1), per_group)
+            (usize::try_from(parallel).unwrap_or(1), BATCH_COUNT)
         };
         let mut batch: Vec<BodyCandidate> = group(&candidates, groups_most, per_group)
             .into_iter()

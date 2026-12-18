@@ -857,6 +857,9 @@ pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
         run.asleep += slept.elapsed();
     }
     run.elapsed = start.elapsed();
+    // The thread drops an account's backend when its work is done; so
+    // does a measured run, so that memory read after it compares.
+    drop(backend);
     Ok(run)
 }
 
