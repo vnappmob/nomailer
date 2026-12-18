@@ -13,6 +13,11 @@
 //        [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs annotate --app <name> --round JMAP|IMAP [--variant <text>]
 //        [--offline <text>] [--offline-short <text>] [--note <text>] [--run <n> --exclude-sync <reason>]
+//   node scripts/compare-apps.mjs steady --app <name> --round JMAP|IMAP [--variant <text>] --bundle <App.app>
+//        --data <dir> [--data <dir>] --learns <text> [--server-env <VAR>] [--run <n>] [--skip <parts>]
+//        [--settle <s>] [--idle-traffic <s>] [--messages 10] [--interval 300] [--wait <s>] [--open-hours 4]
+//        [--synced-at <ISO time>] [--samples 3] [--sample-gap 60] [--idle 600] [--idle-windows 3]
+//        [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
 //   node scripts/compare-apps.mjs --update-doc
 //
@@ -31,6 +36,34 @@
 // An entry with `"unpublished": true` (set by hand in the JSON file) is kept with its
 // runs but left out of the tables --update-doc writes and of the website's table:
 // a row the maintainers have not decided to publish yet. A later run keeps the flag.
+//
+// `steady` takes the measurements of D110 on an app that is open, has finished its first
+// sync and is left untouched (card perf-10), in one run of about 4.6 hours that is
+// recorded on the app's entry as one steady-use run (three are asked for):
+//   a. settle: wait until the app's data and network have been still for --settle seconds;
+//   b. idle traffic: the bytes the app's processes sent and received over --idle-traffic
+//      seconds (default one hour), with no new mail, from the same `nettop -P` as the
+//      first sync; the changes of the data folder in that hour are counted too, which says
+//      how noisy "the first change of the data" is for this app;
+//   c. new mail: --messages synthetic messages (scripts/compare-steady-mail.mjs) from a
+//      second test account to the measured one, one every --interval seconds; for each, the
+//      time from the end of the submission to the first change of the app's data folder
+//      after it (the modification times of the files in the folders given with --data,
+//      looked at every --poll-ms, default 200 ms, and dated to the write itself; nothing in
+//      them is opened); a message with no change within --wait seconds is recorded as missed;
+//   d. after hours: once the app has been open --open-hours hours since its first sync
+//      (--synced-at, default: when this run starts), memory (--samples samples
+//      --sample-gap seconds apart) and idle processor use (--idle-windows windows of
+//      --idle seconds), taken as for the first sync's row, with the messages of (c)
+//      received meanwhile;
+//   the probe messages are deleted at the end, also after a failure. --skip takes a comma
+//   list of `idle-traffic`, `new-mail`, `after-hours`. --learns says how the app learns of
+//   new mail, from its settings or documentation (push, or a polling interval): required.
+//   The run is void (nothing recorded) if the app's main process is not the one the run
+//   began with. The script holds a `caffeinate -i` for its lifetime so that the Mac does
+//   not sleep in the night; it changes no system setting. --dry-run prints the run and
+//   records nothing (for trials, which are never published); a run needs the app's entry,
+//   of the same version and build, to exist already (from `measure`).
 //
 // Start the measurement before the account is added; it waits for the app.
 // 1. First sync: from the start signal to the last change before the account's
@@ -79,6 +112,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Jmap, cleanProbes, sendProbe } from "./compare-steady-mail.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const resultsFile = path.join(root, "docs/performance/comparison.json");
@@ -87,11 +121,14 @@ const sh = (cmd, a) => execFileSync(cmd, a, { encoding: "utf8", maxBuffer: 64 <<
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 function parseArgs(argv) {
-  const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, idleWindows: 3, process: true };
+  const a = { cmd: argv[0], start: "connection", port: 993, quiet: 60, samples: 3, sampleGap: 60, idle: 600, idleWindows: 3, process: true,
+    idleTraffic: 3600, messages: 10, interval: 300, openHours: 4, pollMs: 200 };
   const take = { "--app": "app", "--bundle": "bundle", "--data": "data", "--new-folder-in": "newFolderIn",
     "--offline": "offline", "--offline-short": "offlineShort", "--start": "start", "--port": "port", "--quiet": "quiet", "--samples": "samples",
     "--sample-gap": "sampleGap", "--idle": "idle", "--note": "note", "--started-at": "startedAt", "--max-sync": "maxSync", "--settle": "settle", "--user-idle": "userIdle",
-    "--round": "round", "--exclude-sync": "excludeSync", "--variant": "variant", "--server-env": "serverEnv", "--run": "run", "--idle-windows": "idleWindows" };
+    "--round": "round", "--exclude-sync": "excludeSync", "--variant": "variant", "--server-env": "serverEnv", "--run": "run", "--idle-windows": "idleWindows",
+    "--learns": "learns", "--skip": "skip", "--idle-traffic": "idleTraffic", "--messages": "messages", "--interval": "interval",
+    "--wait": "wait", "--poll-ms": "pollMs", "--open-hours": "openHours", "--synced-at": "syncedAt" };
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i];
     if (k === "--no-process") a.process = false;
@@ -109,6 +146,10 @@ function parseArgs(argv) {
   if (a.maxSync !== undefined) a.maxSync = Number(a.maxSync);
   if (a.settle !== undefined) a.settle = Number(a.settle);
   if (a.userIdle !== undefined) a.userIdle = Number(a.userIdle);
+  for (const k of ["idleTraffic", "messages", "interval", "openHours", "pollMs"]) a[k] = Number(a[k]);
+  if (a.wait !== undefined) a.wait = Number(a.wait);
+  a.skip = new Set((a.skip ?? "").split(",").filter(Boolean));
+  for (const k of a.skip) if (!["idle-traffic", "new-mail", "after-hours"].includes(k)) throw new Error(`--skip: unknown part ${k}`);
   return a;
 }
 
@@ -251,6 +292,10 @@ class Traffic {
   /** Bytes received by the tracked processes since start(). */
   get received() {
     return this.#sum((c, b) => Math.max(0, c.in - b.in));
+  }
+  /** Bytes sent by the tracked processes since start(). */
+  get sent() {
+    return this.#sum((c, b) => Math.max(0, c.out - b.out));
   }
   /** Bytes moved in both directions by the tracked processes; only ever grows. */
   get moved() {
@@ -661,6 +706,343 @@ async function measureRun(a, traffic) {
   record(entry, a.idleOnly ? null : run, a.run);
 }
 
+// ---- steady use (D110) -------------------------------------------------------
+
+/** Median, minimum and maximum of a list of numbers. */
+const spread = (xs) => (xs.length ? { median: median(xs), min: Math.min(...xs), max: Math.max(...xs) } : null);
+
+/**
+ * Changes of the app's data folders, found by looking at the files' modification times
+ * and sizes (`lstat`, nothing is opened) every `pollMs` milliseconds. Each change is
+ * kept as the modification time the file now has, which the kernel set when the app
+ * wrote, so a change is dated to the write and not to the poll that noticed it (a
+ * poll that misses a write only brings the next one's time later). File system events
+ * (`fs.watch`) were tried first and delivered none for an app's writes to its SQLite
+ * file on the measuring Mac. A walk of the folders is also timed: the middle of the
+ * walks is the resolution of the result.
+ */
+class DataWatch {
+  constructor(dirs, pollMs = 200) {
+    this.dirs = dirs;
+    this.pollMs = pollMs;
+    this.times = [];
+    this.walks = [];
+    this.seen = new Map();
+    this.running = true;
+    for (const d of dirs) if (!fs.existsSync(d)) throw new Error(`--data ${d} does not exist`);
+    this.scan(true);
+    this.loop = this.run();
+  }
+  /** One walk over the folders; the first one only records what is there. */
+  scan(first = false) {
+    const t0 = performance.now();
+    const stack = [...this.dirs];
+    const now = new Map();
+    while (stack.length) {
+      const dir = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          stack.push(full);
+          continue;
+        }
+        try {
+          const st = fs.lstatSync(full);
+          now.set(full, `${st.mtimeMs}:${st.size}`);
+          if (!first && this.seen.get(full) !== `${st.mtimeMs}:${st.size}`) this.times.push(st.mtimeMs);
+        } catch {
+          // the file went away between the listing and the stat
+        }
+      }
+    }
+    this.seen = now;
+    if (!first) this.walks.push(performance.now() - t0);
+  }
+  async run() {
+    while (this.running) {
+      await sleep(this.pollMs);
+      this.scan();
+    }
+  }
+  /** The time of the first change at or after `t`, or null. */
+  firstAtOrAfter(t) {
+    return this.times.filter((x) => x >= t).reduce((m, x) => (m === null || x < m ? x : m), null);
+  }
+  /** The time of the last change before `t`, or null. */
+  lastBefore(t) {
+    return this.times.filter((x) => x < t).reduce((m, x) => (m === null || x > m ? x : m), null);
+  }
+  count(from, to) {
+    return this.times.filter((x) => x >= from && x < to).length;
+  }
+  /** Median walk time in ms and the number of files seen, for the method note. */
+  stats() {
+    return { files: this.seen.size, medianWalkMs: this.walks.length ? Math.round(median(this.walks) * 10) / 10 : null, pollMs: this.pollMs };
+  }
+  async stop() {
+    this.running = false;
+    await this.loop;
+  }
+}
+
+async function steady(a) {
+  if (!a.app || !a.round || !a.bundle || !a.data || !a.learns) throw new Error("steady needs --app, --round, --bundle, --data and --learns");
+  const bundle = path.resolve(a.bundle);
+  const version = plist(bundle, "CFBundleShortVersionString");
+  const build = spawnSync("plutil", ["-extract", "CFBundleVersion", "raw", "-o", "-", path.join(bundle, "Contents/Info.plist")], { encoding: "utf8" }).stdout.trim();
+  if (!a.dryRun) {
+    const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
+    const e = data.entries.find((x) => key(x) === key(a));
+    if (!e) throw new Error(`no entry for ${label(a)} in the ${a.round} round: measure its first sync first`);
+    if (e.version !== version || e.build !== build) throw new Error(`the entry is of ${e.version} (${e.build}), the app is ${version} (${build}): measure its first sync again first`);
+  }
+  const want = (part) => !a.skip.has(part);
+  const dataDirs = a.data.map((d) => path.resolve(d));
+  const pid = mainPid(bundle);
+  if (!pid) throw new Error("the app is not running");
+  const alive = () => {
+    if (mainPid(bundle) !== pid) throw new Error(`the app's main process is no longer pid ${pid}: it quit or restarted, the run is void`);
+  };
+  const sleeper = spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" });
+  const traffic = new Traffic();
+  const watch = new DataWatch(dataDirs, a.pollMs);
+  let mailer = null;
+  const loads = [load()];
+  const stalls = { count: 0, longestSeconds: 0 };
+  const started = Date.now();
+  const syncedAt = a.syncedAt ? Date.parse(a.syncedAt) : started;
+  if (Number.isNaN(syncedAt)) throw new Error("--synced-at needs an ISO time");
+  log(`${a.app} ${version} (${build}), pid ${pid}; learns of new mail: ${a.learns}`);
+
+  /** Waits until `until` (ms), keeping the traffic's pids current; notes when the Mac or the script stalled. */
+  const wait = async (until) => {
+    let last = Date.now();
+    while (Date.now() < until) {
+      await sleep(Math.min(2000, Math.max(0, until - Date.now())));
+      const now = Date.now();
+      if (now - last > 30000) {
+        stalls.count++;
+        stalls.longestSeconds = Math.max(stalls.longestSeconds, Math.round((now - last) / 1000));
+        log(`a stall of ${Math.round((now - last) / 1000)} s (the Mac slept or was busy)`);
+      }
+      last = now;
+      traffic.track(tree(pid, bundle).map((p) => p.pid));
+    }
+  };
+  const run = { measured: new Date().toISOString().slice(0, 10), startedAt: new Date(started).toISOString() };
+  try {
+    traffic.track(tree(pid, bundle).map((p) => p.pid));
+    // a. settle
+    const settle = a.settle ?? 360;
+    if (settle) {
+      log(`settling: waiting for the data and the network to be still for ${settle} s`);
+      let lastNet = traffic.moved;
+      let lastChange = Date.now();
+      while (Date.now() - lastChange < settle * 1000) {
+        await wait(Date.now() + 2000);
+        const net = traffic.moved;
+        if (net - lastNet > 16 * 1024 || watch.count(Date.now() - 2500, Date.now()) > 0) lastChange = Date.now();
+        lastNet = net;
+        if (Date.now() - started > 3600000) throw new Error("the app did not settle within an hour");
+      }
+      run.settledAfterSeconds = Math.round((Date.now() - started) / 1000);
+      log(`settled ${run.settledAfterSeconds} s after the run began`);
+    }
+
+    // b. idle traffic
+    if (want("idle-traffic") && a.idleTraffic > 0) {
+      alive();
+      log(`idle traffic: ${a.idleTraffic} s with no new mail`);
+      traffic.start();
+      const t0 = Date.now();
+      const series = [];
+      let prev = { in: 0, out: 0 };
+      for (let w = 0; w * 600 < a.idleTraffic; w++) {
+        await wait(t0 + Math.min((w + 1) * 600, a.idleTraffic) * 1000);
+        const cur = { in: traffic.received, out: traffic.sent };
+        series.push({ minute: Math.round(((w + 1) * 600 > a.idleTraffic ? a.idleTraffic : (w + 1) * 600) / 60), receivedKiB: Math.round((cur.in - prev.in) / 1024), sentKiB: Math.round((cur.out - prev.out) / 1024) });
+        prev = cur;
+        log(`idle traffic after ${series.at(-1).minute} min: received ${Math.round(cur.in / 1024)} KiB, sent ${Math.round(cur.out / 1024)} KiB`);
+      }
+      run.idleTraffic = {
+        seconds: Math.round((Date.now() - t0) / 1000),
+        receivedMiB: Math.round((traffic.received / 1048576) * 1000) / 1000,
+        sentMiB: Math.round((traffic.sent / 1048576) * 1000) / 1000,
+        dataChanges: watch.count(t0, Date.now()),
+        tenMinuteKiB: series,
+      };
+      loads.push(load());
+    }
+
+    // c. new mail
+    if (want("new-mail") && a.messages > 0) {
+      alive();
+      const measured = await Jmap.connect("NOMAILER_DEV_USER", "NOMAILER_DEV_PASSWORD");
+      const sender = await Jmap.connect("NOMAILER_DEV_USER2", "NOMAILER_DEV_PASSWORD2");
+      mailer = { measured, sender };
+      const to = (await measured.identity()).email;
+      const from = await sender.identity();
+      const runId = `${started.toString(36)}`;
+      const maxWait = (a.wait ?? Math.max(30, a.interval - 15)) * 1000;
+      const first = Date.now() + 5000;
+      const messages = [];
+      const net0 = { in: traffic.received, out: traffic.sent };
+      for (let n = 1; n <= a.messages; n++) {
+        await wait(first + (n - 1) * a.interval * 1000);
+        alive();
+        const quietSince = watch.lastBefore(Date.now());
+        const sent = await sendProbe(sender, from, to, runId, n);
+        // The first change at or after the answer to the submission; a change that began
+        // while the request was under way is kept apart, since it may be the message already.
+        let change = null;
+        while (Date.now() - sent.ended < maxWait) {
+          change = watch.firstAtOrAfter(sent.ended);
+          if (change) break;
+          await sleep(50);
+        }
+        const early = watch.firstAtOrAfter(sent.began);
+        const m = {
+          n,
+          latencyMs: change ? Math.round(change - sent.ended) : null,
+          submissionMs: sent.ended - sent.began,
+          quietBeforeSeconds: quietSince ? Math.round((sent.began - quietSince) / 1000) : null,
+          ...(early && early < sent.ended ? { changeBeforeAnswer: true } : {}),
+        };
+        messages.push(m);
+        log(`message ${n}: ${m.latencyMs === null ? `no change within ${Math.round(maxWait / 1000)} s (missed)` : `first change ${m.latencyMs} ms after the submission`}${m.changeBeforeAnswer ? " (a change was seen before the answer)" : ""}`);
+      }
+      run.newMail = {
+        messages,
+        intervalSeconds: a.interval,
+        waitSeconds: Math.round(maxWait / 1000),
+        networkKiB: { received: Math.round((traffic.received - net0.in) / 1024), sent: Math.round((traffic.sent - net0.out) / 1024) },
+      };
+      loads.push(load());
+    }
+
+    // d. after hours
+    if (want("after-hours")) {
+      const target = syncedAt + a.openHours * 3600000;
+      if (Date.now() < target) log(`waiting until the app has been open ${a.openHours} h since its first sync (${Math.round((target - Date.now()) / 60000)} min)`);
+      await wait(target);
+      alive();
+      const own = [];
+      const grouped = [];
+      let ps = [];
+      for (let i = 0; i < a.samples; i++) {
+        if (i) await wait(Date.now() + a.sampleGap * 1000);
+        ps = tree(pid, bundle);
+        own.push(sum(ps.filter((p) => p.own), "footprint"));
+        grouped.push(sum(ps, "footprint"));
+        log(`memory sample ${i + 1}: ${mib(own.at(-1))} MiB in ${ps.filter((p) => p.own).length} own processes, ${mib(grouped.at(-1))} MiB grouped`);
+      }
+      const windows = [];
+      for (let i = 0; i < a.idleWindows; i++) {
+        const cpu0 = new Map(tree(pid, bundle).map((p) => [p.pid, p.cpuNs]));
+        const w0 = Date.now();
+        await wait(w0 + a.idle * 1000);
+        alive();
+        const end = tree(pid, bundle);
+        const wall = (Date.now() - w0) * 1e6;
+        const used = (list) => list.reduce((s, p) => s + p.cpuNs - (cpu0.get(p.pid) ?? 0), 0);
+        const pct = (ns) => Math.round((ns / wall) * 10000) / 100;
+        windows.push({ percentOfOneCore: pct(used(end.filter((p) => p.own))), activityMonitorPercent: pct(used(end)), seconds: Math.round(wall / 1e9) });
+        log(`processor use ${windows.at(-1).percentOfOneCore} % of one core over ${windows.at(-1).seconds} s`);
+      }
+      run.afterHours = {
+        openHours: Math.round(((Date.now() - syncedAt) / 3600000) * 100) / 100,
+        memory: { medianMiB: mib(median(own)), samplesMiB: own.map(mib), activityMonitorMiB: mib(median(grouped)), processes: ps.filter((p) => p.own).map((p) => p.name) },
+        idleCpu: {
+          percentOfOneCore: median(windows.map((w) => w.percentOfOneCore)),
+          activityMonitorPercent: median(windows.map((w) => w.activityMonitorPercent)),
+          windowSeconds: a.idle,
+          windows,
+        },
+      };
+      loads.push(load());
+    }
+    run.dataChangesInRun = watch.times.length;
+    run.dataWatch = watch.stats();
+    run.stalls = stalls;
+    run.load = loads;
+  } finally {
+    await watch.stop();
+    traffic.stop();
+    sleeper.kill();
+    if (mailer) {
+      try {
+        const n = (await cleanProbes(mailer.sender)) + (await cleanProbes(mailer.measured));
+        log(`deleted ${n} probe messages`);
+      } catch (e) {
+        console.error(`the probe messages were not all deleted (${e.message}); run: node scripts/compare-steady-mail.mjs clean`);
+      }
+    }
+  }
+  const info = {
+    learns: a.learns,
+    method: {
+      newMail: `${a.messages} synthetic messages from a second test account, one every ${a.interval} s; from the end of the submission to the first change of a file in the app's data folder after it (modification times, looked at every ${a.pollMs} ms), which is when the app has stored the message and not when it shows it`,
+      idleTraffic: `bytes sent and received by the app's processes over ${a.idleTraffic} s, no new mail (nettop -P, as for the first sync)`,
+      afterHours: `memory and idle processor use as for the first sync's row (${a.samples} samples ${a.sampleGap} s apart; ${a.idleWindows} windows of ${a.idle} s), once the app had been open ${a.openHours} h since its first sync`,
+    },
+  };
+  if (a.dryRun) {
+    console.log(JSON.stringify({ entry: { app: a.app, round: a.round, version, build }, steady: info, run }, null, 2));
+    return;
+  }
+  recordSteady(a, info, run, a.run);
+}
+
+/** The summary of an entry's steady-use runs: each measurement's median, minimum and maximum over the runs. */
+function summarizeSteady(runs) {
+  const ok = runs.filter((r) => !r.excluded);
+  const nm = ok.filter((r) => r.newMail);
+  const perRun = nm.map((r) => r.newMail.messages.filter((m) => m.latencyMs !== null).map((m) => m.latencyMs / 1000));
+  const all = perRun.flat();
+  const it = ok.filter((r) => r.idleTraffic);
+  const ah = ok.filter((r) => r.afterHours);
+  return {
+    runs: ok.length,
+    newMail: nm.length
+      ? {
+          runs: nm.length,
+          messages: nm.reduce((s, r) => s + r.newMail.messages.length, 0),
+          missed: nm.reduce((s, r) => s + r.newMail.messages.filter((m) => m.latencyMs === null).length, 0),
+          ...(all.length ? { medianSeconds: median(perRun.filter((x) => x.length).map(median)), minSeconds: Math.min(...all), maxSeconds: Math.max(...all), runMediansSeconds: perRun.filter((x) => x.length).map(median) } : {}),
+        }
+      : null,
+    idleTraffic: it.length
+      ? { runs: it.length, seconds: it[0].idleTraffic.seconds, receivedMiB: spread(it.map((r) => r.idleTraffic.receivedMiB)), sentMiB: spread(it.map((r) => r.idleTraffic.sentMiB)), dataChanges: spread(it.map((r) => r.idleTraffic.dataChanges)) }
+      : null,
+    afterHours: ah.length
+      ? { runs: ah.length, openHours: median(ah.map((r) => r.afterHours.openHours)), memoryMiB: spread(ah.map((r) => r.afterHours.memory.medianMiB)), idleCpuPercent: spread(ah.map((r) => r.afterHours.idleCpu.percentOfOneCore)), activityMonitorMiB: spread(ah.map((r) => r.afterHours.memory.activityMonitorMiB)) }
+      : null,
+  };
+}
+
+/** Adds a steady-use run to the entry of its row, or replaces run `replace` (1-based). */
+function recordSteady(a, info, run, replace) {
+  const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
+  const e = data.entries.find((x) => key(x) === key(a));
+  const old = e.steady ?? { runs: [] };
+  const runs = old.runs;
+  if (replace) {
+    if (replace < 1 || replace > runs.length + 1) throw new Error(`--run ${replace}: the entry has ${runs.length} steady-use runs`);
+    runs[replace - 1] = { run: replace, ...run };
+  } else {
+    runs.push({ run: runs.length + 1, ...run });
+  }
+  e.steady = { ...info, ...(a.note ? { note: a.note } : old.note ? { note: old.note } : {}), summary: summarizeSteady(runs), runs };
+  fs.writeFileSync(resultsFile, `${JSON.stringify(data, null, 2)}\n`);
+  log(`recorded steady-use run ${replace ?? runs.length} of ${label(e)} in ${path.relative(root, resultsFile)} (${runs.length} runs)`);
+}
+
 const key = (e) => `${e.app}\u0000${e.round ?? ""}\u0000${e.variant ?? ""}`;
 
 /** The first sync of an entry from its runs: median, minimum and maximum (D108). */
@@ -696,6 +1078,7 @@ function record(entry, run, replace) {
   if (old && old.version === entry.version && old.build === entry.build) {
     runs = old.runs ?? [];
     for (const k of ["memory", "idleCpu", "idleCpuAfterSync", "diskMiB"]) if (old.metrics?.[k] !== undefined) kept[k] = old.metrics[k];
+    if (old.steady) entry.steady = old.steady;
     // A note added with annotate describes the entry, not one run, so a later run without --note keeps it.
     if (entry.note === undefined && old.note !== undefined) entry.note = old.note;
   }
@@ -755,6 +1138,41 @@ function firstSyncCell(m) {
   return `${f.medianSeconds.toLocaleString("en-US")} s${range}${runs}${notDone}`;
 }
 
+/** "2.1 s (0.4 to 5.3)": seconds, with the range when it is not one value. */
+const secs = (x) => `${x.toLocaleString("en-US", { maximumFractionDigits: 1 })} s`;
+const mibs = (x) => `${x.toLocaleString("en-US", { maximumFractionDigits: 2 })} MiB`;
+const rangeOf = (sp, f) => (sp.min === sp.max ? "" : ` (${f(sp.min)} to ${f(sp.max)})`);
+const ofThree = (n) => (n < 3 ? `, ${n} of 3 runs` : "");
+
+/** The cells of one app's steady-use row (D110), or null when none was measured. */
+function steadyRow(e) {
+  const st = e.steady ? summarizeSteady(e.steady.runs) : null;
+  if (!st) return null;
+  const nm = st.newMail;
+  const newMail = !nm ? "not measured" : nm.medianSeconds === undefined ? `no message seen in ${nm.messages}` : `${secs(nm.medianSeconds)} (${secs(nm.minSeconds)} to ${secs(nm.maxSeconds)})${nm.missed ? `, ${nm.missed} of ${nm.messages} not seen` : ""}${ofThree(nm.runs)}`;
+  const it = st.idleTraffic;
+  const traffic = !it ? "not measured" : `${mibs(it.receivedMiB.median)} received, ${mibs(it.sentMiB.median)} sent${ofThree(it.runs)}`;
+  const ah = st.afterHours;
+  const mem = !ah ? "not measured" : `${ah.memoryMiB.median.toLocaleString("en-US")} MiB${rangeOf(ah.memoryMiB, (x) => x.toLocaleString("en-US"))}${ofThree(ah.runs)}`;
+  const cpu = !ah ? "not measured" : `${ah.idleCpuPercent.median} %${rangeOf(ah.idleCpuPercent, (x) => x)}`;
+  return `| ${e.app} ${e.version}${e.variant ? ` (${e.variant})` : ""} | ${e.steady.learns} | ${newMail} | ${traffic} | ${mem} | ${cpu} |`;
+}
+
+/** What the steady-use cells leave out, for the notes under the tables. */
+function steadyNote(e) {
+  const st = e.steady ? summarizeSteady(e.steady.runs) : null;
+  if (!st) return "";
+  const parts = [];
+  if (st.idleTraffic?.dataChanges) parts.push(`its data folder changed ${st.idleTraffic.dataChanges.median.toLocaleString("en-US")} times (median) during the idle hour, so a stored message is seen as the first change after it, which a background write can precede`);
+  if (e.steady.note) parts.push(e.steady.note);
+  return parts.length ? `Steady use: ${parts.join("; ")}.` : "";
+}
+
+const STEADY_HEAD = [
+  "| App | How it learns of new mail (from its settings) | New mail stored after (median of the runs' medians of 10 messages, min to max) | Network while idle, one hour (median) | Memory after 4 hours open (median, min to max) | Idle processor use after 4 hours (median, min to max, one core) |",
+  "|---|---|---|---|---|---|",
+];
+
 /** The tables between the compare: markers of docs/08-performance.md, one per round. */
 function updateDoc() {
   const docFile = path.join(root, "docs/08-performance.md");
@@ -781,9 +1199,18 @@ function updateDoc() {
     "| App | Kept offline by default | First sync (median of 3 runs, min to max) | Received during first sync (median) | Memory after sync (median of 3) | Idle processor use (median of three 10-min windows, one core) | Data on disk | App size |",
     "|---|---|---|---|---|---|---|---|",
     ...entries.filter((e) => e.round === r).map(row),
+    ...(entries.some((e) => e.round === r && e.steady?.runs?.length)
+      ? [
+          "",
+          `${r} round, steady use (D110): the time is until the app has stored the message, not until it shows it.`,
+          "",
+          ...STEADY_HEAD,
+          ...entries.filter((e) => e.round === r).map(steadyRow).filter(Boolean),
+        ]
+      : []),
   ]);
   const notes = entries
-    .map((e) => [`${label(e)}, ${e.round} round`, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note].filter(Boolean))
+    .map((e) => [`${label(e)}, ${e.round} round`, e.offlineShort ? `Keeps offline: ${e.offline}.` : "", groupedNote(e), e.note, steadyNote(e)].filter(Boolean))
     .filter((n) => n.length > 1)
     .map(([name, ...text]) => `- ${name}: ${text.join(" ")}`);
   const block = entries.length === 0 ? "No results are recorded yet." : [...head, ...tables, ...(notes.length ? ["", ...notes] : [])].join("\n");
@@ -801,6 +1228,7 @@ if (process.argv[2] === "--update-doc") {
 const a = parseArgs(process.argv.slice(2));
 const commands = {
   measure: () => measure(a),
+  steady: () => steady(a),
   annotate: async () => {
     const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
     if (!a.round) throw new Error("annotate needs --app and --round");
@@ -821,7 +1249,7 @@ const commands = {
   "app-size": async () => console.log(`${mib(duBytes(path.resolve(a.bundle)))} MiB`),
 };
 if (!commands[a.cmd]) {
-  console.error("usage: compare-apps.mjs measure|annotate|app-size [options]");
+  console.error("usage: compare-apps.mjs measure|steady|annotate|app-size [options]");
   process.exit(2);
 }
 commands[a.cmd]().catch((e) => {

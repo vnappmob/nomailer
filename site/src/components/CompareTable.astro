@@ -16,6 +16,8 @@ interface Entry {
   measured: string;
   machine: { cpu: string; ramGB: number; os: string };
   note?: string;
+  // Steady use (D110): written by `compare-apps.mjs steady`, which records the summary with the runs.
+  steady?: { learns: string; note?: string; summary?: Steady; runs?: unknown[] };
   metrics: {
     firstSyncSeconds: number | null;
     firstSync?: { runs: number; finishedRuns: number; medianSeconds?: number; minSeconds?: number; maxSeconds?: number };
@@ -25,6 +27,17 @@ interface Entry {
     diskMiB: number | null;
     appMiB: number;
   };
+}
+interface Spread {
+  median: number;
+  min: number;
+  max: number;
+}
+interface Steady {
+  runs: number;
+  newMail: { runs: number; messages: number; missed: number; medianSeconds?: number; minSeconds?: number; maxSeconds?: number } | null;
+  idleTraffic: { runs: number; receivedMiB: Spread; sentMiB: Spread; dataChanges: Spread | null } | null;
+  afterHours: { runs: number; memoryMiB: Spread; idleCpuPercent: Spread } | null;
 }
 interface Mailbox {
   messages: number;
@@ -64,8 +77,23 @@ const grouped = (e: Entry) => {
   const cpu = e.metrics.idleCpu?.activityMonitorPercent;
   return `With every process macOS holds it responsible for, as Activity Monitor groups them: ${g.medianMiB.toLocaleString("en-US")} MiB${cpu === undefined ? "" : ` and ${cpu} % idle`}.`;
 };
+// Steady use (D110): the summary the script recorded with the runs.
+const steady = (e: Entry) => e.steady?.summary;
+const ofThree = (runs: number) => (runs < 3 ? `${runs} of 3 runs` : "");
+const secs = (x: number) => `${x.toLocaleString("en-US", { maximumFractionDigits: 1 })} s`;
+const steadyNote = (e: Entry) => {
+  const changes = steady(e)?.idleTraffic?.dataChanges;
+  const parts = [
+    changes?.median
+      ? `its data folder changed ${changes.median.toLocaleString("en-US")} times (median) during the idle hour, so a stored message is seen as the first change after it, which a background write can precede`
+      : "",
+    e.steady?.note ?? "",
+  ].filter(Boolean);
+  return parts.length ? `Steady use: ${parts.join("; ")}.` : "";
+};
+const steadyRounds = rounds.filter((r) => entries.some((e) => e.round === r && steady(e)));
 const notes = entries
-  .map((e) => ({ app: `${label(e)}, ${e.round} round`, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note].filter(Boolean).join(" ") }))
+  .map((e) => ({ app: `${label(e)}, ${e.round} round`, text: [e.offlineShort ? `Keeps offline: ${e.offline}.` : "", grouped(e), e.note, steadyNote(e)].filter(Boolean).join(" ") }))
   .filter((x) => x.text);
 const dates = [...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort().join(", ");
 ---
@@ -125,6 +153,63 @@ const dates = [...new Set(entries.flatMap((e) => e.measured.split(", ")))].sort(
                     <td class="num">{n(e.metrics.appMiB, "MiB")}</td>
                   </tr>
                 ))}
+            </tbody>
+          </table>
+        </>
+      ))}
+      {steadyRounds.map((r) => (
+        <>
+          <h4>{r} round, steady use</h4>
+          <p>
+            Taken with the app open and untouched after its first sync. The time for new mail is until the app has stored the message, not
+            until it shows it.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>App</th>
+                <th>Learns of new mail</th>
+                <th class="num">New mail stored after</th>
+                <th class="num">Network while idle, 1 h</th>
+                <th class="num">Memory after 4 h</th>
+                <th class="num">Idle processor after 4 h</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries
+                .filter((e) => e.round === r && steady(e))
+                .map((e) => {
+                  const s = steady(e) as Steady;
+                  return (
+                    <tr>
+                      <td>
+                        {e.app} <span class="ver">{e.version}</span>
+                        {e.variant && <span class="flag">{e.variant}</span>}
+                      </td>
+                      <td>{e.steady?.learns}</td>
+                      <td class="num">
+                        {s.newMail?.medianSeconds === undefined ? "not measured" : secs(s.newMail.medianSeconds)}
+                        {s.newMail?.medianSeconds !== undefined && (
+                          <span class="flag">
+                            {[`${secs(s.newMail.minSeconds ?? 0)} to ${secs(s.newMail.maxSeconds ?? 0)}`, s.newMail.missed ? `${s.newMail.missed} of ${s.newMail.messages} not seen` : "", ofThree(s.newMail.runs)].filter(Boolean).join(", ")}
+                          </span>
+                        )}
+                      </td>
+                      <td class="num">
+                        {s.idleTraffic ? `${s.idleTraffic.receivedMiB.median.toLocaleString("en-US")} MiB in, ${s.idleTraffic.sentMiB.median.toLocaleString("en-US")} MiB out` : "not measured"}
+                        {s.idleTraffic && ofThree(s.idleTraffic.runs) && <span class="flag">{ofThree(s.idleTraffic.runs)}</span>}
+                      </td>
+                      <td class="num">
+                        {s.afterHours ? `${s.afterHours.memoryMiB.median.toLocaleString("en-US")} MiB` : "not measured"}
+                        {s.afterHours && <span class="flag">{[`${s.afterHours.memoryMiB.min.toLocaleString("en-US")} to ${s.afterHours.memoryMiB.max.toLocaleString("en-US")}`, ofThree(s.afterHours.runs)].filter(Boolean).join(", ")}</span>}
+                      </td>
+                      <td class="num">
+                        {s.afterHours ? `${s.afterHours.idleCpuPercent.median} %` : "not measured"}
+                        {s.afterHours && <span class="flag">{[`${s.afterHours.idleCpuPercent.min} to ${s.afterHours.idleCpuPercent.max}`, ofThree(s.afterHours.runs)].filter(Boolean).join(", ")}</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </>
