@@ -308,6 +308,33 @@ pub struct RawGroups {
     pub requests: u32,
 }
 
+/// One mailbox of [`MailBackend::list_pages`]: where its listing
+/// continues and how many pages to list at most (card perf-08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAsk {
+    pub mailbox: RemoteMailboxId,
+    /// As for [`MailBackend::list_ids`]; `None` starts at the newest.
+    pub cursor: Option<PageCursor>,
+    pub pages: u32,
+}
+
+/// One page of [`MailBackend::list_pages`]: the ids it adds, with the
+/// cursor after it, and the summaries of those ids when the backend got
+/// them in the same request (an id removed meanwhile has none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedPage {
+    pub page: IdPage,
+    pub summaries: Option<Vec<EmailSummary>>,
+}
+
+/// The answer of [`MailBackend::list_pages`]: each mailbox's consecutive
+/// pages, in the order asked, and the requests made for all of them.
+#[derive(Debug)]
+pub struct ListedPages {
+    pub mailboxes: Vec<Result<Vec<ListedPage>, MailError>>,
+    pub requests: u32,
+}
+
 /// How emails were removed since the previous state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removed {
@@ -700,6 +727,66 @@ pub trait MailBackend {
         _mailbox: &RemoteMailboxId,
     ) -> impl Future<Output = Result<IdCount, MailError>> {
         async { Err(MailError::Unsupported("counting ids")) }
+    }
+
+    /// Whether [`Self::list_pages`] lists several pages at once, with their
+    /// summaries (card perf-08). The default: no, and the engine lists one
+    /// page per step with [`Self::list_ids`].
+    fn lists_pages_at_once(&self) -> bool {
+        false
+    }
+
+    /// Up to `pages` consecutive pages of each asked mailbox, each of up to
+    /// `limit` ids, as [`Self::list_ids`] lists them from the ask's cursor:
+    /// a page's [`IdPage::next`] continues after it, and a mailbox's pages
+    /// stop at its end, so fewer may come back. A backend that
+    /// [`Self::lists_pages_at_once`] may send the requests at once and
+    /// return the summaries with the ids; every page it returns must follow
+    /// the one before without a gap, and it returns fewer pages when it
+    /// cannot tell. A mailbox that failed does not lose the others. The
+    /// default lists the pages one after another without summaries, one
+    /// request each (card perf-08).
+    fn list_pages(&mut self, asks: &[PageAsk], limit: u32) -> impl Future<Output = ListedPages> {
+        async move {
+            let mut mailboxes = Vec::with_capacity(asks.len());
+            let mut requests: u32 = 0;
+            for ask in asks {
+                let mut pages: Vec<ListedPage> = Vec::new();
+                let mut cursor = ask.cursor.clone();
+                let mut failed = None;
+                for _ in 0..ask.pages.max(1) {
+                    requests = requests.saturating_add(1);
+                    match self.list_ids(&ask.mailbox, cursor.as_ref(), limit).await {
+                        Ok(page) => {
+                            cursor.clone_from(&page.next);
+                            let end = page.next.is_none();
+                            pages.push(ListedPage {
+                                page,
+                                summaries: None,
+                            });
+                            if end {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                mailboxes.push(match failed {
+                    // Pages already listed are kept; the failure comes
+                    // back on the next step if it lasts.
+                    Some(_) if !pages.is_empty() => Ok(pages),
+                    Some(e) => Err(e),
+                    None => Ok(pages),
+                });
+            }
+            ListedPages {
+                mailboxes,
+                requests,
+            }
+        }
     }
 
     /// Up to `limit` summaries of emails matching the user's `text`, newest

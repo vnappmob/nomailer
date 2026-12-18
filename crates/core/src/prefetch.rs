@@ -18,7 +18,10 @@ use crate::shell::persistence::{
     BodyCandidate, BodyQuery, BodyWrite, Evicted, Eviction, StoreError,
 };
 use crate::shell::{BackgroundConditions, Store};
-use crate::sync::{BackfillStep, SyncError, backfill_order, backfill_step, pending_emails};
+use crate::sync::{
+    BackfillStep, PAGES_MAILBOXES, PagesStep, SyncError, backfill_order, backfill_pages,
+    backfill_step, pending_emails,
+};
 
 /// A message larger than this, by the size the server reported, is not
 /// prefetched; it is fetched when opened. A constant, not a setting (D49).
@@ -41,13 +44,25 @@ pub const EVICT_TO_PERCENT: u64 = 90;
 const SKIP_ROLES: [MailboxRole; 2] = [MailboxRole::Junk, MailboxRole::Trash];
 
 /// Emails asked of the store per step; a batch takes the newest that fit.
-const CANDIDATES: u32 = 200;
+const CANDIDATES: u32 = 300;
 
 /// At most this many messages in one group, whatever their sizes: a step
 /// holds the account's sync lock, and a backend that downloads one message
 /// at a time makes a sync of new mail wait for at most this many downloads
 /// per group.
 pub const BATCH_COUNT: usize = 25;
+
+/// Rounds of header pages one step lists where the backend lists pages at
+/// once (card perf-08): each round's summaries are stored while the next
+/// round's requests run, so a step holds the sync lock for about two
+/// rounds of requests.
+pub const HEADER_WAVES: u32 = 3;
+
+/// At most this many messages in one group where a group is one request
+/// ([`RawFetch::batched`]) and the pacing has no pause and no cap (Fast,
+/// and recent mail): a step then holds the sync lock for a few requests at
+/// once, not for many downloads (card perf-08).
+pub const BATCHED_FAST_COUNT: usize = 100;
 
 const MIB: u64 = 1024 * 1024;
 const DAY: i64 = 86_400;
@@ -238,9 +253,13 @@ pub fn window_start(now: i64, months: u32) -> Option<i64> {
 /// What one [`Background::step`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// One page of a folder's header backfill, as [`BackfillStep::More`].
+    /// One page of a folder's header backfill, as [`BackfillStep::More`],
+    /// or several pages of up to [`PAGES_MAILBOXES`] folders where the
+    /// backend lists pages at once (card perf-08): `mailbox` is the first,
+    /// `also` the others, and `done` says one of them is now complete.
     Backfill {
         mailbox: MailboxId,
+        also: [Option<MailboxId>; PAGES_MAILBOXES - 1],
         stored: usize,
         done: bool,
         /// Requests made, as the core counts them.
@@ -405,11 +424,7 @@ impl Background {
             .first()
             .and_then(|id| mailboxes.iter().find(|m| m.id == *id));
         if first.is_some_and(|m| Some(m.id) == focus || m.role == Some(MailboxRole::Inbox)) {
-            return Ok(backfill(
-                backfill_step(backend, store, account, focus).await?,
-                false,
-                pacing,
-            ));
+            return headers(backend, store, account, focus, pacing, true).await;
         }
         // 3. Bodies of the last days.
         let ask = BodyAsk {
@@ -423,11 +438,7 @@ impl Background {
         }
         // 4. Every other folder.
         if !order.is_empty() {
-            return Ok(backfill(
-                backfill_step(backend, store, account, focus).await?,
-                false,
-                pacing,
-            ));
+            return headers(backend, store, account, focus, pacing, false).await;
         }
         // 5. Bodies within the window.
         let ask = BodyAsk { since: None, ..ask };
@@ -502,7 +513,13 @@ impl Background {
             (1, 1)
         } else {
             let parallel = background_parallel(how, ask.pacing.parallel);
-            (usize::try_from(parallel).unwrap_or(1), BATCH_COUNT)
+            let unpaced = ask.pacing.wait_ms == 0 && ask.pacing.per_minute.is_none();
+            let per_group = if how.batched && unpaced {
+                BATCHED_FAST_COUNT
+            } else {
+                BATCH_COUNT
+            };
+            (usize::try_from(parallel).unwrap_or(1), per_group)
         };
         let mut batch: Vec<BodyCandidate> = group(&candidates, groups_most, per_group)
             .into_iter()
@@ -753,6 +770,66 @@ pub fn store_batch<S: Store>(
     Ok(stored)
 }
 
+/// One step of the header backfill at `pacing`: where the backend lists
+/// pages at once and the pacing allows more than one request at once, as
+/// many pages as requests ([`backfill_pages`], card perf-08), of the first
+/// folder only with `first_only`; otherwise one page ([`backfill_step`]).
+async fn headers<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    focus: Option<MailboxId>,
+    pacing: Pacing,
+    first_only: bool,
+) -> Result<Step, SyncError> {
+    let parallel = background_parallel(backend.raw_fetch(), pacing.parallel);
+    if !backend.lists_pages_at_once() || parallel < 2 {
+        return Ok(backfill(
+            backfill_step(backend, store, account, focus).await?,
+            false,
+            pacing,
+        ));
+    }
+    Ok(
+        match backfill_pages(
+            backend,
+            store,
+            account,
+            focus,
+            parallel,
+            HEADER_WAVES,
+            first_only,
+        )
+        .await?
+        {
+            PagesStep::More {
+                mailboxes,
+                stored,
+                requests,
+            } => {
+                let Some((mailbox, _)) = mailboxes.first().copied() else {
+                    return Ok(Step::Done);
+                };
+                let mut also = [None; PAGES_MAILBOXES - 1];
+                for (slot, (id, _)) in also.iter_mut().zip(mailboxes.iter().skip(1)) {
+                    *slot = Some(*id);
+                }
+                Step::Backfill {
+                    mailbox,
+                    also,
+                    stored,
+                    done: mailboxes.iter().any(|(_, done)| *done),
+                    requests,
+                    recent: false,
+                    pacing,
+                }
+            }
+            PagesStep::Done => Step::Done,
+            PagesStep::Waiting => Step::Waiting,
+        },
+    )
+}
+
 fn backfill(step: BackfillStep, recent: bool, pacing: Pacing) -> Step {
     match step {
         BackfillStep::More {
@@ -761,6 +838,7 @@ fn backfill(step: BackfillStep, recent: bool, pacing: Pacing) -> Step {
             done,
         } => Step::Backfill {
             mailbox,
+            also: [None; PAGES_MAILBOXES - 1],
             stored,
             done,
             // The listing, and the get of the summaries the store lacked.
@@ -986,6 +1064,7 @@ mod tests {
         assert_eq!(wait_after(&Step::Done, 0), None);
         let page = Step::Backfill {
             mailbox: MailboxId(1),
+            also: [None; PAGES_MAILBOXES - 1],
             stored: 0,
             done: false,
             requests: 1,

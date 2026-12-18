@@ -45,7 +45,10 @@ use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::persistence::{BodyPolicy, BodyQuery, Eviction};
 use nomailer_core::shell::{BackgroundConditions, UnknownConditions};
 use nomailer_core::shell::{Clock, Store};
-use nomailer_core::sync::{BackfillStep, backfill_order, backfill_step, raw_message, sync_account};
+use nomailer_core::sync::{
+    BackfillStep, PagesStep, backfill_order, backfill_pages, backfill_step, raw_message,
+    sync_account,
+};
 
 /// Generates one `#[test]` per check, each with a store made by `$make`.
 #[macro_export]
@@ -130,6 +133,7 @@ macro_rules! conformance {
             removed_counts_only_rows_the_store_held,
             unread_counts_keep_pending_changes_through_a_sync,
             backfill_fills_every_folder_in_order_and_resumes,
+            backfill_in_rounds_fills_several_folders_at_once,
             backfill_skips_what_is_gone_and_restarts_a_stale_cursor,
             backfill_starts_again_after_a_reset,
             backfilled_pages_keep_queued_changes,
@@ -4689,6 +4693,110 @@ pub fn backfill_fills_every_folder_in_order_and_resumes<S: Store>(store: &S) {
     assert_eq!(
         now(backfill_step(&mut backend, store, account, Some(inbox))).unwrap(),
         BackfillStep::Done
+    );
+}
+
+/// The header backfill several pages at a time (card perf-08): each round
+/// gives the pages to the folders in the order of D49, the summaries the
+/// store lacks are stored (fetched once although listed by two folders),
+/// each folder keeps its own place, and with `first_only` only the first
+/// folder is listed.
+pub fn backfill_in_rounds_fills_several_folders_at_once<S: Store>(store: &S) {
+    let mut emails: Vec<EmailSummary> = (0..5)
+        .map(|i| email(&format!("in{i}"), &["a"], Some(100 + i), i % 2 == 0))
+        .collect();
+    emails.push(email("both", &["a", "p"], Some(50), true));
+    emails.push(email("sent1", &["s"], Some(60), true));
+    emails.push(email("proj1", &["p"], Some(70), false));
+    emails.push(email("bin1", &["t"], Some(80), true));
+    let mut backend = Paged::new(emails, 2);
+    let account = backfill_account(store, &backend);
+    store
+        .upsert_emails(account, &[backend.inner.emails[4].clone()])
+        .unwrap();
+    let [inbox, sent, projects, trash] = mailbox_ids(store, account, &["a", "s", "p", "t"])[..]
+    else {
+        unreachable!()
+    };
+
+    // Only the first folder: two rounds of one page of the Inbox (each
+    // folder seems to need one page by its total).
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        3,
+        2,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(
+        step,
+        PagesStep::More {
+            mailboxes: vec![(inbox, false)],
+            stored: 3,
+            // Two listings and two gets of the missing summaries.
+            requests: 4,
+        }
+    );
+    assert_eq!(
+        store
+            .mailbox(inbox)
+            .unwrap()
+            .unwrap()
+            .backfill_cursor
+            .as_deref(),
+        Some("at:4")
+    );
+
+    // Every folder: the Inbox's last page, Sent, Projects and Deleted
+    // Items in the first round; nothing is left for a second.
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        4,
+        2,
+        false,
+    ))
+    .unwrap();
+    let PagesStep::More {
+        mailboxes, stored, ..
+    } = step
+    else {
+        panic!("{step:?}")
+    };
+    assert_eq!(
+        mailboxes,
+        [(inbox, true), (sent, true), (projects, true), (trash, true)]
+    );
+    // in0, sent1, proj1, both and bin1; "both" is listed twice, fetched once.
+    assert_eq!(stored, 5);
+    let fetched: Vec<&RemoteEmailId> = backend.got.iter().flatten().collect();
+    assert_eq!(fetched.iter().filter(|id| ***id == rid("both")).count(), 1);
+    let mut counts = store.mailbox_stored_counts(account).unwrap();
+    counts.sort();
+    let mut expected = vec![(inbox, 6), (sent, 1), (projects, 2), (trash, 1)];
+    expected.sort();
+    assert_eq!(counts, expected);
+    for m in store.mailboxes(account).unwrap() {
+        assert!(m.backfill_done, "{}", m.name);
+    }
+    assert!(store.operations(account).unwrap().is_empty());
+    assert_eq!(
+        now(backfill_pages(
+            &mut backend,
+            store,
+            account,
+            None,
+            4,
+            2,
+            false
+        ))
+        .unwrap(),
+        PagesStep::Done
     );
 }
 

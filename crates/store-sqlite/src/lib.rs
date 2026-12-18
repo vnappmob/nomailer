@@ -698,8 +698,13 @@ impl SqliteStore {
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")
-            .map_err(err)?;
+        // An 8 MiB page cache: with SQLite's default of about 2 MiB a
+        // round of 1,500 backfilled summaries spills dirty pages before its
+        // commit (card perf-08).
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA cache_size = -8192;",
+        )
+        .map_err(err)?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(err)?;

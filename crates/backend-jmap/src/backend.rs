@@ -8,9 +8,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailAddress, EmailChange, EmailPage, EmailSummary,
-    IdCount, IdPage, Keyword, MailBackend, MailCapabilities, MailChanges, MailError, MailboxChange,
-    MailboxRole, PageCursor, PageRequest, RawFetch, RawGroup, RawGroups, RemoteEmailId,
-    RemoteMailbox, RemoteMailboxId, Removed, ServerBudget, SyncScope, SyncScopeKind, SyncToken,
+    IdCount, IdPage, Keyword, ListedPage, ListedPages, MailBackend, MailCapabilities, MailChanges,
+    MailError, MailboxChange, MailboxRole, PageAsk, PageCursor, PageRequest, RawFetch, RawGroup,
+    RawGroups, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, ServerBudget, SyncScope,
+    SyncScopeKind, SyncToken,
 };
 use nomailer_core::model::{QuotaStatus, QuotaUsage};
 use nomailer_core::shell::HttpClient;
@@ -57,6 +58,11 @@ const MAX_CHANGES: u32 = 500;
 /// `receivedAt` and the engine's `Email/get` of the missing summaries ask
 /// for that many objects.
 const MAX_ID_PAGE: u32 = 500;
+
+/// Ids each page of [`MailBackend::list_pages`] repeats from the end of the
+/// page before it, so that the pages, sent at once, can be checked to
+/// follow each other without a gap (card perf-08).
+const PAGE_OVERLAP: u32 = 10;
 
 /// Ids in one `Email/get` of summaries when the session states no
 /// `maxObjectsInGet`: the minimum RFC 8620 section 2 recommends servers
@@ -651,6 +657,19 @@ impl<H: HttpClient> JmapMailBackend<H> {
         position: u64,
         limit: u32,
     ) -> Result<(Vec<EmailSummary>, usize, Option<u64>), MailError> {
+        let listed = self.query_ids_and_get(filter, position, limit).await?;
+        Ok((listed.emails, listed.ids.len(), listed.total))
+    }
+
+    /// As [`Self::query_and_get`], with the ids the query listed (an id
+    /// removed before the get has no summary) and the limit the server
+    /// used.
+    async fn query_ids_and_get(
+        &self,
+        filter: Value,
+        position: u64,
+        limit: u32,
+    ) -> Result<Queried, MailError> {
         let query = json!({
             "accountId": self.account(),
             "filter": filter,
@@ -675,6 +694,11 @@ impl<H: HttpClient> JmapMailBackend<H> {
             "Email/query ids",
         )?;
         let total = queried.get("total").and_then(Value::as_u64);
+        // A server may lower the limit and says so in its answer.
+        let asked = queried
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::from(limit));
         let (list, _) = email_get_result(got)?;
         // Email/get does not promise the query's order.
         let mut by_id: HashMap<String, JmapEmail> =
@@ -684,8 +708,159 @@ impl<H: HttpClient> JmapMailBackend<H> {
             .filter_map(|id| by_id.remove(id))
             .map(EmailSummary::from)
             .collect();
-        Ok((emails, ids.len(), total))
+        Ok(Queried {
+            ids,
+            emails,
+            total,
+            asked,
+        })
     }
+
+    /// The pages of one mailbox for [`MailBackend::list_pages`] (card
+    /// perf-08): every page is one `Email/query` with the summaries in the
+    /// same request, all sent at once from the same cursor at positions
+    /// [`PAGE_OVERLAP`] ids apart from each other's ends. A page is kept
+    /// only when it holds the last id of the page before it, so a message
+    /// removed or added between the requests never leaves a gap; the ids
+    /// it repeats are dropped.
+    async fn summary_pages(
+        &self,
+        ask: &PageAsk,
+        limit: u32,
+        requests: &Cell<u32>,
+    ) -> Result<Vec<ListedPage>, MailError> {
+        let at = ask.cursor.as_ref().map(IdCursor::parse).transpose()?;
+        let limit = limit.clamp(
+            1,
+            u32::try_from(self.per_get())
+                .unwrap_or(u32::MAX)
+                .min(MAX_ID_PAGE),
+        );
+        let pages = if limit > 2 * PAGE_OVERLAP {
+            ask.pages.max(1)
+        } else {
+            1
+        };
+        let stride = u64::from(limit - if pages > 1 { PAGE_OVERLAP } else { 0 });
+        let filter = match at {
+            Some(c) => {
+                json!({ "inMailbox": ask.mailbox.0, "before": format_utc_date(c.second.saturating_add(1)) })
+            }
+            None => json!({ "inMailbox": ask.mailbox.0 }),
+        };
+        let base = u64::from(at.map_or(0, |c| c.skip));
+        let running: Vec<_> = (0..u64::from(pages))
+            .map(|k| {
+                count(requests);
+                self.query_ids_and_get(filter.clone(), base + k * stride, limit)
+            })
+            .collect();
+        let answers = nomailer_core::join::join_all(running).await;
+        let mut out: Vec<ListedPage> = Vec::new();
+        // Every id listed so far, and the receivedAt of those with a summary.
+        let mut listed: Vec<String> = Vec::new();
+        let mut received: HashMap<String, i64> = HashMap::new();
+        let mut last: Option<String> = None;
+        for (k, answer) in (0_u64..).zip(answers) {
+            let queried = match answer {
+                Ok(q) => q,
+                // The pages before it stand; the next step asks again.
+                Err(_) if k > 0 => break,
+                Err(e) => return Err(e),
+            };
+            let position = base + k * stride;
+            let fresh: Vec<String> = match &last {
+                None => queried.ids.clone(),
+                Some(prev) => match queried.ids.iter().position(|id| id == prev) {
+                    Some(i) => queried.ids[i + 1..].to_vec(),
+                    // A gap could hide a message: stop here.
+                    None => break,
+                },
+            };
+            for e in &queried.emails {
+                if let Some(t) = e.received_at {
+                    received.insert(e.id.0.clone(), t);
+                }
+            }
+            listed.extend(fresh.iter().cloned());
+            let len = queried.ids.len() as u64;
+            let end = queried.ids.is_empty()
+                || match queried.total {
+                    Some(total) => position + len >= total,
+                    None => len < queried.asked,
+                };
+            let next = if end {
+                None
+            } else {
+                Some(next_cursor(at, &listed, &received, position + len)?)
+            };
+            let keep: HashSet<&str> = fresh.iter().map(String::as_str).collect();
+            let summaries = queried
+                .emails
+                .into_iter()
+                .filter(|e| keep.contains(e.id.0.as_str()))
+                .collect();
+            last = queried.ids.last().cloned();
+            out.push(ListedPage {
+                page: IdPage {
+                    ids: fresh.into_iter().map(RemoteEmailId).collect(),
+                    next,
+                    total: queried
+                        .total
+                        .map(|t| t.saturating_sub(position))
+                        .and_then(|t| u32::try_from(t).ok()),
+                },
+                summaries: Some(summaries),
+            });
+            if end {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What [`JmapMailBackend::query_ids_and_get`] returns.
+struct Queried {
+    ids: Vec<String>,
+    emails: Vec<EmailSummary>,
+    total: Option<u64>,
+    asked: u64,
+}
+
+/// The cursor after the ids `listed` from cursor `at` on, which end at
+/// `end` positions after the cursor's start, as [`MailBackend::list_ids`]
+/// writes it: the oldest listed second and how many of its ids were
+/// listed. If the oldest id was removed between the query and the get, an
+/// earlier one names the second, and the next page repeats a few ids,
+/// which the engine finds stored and skips.
+fn next_cursor(
+    at: Option<IdCursor>,
+    listed: &[String],
+    received: &HashMap<String, i64>,
+    end: u64,
+) -> Result<PageCursor, MailError> {
+    let oldest = listed
+        .iter()
+        .rev()
+        .find_map(|id| received.get(id).copied())
+        .ok_or_else(|| MailError::Protocol("Email/get without receivedAt".into()))?;
+    let skip = match at {
+        // Everything from the cursor's start on is in its second.
+        Some(c) if c.second == oldest => u32::try_from(end).unwrap_or(u32::MAX),
+        _ => u32::try_from(
+            listed
+                .iter()
+                .filter(|id| received.get(*id) == Some(&oldest))
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+    };
+    Ok(IdCursor {
+        second: oldest,
+        skip,
+    }
+    .page())
 }
 
 /// Counts one request of the prefetch (D109).
@@ -1278,6 +1453,27 @@ impl<H: HttpClient> MailBackend for JmapMailBackend<H> {
             next,
             total: total.and_then(|t| u32::try_from(t).ok()),
         })
+    }
+
+    fn lists_pages_at_once(&self) -> bool {
+        true
+    }
+
+    /// Every page of every mailbox at once, each one request with its
+    /// summaries (card perf-08); the engine asks for no more pages than
+    /// the requests background work may run at once.
+    async fn list_pages(&mut self, asks: &[PageAsk], limit: u32) -> ListedPages {
+        let requests = Cell::new(0);
+        let this = &*self;
+        let running: Vec<_> = asks
+            .iter()
+            .map(|ask| this.summary_pages(ask, limit, &requests))
+            .collect();
+        let mailboxes = nomailer_core::join::join_all(running).await;
+        ListedPages {
+            mailboxes,
+            requests: requests.get(),
+        }
     }
 
     async fn count_ids(&mut self, mailbox: &RemoteMailboxId) -> Result<IdCount, MailError> {

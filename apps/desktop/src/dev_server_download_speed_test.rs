@@ -166,7 +166,9 @@ fn dev_server_download_speed() {
         for speed in speeds {
             let dir = temp_dir(speed.as_str());
             let app = app(&dir);
+            let added = Instant::now();
             let id = add(&app).await;
+            let first_sync = added.elapsed();
             app.store.set_download_speed(id, speed).unwrap();
             let run = crate::backfill::run_paced(&app, id).await.unwrap();
             let requests: u32 = run.steps.iter().map(|(_, n)| n).sum();
@@ -183,6 +185,17 @@ fn dev_server_download_speed() {
                 f64::from(requests) / minutes.max(1.0 / 60.0),
                 busiest_minute(&run.steps),
                 run.failures,
+            );
+            println!(
+                "speed={} add_and_sync_s={:.1} headers_until_s={:.1} in_backfill_s={:.1} \
+                 in_bodies_s={:.1} asleep_s={:.1} body_mib={:.1}",
+                speed.as_str(),
+                first_sync.as_secs_f64(),
+                run.headers_until.map_or(0.0, |d| d.as_secs_f64()),
+                run.in_backfill.as_secs_f64(),
+                run.in_bodies.as_secs_f64(),
+                run.asleep.as_secs_f64(),
+                run.body_bytes as f64 / 1_048_576.0,
             );
             mail::remove_account(&app, id).await.unwrap();
             drop(app);
