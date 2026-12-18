@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import type { Account, CoreBridge, Occurrence } from "../bridge";
   import Icon from "../lib/Icon.svelte";
+  import { visiblePoll } from "../lib/visiblePoll";
   import { IS_MAC } from "../lib/shortcuts";
   import AgendaRows from "./AgendaRows.svelte";
   import EventPopover from "./EventPopover.svelte";
@@ -98,8 +99,8 @@
   });
 
   onMount(() => {
-    const timer = setInterval(() => void load(day), 60_000);
-    return () => clearInterval(timer);
+    // Read again once a minute while the window shows (the clock line and an event that moved).
+    return visiblePoll(() => void load(day), 60_000, document);
   });
 
   const shownDay = $derived(data ? dayRows(data.occurrences, day, now) : null);

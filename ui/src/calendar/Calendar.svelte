@@ -59,6 +59,7 @@
   import FailedChanges from "../lib/FailedChanges.svelte";
   import RefusedNotice from "../lib/RefusedNotice.svelte";
   import { moduleOf } from "../lib/refusedPim";
+  import { visiblePoll } from "../lib/visiblePoll";
   import { refusedPim } from "../lib/refusedStore.svelte";
 
   /**
@@ -545,7 +546,7 @@
   });
   let stopChanged: (() => void) | undefined;
   let stopPimChanged: (() => void) | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let stopTick: (() => void) | undefined;
   onMount(() => {
     window.addEventListener("storage", onStorage);
     window.addEventListener("focus", readPrefs);
@@ -557,10 +558,15 @@
         if (e.calendar) void refresh();
       })
       .then((stop) => (stopPimChanged = stop));
-    timer = setInterval(() => {
-      now = Date.now();
-      if (active) void refresh();
-    }, 30_000);
+    // Only while the window shows (card perf-09); it reads again at once when it shows again.
+    stopTick = visiblePoll(
+      () => {
+        now = Date.now();
+        if (active) void refresh();
+      },
+      30_000,
+      document,
+    );
     void bridge
       .davSyncStates()
       .then((list) => {
@@ -583,7 +589,7 @@
     stopChanged?.();
     stopPimChanged?.();
     stopDavSync?.();
-    clearInterval(timer);
+    stopTick?.();
   });
 
   // ---- navigation -----------------------------------------------------------

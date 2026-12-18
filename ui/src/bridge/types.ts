@@ -682,6 +682,8 @@ export interface CoreBridge {
    * The desktop shell does this itself and resolves to 0 (card ux-56).
    */
   wakeSnoozed(): Promise<number>;
+  /** True when the shell wakes snoozed mail by itself, so the window needs no timer for it (card perf-09). */
+  readonly shellWakesSnoozed?: boolean;
   /** Pins or unpins an email, or its conversation in `mailboxId` (`pin:top`, card ux-56). */
   pinEmail(emailId: number, mailboxId: number | null, pinned: boolean, conversation: boolean): Promise<void>;
   /**

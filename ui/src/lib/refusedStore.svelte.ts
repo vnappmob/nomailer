@@ -6,6 +6,7 @@
  * the bridge.
  */
 import type { CoreBridge, RefusedPimChange } from "../bridge/types";
+import { keepIfSame } from "./unchanged";
 
 let items = $state<RefusedPimChange[]>([]);
 
@@ -20,7 +21,7 @@ export const refusedPim = {
     const lists = await Promise.all(
       accountIds.map((id) => bridge.listRefusedPimChanges(id).catch((): RefusedPimChange[] => [])),
     );
-    items = lists.flat().sort((a, b) => b.at - a.at || b.id - a.id);
+    items = keepIfSame(items, lists.flat().sort((a, b) => b.at - a.at || b.id - a.id));
   },
 
   /** Dismisses one line wherever it is shown. */

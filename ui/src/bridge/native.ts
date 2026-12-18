@@ -324,6 +324,7 @@ export const nativeBridge: CoreBridge = {
   unsnoozeEmail: (emailId) => invoke<void>("unsnooze_email", { emailId }),
   // The shell wakes snoozed mail on its own timer and after each sync.
   wakeSnoozed: async () => 0,
+  shellWakesSnoozed: true,
   pinEmail: (emailId, mailboxId, pinned, conversation) =>
     invoke<void>("pin_email", { emailId, mailboxId, pinned, conversation }),
   contactPhotos: (addresses) => invoke<Record<string, string>>("contact_photos", { addresses }),
