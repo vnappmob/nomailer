@@ -751,8 +751,7 @@ const LARGE_WRITE_ROWS: usize = 500;
 /// dirty pages before its commit, and the writes took about a fifth of the
 /// backfill's time. The cache goes back to the default after the write,
 /// which frees the pages above it, so the app's memory after a sync is
-/// what it was. A write that fails leaves the larger cache until the next
-/// large write.
+/// what it was, also after a write that failed.
 struct LargeCache(bool);
 
 impl LargeCache {
@@ -1771,11 +1770,13 @@ impl Store for SqliteStore {
     fn upsert_emails(&self, account: AccountId, emails: &[EmailSummary]) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let large = LargeCache::for_rows(&conn, emails.len())?;
-        let tx = conn.transaction().map_err(err)?;
-        {
-            let mut upsert = tx
-                .prepare(
-                    "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
+        // The default cache comes back also when the write fails.
+        let written = (|| {
+            let tx = conn.transaction().map_err(err)?;
+            {
+                let mut upsert = tx
+                    .prepare(
+                        "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
                                          received_at, keywords, size, preview, to_json, thread_id,
                                          has_attachment, subject_base, cc_json, importance)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
@@ -1794,62 +1795,64 @@ impl Store for SqliteStore {
                         importance = excluded.importance,
                         subject_base = excluded.subject_base
                      RETURNING id",
-                )
-                .map_err(err)?;
-            let mut clear = tx
-                .prepare("DELETE FROM email_mailboxes WHERE email_id = ?1")
-                .map_err(err)?;
-            let mut link = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO email_mailboxes (email_id, mailbox_id)
-                     SELECT ?1, id FROM mailboxes WHERE account_id = ?2 AND remote_id = ?3",
-                )
-                .map_err(err)?;
-            for e in emails {
-                let size = i64::try_from(e.size).map_err(err)?;
-                let from = addresses_to_json(&e.from);
-                let to = addresses_to_json(&e.to);
-                let cc = addresses_to_json(&e.cc);
-                let id: i64 = upsert
-                    .query_row(
-                        params![
-                            account.0,
-                            e.id.0,
-                            e.message_id,
-                            e.subject,
-                            from,
-                            e.received_at,
-                            keywords_to_text(&e.keywords),
-                            size,
-                            e.preview,
-                            to,
-                            e.thread_id,
-                            e.has_attachment,
-                            threading::subject_base(e.subject.as_deref()),
-                            cc,
-                            e.importance.bits(),
-                        ],
-                        |r| r.get(0),
                     )
                     .map_err(err)?;
-                threading::store_references(&tx, id, &e.references)?;
-                changes::index_summary(
-                    &tx,
-                    id,
-                    e.subject.as_deref(),
-                    &changes::address_text(&[&from, &to]),
-                    e.preview.as_deref(),
-                )?;
-                changes::index_correspondents(&tx, id, &[&e.from, &e.to])?;
-                clear.execute([id]).map_err(err)?;
-                for mailbox in &e.mailboxes {
-                    link.execute(params![id, account.0, mailbox.0])
+                let mut clear = tx
+                    .prepare("DELETE FROM email_mailboxes WHERE email_id = ?1")
+                    .map_err(err)?;
+                let mut link = tx
+                    .prepare(
+                        "INSERT OR IGNORE INTO email_mailboxes (email_id, mailbox_id)
+                     SELECT ?1, id FROM mailboxes WHERE account_id = ?2 AND remote_id = ?3",
+                    )
+                    .map_err(err)?;
+                for e in emails {
+                    let size = i64::try_from(e.size).map_err(err)?;
+                    let from = addresses_to_json(&e.from);
+                    let to = addresses_to_json(&e.to);
+                    let cc = addresses_to_json(&e.cc);
+                    let id: i64 = upsert
+                        .query_row(
+                            params![
+                                account.0,
+                                e.id.0,
+                                e.message_id,
+                                e.subject,
+                                from,
+                                e.received_at,
+                                keywords_to_text(&e.keywords),
+                                size,
+                                e.preview,
+                                to,
+                                e.thread_id,
+                                e.has_attachment,
+                                threading::subject_base(e.subject.as_deref()),
+                                cc,
+                                e.importance.bits(),
+                            ],
+                            |r| r.get(0),
+                        )
                         .map_err(err)?;
+                    threading::store_references(&tx, id, &e.references)?;
+                    changes::index_summary(
+                        &tx,
+                        id,
+                        e.subject.as_deref(),
+                        &changes::address_text(&[&from, &to]),
+                        e.preview.as_deref(),
+                    )?;
+                    changes::index_correspondents(&tx, id, &[&e.from, &e.to])?;
+                    clear.execute([id]).map_err(err)?;
+                    for mailbox in &e.mailboxes {
+                        link.execute(params![id, account.0, mailbox.0])
+                            .map_err(err)?;
+                    }
                 }
             }
-        }
-        tx.commit().map_err(err)?;
-        large.restore(&conn)
+            tx.commit().map_err(err)
+        })();
+        let restored = large.restore(&conn);
+        written.and(restored)
     }
 
     fn remove_emails(
@@ -4269,6 +4272,47 @@ mod tests {
         store.upsert_emails(account, &emails).unwrap();
         assert_eq!(cache(&store), LargeCache::DEFAULT);
         assert_eq!(fts_rows(&store), LARGE_WRITE_ROWS as i64);
+    }
+    /// A large write that fails also gives the default page cache back: the
+    /// larger one must not stay for the rest of the app run (card perf-08).
+    #[test]
+    fn a_failed_large_write_puts_the_page_cache_back() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let account = store
+            .create_account(&NewAccount {
+                name: "a".into(),
+                session_url: "u".into(),
+                username: "a".into(),
+            })
+            .unwrap();
+        let mut emails: Vec<EmailSummary> = (0..LARGE_WRITE_ROWS)
+            .map(|n| EmailSummary {
+                importance: Default::default(),
+                cc: Vec::new(),
+                id: RemoteEmailId(format!("e{n}")),
+                mailboxes: Vec::new(),
+                message_id: None,
+                thread_id: None,
+                references: Vec::new(),
+                subject: Some("Budget".into()),
+                from: Vec::new(),
+                to: Vec::new(),
+                received_at: Some(1),
+                keywords: BTreeSet::new(),
+                size: 1,
+                preview: None,
+                has_attachment: false,
+            })
+            .collect();
+        // A size SQLite cannot hold fails the write after rows were stored.
+        emails.last_mut().unwrap().size = u64::MAX;
+        assert!(store.upsert_emails(account, &emails).is_err());
+        let cache: i64 = store
+            .conn()
+            .unwrap()
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cache, LargeCache::DEFAULT);
     }
     #[test]
     fn version_31_drafts_read_as_html_after_the_plain_text_column() {
