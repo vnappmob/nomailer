@@ -412,7 +412,12 @@ fn run(app: &App, woken: &Receiver<Wake>) {
                         next(ms);
                     }
                     match step {
-                        Step::Backfill { mailbox, .. } => announce(app, id, mailbox),
+                        Step::Backfill { mailbox, also, .. } => {
+                            announce(app, id, mailbox);
+                            for other in also.into_iter().flatten() {
+                                announce(app, id, other);
+                            }
+                        }
                         Step::Bodies { .. } => {}
                         Step::Done | Step::Waiting => {
                             idle.settled.insert(id);
@@ -764,6 +769,15 @@ pub struct PacedRun {
     /// Network or server failures, each followed by the thread's pause.
     pub failures: u32,
     pub elapsed: Duration,
+    /// Time inside header backfill steps, inside body steps, and asleep
+    /// between steps (card perf-08).
+    pub in_backfill: Duration,
+    pub in_bodies: Duration,
+    pub asleep: Duration,
+    /// Octets of the bodies stored.
+    pub body_bytes: u64,
+    /// When the last header backfill page ended.
+    pub headers_until: Option<Duration>,
 }
 
 /// Runs the account's background work to the end as the thread paces it
@@ -806,12 +820,15 @@ pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
             }
             Err(e) => return Err(format!("{e}")),
         };
-        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let took = started.elapsed();
+        let elapsed = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
         match step {
             Step::Backfill {
                 requests, recent, ..
             } => {
                 run.pages += 1;
+                run.in_backfill += took;
+                run.headers_until = Some(start.elapsed());
                 run.steps.push((start.elapsed(), requests));
                 if recent {
                     run.recent_until = Some(start.elapsed());
@@ -819,11 +836,14 @@ pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
             }
             Step::Bodies {
                 stored,
+                bytes,
                 requests,
                 recent,
                 ..
             } => {
                 run.bodies += stored;
+                run.body_bytes += bytes;
+                run.in_bodies += took;
                 run.steps.push((start.elapsed(), requests));
                 if recent {
                     run.recent_until = Some(start.elapsed());
@@ -832,9 +852,14 @@ pub async fn run_paced(app: &App, id: AccountId) -> Result<PacedRun, String> {
             Step::Done | Step::Waiting | Step::Paused(_) => break,
         }
         let ms = prefetch::wait_after(&step, elapsed).unwrap_or(0);
+        let slept = Instant::now();
         tokio::time::sleep(Duration::from_millis(ms).max(LOCK_YIELD)).await;
+        run.asleep += slept.elapsed();
     }
     run.elapsed = start.elapsed();
+    // The thread drops an account's backend when its work is done; so
+    // does a measured run, so that memory read after it compares.
+    drop(backend);
     Ok(run)
 }
 

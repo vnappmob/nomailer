@@ -250,6 +250,18 @@ impl MailBackend for AccountBackend {
         forward!(self, b => b.list_before(mailbox, before, limit).await)
     }
 
+    fn lists_pages_at_once(&self) -> bool {
+        forward!(self, b => b.lists_pages_at_once())
+    }
+
+    async fn list_pages(
+        &mut self,
+        asks: &[nomailer_core::backend::mail::PageAsk],
+        limit: u32,
+    ) -> nomailer_core::backend::mail::ListedPages {
+        forward!(self, b => b.list_pages(asks, limit).await)
+    }
+
     async fn list_ids(
         &mut self,
         mailbox: &RemoteMailboxId,

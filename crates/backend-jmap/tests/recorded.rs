@@ -13,8 +13,8 @@ use std::task::{Context, Poll, Waker};
 use nomailer_backend_jmap::{Credentials, JmapMailBackend};
 use nomailer_core::backend::mail::{
     ChangeTracking, ChangesOutcome, EmailChange, Keyword, MailBackend, MailChanges, MailError,
-    MailboxRole, PageCursor, PageRequest, RawFetch, RemoteEmailId, RemoteMailboxId, Removed,
-    ServerBudget, SyncScope, SyncScopeKind, SyncToken,
+    MailboxRole, PageAsk, PageCursor, PageRequest, RawFetch, RemoteEmailId, RemoteMailboxId,
+    Removed, ServerBudget, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::backend::sieve::SieveScripts;
 use nomailer_core::backend::vacation::{AutoReplies, AutoReplySettings};
@@ -1210,6 +1210,162 @@ fn a_folder_is_counted_with_the_state_of_the_count() {
 
 fn ids(list: &[RemoteEmailId]) -> Vec<&str> {
     list.iter().map(|id| id.0.as_str()).collect()
+}
+
+/// A backend whose session allows `per_get` objects in one get.
+fn connect_with_get_limit(http: &Scripted, per_get: u32) -> JmapMailBackend<&Scripted> {
+    let session = String::from_utf8(fixture!("session.json").to_vec())
+        .unwrap()
+        .replace(
+            "\"maxObjectsInGet\":500",
+            &format!("\"maxObjectsInGet\":{per_get}"),
+        );
+    http.push(200, session.as_bytes());
+    now(JmapMailBackend::connect(http, SERVER, &credentials())).unwrap()
+}
+
+/// Synthetic id `n` of a folder of 40, `e40` the newest; each a second
+/// older than the one before.
+fn page_id(n: usize) -> String {
+    format!("e{n:02}")
+}
+
+/// The answer to one page request of `list_pages`: `Email/query` listing
+/// `listed` (newest first) of `total`, and `Email/get` of their summaries.
+fn summary_page(listed: &[usize], total: usize, position: usize) -> Vec<u8> {
+    let ids: Vec<String> = listed.iter().map(|n| page_id(*n)).collect();
+    let list: Vec<Value> = listed
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "id": page_id(*n),
+                "mailboxIds": { "a": true },
+                "subject": "Synthetic",
+                "receivedAt": format!("2026-11-20T09:{:02}:{:02}Z", n / 60, n % 60),
+                "size": 100,
+            })
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "methodResponses": [
+            ["Email/query", { "accountId": "c", "ids": ids, "total": total, "position": position, "queryState": "q" }, "0"],
+            ["Email/get", { "accountId": "c", "state": "s", "list": list, "notFound": [] }, "1"],
+        ],
+        "sessionState": "e6a7c6e2",
+    }))
+    .unwrap()
+}
+
+/// Ids `from` to `to` of the synthetic folder, newest first (40 down).
+fn span(from: usize, to: usize) -> Vec<usize> {
+    (to..=from).rev().collect()
+}
+
+/// Several pages at once (card perf-08): each one request with the
+/// summaries, sent from the same place ten ids apart from each other's
+/// ends; the repeated ids are dropped, and the last page found ends the
+/// folder.
+#[test]
+fn pages_are_listed_at_once_with_their_summaries() {
+    let http = Scripted::default();
+    let mut backend = connect_with_get_limit(&http, 25);
+    assert!(backend.lists_pages_at_once());
+    http.push(200, &summary_page(&span(40, 16), 40, 0));
+    http.push(200, &summary_page(&span(25, 1), 40, 15));
+    http.push(200, &summary_page(&span(10, 1), 40, 30));
+    let ask = PageAsk {
+        mailbox: RemoteMailboxId("a".into()),
+        cursor: None,
+        pages: 3,
+    };
+    let listed = now(backend.list_pages(&[ask], 500));
+    assert_eq!(listed.requests, 3);
+    for (i, position) in [0, 15, 30].into_iter().enumerate() {
+        let call = &http.body(i + 1)["methodCalls"][0][1];
+        assert_eq!(call["position"], position);
+        assert_eq!(call["limit"], 25);
+        assert_eq!(call["filter"], serde_json::json!({ "inMailbox": "a" }));
+    }
+    let pages = listed.mailboxes.into_iter().next().unwrap().unwrap();
+    // The second page reaches the end; the third is not needed.
+    assert_eq!(pages.len(), 2);
+    let first: Vec<String> = span(40, 16).into_iter().map(page_id).collect();
+    assert_eq!(ids(&pages[0].page.ids), first);
+    assert_eq!(pages[0].summaries.as_ref().unwrap().len(), 25);
+    // e16 at 09:00:16: one id of that second listed.
+    let next = pages[0].page.next.clone().unwrap();
+    assert_eq!(next.0, "1795165216:1");
+    let second: Vec<String> = span(15, 1).into_iter().map(page_id).collect();
+    assert_eq!(ids(&pages[1].page.ids), second);
+    let summaries = pages[1].summaries.as_ref().unwrap();
+    assert_eq!(summaries.len(), 15);
+    assert!(summaries.iter().all(|s| second.contains(&s.id.0)));
+    assert_eq!(pages[1].page.next, None);
+
+    // The cursor continues as `list_ids` would.
+    http.push(200, &summary_page(&span(15, 1), 15, 1));
+    let ask = PageAsk {
+        mailbox: RemoteMailboxId("a".into()),
+        cursor: Some(next),
+        pages: 1,
+    };
+    let listed = now(backend.list_pages(&[ask], 500));
+    let call = &http.body(4)["methodCalls"][0][1];
+    assert_eq!(
+        call["filter"],
+        serde_json::json!({ "inMailbox": "a", "before": "2026-11-20T09:00:17Z" })
+    );
+    assert_eq!(call["position"], 1);
+    assert_eq!(listed.mailboxes[0].as_ref().unwrap().len(), 1);
+}
+
+/// A page that does not hold the last id of the page before it (messages
+/// removed between the requests) could hide a message: it and the pages
+/// after it are dropped, and the listing continues from the page before.
+#[test]
+fn a_page_that_does_not_follow_on_is_dropped() {
+    let http = Scripted::default();
+    let mut backend = connect_with_get_limit(&http, 25);
+    http.push(200, &summary_page(&span(40, 16), 40, 0));
+    // Eleven ids removed: the page at position 15 now starts at e14.
+    http.push(200, &summary_page(&span(14, 1), 29, 15));
+    http.push(200, &summary_page(&[], 29, 30));
+    let ask = PageAsk {
+        mailbox: RemoteMailboxId("a".into()),
+        cursor: None,
+        pages: 3,
+    };
+    let listed = now(backend.list_pages(&[ask], 500));
+    let pages = listed.mailboxes.into_iter().next().unwrap().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].page.next.as_ref().unwrap().0, "1795165216:1");
+}
+
+/// Mailboxes are answered each on their own; a page after the first that
+/// failed keeps the pages before it.
+#[test]
+fn listed_mailboxes_fail_on_their_own() {
+    let http = Scripted::default();
+    let mut backend = connect_with_get_limit(&http, 25);
+    http.push(200, &summary_page(&span(40, 16), 40, 0));
+    http.push(500, b"");
+    http.push(500, b"");
+    let asks = [
+        PageAsk {
+            mailbox: RemoteMailboxId("a".into()),
+            cursor: None,
+            pages: 2,
+        },
+        PageAsk {
+            mailbox: RemoteMailboxId("b".into()),
+            cursor: None,
+            pages: 1,
+        },
+    ];
+    let listed = now(backend.list_pages(&asks, 500));
+    assert_eq!(listed.requests, 3);
+    assert_eq!(listed.mailboxes[0].as_ref().unwrap().len(), 1);
+    assert!(listed.mailboxes[1].is_err());
 }
 
 #[test]
@@ -2650,4 +2806,31 @@ fn the_users_own_account_does_not_hide_an_unsupported_method() {
     // Only a linked account reads this answer as "nothing shared".
     http.push(200, fixture!("calendar-get-not-shared.json"));
     assert!(now(backend.list_collections(PimKind::Calendar)).is_err());
+}
+
+/// A page that failed among pages sent at once (card perf-08): the pages
+/// after it are dropped although they came, so the cursor never passes
+/// the failed page; when the first page failed, the folder fails.
+#[test]
+fn a_failed_page_among_pages_at_once_stops_the_folder_there() {
+    let http = Scripted::default();
+    let mut backend = connect_with_get_limit(&http, 25);
+    http.push(200, &summary_page(&span(40, 16), 40, 0));
+    http.push(500, b"");
+    http.push(200, &summary_page(&span(10, 1), 40, 30));
+    let ask = PageAsk {
+        mailbox: RemoteMailboxId("a".into()),
+        cursor: None,
+        pages: 3,
+    };
+    let listed = now(backend.list_pages(std::slice::from_ref(&ask), 500));
+    assert_eq!(listed.requests, 3);
+    let pages = listed.mailboxes.into_iter().next().unwrap().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].page.next.as_ref().unwrap().0, "1795165216:1");
+
+    http.push(500, b"");
+    http.push(200, &summary_page(&span(25, 1), 40, 15));
+    let listed = now(backend.list_pages(&[PageAsk { pages: 2, ..ask }], 500));
+    assert!(listed.mailboxes[0].is_err());
 }

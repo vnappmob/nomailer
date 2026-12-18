@@ -5,13 +5,13 @@
 //! branches on the backend's capabilities, never on its protocol
 //! (invariant 5).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::backend::mail::{
     ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError, MailboxRole,
-    PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope,
-    SyncScopeKind, SyncToken,
+    PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed,
+    SyncScope, SyncScopeKind, SyncToken,
 };
 use crate::model::{AccountId, EmailId, Mailbox, MailboxId, OperationKind, OperationState};
 use crate::shell::Store;
@@ -825,6 +825,312 @@ pub async fn backfill_step<B: MailBackend, S: Store>(
         stored,
         done,
     })
+}
+
+/// Most mailboxes one call of [`backfill_pages`] lists.
+pub const PAGES_MAILBOXES: usize = 4;
+
+/// What [`backfill_pages`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PagesStep {
+    /// Pages of these mailboxes were listed, in [`backfill_order`], each
+    /// with whether it is now listed to the end; `stored` summaries the
+    /// store lacked were stored, with `requests` requests.
+    More {
+        mailboxes: Vec<(MailboxId, bool)>,
+        stored: usize,
+        requests: u32,
+    },
+    /// As [`BackfillStep::Done`].
+    Done,
+    /// As [`BackfillStep::Waiting`].
+    Waiting,
+}
+
+/// [`backfill_step`] for a backend that [`MailBackend::lists_pages_at_once`]
+/// (card perf-08): `waves` rounds of up to `pages` pages each, given to the
+/// incomplete mailboxes in [`backfill_order`] (at most [`PAGES_MAILBOXES`]
+/// a round, only the first with `first_only`), each as many as it still
+/// seems to need by its server total and stored count. A round's
+/// summaries are stored in one store call while the next round's requests
+/// are in flight, then its mailboxes' new places. A mailbox whose listing
+/// failed keeps its place and is not asked again in this call; the call
+/// fails only when nothing was listed.
+///
+/// # Errors
+///
+/// As [`backfill_step`].
+pub async fn backfill_pages<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    focus: Option<MailboxId>,
+    pages: u32,
+    waves: u32,
+    first_only: bool,
+) -> Result<PagesStep, SyncError> {
+    if !backend.capabilities().list_ids || backend.downloads_mail() {
+        return Err(SyncError::Unsupported("listing ids"));
+    }
+    let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
+    if stored.mail_state.is_none() {
+        return Ok(PagesStep::Waiting);
+    }
+    let mailboxes = store.mailboxes(account)?;
+    let views: HashSet<RemoteMailboxId> = backend.views().await?.into_iter().collect();
+    let order: Vec<&Mailbox> = backfill_order(&mailboxes, focus)
+        .into_iter()
+        .filter_map(|id| mailboxes.iter().find(|m| m.id == id))
+        .filter(|m| !views.contains(&m.remote_id))
+        .collect();
+    if order.is_empty() {
+        mirror_views(store, account, &views)?;
+        return Ok(PagesStep::Done);
+    }
+    let counts: HashMap<MailboxId, u32> =
+        store.mailbox_stored_counts(account)?.into_iter().collect();
+    let threads = backend.capabilities().server_threads;
+    let mut known: HashSet<RemoteMailboxId> =
+        mailboxes.iter().map(|m| m.remote_id.clone()).collect();
+    // Where each mailbox stands in this call: its cursor, whether it is
+    // done or failed, and the ids listed so far.
+    let mut state: HashMap<MailboxId, Place> = order
+        .iter()
+        .map(|m| {
+            (
+                m.id,
+                Place {
+                    cursor: m.backfill_cursor.clone(),
+                    done: false,
+                    failed: false,
+                    listed: counts.get(&m.id).copied().unwrap_or(0),
+                },
+            )
+        })
+        .collect();
+    let mut touched: Vec<(MailboxId, bool)> = Vec::new();
+    let mut seen: HashSet<RemoteEmailId> = HashSet::new();
+    let mut requests: u32 = 0;
+    let mut stored_count = 0;
+    let mut failure: Option<MailError> = None;
+    let mut pending: Option<Wave> = None;
+    for _ in 0..waves.max(1) {
+        let targets = plan(&order, &state, pages.max(1), first_only);
+        if targets.is_empty() {
+            break;
+        }
+        let asks: Vec<PageAsk> = targets.iter().map(|(_, a)| a.clone()).collect();
+        let fetch = backend.list_pages(&asks, BACKFILL_PAGE);
+        // The previous round is stored while this one's requests run,
+        // unless storing it needs a request of its own.
+        let listed = match pending.take() {
+            Some(wave) => {
+                let (listed, written) = crate::join::join2(fetch, async {
+                    write_wave(store, account, &known, threads, &wave).map(|ok| (ok, wave))
+                })
+                .await;
+                let (ok, wave) = written?;
+                if !ok {
+                    store_summaries(backend, store, account, &mut known, &wave.summaries).await?;
+                    finish_wave(store, account, &wave)?;
+                }
+                stored_count += wave.summaries.len();
+                listed
+            }
+            None => fetch.await,
+        };
+        requests = requests.saturating_add(listed.requests);
+        let mut wave = Wave::default();
+        for ((target, ask), result) in targets.iter().zip(listed.mailboxes) {
+            let place = state.entry(*target).or_default();
+            let got = match result {
+                Ok(got) => got,
+                // As in `backfill_step`: start again at the newest.
+                Err(MailError::InvalidReference(_)) if ask.cursor.is_some() => {
+                    place.cursor = None;
+                    place.failed = true;
+                    wave.places.push((*target, None, false));
+                    continue;
+                }
+                Err(e) => {
+                    place.failed = true;
+                    failure.get_or_insert(e);
+                    continue;
+                }
+            };
+            let Some(last) = got.last() else {
+                place.failed = true;
+                continue;
+            };
+            let next = last.page.next.clone().map(|c| c.0);
+            for page in &got {
+                place.listed = place
+                    .listed
+                    .saturating_add(u32::try_from(page.page.ids.len()).unwrap_or(u32::MAX));
+                let missing: HashSet<RemoteEmailId> = store
+                    .missing_remote_ids(account, &page.page.ids)?
+                    .into_iter()
+                    .filter(|id| !seen.contains(id))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                match &page.summaries {
+                    Some(sums) => wave
+                        .summaries
+                        .extend(sums.iter().filter(|e| missing.contains(&e.id)).cloned()),
+                    None => {
+                        let ids: Vec<RemoteEmailId> = page
+                            .page
+                            .ids
+                            .iter()
+                            .filter(|id| missing.contains(*id))
+                            .cloned()
+                            .collect();
+                        requests = requests.saturating_add(1);
+                        wave.summaries.extend(backend.get_emails(&ids).await?);
+                    }
+                }
+                seen.extend(missing);
+            }
+            place.done = next.is_none();
+            place.cursor.clone_from(&next);
+            wave.places.push((*target, next, place.done));
+        }
+        for (id, _, done) in &wave.places {
+            match touched.iter_mut().find(|(t, _)| t == id) {
+                Some(t) => t.1 |= *done,
+                None => touched.push((*id, *done)),
+            }
+        }
+        pending = Some(wave);
+    }
+    if let Some(wave) = pending {
+        if !write_wave(store, account, &known, threads, &wave)? {
+            store_summaries(backend, store, account, &mut known, &wave.summaries).await?;
+            finish_wave(store, account, &wave)?;
+        }
+        stored_count += wave.summaries.len();
+    }
+    if touched.is_empty() {
+        return Err(failure
+            .unwrap_or_else(|| MailError::Protocol("no page was listed".into()))
+            .into());
+    }
+    if touched.iter().any(|(_, done)| *done) {
+        mirror_views(store, account, &views)?;
+    }
+    Ok(PagesStep::More {
+        mailboxes: touched,
+        stored: stored_count,
+        requests,
+    })
+}
+
+/// Where a mailbox stands during [`backfill_pages`].
+#[derive(Debug, Default)]
+struct Place {
+    cursor: Option<String>,
+    done: bool,
+    failed: bool,
+    /// Ids stored or listed so far, to guess the pages still needed.
+    listed: u32,
+}
+
+/// One round of [`backfill_pages`]: the summaries the store lacked, then
+/// each mailbox's new place.
+#[derive(Debug, Default)]
+struct Wave {
+    summaries: Vec<EmailSummary>,
+    places: Vec<(MailboxId, Option<String>, bool)>,
+}
+
+/// The pages of the next round: in `order`, the mailboxes not done and not
+/// failed, each as many pages as it seems to need, `pages` in all.
+fn plan(
+    order: &[&Mailbox],
+    state: &HashMap<MailboxId, Place>,
+    pages: u32,
+    first_only: bool,
+) -> Vec<(MailboxId, PageAsk)> {
+    let mut left = pages;
+    let mut targets = Vec::new();
+    for m in order {
+        let Some(place) = state.get(&m.id) else {
+            continue;
+        };
+        if place.done || place.failed {
+            if first_only {
+                break;
+            }
+            continue;
+        }
+        if left == 0 || targets.len() == PAGES_MAILBOXES {
+            break;
+        }
+        let needed = m.total.map_or(1, |total| {
+            total
+                .saturating_sub(place.listed)
+                .div_ceil(BACKFILL_PAGE)
+                .max(1)
+        });
+        let n = needed.min(left);
+        left -= n;
+        targets.push((
+            m.id,
+            PageAsk {
+                mailbox: m.remote_id.clone(),
+                cursor: place.cursor.clone().map(PageCursor),
+                pages: n,
+            },
+        ));
+        if first_only {
+            break;
+        }
+    }
+    targets
+}
+
+/// Stores a round of [`backfill_pages`] without a request: `false`, with
+/// nothing written, when its summaries name a mailbox not in `known` or
+/// hold templates, which [`store_summaries`] must sort out.
+fn write_wave<S: Store>(
+    store: &S,
+    account: AccountId,
+    known: &HashSet<RemoteMailboxId>,
+    server_threads: bool,
+    wave: &Wave,
+) -> Result<bool, SyncError> {
+    let plain = wave.summaries.iter().all(|e| {
+        !e.keywords
+            .iter()
+            .any(|k| k.as_str() == crate::templates::KEYWORD)
+            && e.mailboxes.iter().all(|m| known.contains(m))
+    });
+    if !plain {
+        return Ok(false);
+    }
+    if !wave.summaries.is_empty() {
+        store.upsert_emails(account, &wave.summaries)?;
+        if !server_threads {
+            crate::thread::thread_pending(store, account)?;
+        }
+    }
+    finish_wave(store, account, wave)?;
+    Ok(true)
+}
+
+/// After a round's summaries: pending changes applied again, then the new
+/// places, written after the summaries as in [`backfill_step`].
+fn finish_wave<S: Store>(store: &S, account: AccountId, wave: &Wave) -> Result<(), SyncError> {
+    if !wave.summaries.is_empty() {
+        // A message the user moved or changed keeps the change's effect.
+        reapply_pending(store, account)?;
+    }
+    for (id, cursor, done) in &wave.places {
+        store.set_mailbox_backfill(*id, cursor.as_deref(), *done)?;
+    }
+    Ok(())
 }
 
 /// The account's mailboxes whose header backfill is not done, in the order

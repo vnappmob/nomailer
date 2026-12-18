@@ -22,9 +22,9 @@ use std::task::{Context, Poll, Waker};
 
 use nomailer_core::backend::mail::{
     ChangeTracking, Changes, ChangesOutcome, EmailAddress, EmailChange, EmailPage, EmailSummary,
-    IdCount, IdPage, Keyword, MailBackend, MailCapabilities, MailError, MailboxChange, MailboxRole,
-    PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope,
-    SyncScopeKind, SyncToken,
+    IdCount, IdPage, Keyword, ListedPage, ListedPages, MailBackend, MailCapabilities, MailError,
+    MailboxChange, MailboxRole, PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox,
+    RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::backend::submit::{
     OutgoingReport, RemoteIdentity, RemoteIdentityId, WriteCheckpoint,
@@ -45,7 +45,10 @@ use nomailer_core::rules::{Condition, Disposition, Field, Rule};
 use nomailer_core::shell::persistence::{BodyPolicy, BodyQuery, Eviction};
 use nomailer_core::shell::{BackgroundConditions, UnknownConditions};
 use nomailer_core::shell::{Clock, Store};
-use nomailer_core::sync::{BackfillStep, backfill_order, backfill_step, raw_message, sync_account};
+use nomailer_core::sync::{
+    BackfillStep, PagesStep, backfill_order, backfill_pages, backfill_step, raw_message,
+    sync_account,
+};
 
 /// Generates one `#[test]` per check, each with a store made by `$make`.
 #[macro_export]
@@ -130,6 +133,8 @@ macro_rules! conformance {
             removed_counts_only_rows_the_store_held,
             unread_counts_keep_pending_changes_through_a_sync,
             backfill_fills_every_folder_in_order_and_resumes,
+            backfill_in_rounds_fills_several_folders_at_once,
+            backfill_pages_with_summaries_stop_at_a_failed_page,
             backfill_skips_what_is_gone_and_restarts_a_stale_cursor,
             backfill_starts_again_after_a_reset,
             backfilled_pages_keep_queued_changes,
@@ -4398,6 +4403,15 @@ struct Paged {
     remove_before: Vec<(usize, RemoteEmailId)>,
     /// The state `count_ids` reports its count at.
     state: String,
+    /// Lists pages at once with their summaries (card perf-08).
+    at_once: bool,
+    /// Pages asked of `list_pages`: the mailbox and the pages asked.
+    asked: Vec<(String, u32)>,
+    /// `list_pages` fails the page of this mailbox that is the n-th it
+    /// lists (from 0) over all its calls.
+    fail_page: Option<(String, usize)>,
+    /// Pages `list_pages` listed so far.
+    pages_listed: usize,
 }
 
 impl Paged {
@@ -4434,6 +4448,10 @@ impl Paged {
             seconds: false,
             remove_before: Vec::new(),
             state: "s1".into(),
+            at_once: false,
+            asked: Vec::new(),
+            fail_page: None,
+            pages_listed: 0,
         }
     }
 
@@ -4536,6 +4554,55 @@ impl MailBackend for Paged {
         let mut page = self.list_page(mailbox, cursor)?;
         page.ids.retain(|id| !self.hidden.contains(id));
         Ok(page)
+    }
+
+    fn lists_pages_at_once(&self) -> bool {
+        self.at_once
+    }
+
+    async fn list_pages(&mut self, asks: &[PageAsk], limit: u32) -> ListedPages {
+        let mut mailboxes = Vec::new();
+        let mut requests = 0;
+        for ask in asks {
+            self.asked.push((ask.mailbox.0.clone(), ask.pages));
+            let mut cursor = ask.cursor.clone();
+            let mut pages = Vec::new();
+            let mut failed = None;
+            for _ in 0..ask.pages {
+                if self.fail_page.as_ref() == Some(&(ask.mailbox.0.clone(), self.pages_listed)) {
+                    failed = Some(MailError::Protocol("a page failed".into()));
+                    break;
+                }
+                let page = self
+                    .list_ids(&ask.mailbox, cursor.as_ref(), limit)
+                    .await
+                    .unwrap();
+                cursor.clone_from(&page.next);
+                let end = page.next.is_none();
+                let summaries = self.at_once.then(|| {
+                    self.inner
+                        .emails
+                        .iter()
+                        .filter(|e| page.ids.contains(&e.id))
+                        .cloned()
+                        .collect()
+                });
+                requests += 1;
+                self.pages_listed += 1;
+                pages.push(ListedPage { page, summaries });
+                if end {
+                    break;
+                }
+            }
+            mailboxes.push(match failed {
+                Some(e) if pages.is_empty() => Err(e),
+                _ => Ok(pages),
+            });
+        }
+        ListedPages {
+            requests,
+            mailboxes,
+        }
     }
 
     async fn count_ids(&mut self, mailbox: &RemoteMailboxId) -> Result<IdCount, MailError> {
@@ -4689,6 +4756,110 @@ pub fn backfill_fills_every_folder_in_order_and_resumes<S: Store>(store: &S) {
     assert_eq!(
         now(backfill_step(&mut backend, store, account, Some(inbox))).unwrap(),
         BackfillStep::Done
+    );
+}
+
+/// The header backfill several pages at a time (card perf-08): each round
+/// gives the pages to the folders in the order of D49, the summaries the
+/// store lacks are stored (fetched once although listed by two folders),
+/// each folder keeps its own place, and with `first_only` only the first
+/// folder is listed.
+pub fn backfill_in_rounds_fills_several_folders_at_once<S: Store>(store: &S) {
+    let mut emails: Vec<EmailSummary> = (0..5)
+        .map(|i| email(&format!("in{i}"), &["a"], Some(100 + i), i % 2 == 0))
+        .collect();
+    emails.push(email("both", &["a", "p"], Some(50), true));
+    emails.push(email("sent1", &["s"], Some(60), true));
+    emails.push(email("proj1", &["p"], Some(70), false));
+    emails.push(email("bin1", &["t"], Some(80), true));
+    let mut backend = Paged::new(emails, 2);
+    let account = backfill_account(store, &backend);
+    store
+        .upsert_emails(account, &[backend.inner.emails[4].clone()])
+        .unwrap();
+    let [inbox, sent, projects, trash] = mailbox_ids(store, account, &["a", "s", "p", "t"])[..]
+    else {
+        unreachable!()
+    };
+
+    // Only the first folder: two rounds of one page of the Inbox (each
+    // folder seems to need one page by its total).
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        3,
+        2,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(
+        step,
+        PagesStep::More {
+            mailboxes: vec![(inbox, false)],
+            stored: 3,
+            // Two listings and two gets of the missing summaries.
+            requests: 4,
+        }
+    );
+    assert_eq!(
+        store
+            .mailbox(inbox)
+            .unwrap()
+            .unwrap()
+            .backfill_cursor
+            .as_deref(),
+        Some("at:4")
+    );
+
+    // Every folder: the Inbox's last page, Sent, Projects and Deleted
+    // Items in the first round; nothing is left for a second.
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        4,
+        2,
+        false,
+    ))
+    .unwrap();
+    let PagesStep::More {
+        mailboxes, stored, ..
+    } = step
+    else {
+        panic!("{step:?}")
+    };
+    assert_eq!(
+        mailboxes,
+        [(inbox, true), (sent, true), (projects, true), (trash, true)]
+    );
+    // in0, sent1, proj1, both and bin1; "both" is listed twice, fetched once.
+    assert_eq!(stored, 5);
+    let fetched: Vec<&RemoteEmailId> = backend.got.iter().flatten().collect();
+    assert_eq!(fetched.iter().filter(|id| ***id == rid("both")).count(), 1);
+    let mut counts = store.mailbox_stored_counts(account).unwrap();
+    counts.sort();
+    let mut expected = vec![(inbox, 6), (sent, 1), (projects, 2), (trash, 1)];
+    expected.sort();
+    assert_eq!(counts, expected);
+    for m in store.mailboxes(account).unwrap() {
+        assert!(m.backfill_done, "{}", m.name);
+    }
+    assert!(store.operations(account).unwrap().is_empty());
+    assert_eq!(
+        now(backfill_pages(
+            &mut backend,
+            store,
+            account,
+            None,
+            4,
+            2,
+            false
+        ))
+        .unwrap(),
+        PagesStep::Done
     );
 }
 
@@ -8697,4 +8868,85 @@ pub fn earlier_refused_changes_are_never_retried_after_a_rebuild<S: Store + PimS
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].last_error.as_deref(), Some(NOT_MADE));
     assert!(queue::retry_change(store, &TestClock, account, op).is_err());
+}
+
+/// Pages listed at once with their summaries (card perf-08): never more
+/// pages than asked for, a page that failed stops its folder there (the
+/// pages after it are dropped and the cursor stays at the page before it),
+/// the next step continues from that cursor without a message lost or
+/// stored twice, and a folder whose first page failed keeps its place.
+pub fn backfill_pages_with_summaries_stop_at_a_failed_page<S: Store>(store: &S) {
+    let emails: Vec<EmailSummary> = (0..7)
+        .map(|i| email(&format!("in{i}"), &["a"], Some(100 + i), false))
+        .collect();
+    let mut backend = Paged::new(emails, 1);
+    backend.at_once = true;
+    let account = backfill_account(store, &backend);
+    let [inbox] = mailbox_ids(store, account, &["a"])[..] else {
+        unreachable!()
+    };
+    let place = |store: &S| store.mailbox(inbox).unwrap().unwrap().backfill_cursor;
+
+    // The third page fails: two pages are stored, the cursor is after them.
+    backend.fail_page = Some(("a".into(), 2));
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        4,
+        4,
+        true,
+    ))
+    .unwrap();
+    let PagesStep::More {
+        mailboxes, stored, ..
+    } = step
+    else {
+        panic!("{step:?}")
+    };
+    assert_eq!(mailboxes, [(inbox, false)]);
+    assert_eq!(stored, 2);
+    assert_eq!(place(store).as_deref(), Some("at:2"));
+    assert!(backend.asked.iter().all(|(_, pages)| *pages <= 4));
+
+    // The first page fails: the step fails and nothing moves.
+    backend.fail_page = Some(("a".into(), backend.pages_listed));
+    assert!(
+        now(backfill_pages(
+            &mut backend,
+            store,
+            account,
+            None,
+            4,
+            1,
+            true
+        ))
+        .is_err()
+    );
+    assert_eq!(place(store).as_deref(), Some("at:2"));
+    assert_eq!(store.mailbox_stored_counts(account).unwrap(), [(inbox, 2)]);
+
+    // The failure is over: the rest follows, each message stored once.
+    backend.fail_page = None;
+    let step = now(backfill_pages(
+        &mut backend,
+        store,
+        account,
+        None,
+        4,
+        6,
+        true,
+    ))
+    .unwrap();
+    let PagesStep::More {
+        mailboxes, stored, ..
+    } = step
+    else {
+        panic!("{step:?}")
+    };
+    assert_eq!(mailboxes, [(inbox, true)]);
+    assert_eq!(stored, 5);
+    assert_eq!(store.mailbox_stored_counts(account).unwrap(), [(inbox, 7)]);
+    assert!(store.mailbox(inbox).unwrap().unwrap().backfill_done);
 }
