@@ -252,7 +252,7 @@
       qa.log.length = 0;
       qa.console.length = 0;
       qa.errors.length = 0;
-      return { ...stats, dom: document.getElementsByTagName("*").length, frames: document.getElementsByTagName("iframe").length };
+      return { ...stats, listeners: window.__nomailerStub.listenerCount(), dom: document.getElementsByTagName("*").length, frames: document.getElementsByTagName("iframe").length };
     },
   };
 })();

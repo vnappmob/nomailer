@@ -320,6 +320,7 @@ pub fn run(handle: &AppHandle) {
             Ok(stats) => {
                 done += step;
                 dom = stats["dom"].as_u64().unwrap_or(0);
+                println!("SOAK ui stub subscriptions held: {}", stats["listeners"]);
                 if done == step {
                     println!("SOAK ui stats after the first chunk: {stats}");
                 }
