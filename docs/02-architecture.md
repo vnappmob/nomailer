@@ -3453,6 +3453,10 @@ The notice of D52 says how many references were blocked, not why that matters. O
 
 Card qa-01, decision D35. The maintainers do not run manual checklists; the running app is checked by automated tests that run in the background on a developer's Mac, while the developer keeps working. Nothing in them shows a window, takes focus, sends input to the screen or opens a browser. Two layers:
 
+### Memory soak (card perf-11)
+
+Two opt-in tests repeat heavy use and fail when memory keeps growing: `soak_core` (`crates/store-sqlite/tests/soak_core.rs`) and the soak mode of `shell_ui` (`NOMAILER_SOAK_UI=1`, `apps/desktop/tests/shell_ui/soak.rs`), which runs the stub-bridge UI in one hidden window of the real WKWebView and samples the footprint of the WebContent, GPU and Networking processes with the kernel's `phys_footprint`. Method, pass rule and results are in `docs/08-performance.md`, "Memory under repeated use". They are not part of `scripts/ci.sh`.
+
 ### Shell checks in a real WKWebView (`apps/desktop/tests/shell.rs`)
 
 A test binary with its own `main` (`harness = false`), because AppKit needs the main thread. It starts a Tauri app with the shell's navigation plugin (`native.rs`) and menu bar (`menu.rs`), compiled in with `#[path]` and a few stub modules, windows created with `visible(false)` and `focused(false)`, and the activation policy "prohibited" (no Dock icon, no menu bar, never active). It checks:
