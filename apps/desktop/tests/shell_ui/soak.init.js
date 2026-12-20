@@ -153,7 +153,7 @@
 
   // Weak references to what a round creates and the app should let go of;
   // after a collection `alive()` says how many are still held.
-  const tracked = { composer: [], frame: [], to: [], calendar: [], contacts: [] };
+  const tracked = { composer: [], frame: [], to: [], calendar: [], contacts: [], bars: [], barButtons: [] };
   const seen = new WeakSet();
   const track = (kind, el) => {
     if (el && !seen.has(el)) {
@@ -166,7 +166,7 @@
     const mailFolders = [1, 3, 4, 6, 5];
     // Switch folders.
     const f = mailFolders[i % mailFolders.length];
-    if (only && only.length === 1 && (only[0] === "hop" || only[0] === "control")) {
+    if (only && !only.includes("open") && (only.includes("hop") || only.includes("control"))) {
       stats.folders++;
     } else {
     await qa.wait(() => hasFolder(f), `folder ${f}`);
@@ -209,6 +209,10 @@
       const b = await qa.wait(() => railButton(i % 2 === 0 ? "Calendar" : "Contacts"), "rail hop");
       b.click();
       await settle(120);
+      for (const bar of qa.all("[role=toolbar]")) {
+        track("bars", bar);
+        for (const b of qa.all("button", bar)) track("barButtons", b);
+      }
       stats.modules++;
     }
     const visits = ["modules", "calendar", "contacts"].filter(on);
@@ -264,10 +268,49 @@
     }
   }
 
+  // Counts listeners that are added and not removed, by target and type, to find what a module leaves behind.
+  const live = new Map();
+  const everyEntry = [];
+  // Opt-in (token `listeners`): the records it keeps hold the listeners' closures and so keep detached elements alive, which looks like a leak in the app.
+  if (only?.includes("listeners")) {
+    const entries = new WeakMap();
+    const add = EventTarget.prototype.addEventListener;
+    const remove = EventTarget.prototype.removeEventListener;
+    const label = (t) => (t === window ? "window" : t === document ? "document" : t instanceof Element ? `<${t.tagName.toLowerCase()}>` : t.constructor.name);
+    const capture = (o) => (typeof o === "boolean" ? o : !!(o && o.capture));
+    EventTarget.prototype.addEventListener = function (type, fn, opts) {
+      if (fn) {
+        let list = entries.get(this);
+        if (!list) entries.set(this, (list = []));
+        if (!list.some((e) => e.type === type && e.fn === fn && e.c === capture(opts))) {
+          const entry = { type, fn, c: capture(opts), ref: new WeakRef(this), key: `${label(this)} ${type}`, dead: false };
+          list.push(entry);
+          everyEntry.push(entry);
+        }
+      }
+      return add.call(this, type, fn, opts);
+    };
+    EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+      const list = entries.get(this);
+      const at = list ? list.findIndex((e) => e.type === type && e.fn === fn && e.c === capture(opts)) : -1;
+      if (at >= 0) {
+        list[at].dead = true;
+        list.splice(at, 1);
+      }
+      return remove.call(this, type, fn, opts);
+    };
+  }
   window.soak = {
     stats,
     alive() {
       const out = {};
+      const held = new Map();
+      for (let i = everyEntry.length - 1; i >= 0; i--) {
+        const e = everyEntry[i];
+        if (e.dead || e.ref.deref() === undefined) everyEntry.splice(i, 1);
+        else held.set(e.key, (held.get(e.key) ?? 0) + 1);
+      }
+      out.listenersOnLiveTargets = [...held].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, n]) => `${k}=${n}`).join(" | ");
       for (const [k, list] of Object.entries(tracked)) out[k] = [list.length, list.filter((r) => r.deref() !== undefined).length];
       return out;
     },
@@ -282,7 +325,7 @@
       qa.log.length = 0;
       qa.console.length = 0;
       qa.errors.length = 0;
-      return { ...stats, listeners: window.__nomailerStub.listenerCount(), dom: document.getElementsByTagName("*").length, frames: document.getElementsByTagName("iframe").length };
+      return { ...stats, listeners: window.__nomailerStub.listenerCount(), live: [...live].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, n]) => `${k}=${n}`).join(" | "), dom: document.getElementsByTagName("*").length, frames: document.getElementsByTagName("iframe").length };
     },
   };
 })();
