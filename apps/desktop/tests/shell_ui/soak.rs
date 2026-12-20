@@ -266,6 +266,11 @@ pub fn run(handle: &AppHandle) {
     let only = std::env::var("NOMAILER_SOAK_ONLY")
         .map(|v| format!("window.__soakOnly = {};\n", serde_json::json!(v)))
         .unwrap_or_default();
+    // Fewer contacts, to find what in the module grows (NOMAILER_SOAK_CONTACT_ROWS).
+    let only = match std::env::var("NOMAILER_SOAK_CONTACT_ROWS") {
+        Ok(n) if n.parse::<u32>().is_ok() => format!("{only}window.__soakContactRows = {n};\n"),
+        _ => only,
+    };
     let window = open(handle, "index.html", &format!("{only}{}", include_str!("soak.init.js")));
     let ready = wait_for(
         &window,

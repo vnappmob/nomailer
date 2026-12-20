@@ -109,7 +109,7 @@
     }
     return out;
   };
-  const contacts = Array.from({ length: 600 }, (_, i) => ({
+  const contacts = Array.from({ length: window.__soakContactRows ?? 600 }, (_, i) => ({
     id: 1000 + i,
     name: `Contact ${String(i).padStart(3, "0")} Example`,
     given: `Contact${i}`,
@@ -166,9 +166,13 @@
     const mailFolders = [1, 3, 4, 6, 5];
     // Switch folders.
     const f = mailFolders[i % mailFolders.length];
+    if (only && only.length === 1 && (only[0] === "hop" || only[0] === "control")) {
+      stats.folders++;
+    } else {
     await qa.wait(() => hasFolder(f), `folder ${f}`);
     hasFolder(f).click();
     await qa.wait(() => qa.all("button.row").length > 0, "rows");
+    }
     stats.folders++;
     if (on("open")) {
     // Open a message (different ones; a third carry a remote image).
@@ -185,6 +189,28 @@
     if (qa.q("iframe.body") && qa.q("iframe.body").contentDocument && qa.q("iframe.body").contentDocument.body.childElementCount > 0) stats.rendered++;
     }
     // Mail, Calendar, Contacts, Mail.
+    // `control` builds and removes a page-sized tree with no app code, to see what WebKit does on its own in a hidden window.
+    if (on("control")) {
+      const root = document.createElement("div");
+      for (let k = 0; k < 600; k++) {
+        const s = document.createElement("div");
+        s.style.cssText = "display:flex;padding:2px;border:1px solid #ccc";
+        s.innerHTML = `<span>Row ${k}</span><span style="color:#555">preview ${k}</span><button>go</button>`;
+        s.addEventListener("click", () => {});
+        root.appendChild(s);
+      }
+      document.body.appendChild(root);
+      await settle(60);
+      root.remove();
+      stats.modules++;
+    }
+    // `hop` alternates Calendar and Contacts and never returns to Mail (to tell the module's own cost from the return to the list).
+    if (on("hop")) {
+      const b = await qa.wait(() => railButton(i % 2 === 0 ? "Calendar" : "Contacts"), "rail hop");
+      b.click();
+      await settle(120);
+      stats.modules++;
+    }
     const visits = ["modules", "calendar", "contacts"].filter(on);
     if (visits.length > 0 && (only !== null || i % 4 === 0)) {
       const tour = visits.includes("modules") ? ["Calendar", "Contacts"] : [visits.includes("calendar") ? "Calendar" : "Contacts"];
@@ -246,7 +272,11 @@
       return out;
     },
     async chunk(n) {
-      for (let k = 0; k < n; k++) await round(stats.rounds++);
+      for (let k = 0; k < n; k++) {
+        await round(stats.rounds++);
+        // The stub keeps every call with its arguments (handlers close over components); drop them each round.
+        if (window.__soakKeepCalls !== true) window.__nomailerStub.calls.length = 0;
+      }
       // The harness's own records would grow with every call; the app's must not.
       window.__nomailerStub.calls.length = 0;
       qa.log.length = 0;
