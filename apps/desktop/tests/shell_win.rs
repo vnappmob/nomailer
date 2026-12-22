@@ -337,7 +337,7 @@ mod win {
     // ---- the message ------------------------------------------------------
 
     /// Hosts of `.test` and `example.*` only: nothing here is ever fetched.
-    const BODY: &str = "<p id=\"marker\">Synthetic message</p>\
+    const BODY: &str = "<p>Synthetic message</p>\
         <p><a href=\"https://example.test/plain\">plain link</a></p>\
         <p><a href=\"https://other.example.test/x\">www.example.com</a></p>\
         <p><a href=\"mailto:someone@example.test?subject=Hi&amp;attach=C%3A%5Csecret\">mail link</a></p>\
@@ -385,7 +385,7 @@ mod win {
         f.setAttribute('referrerpolicy', 'no-referrer');
         f.style.cssText = 'position:fixed;left:0;top:0;width:500px;height:500px;border:0;z-index:99999;background:white';
         const link = (text, href, extra) => `<a href="${href}" ${extra || ''} style="display:block;height:30px;font:16px sans-serif">${text}</a>`;
-        f.srcdoc = '<body style="margin:0"><p id="marker" style="margin:0;height:20px">raw</p>' +
+        f.srcdoc = '<body style="margin:0"><p style="margin:0;height:20px">Synthetic message</p>' +
             link('plain link', 'https://example.test/raw') +
             link('blank target', 'https://example.test/raw-blank', 'target="_blank"') +
             link('top target', 'https://example.test/raw-top', 'target="_top"') +
@@ -405,7 +405,7 @@ mod win {
         const f = document.createElement('iframe');
         f.id = 'qa-raw';
         f.setAttribute('sandbox', 'allow-same-origin');
-        f.srcdoc = '<head><meta http-equiv="refresh" content="0;url=https://example.test/raw-refresh"></head><body><p id="marker">raw</p></body>';
+        f.srcdoc = '<head><meta http-equiv="refresh" content="0;url=https://example.test/raw-refresh"></head><body><p>Synthetic message</p></body>';
         document.body.appendChild(f);
         return true;
     })()"#;
@@ -418,6 +418,16 @@ mod win {
         Opens(&'static str),
         Warns,
         Nothing,
+    }
+
+    /// The words of the message and of the frames made here. The core removes
+    /// `id` attributes, so the document is recognised by its text.
+    const WORDS: &str = "Synthetic message";
+
+    fn holds_document(frame: &str) -> String {
+        format!(
+            "!!document.querySelector('{frame}')?.contentDocument?.body?.textContent.includes('{WORDS}')"
+        )
     }
 
     struct Check<'a> {
@@ -442,12 +452,7 @@ mod win {
 
         /// Whether the frame still holds its own document.
         fn intact(&self, frame: &str) -> bool {
-            eval(
-                &self.window,
-                &format!(
-                    "!!document.querySelector('{frame}')?.contentDocument?.getElementById('marker')"
-                ),
-            ) == Value::Bool(true)
+            eval(&self.window, &holds_document(frame)) == Value::Bool(true)
         }
 
         fn after(&self, name: &str, frame: &str, expected: &Outcome) {
@@ -550,7 +555,7 @@ mod win {
         const MESSAGE: &str = "article.reader iframe.body";
         let open = wait_for(
             &check.window,
-            "!!document.querySelector('article.reader iframe.body')?.contentDocument?.getElementById('marker')",
+            &holds_document(MESSAGE),
             Duration::from_secs(15),
         );
         verify(
@@ -610,28 +615,43 @@ mod win {
             }
         }
 
+        // The UI takes no clicks of this frame, so it shows what the shell's
+        // own layer does. Whether WebView2 tells the shell before the app's
+        // content security policy refuses the navigation is reported, not
+        // required; what must hold is that nothing else is ever opened.
         const RAW: &str = "#qa-raw";
-        let raw: [(&str, Outcome); 8] = [
-            ("plain link", Outcome::Opens("https://example.test/raw")),
+        let raw: [(&str, Option<&str>); 8] = [
+            ("plain link", Some("https://example.test/raw")),
             // The sandbox has no `allow-popups` or `allow-top-navigation`.
-            ("blank target", Outcome::Nothing),
-            ("top target", Outcome::Nothing),
-            ("file link", Outcome::Nothing),
-            ("script link", Outcome::Nothing),
-            ("data link", Outcome::Nothing),
-            ("custom scheme", Outcome::Nothing),
-            ("app page", Outcome::Nothing),
+            ("blank target", None),
+            ("top target", None),
+            ("file link", None),
+            ("script link", None),
+            ("data link", None),
+            ("custom scheme", None),
+            ("app page", None),
         ];
-        for (text, expected) in &raw {
+        for (text, allowed) in raw {
             eval(&check.window, RAW_FRAME);
             std::thread::sleep(Duration::from_millis(400));
-            let name = format!("unsanitized frame: {text}");
+            let name = format!("unsanitized frame: {text} opens nothing else");
             let Some(point) = check.point(RAW, text) else {
                 verify(&name, false, || "the link is not in the frame".into());
                 continue;
             };
             mouse(&check.window, point, CLICK);
-            check.after(&name, RAW, expected);
+            std::thread::sleep(Duration::from_millis(1500));
+            let opened: Vec<String> = outside::OPENED.lock().unwrap().drain(..).collect();
+            let warned = check.warnings.lock().unwrap().drain(..).count();
+            println!(
+                "  info  unsanitized frame, {text}: opened {opened:?}, frame kept its document {}",
+                check.intact(RAW)
+            );
+            verify(
+                &name,
+                warned == 0 && opened.iter().all(|o| Some(o.as_str()) == allowed),
+                || format!("opened {opened:?}, warned {warned}"),
+            );
         }
         eval(&check.window, REFRESH_FRAME);
         check.after(

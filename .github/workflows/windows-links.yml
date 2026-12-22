@@ -24,13 +24,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The commit without the fix is checked too.
+          # The checks are run without the fix too, with an earlier commit's files.
           fetch-depth: 0
-
-      - name: How the system opens hostile addresses
-        shell: powershell
-        timeout-minutes: 5
-        run: .github/probe/url-probe.ps1
 
       - name: Install the Rust toolchain
         shell: bash
@@ -55,15 +50,14 @@ jobs:
           NOMAILER_URL_PROBE: "1"
         run: cargo test -p nomailer-desktop --test shell_win -- --nocapture
 
-      # The same checks on the checks-only commit: they must fail there.
+      # The same checks with the fix taken out: the UI as it was, and no frame
+      # events in the shell. They must fail on a plain click.
       - name: Link checks without the fix (expected to fail)
-        if: success() || failure()
         shell: bash
         run: |
-          git worktree add --detach "$RUNNER_TEMP/unfixed" a949a329
-          cd "$RUNNER_TEMP/unfixed"
-          npm --prefix ui ci
-          npm --prefix ui run build
+          git checkout a949a329 -- ui/src/lib/LinkWarningHost.svelte ui/src/lib/linkHover.ts
+          sed -i 's/watch_links(controller, Rc::new(navigate))/Ok::<(), windows::core::Error>(())/' apps/desktop/src/native/platform_win.rs
+          git diff --stat HEAD
           npm --prefix ui run build:e2e
           if cargo test -p nomailer-desktop --test shell_win -- --nocapture > result.txt 2>&1; then
             cat result.txt
@@ -71,6 +65,4 @@ jobs:
             exit 1
           fi
           grep -E '^ +(ok|FAIL|info|warn|log) |link checks' result.txt
-          grep -q '^  FAIL' result.txt
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          grep -q '^  FAIL  message: plain link, click' result.txt
