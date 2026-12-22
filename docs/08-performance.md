@@ -160,6 +160,10 @@ Before is the last release with the regression, after is the first commit with t
 | Header backfill, 50,000 summaries in all | 7.6 s | 7.8 s | +3 % |
 <!-- /perf:perf01 -->
 
+## The recording on the home page
+
+The website's home page shows a search being typed (card rel-10). It is a demonstration, not a measurement, and no number is taken from it. `scripts/record-search.mjs` makes it: the built UI with the desktop bridge runs in headless Google Chrome, and its calls go over HTTP on the loopback interface to the shell's own commands, the core and a SQLite store in a release build, with 50,000 synthetic messages of its own (`apps/desktop/src/search_recording_test.rs`). The video keeps every frame Chrome drew for as long as it was on screen. The script fails if a list on screen is not what the store returned, or if results took noticeably longer or shorter to appear with the capture than without it. What differs from the app: Chrome draws the page instead of the system webview, HTTP replaces Tauri's IPC, and there is no mail server, so the later search on the server finds nothing more. The row of search filters is folded away before the recording starts.
+
 ## What is not measured here
 
 - **The UI in the real webview.** The UI's share is guarded by `ui/e2e/large-folder.spec.ts` in Playwright's WebKit against the stub bridge, which is not the app's WKWebView. Single measurements from card perf-01 (2026-12-12, Playwright WebKit, synthetic 50,000-row folders, one run each): switching between two 50,000-row folders 23 to 36 ms from the click to the rows painted, the slowest page while scrolling through all 50,000 rows 33 ms, selecting a row 18 ms.
