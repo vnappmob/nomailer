@@ -1,0 +1,52 @@
+# Working aid for cards ux-102 and sec-06: the link checks in a real WebView2
+# window, on the one branch they are developed on.
+name: Windows links
+
+on:
+  push:
+    branches: [claude/windows-links-a77469]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-links-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  links:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: How the system opens hostile addresses
+        shell: powershell
+        timeout-minutes: 5
+        run: .github/probe/url-probe.ps1
+
+      - name: Install the Rust toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: UI install and build
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+          npm --prefix ui run build:e2e
+
+      - name: Link checks in WebView2
+        run: cargo test -p nomailer-desktop --test shell_win -- --nocapture

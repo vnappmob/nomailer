@@ -188,17 +188,7 @@ pub fn mail_link(address: &str) -> Option<Url> {
 
 /// Opens a web or mail address with the system's handler.
 pub fn open_outside(url: &Url) -> std::io::Result<()> {
-    let url = &outside_url(url);
-    let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        // `explorer` hands a URL to the registered handler without a shell,
-        // so characters in the address are not interpreted.
-        std::process::Command::new("explorer")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    command.arg(url.as_str()).spawn().map(|_| ())
+    crate::outside::launch(outside_url(url).as_str())
 }
 
 /// The plugin that applies the navigation policy and the platform settings

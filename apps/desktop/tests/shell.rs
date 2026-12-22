@@ -81,6 +81,10 @@ mod menu;
 #[allow(dead_code)]
 #[path = "../src/native.rs"]
 mod native;
+// The real one: these checks record what it runs with a fake `open`.
+#[cfg(target_os = "macos")]
+#[path = "../src/outside.rs"]
+mod outside;
 #[cfg(target_os = "macos")]
 #[path = "../src/quit_guard.rs"]
 mod quit_guard;

@@ -152,6 +152,7 @@ mod notify;
 mod oauth;
 mod oauth_sign_in;
 mod os_notify;
+mod outside;
 mod platform;
 mod push;
 mod quit;

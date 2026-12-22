@@ -147,3 +147,9 @@ harness = false
 [[test]]
 name = "shell_ui"
 harness = false
+
+# Link checks in a real WebView2 window (`tests/shell_win.rs`), Windows only;
+# it shows a window and has its own `main` for the event loop.
+[[test]]
+name = "shell_win"
+harness = false
