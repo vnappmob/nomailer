@@ -170,6 +170,8 @@ mod report;
 mod rules_arrival;
 mod runner;
 mod search;
+#[cfg(test)]
+mod search_recording_test;
 mod secrets;
 mod sharing;
 mod side_steps;
