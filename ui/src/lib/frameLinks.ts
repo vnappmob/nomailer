@@ -33,11 +33,50 @@ function clicked(event: Event): void {
   follow(href);
 }
 
-/** Takes over the link clicks of a frame's document; does nothing the second time. */
-export function guardLinks(doc: Document | null): void {
-  if (!doc || !follow || guarded.has(doc)) return;
+/** Takes over the link clicks of a frame's document, once; false when it cannot. */
+export function guardLinks(doc: Document | null): boolean {
+  if (!doc || !follow) return false;
+  if (guarded.has(doc)) return true;
   guarded.add(doc);
   // A click also stands for Enter on a focused link.
   doc.addEventListener("click", clicked, true);
   doc.addEventListener("auxclick", clicked, true);
+  return true;
+}
+
+/** How often, and for how long, a frame is looked at for its new document. */
+const LOOK_MS = 16;
+const LOOK_FOR_MS = 10_000;
+
+/**
+ * Takes over the link clicks of every document `frame` shows; returns what
+ * stops it. A new `srcdoc` replaces the document a moment later without an
+ * event the page hears (`load` waits for the message's pictures), so the frame
+ * is looked at until the new document is there, and no longer.
+ */
+export function guardFrame(frame: HTMLIFrameElement): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expect = (before: Document | null) => {
+    clearTimeout(timer);
+    if (!follow) return;
+    const until = performance.now() + LOOK_FOR_MS;
+    const look = () => {
+      const doc = frame.contentDocument;
+      if (doc !== before && doc?.URL === "about:srcdoc" && guardLinks(doc)) return;
+      if (performance.now() < until) timer = setTimeout(look, LOOK_MS);
+    };
+    look();
+  };
+  const guard = () => void guardLinks(frame.contentDocument);
+  const changes = new MutationObserver(() => expect(frame.contentDocument));
+  changes.observe(frame, { attributes: true, attributeFilter: ["srcdoc"] });
+  frame.addEventListener("load", guard);
+  frame.addEventListener("mouseenter", guard);
+  expect(null);
+  return () => {
+    clearTimeout(timer);
+    changes.disconnect();
+    frame.removeEventListener("load", guard);
+    frame.removeEventListener("mouseenter", guard);
+  };
 }
