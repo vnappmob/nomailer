@@ -44,6 +44,11 @@ mod mac {
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
+    // The memory soak of card perf-11, a file of its own.
+    mod soak {
+        include!("shell_ui/soak.rs");
+    }
+
     static RESULTS: Mutex<Vec<(String, Result<(), String>)>> = Mutex::new(Vec::new());
 
     fn record(name: &str, result: Result<(), String>) {
@@ -107,7 +112,9 @@ mod mac {
         unsafe { std::env::set_var("NOMAILER_DATA_DIR", &data) };
 
         let second_pass = std::env::var(PASS).is_ok_and(|v| v == "scroll-bars");
-        if !second_pass {
+        // The memory soak (card perf-11) replaces the checks when asked for.
+        let soak_run = std::env::var("NOMAILER_SOAK_UI").is_ok_and(|v| v == "1");
+        if !second_pass && !soak_run {
             scroll_bars_pass();
         }
 
@@ -122,7 +129,9 @@ mod mac {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if second_pass {
+                        if soak_run {
+                            soak::run(&handle);
+                        } else if second_pass {
                             scroll_bars_checks(&handle);
                         } else {
                             run(&handle);

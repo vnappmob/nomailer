@@ -45,6 +45,8 @@ interface Call {
 interface StubState {
   calls: Call[];
   emit(method: string, payload?: unknown): void;
+  /** Handlers held by subscriptions, for the memory soak (card perf-11): it must not grow with visits. */
+  listenerCount(): number;
 }
 
 type Answer = unknown;
@@ -897,6 +899,11 @@ const state: StubState = {
   calls: [],
   emit(method, payload) {
     for (const handler of listeners.get(method) ?? []) handler(payload);
+  },
+  listenerCount() {
+    let n = 0;
+    for (const set of listeners.values()) n += set.size;
+    return n;
   },
 };
 if (typeof window !== "undefined") window.__nomailerStub = state;

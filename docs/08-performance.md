@@ -161,6 +161,35 @@ Before is the last release with the regression, after is the first commit with t
 | Header backfill, 50,000 summaries in all | 7.6 s | 7.8 s | +3 % |
 <!-- /perf:perf01 -->
 
+## Memory under repeated use (card perf-11)
+
+Memory must not keep growing while the app stays open. Two opt-in soak tests repeat heavy use and fail when the footprint does not level off. Synthetic data only; no server, no network, nothing written to the application's data directory.
+
+**What is repeated and sampled.**
+
+- **Core** (`soak_core`, `crates/store-sqlite/tests/soak_core.rs`): 2,000 rounds through the core, the SQLite store (a temporary database) and a scripted in-memory backend. Each round applies an incremental sync with 5 new, 5 changed and 5 removed messages (the mailbox stays at 600 messages, so growth of the data is not mistaken for growth of the process), opens three HTML bodies (fetch, store, render), lists the three folders as conversations, queues two flag changes and runs them, and searches. The process's physical footprint (`phys_footprint`, the counter `scripts/compare-procinfo.c` reads) and the allocator's bytes in use are sampled every 100 rounds. It runs in a debug build.
+- **UI** (`NOMAILER_SOAK_UI=1` on `shell_ui`, `apps/desktop/tests/shell_ui/soak.rs`, `soak.init.js`): the built UI with the stub bridge in one hidden window of the real WKWebView, under the app's policy, on 400 messages in each of six folders, 24 HTML bodies of 1 to 40 KB with pictures and tables, 600 contacts and about 150 events a window. Each round switches folder and opens a different message; every 4th round goes Mail, Calendar, Contacts, Mail; every 5th round asks for a new message (the desktop app opens a window for it, so the stub only answers); every 3rd searches and clears. Before each sample the harness waits, asks WebKit to collect JavaScript garbage (the private `_garbageCollectJavaScriptObjectsForTesting` of the process pool, called only if present; the run says whether it was) and waits again. It then samples the footprint of the harness process, of the page's WebContent process (named through `_webProcessIdentifier`) and of the GPU and Networking services of the same owner. `NOMAILER_SOAK_ONLY=open,modules,composer,docked,search` limits the activities (`docked` is the web client's composer panel, not used by the desktop app); `NOMAILER_SOAK_ROUNDS` and `NOMAILER_SOAK_EVERY` set the length. The harness's own records (the stub's call log) are cleared every sample.
+- The page also keeps weak references to the message frames and composer editors it creates and reports, after each collection, how many are still held. This tells a JavaScript leak (objects held) from native growth (nothing held, footprint still up).
+
+**Pass rule.** After a warm-up (the first 600 rounds of the core, the first 300 of the UI) the footprint must level off: the least-squares slope of the later samples stays under the limit, and the last sample is within a stated percentage of the first after the warm-up. Limits: core, 0.5 MiB per 1,000 rounds and 5 %, set from the runs below (the footprint is flat there, so the limit is a margin for noise, not a measured drift); UI (WebContent and total), 25 MiB per 1,000 rounds and 15 %, provisional: about twice the drift of the best-behaved activity in the runs below, which the Calendar and Contacts visits exceed several times over. The UI's footprint is a sawtooth of 10 to 30 MiB around its trend, so the slope is judged over at least seven samples. Only the WebContent process and the total decide in the UI test; the others are printed. Numbers only are printed.
+
+**How to run** (macOS; the UI test needs `npm --prefix ui run build:e2e` first; both take from 1 to 70 minutes and are never part of `scripts/ci.sh`):
+
+```
+cargo test -p nomailer-store-sqlite --test soak_core -- --ignored --nocapture
+NOMAILER_SOAK_UI=1 NOMAILER_SOAK_ROUNDS=1000 NOMAILER_SOAK_EVERY=100 cargo test -p nomailer-desktop --test shell_ui
+```
+
+**Results (2026-12-20 to 2026-12-22, macOS 27.3 and 27.4, debug builds).** The UI numbers come from hidden windows with the stub bridge and synthetic data, not from the desktop app with its real bridge. Repeats of the same UI run differ by 20 MiB or more.
+
+- **Core: passes, flat.** 2,000 rounds: footprint 9.1 MiB at round 600 (after warm-up) and 8.5 MiB at round 2,000; the allocator's bytes in use stay at 3.5 MiB from round 200 to the end. A version of the loop that let the mailbox grow by three messages a round grew 4 MiB per 1,000 rounds, so the test does detect growth.
+- **UI: fails.** The WebContent process grows with use. In 1,000 rounds of the full mix it went from 170 to 328 MiB.
+- **By activity.** Opening messages adds about 13 MiB per 1,000 rounds. The larger part comes from showing and leaving Calendar and Contacts. Switching between those two 4,000 times took WebContent from 73 to 368 MiB on macOS 27.3 and from 73 to 227 MiB on 27.4, without levelling off. That is roughly 30 to 75 MiB per 1,000 switches.
+- **Where it sits.** Mostly in the Calendar's week grid (`TimeGrid`): three runs of 800 switches ended at 85 to 110 MiB with it and at 64 to 87 MiB without it. Two empty modules do not grow. No single part of the grid (hour labels, events, `ResizeObserver`, markup) explained it.
+- **What it is not.** The message frames, composer editors and Calendar roots are collected after use, the number of DOM nodes and of the stub's subscriptions stays constant, and the growth is the same without any contacts. A plain DOM tree built and removed 1,750 times does not grow. What remains is WebKit's native memory; its cause is not found.
+- **Giving it back.** With WebContent at 200 to 243 MiB, one run of each remedy: reloading the page took it to 94 MiB in 0.31 s, recreating the window to 62 MiB in 0.77 s, and clearing WebKit's memory cache returned nothing. After 1,000 more switches the first two were back at about 147 MiB. The app does none of this today.
+- **Not established.** Whether the desktop app grows at the same rate in daily use.
+
 ## The recording on the home page
 
 The website's home page shows a search being typed (card rel-10). It is a demonstration, not a measurement, and no number is taken from it. `scripts/record-search.mjs` makes it: the built UI with the desktop bridge runs in headless Google Chrome, and its calls go over HTTP on the loopback interface to the shell's own commands, the core and a SQLite store in a release build, with 50,000 synthetic messages of its own (`apps/desktop/src/search_recording_test.rs`). The video keeps every frame Chrome drew for as long as it was on screen. The script fails if a list on screen is not what the store returned, or if results took noticeably longer or shorter to appear with the capture than without it. What differs from the app: Chrome draws the page instead of the system webview, HTTP replaces Tauri's IPC, and there is no mail server, so the later search on the server finds nothing more. The row of search filters is folded away before the recording starts.
