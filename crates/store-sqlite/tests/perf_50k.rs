@@ -31,9 +31,10 @@ use nomailer_core::backend::mail::{
     RemoteEmailId, RemoteMailbox, RemoteMailboxId, SyncScope, SyncScopeKind, SyncToken,
 };
 use nomailer_core::model::{AccountId, MailboxId, NewAccount, SearchFilters};
+use nomailer_core::pending::ServerRead;
 use nomailer_core::shell::Clock;
 use nomailer_core::shell::Store;
-use nomailer_core::sync::{BackfillStep, backfill_step, reapply_pending};
+use nomailer_core::sync::{BackfillStep, backfill_step};
 use nomailer_core::{category, message, mute, search};
 use nomailer_store_sqlite::SqliteStore;
 
@@ -1160,16 +1161,17 @@ fn perf_50k() {
         "sync of a change: 1 new, 1 changed, 500 pending, recount",
         Some(SYNC_BUDGET),
         || {
+            let asked = ServerRead::begin(&store).unwrap();
             store
-                .upsert_emails(account, &[fresh.clone(), changed.clone()])
+                .store_server_emails(account, &[fresh.clone(), changed.clone()], asked.mark())
                 .unwrap();
+            drop(asked);
             let id = store.email_by_remote(account, &fresh.id).unwrap().unwrap();
             store.set_raw_body(id, &raw, 0).unwrap();
             store
                 .set_body_text(id, &message::search_text(&raw))
                 .unwrap();
             store.set_mail_state(account, Some("s2")).unwrap();
-            reapply_pending(&store, account).unwrap();
             store.recount_mailboxes(account).unwrap();
         },
     );

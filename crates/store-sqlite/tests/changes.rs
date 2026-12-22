@@ -1114,12 +1114,12 @@ fn older_pages_continue_where_the_listing_stopped() {
 }
 
 #[test]
-fn reapplying_pending_changes_is_idempotent() {
-    let env = Env::new();
+fn laying_pending_changes_over_the_server_again_is_idempotent() {
+    let mut env = Env::new();
     let (inbox, archive) = (env.mailbox("inbox"), env.mailbox("archive"));
     queue::move_email(&env.store, &TestClock, env.id("e2"), Some(inbox), archive).unwrap();
     for _ in 0..3 {
-        sync::reapply_pending(&env.store, env.account).unwrap();
+        now(sync::sync_account(&mut env.server, &env.store, env.account)).unwrap();
     }
     assert_eq!(env.boxes("e2"), ["archive", "project"]);
     assert_eq!(env.total("archive"), Some(1));

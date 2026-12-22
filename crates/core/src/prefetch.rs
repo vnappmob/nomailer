@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::backend::mail::{MailBackend, MailboxRole, RawFetch, RemoteEmailId, ServerBudget};
 use crate::model::{AccountId, DownloadSpeed, EmailId, MailboxId};
+use crate::pending::ServerRead;
 use crate::pim::edit::{civil_from_days, days_from_civil};
 use crate::shell::persistence::{
     BodyCandidate, BodyQuery, BodyWrite, Evicted, Eviction, StoreError,
@@ -20,7 +21,7 @@ use crate::shell::persistence::{
 use crate::shell::{BackgroundConditions, Store};
 use crate::sync::{
     BackfillStep, PAGES_MAILBOXES, PagesStep, SyncError, backfill_order, backfill_pages,
-    backfill_step, pending_emails,
+    backfill_step,
 };
 
 /// A message larger than this, by the size the server reported, is not
@@ -879,7 +880,8 @@ fn kept<S: Store>(store: &S, account: AccountId) -> Result<Vec<EmailId>, StoreEr
         if a.id != root && a.parent != Some(root) {
             continue;
         }
-        for remote in pending_emails(store, a.id)? {
+        let now = ServerRead::begin(store)?;
+        for remote in store.emails_with_changes(a.id, now.mark())? {
             if let Some(email) = store.email_by_remote(a.id, &remote)? {
                 keep.push(email);
             }
