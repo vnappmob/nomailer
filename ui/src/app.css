@@ -555,8 +555,14 @@
   overscroll-behavior: none;
 }
 
-:root[data-native] :where(*) {
-  overscroll-behavior: contain;
+/* WebKit on macOS only (the system font keyword exists nowhere else): with
+   it a pane bounces by itself. Chromium (WebView2 on Windows) does not pass a
+   wheel on past an element that contains its overscroll and only clips, such
+   as a row of a list, so there the lists would not scroll (ux-131). */
+@supports (font: -apple-system-body) {
+  :root[data-native] :where(*) {
+    overscroll-behavior: contain;
+  }
 }
 
 /* UI chrome is not text: no selection, the arrow cursor. */

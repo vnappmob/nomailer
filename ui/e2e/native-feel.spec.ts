@@ -68,7 +68,8 @@ for (const [name, path] of [
   ["reminders", "/?window=reminders"],
   ["composer", "/?window=composer&draft=100"],
 ] as const) {
-  test(`8: no page bounce in the ${name} window; every scroller contains its own`, async ({ page }) => {
+  test(`8: no page bounce in the ${name} window; every scroller contains its own`, async ({ page, browserName }) => {
+    test.skip(browserName !== "webkit", "the rule is for WebKit on macOS only (ux-131)");
     await page.goto(path);
     await page.waitForTimeout(500);
     const result = await page.evaluate(() => {
