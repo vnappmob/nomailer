@@ -235,7 +235,7 @@
   import { folderHint } from "./lib/folderNames";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
-  import { readMore, readPages, type Rows } from "./lib/listPages";
+  import { readMore, readPages, storedRows, type Rows } from "./lib/listPages";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
   import { memoryKey, loadLastOpened, pickOnOpen, rememberOpened } from "./lib/openFolder";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
@@ -2634,17 +2634,19 @@
     // Another folder, view or search opened meanwhile reads its own list.
     const current = () => latest() && [searched, view, viewOnly, mailboxId, listSort, readFilter].every((now, i) => now === shown[i]);
     if (text !== null) {
+      // Another scope or filter of the same text is another search.
+      const epoch = searchEpoch;
       const rows = await localResults(b, searchTargets, text);
       const before = new Set(emails.map((e) => e.id));
       const found = await foundByServer(b, new Set(rows.map((e) => e.id)));
-      if (!current()) return;
+      if (!current() || epoch !== searchEpoch) return;
       // A server's results may have arrived while those shown were read.
       const late = emails.filter((e) => serverFound.has(e.id) && !before.has(e.id));
       emails = found.length + late.length > 0 ? addResults(rows, [...found, ...late]) : rows;
     } else {
       const read = (offset: number, limit: number) =>
         name !== null ? viewPage(b, name, offset, limit) : box !== null ? folderPage(b, box, offset, limit) : Promise.resolve([]);
-      const list = await readPages(read, () => Math.max(PAGE, emails.length), current);
+      const list = await readPages(read, (listed) => Math.max(PAGE, storedRows(emails, heldRows, listed)), current);
       if (list === null) return;
       emails = holdRows(emails, list.rows, heldRows, readFilter);
       moreRows = list.more;
@@ -2889,7 +2891,7 @@
     actionError = null;
     try {
       const b = bridge;
-      const older = () => readMore((offset, limit) => folderPage(b, id, offset, limit), emails, PAGE);
+      const older = () => readMore((offset, limit) => folderPage(b, id, offset, limit), emails, heldRows, PAGE);
       let next = await older();
       if (next.rows.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
         if (backfills(currentMailbox) && !bridge.backfillOnScroll) {
@@ -2929,7 +2931,7 @@
     loadingOlder = true;
     try {
       const b = bridge;
-      const next = await readMore((offset, limit) => viewPage(b, name, offset, limit), emails, PAGE);
+      const next = await readMore((offset, limit) => viewPage(b, name, offset, limit), emails, heldRows, PAGE);
       if (view === name && searched === null) append(next);
     } catch (e) {
       exhaustedAt = emails.length;

@@ -171,6 +171,72 @@ test("one server's search results that arrive while another's are read again are
   expect(await size(page)).toBe(90);
 });
 
+/** The Unread list of the folder: rows read since leave the store's answer but the open one stays shown. */
+async function openUnread(page: Page) {
+  await open(page, 1000, false);
+  await page.evaluate(() => {
+    const overrides = window.__nomailerStubOverrides as Record<string, (...args: unknown[]) => unknown>;
+    const rows = overrides.listEmails!;
+    const read = new Set<unknown>();
+    overrides.setRead = (id) => void read.add(id);
+    overrides.listEmails = (box, offset, limit) =>
+      (rows(box, 0, 500) as { id: number }[])
+        .concat(rows(box, 500, 500) as { id: number }[])
+        .filter((r) => !read.has(r.id))
+        .slice(Number(offset), Number(offset) + Math.min(Number(limit), 500))
+        .map((r) => ({ ...r, unread: true }));
+  });
+  await page.getByRole("button", { name: /^Filter/ }).click();
+  await page.getByRole("menuitemradio", { name: "Unread" }).click();
+  await expect.poll(() => size(page)).toBe(200);
+  await page.locator("#row-10003").click();
+  await expect.poll(() => page.evaluate(() => (window.__nomailerStub!.calls as { method: string }[]).some((c) => c.method === "setRead"))).toBe(true);
+  await page.waitForTimeout(100);
+}
+
+test("the Unread list does not grow each time it is read again", async ({ page }) => {
+  await openUnread(page);
+  const before = await size(page);
+  for (let i = 0; i < 5; i++) {
+    await emit(page, "onMailChanged", 1);
+    await page.waitForTimeout(80);
+  }
+  expect(await size(page)).toBe(before);
+  await expect(page.locator("#row-10003")).toBeVisible();
+});
+
+test("the next page of the Unread list leaves no message out", async ({ page }) => {
+  await openUnread(page);
+  await load(page, 1000);
+  await page.waitForTimeout(100);
+  expect(await size(page)).toBe(1000);
+});
+
+test("a list read for the earlier search scope does not replace the results of the new one", async ({ page }) => {
+  await open(page, 300, false);
+  await page.evaluate(() => {
+    const overrides = window.__nomailerStubOverrides as Record<string, (...args: unknown[]) => unknown>;
+    const local = overrides.searchLocal!;
+    overrides.searchServer = () => [];
+    // One account answers late and with 30 rows, all accounts at once with 7.
+    overrides.searchLocal = () => {
+      const wait = (window as unknown as { __slow?: number }).__slow ?? 0;
+      return new Promise((done) => setTimeout(() => done(local()), wait));
+    };
+    overrides.searchLocalIn = () => (local() as unknown[]).slice(0, 7);
+  });
+  await page.getByRole("searchbox").first().fill("message");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => size(page)).toBe(30);
+  await page.evaluate(() => void ((window as unknown as { __slow: number }).__slow = 800));
+  await emit(page, "onMailChanged", 1);
+  await page.waitForTimeout(50);
+  await page.getByRole("radio", { name: "All accounts" }).click();
+  await expect.poll(() => size(page)).toBe(7);
+  await page.waitForTimeout(1200);
+  expect(await size(page)).toBe(7);
+});
+
 test("reading 5,000 rows again does not hold up the window", async ({ page }) => {
   await open(page, 6000, false);
   await load(page, 5000);
