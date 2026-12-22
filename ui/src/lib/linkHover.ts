@@ -23,7 +23,12 @@
  *   then every `RESTING_MS`;
  * - otherwise, and while the page is hidden, it stops, after one last read
  *   that clears the chip.
+ *
+ * The action also takes over the frame's link clicks where the webview needs
+ * it (card ux-102, `frameLinks.ts`).
  */
+
+import { guardFrame } from "./frameLinks.ts";
 
 /** The link a frame reports: its `href` as written, and where it is in the window. */
 export interface HoveredLink {
@@ -236,5 +241,13 @@ export function linkHover(frame: HTMLIFrameElement, report: Report) {
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     now: () => performance.now(),
   });
-  return shared.watch(frame, report);
+  const watch = shared.watch(frame, report);
+  const unguard = guardFrame(frame);
+  return {
+    update: watch.update,
+    destroy() {
+      unguard();
+      watch.destroy();
+    },
+  };
 }

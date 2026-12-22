@@ -1,4 +1,16 @@
 fn main() {
+    // Integration tests get no application manifest from tauri-build. The
+    // dialogs of the shell need Common Controls 6, so without one a test that
+    // links them does not start on Windows.
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        println!("cargo::rustc-link-arg-tests=/MANIFEST:EMBED");
+        println!(
+            "cargo::rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' \
+             name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
+             processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
+
     // Every command the UI may call is listed here. Tauri generates an
     // `allow-<command>` permission for each, and only commands granted in
     // `capabilities/` can be invoked.
@@ -28,6 +40,7 @@ fn main() {
             "discover_server",
             "open_link",
             "open_mail_link",
+            "follow_frame_link",
             "add_account",
             "add_imap_account",
             "start_oauth_sign_in",
