@@ -4,8 +4,11 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-22
+
 ### Fixed
 
+- **Windows: the mouse wheel scrolls lists again.** With a recent WebView2 the wheel did nothing over the message list and other panes.
 - **Deleted mail no longer comes back for a moment.** Messages you delete, move, archive or mark stay that way while mail is being synced, also right after emptying a folder or marking it all as read, and folder counts stay right.
 - **Several deleted messages leave the list together**, and the next message opens once. A message opened while it is being deleted no longer stays in the reading pane.
 - **Mark all as read reaches every message.** A message moved out of the folder between two uses of the command could stay unread on the server.
