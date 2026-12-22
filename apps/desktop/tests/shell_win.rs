@@ -33,7 +33,13 @@ mod outside {
     /// The addresses the shell asked the system to open.
     pub static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+    /// The waiting launch: a click in a message must never come here.
     pub fn launch(address: &str) -> std::io::Result<()> {
+        OPENED.lock().unwrap().push(format!("waited for {address}"));
+        Ok(())
+    }
+
+    pub fn launch_detached(address: &str) -> std::io::Result<()> {
         OPENED.lock().unwrap().push(address.to_owned());
         Ok(())
     }
@@ -139,12 +145,24 @@ mod win {
             println!("  info  system launcher: skipped ({LAUNCH} is not set)");
             return;
         }
-        for address in [
+        let mut cases: Vec<(String, String)> = [
             "https://example.test/a,b",
             "https://example.test/?a=1&b=2",
             "https://example.test/#,/root,C:\\Windows",
             "https://example.test/?x=\" --flag \"y",
-        ] {
+        ]
+        .into_iter()
+        .map(|a| (a.to_owned(), a.to_owned()))
+        .collect();
+        // Around and past the 2,083 characters some Windows interfaces allow.
+        const LONG: &str = "https://example.test/?q=";
+        for length in [2000, 2100, 4000, 8000] {
+            cases.push((
+                format!("{length} characters"),
+                format!("{LONG}{}end", "a".repeat(length - LONG.len() - 3)),
+            ));
+        }
+        for (name, address) in &cases {
             end_browser();
             let expected = real_outside::windows_address(address).unwrap();
             let launched = real_outside::launch(address);
@@ -152,12 +170,20 @@ mod win {
             let mut seen = String::new();
             while !seen.contains(&expected) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(500));
-                seen = browser_command_lines();
+                // PowerShell breaks long lines when its output is captured.
+                seen = browser_command_lines().replace(['\r', '\n'], "");
             }
             verify(
-                &format!("system launcher: {address}"),
+                &format!("system launcher: {name}"),
                 launched.is_ok() && seen.contains(&expected),
-                || format!("{launched:?}; the browser was started with {seen:?}"),
+                || {
+                    let start: String = seen.chars().take(200).collect();
+                    format!(
+                        "{launched:?}; {} characters sent, the browser's command line has {}: {start:?}",
+                        expected.len(),
+                        seen.len()
+                    )
+                },
             );
         }
         end_browser();
@@ -349,14 +375,45 @@ mod win {
         <p><a href=\"#marker\">anchor link</a></p>\
         <meta http-equiv=\"refresh\" content=\"0;url=https://example.test/refresh\">";
 
-    fn loaded() -> Value {
+    /// A message whose picture never answers, so that no `load` is fired.
+    const SLOW_BODY: &str = "<p><a href=\"https://example.test/slow\">slow link</a></p>\
+        <p>Synthetic message</p>\
+        <img src=\"https://pictures.example.test/slow.png\">";
+
+    /// Opens the next message and follows its link as soon as the document is
+    /// there, from inside the page: no pointer enters the frame.
+    const EARLY_CLICK: &str = r#"(() => {
+        window.__qaSlow = true;
+        window.__qaEarly = undefined;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        (async () => {
+            document.querySelectorAll('button.row')[1].click();
+            const until = Date.now() + 15000;
+            while (Date.now() < until) {
+                const doc = document.querySelector('article.reader iframe.body')?.contentDocument;
+                const link = [...(doc?.querySelectorAll('a') ?? [])].find((a) => a.textContent === 'slow link');
+                if (link) {
+                    // A few frames, far less than any person takes to click.
+                    await sleep(40);
+                    window.__qaEarly = doc.readyState;
+                    link.click();
+                    return;
+                }
+                await sleep(1);
+            }
+            window.__qaEarly = 'no document';
+        })();
+        return true;
+    })()"#;
+
+    fn loaded(body: &str, images: bool) -> Value {
         let raw = format!(
             "From: News <news@example.test>\r\nTo: pilot@example.test\r\n\
              Subject: Links\r\nDate: Tue, 14 Nov 2023 12:00:00 +0000\r\n\
              Message-ID: <links-1@example.test>\r\nMIME-Version: 1.0\r\n\
-             Content-Type: text/html; charset=utf-8\r\n\r\n<html><body>{BODY}</body></html>\r\n"
+             Content-Type: text/html; charset=utf-8\r\n\r\n<html><body>{body}</body></html>\r\n"
         );
-        let m = nomailer_core::message::render_with(raw.as_bytes(), false);
+        let m = nomailer_core::message::render_with(raw.as_bytes(), images);
         json!({
             "subject": m.subject,
             "from": [{ "name": "News", "email": "news@example.test" }],
@@ -499,10 +556,11 @@ mod win {
         system_launcher();
         let init = format!(
             "{}\ntry {{ localStorage.setItem('whenFolderOpens', 'none'); }} catch (e) {{}}\n\
-             window.__nomailerStubOverrides = {{ loadMessage: () => ({}), \
+             window.__nomailerStubOverrides = {{ loadMessage: () => window.__qaSlow ? ({}) : ({}), \
              followFrameLink: (url) => window.__TAURI_INTERNALS__.invoke('follow_frame_link', {{ url }}) }};",
             include_str!("shell_ui/helpers.js"),
-            loaded()
+            loaded(SLOW_BODY, true),
+            loaded(BODY, false)
         );
         let window =
             WebviewWindowBuilder::new(handle, "main", WebviewUrl::App("index.html".into()))
@@ -614,6 +672,32 @@ mod win {
                 check.after(&name, MESSAGE, expected);
             }
         }
+
+        // The picture's request is held by DevTools and never answered.
+        devtools(
+            &check.window,
+            "Fetch.enable",
+            &json!({ "patterns": [{ "urlPattern": "https://pictures.example.test/*" }] }),
+        );
+        eval(&check.window, EARLY_CLICK);
+        let clicked = wait_for(
+            &check.window,
+            "window.__qaEarly !== undefined",
+            Duration::from_secs(20),
+        );
+        let state = eval(&check.window, "window.__qaEarly");
+        verify(
+            "a message still loading a picture: clicked before its load",
+            clicked && (state == "loading" || state == "interactive"),
+            || format!("the document was {state}"),
+        );
+        check.after(
+            "a message still loading a picture: the link opens once and the message stays",
+            MESSAGE,
+            &Outcome::Opens("https://example.test/slow"),
+        );
+        devtools(&check.window, "Fetch.disable", &json!({}));
+        eval(&check.window, "window.__qaSlow = false; true");
 
         // The UI takes no clicks of this frame, so it shows what the shell's
         // own layer does. Whether WebView2 tells the shell before the app's

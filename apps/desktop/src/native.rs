@@ -132,7 +132,7 @@ fn apply<R: Runtime>(webview: &Webview<R>, url: &Url, decision: Navigation) -> b
         }
         Navigation::OpenOutside => {
             // The address is not logged: it may hold personal data.
-            if let Err(error) = open_outside(url) {
+            if let Err(error) = open_outside_detached(url) {
                 logging::warn(
                     "app",
                     &format!("cannot open a link outside the app: {error}"),
@@ -217,9 +217,16 @@ pub fn mail_link(address: &str) -> Option<Url> {
         .then_some(url)
 }
 
-/// Opens a web or mail address with the system's handler.
+/// Opens a web or mail address with the system's handler, and waits a
+/// moment to tell of a failure. Not for the thread of the windows.
 pub fn open_outside(url: &Url) -> std::io::Result<()> {
     crate::outside::launch(outside_url(url).as_str())
+}
+
+/// The same without waiting, for a click the webview reports on the thread of
+/// the windows: a slow handler must not freeze them.
+fn open_outside_detached(url: &Url) -> std::io::Result<()> {
+    crate::outside::launch_detached(outside_url(url).as_str())
 }
 
 /// The plugin that applies the navigation policy and the platform settings
