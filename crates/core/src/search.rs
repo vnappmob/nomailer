@@ -11,9 +11,10 @@ use std::collections::HashSet;
 
 use crate::backend::mail::{MailBackend, RemoteEmailId, RemoteMailboxId};
 use crate::model::{AccountId, EmailListItem, MailboxId, SearchFilters, ViewEmail};
+use crate::pending::ServerRead;
 use crate::shell::Store;
 use crate::shell::persistence::StoreError;
-use crate::sync::{SyncError, reapply_pending, store_summaries};
+use crate::sync::{SyncError, store_summaries};
 
 /// Most words of the user's text that are searched.
 const MAX_WORDS: usize = 10;
@@ -317,14 +318,14 @@ pub async fn server<B: MailBackend, S: Store>(
     if !backend.capabilities().server_search || text.is_empty() {
         return Ok(Vec::new());
     }
+    let asked = ServerRead::begin(store)?;
     let found = backend.search(text, SERVER_LIMIT).await?;
     let mut known: HashSet<RemoteMailboxId> = store
         .mailboxes(account)?
         .into_iter()
         .map(|m| m.remote_id)
         .collect();
-    store_summaries(backend, store, account, &mut known, &found).await?;
-    reapply_pending(store, account)?;
+    store_summaries(backend, store, account, &mut known, &found, &asked).await?;
     let ids: Vec<RemoteEmailId> = found.into_iter().map(|e| e.id).collect();
     let items = store.emails_by_remote(account, &ids)?;
     if filters.is_empty() {

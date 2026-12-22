@@ -4,6 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Deleted mail no longer comes back for a moment.** Messages you delete, move, archive or mark stay that way while mail is being synced, also right after emptying a folder or marking it all as read, and folder counts stay right.
+- **Several deleted messages leave the list together**, and the next message opens once. A message opened while it is being deleted no longer stays in the reading pane.
+- **Mark all as read reaches every message.** A message moved out of the folder between two uses of the command could stay unread on the server.
+- **Long lists keep their place.** A list scrolled past 500 messages no longer jumps up when new mail arrives, and All Inboxes, Unread and Flagged scroll to their end. Search results found on the server stay when mail is synced.
+
 ## [0.1.33] - 2026-12-22
 
 ### Added

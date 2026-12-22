@@ -341,7 +341,19 @@ pub fn queue(
         .collect::<Result<_, _>>()
         .map_err(err)?
     };
+    let newest: Option<i64> = tx
+        .query_row(
+            "SELECT max(id) FROM operations WHERE account_id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
     for (op, a) in waiting {
+        // Something queued since may have taken mail out of the folder that
+        // only the earlier mark covers.
+        if matches!(change, MailboxChange::MarkRead { .. }) && Some(op) != newest {
+            continue;
+        }
         let same = a
             .as_deref()
             .and_then(|a| serde_json::from_str::<Value>(a).ok())

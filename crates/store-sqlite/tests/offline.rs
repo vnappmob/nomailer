@@ -1378,7 +1378,6 @@ fn folder_shares_survive_a_failing_network() {
         if net != Net::Down {
             server.net = Net::Up;
             now(sync_account(&mut server, &env.store, env.account)).unwrap();
-            nomailer_core::sync::reapply_pending(&env.store, env.account).unwrap();
             assert_eq!(shares_of(&env, projects).get("g"), Some(&editor), "{net:?}");
         }
         env.drain(&mut server);

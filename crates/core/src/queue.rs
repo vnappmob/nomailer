@@ -28,9 +28,11 @@ use crate::model::{
     DraftStatus, EmailId, Identity, IdentityId, LocalSignature, Mailbox, MailboxId, NewDraft,
     Operation, OperationId, OperationKind, OperationState, ReplySignature,
 };
+use crate::pending::ServerRead;
 use crate::rules;
 use crate::shell::persistence::StoreError;
 use crate::shell::{Clock, Random, Store};
+use crate::sync::SyncError;
 
 /// A release time less than this far away is kept in the local queue even
 /// when the server could hold the message: a short wait (undo send) is
@@ -2787,42 +2789,37 @@ async fn roll_back_mailbox<B: MailBackend, S: Store>(
     account: AccountId,
     change: &MailboxChange,
 ) -> Result<(), StoreError> {
-    if let Ok(list) = backend.list_mailboxes().await {
-        store.replace_mailboxes(account, &list)?;
-        let page = PageRequest {
-            limit: crate::sync::INITIAL_PAGE,
-            after: None,
-        };
-        // A view's emails are listed in other folders (D81); listing it
-        // would store them again.
-        let views = backend.views().await.unwrap_or_default();
-        for remote in change.mailboxes() {
-            if views.contains(remote) {
-                continue;
-            }
-            let Some(local) = store
-                .mailboxes(account)?
-                .into_iter()
-                .find(|m| &m.remote_id == remote)
-            else {
-                continue;
-            };
-            if let Ok(listing) = backend.list_emails(remote, &page).await {
-                store.upsert_emails(account, &listing.emails)?;
-                let oldest = listing.emails.iter().filter_map(|e| e.received_at).min();
-                store.set_mailbox_listing(local.id, oldest, listing.next.is_none())?;
-            }
+    match crate::sync::refresh_mailboxes(backend, store, account).await {
+        Ok(_) => {}
+        Err(SyncError::Store(e)) => return Err(e),
+        Err(_) => return Ok(()),
+    }
+    let page = PageRequest {
+        limit: crate::sync::INITIAL_PAGE,
+        after: None,
+    };
+    // A view's emails are listed in other folders (D81); listing it
+    // would store them again.
+    let views = backend.views().await.unwrap_or_default();
+    for remote in change.mailboxes() {
+        if views.contains(remote) {
+            continue;
         }
-        // The server's counts were taken: the pending changes are applied
-        // on the server's state of their emails (card ux-76).
-        let mut known = store
+        let Some(local) = store
             .mailboxes(account)?
             .into_iter()
-            .map(|m| m.remote_id)
-            .collect();
-        return crate::sync::settle_pending(backend, store, account, &mut known).await;
+            .find(|m| &m.remote_id == remote)
+        else {
+            continue;
+        };
+        let asked = ServerRead::begin(store)?;
+        if let Ok(listing) = backend.list_emails(remote, &page).await {
+            store.store_server_emails(account, &listing.emails, asked.mark())?;
+            let oldest = listing.emails.iter().filter_map(|e| e.received_at).min();
+            store.set_mailbox_listing(local.id, oldest, listing.next.is_none())?;
+        }
     }
-    crate::sync::reapply_pending(store, account)
+    Ok(())
 }
 
 /// Undoes the local effect of a refused change. The server wins: the
@@ -2837,18 +2834,15 @@ async fn roll_back<B: MailBackend, S: Store>(
     change: &EmailChange,
 ) -> Result<(), StoreError> {
     let ids = std::slice::from_ref(email);
+    let asked = ServerRead::begin(store)?;
     match backend.get_emails(ids).await {
         Ok(found) if found.is_empty() => {
             store.remove_emails(account, ids)?;
         }
-        Ok(found) => store.upsert_emails(account, &found)?,
-        Err(_) => {
-            for undo in change.undo() {
-                store.apply_email_change(account, email, &undo)?;
-            }
-        }
+        Ok(found) => store.store_server_emails(account, &found, asked.mark())?,
+        Err(_) => store.undo_email_change(account, email, &change.undo())?,
     }
-    crate::sync::reapply_pending(store, account)
+    Ok(())
 }
 
 /// User-facing text for a refused email change. Never quotes the server.

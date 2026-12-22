@@ -235,6 +235,7 @@
   import { folderHint } from "./lib/folderNames";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
   import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
+  import { readMore, readPages, type Rows } from "./lib/listPages";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
   import { memoryKey, loadLastOpened, pickOnOpen, rememberOpened } from "./lib/openFolder";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
@@ -562,6 +563,10 @@
   let loadingOlder = $state(false);
   /** The list length at which asking for older messages gave nothing or failed; stops the list asking again until something changes. */
   let exhaustedAt = $state<number | null>(null);
+  /** The last page read of the open folder or view was full, so the store may have more after it (card ux-130). */
+  let moreRows = $state(false);
+  /** Search results only a server found; the store's own search does not list them. */
+  const serverFound = new Set<number>();
   let list = $state<MessageList | null>(null);
   let confirmDestroy = $state(false);
   /** The open context menu: where, for which message, and whether it shows the folder list. */
@@ -1414,12 +1419,12 @@
       (!bridge?.backfillOnScroll || loadingOlder),
   );
   const hasMore = $derived(
-    (view !== null && searched === null && emails.length > 0 && exhaustedAt !== emails.length && emails.length % PAGE === 0) ||
+    (view !== null && searched === null && emails.length > 0 && exhaustedAt !== emails.length && moreRows) ||
     searched === null &&
       currentMailbox !== null &&
       emails.length > 0 &&
       exhaustedAt !== emails.length &&
-      (!folderComplete(currentMailbox) || emails.length % PAGE === 0),
+      (!folderComplete(currentMailbox) || moreRows),
   );
 
   /** Widths of the folder pane and the message list, as the user chose them; see lib/panes.ts. */
@@ -1841,6 +1846,7 @@
     thread = [];
     confirmDestroy = false;
     exhaustedAt = null;
+    moreRows = false;
     selection = { ids: [], anchor: null };
     viewing = false;
     foldersOpen = false;
@@ -1848,7 +1854,10 @@
     emails = [];
     try {
       const rows = await viewPage(bridge, name, 0, PAGE);
-      if (view === name) emails = rows;
+      if (view === name) {
+        emails = rows;
+        moreRows = rows.length === PAGE;
+      }
     } catch (e) {
       actionError = errorText(e);
     } finally {
@@ -2555,31 +2564,90 @@
     if (due && account?.id === a.id) await sync([target]);
   }
 
-  /** Reads the folders and the shown list again from the store, keeping
-   * as many rows as are shown. */
+  /**
+   * The search results shown that only a server found, as the store holds
+   * them now, without those it no longer has or a change is taking out
+   * (card ux-130): reading the results again must not shorten the list.
+   */
+  async function foundByServer(b: CoreBridge, listed: Set<number>): Promise<EmailRow[]> {
+    const rows = emails.filter((e) => serverFound.has(e.id) && !listed.has(e.id) && !leaving.has(e.id));
+    const now = await Promise.all(
+      rows.map(async (row) => {
+        const found = (await b.listConversation(row.id)).find((e) => e.id === row.id);
+        return found && (row.accountId === undefined ? found : { ...found, accountId: row.accountId });
+      }),
+    );
+    return now.filter((e) => e !== undefined);
+  }
+
+  /** Changes being stored (card ux-129): until the last one is done, the list is read by it alone. */
+  let changing = 0;
+  /** Something asked for a refresh meanwhile. */
+  let refreshOwed = false;
+  /** Rows a change is taking out of the list; the open one stays in the reading pane until the next opens. */
+  const leaving = new Set<number>();
+  /** The refresh started last. An earlier one still waiting for its answers leaves the state to it. */
+  let refreshing: { done: Promise<void> } | null = null;
+
+  /**
+   * Reads the folders and the shown list again from the store, keeping as
+   * many rows as are shown. While a change runs, its own refresh shows
+   * everything at its end, so rows it removes leave together (card ux-129).
+   */
   async function refresh() {
+    if (changing > 0) refreshOwed = true;
+    else await refreshNow();
+  }
+
+  async function refreshNow() {
+    const run = { done: Promise.resolve() };
+    refreshing = run;
+    run.done = readList(() => refreshing === run);
+    await run.done;
+    // An older refresh ends when the newer one has shown its list.
+    while (refreshing !== null && refreshing !== run) {
+      const newer: { done: Promise<void> } = refreshing;
+      await newer.done;
+      if (refreshing === newer) break;
+    }
+  }
+
+  async function readList(latest: () => boolean) {
     if (!bridge || !account) return;
     exhaustedAt = null;
     const id = account.id;
-    mailboxes = await bridge.listMailboxes(id);
-    folderSets = { ...folderSets, [id]: mailboxes };
+    const boxes = await bridge.listMailboxes(id);
+    if (!latest()) return;
+    folderSets = { ...folderSets, [id]: boxes };
+    // Opening a row of another account made that one current meanwhile; its
+    // folders are shown already.
+    if (account?.id === id) mailboxes = boxes;
     // A row of another account in a search across accounts made its account
     // current; the folder the search started from stays (D68).
     const away = searched !== null && searchHome !== null && searchHome !== id;
     if (view === null && !away && (mailboxId === null || !mailboxes.some((m) => m.id === mailboxId))) {
       mailboxId = (mailboxes.find((m) => m.role === "inbox") ?? mailboxes[0])?.id ?? null;
     }
-    if (searched !== null) {
-      emails = await localResults(bridge, searchTargets, searched);
-    } else if (view !== null) {
-      emails = holdRows(emails, await viewPage(bridge, view, 0, Math.max(PAGE, emails.length)), heldRows, readFilter);
+    const b = bridge;
+    const [text, name, box] = [searched, view, mailboxId];
+    const shown = [searched, view, viewOnly, mailboxId, listSort, readFilter];
+    // Another folder, view or search opened meanwhile reads its own list.
+    const current = () => latest() && [searched, view, viewOnly, mailboxId, listSort, readFilter].every((now, i) => now === shown[i]);
+    if (text !== null) {
+      const rows = await localResults(b, searchTargets, text);
+      const before = new Set(emails.map((e) => e.id));
+      const found = await foundByServer(b, new Set(rows.map((e) => e.id)));
+      if (!current()) return;
+      // A server's results may have arrived while those shown were read.
+      const late = emails.filter((e) => serverFound.has(e.id) && !before.has(e.id));
+      emails = found.length + late.length > 0 ? addResults(rows, [...found, ...late]) : rows;
     } else {
-      emails = holdRows(
-        emails,
-        mailboxId === null ? [] : await folderPage(bridge, mailboxId, 0, Math.max(PAGE, emails.length)),
-        heldRows,
-        readFilter,
-      );
+      const read = (offset: number, limit: number) =>
+        name !== null ? viewPage(b, name, offset, limit) : box !== null ? folderPage(b, box, offset, limit) : Promise.resolve([]);
+      const list = await readPages(read, () => Math.max(PAGE, emails.length), current);
+      if (list === null) return;
+      emails = holdRows(emails, list.rows, heldRows, readFilter);
+      moreRows = list.more;
     }
     listLoading = false;
     if (arrivalPending !== null && arrivalPending === openedKey() && emails.length > 0) await openOnArrival();
@@ -2593,7 +2661,7 @@
       if (row) {
         selected = row;
         if (row.count !== undefined) void loadThread(row);
-      } else {
+      } else if (!leaving.has(id)) {
         selected = null;
         message = null;
         thread = [];
@@ -2749,13 +2817,17 @@
     thread = [];
     confirmDestroy = false;
     exhaustedAt = null;
+    moreRows = false;
     selection = { ids: [], anchor: null };
     viewing = false;
     foldersOpen = false;
     listLoading = true;
     try {
       const rows = await folderPage(bridge, id, 0, PAGE);
-      if (mailboxId === id) emails = rows;
+      if (mailboxId === id) {
+        emails = rows;
+        moreRows = rows.length === PAGE;
+      }
     } finally {
       if (mailboxId === id) listLoading = false;
     }
@@ -2769,6 +2841,7 @@
   async function coverageChanged(e: MailCoverage) {
     if (!bridge) return;
     offlineSoon();
+    void viewCovered(e);
     if (account?.id !== e.accountId) {
       const boxes = folderSets[e.accountId];
       if (boxes) folderSets = { ...folderSets, [e.accountId]: withCoverage(boxes, e) };
@@ -2779,10 +2852,24 @@
     if (emails.length === 0 && e.stored > 0 && !listLoading) {
       const id = e.mailboxId;
       const rows = await folderPage(bridge, id, 0, PAGE);
-      if (mailboxId === id && searched === null && emails.length === 0) emails = rows;
+      if (mailboxId === id && searched === null && emails.length === 0) {
+        emails = rows;
+        moreRows = rows.length === PAGE;
+      }
     } else if (exhaustedAt !== null && exhaustedAt === emails.length) {
       // The list stopped at the end of what was stored; let it ask again.
       exhaustedAt = null;
+    }
+  }
+
+  /** The same for an open unified view, which ends where the store does: it asks again (card ux-130). */
+  async function viewCovered(e: MailCoverage) {
+    if (view === null || searched !== null || listLoading || !viewAccounts.includes(e.accountId)) return;
+    if (view === "inboxes" && !accountFolders(e.accountId).some((m) => m.id === e.mailboxId && m.role === "inbox")) return;
+    if (emails.length === 0) await refresh();
+    else {
+      exhaustedAt = null;
+      moreRows = true;
     }
   }
 
@@ -2801,8 +2888,10 @@
     loadingOlder = true;
     actionError = null;
     try {
-      let more = await folderPage(bridge, id, emails.length, PAGE);
-      if (more.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
+      const b = bridge;
+      const older = () => readMore((offset, limit) => folderPage(b, id, offset, limit), emails, PAGE);
+      let next = await older();
+      if (next.rows.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
         if (backfills(currentMailbox) && !bridge.backfillOnScroll) {
           // The folder is downloaded in the background (D49): reaching its
           // end puts it first, even while the background is paused, and its
@@ -2813,15 +2902,10 @@
           // page comes now; the folder's counts follow it.
           await bridge.loadOlder(id);
           if (account) mailboxes = await bridge.listMailboxes(account.id);
-          more = await folderPage(bridge, id, emails.length, PAGE);
+          next = await older();
         }
       }
-      if (mailboxId === id) {
-        const known = new Set(emails.map((e) => e.id));
-        const fresh = more.filter((e) => !known.has(e.id));
-        if (fresh.length === 0) exhaustedAt = emails.length;
-        emails = [...emails, ...fresh];
-      }
+      if (mailboxId === id && searched === null) append(next);
     } catch (e) {
       exhaustedAt = emails.length;
       actionError = errorText(e);
@@ -2830,18 +2914,23 @@
     }
   }
 
+  /** Adds the rows after the listed ones; the list may have been read again meanwhile. */
+  function append(next: Rows) {
+    const known = new Set(emails.map((e) => e.id));
+    const fresh = next.rows.filter((e) => !known.has(e.id));
+    if (fresh.length === 0) exhaustedAt = emails.length;
+    emails = [...emails, ...fresh];
+    moreRows = next.more;
+  }
+
   /** The next page of a unified view; the store holds all of it, so nothing is fetched (D50). */
   async function loadMoreOfView(name: UnifiedName) {
     if (!bridge || loadingOlder) return;
     loadingOlder = true;
     try {
-      const more = await viewPage(bridge, name, emails.length, PAGE);
-      if (view === name) {
-        const known = new Set(emails.map((e) => e.id));
-        const fresh = more.filter((e) => !known.has(e.id));
-        if (fresh.length === 0) exhaustedAt = emails.length;
-        emails = [...emails, ...fresh];
-      }
+      const b = bridge;
+      const next = await readMore((offset, limit) => viewPage(b, name, offset, limit), emails, PAGE);
+      if (view === name && searched === null) append(next);
     } catch (e) {
       exhaustedAt = emails.length;
       actionError = errorText(e);
@@ -2961,11 +3050,31 @@
     if (!bridge) return;
     const b = bridge;
     const across = listAcross;
-    await act(async () => {
-      await work(b);
-      await refresh();
-      if (across) await loadFolderSets();
-    });
+    await alone(() =>
+      act(async () => {
+        try {
+          await work(b);
+        } finally {
+          // Also after a failure: part of the change may be stored.
+          await refreshNow();
+        }
+        if (across) await loadFolderSets();
+      }),
+    );
+  }
+
+  /** Runs `work` with every other refresh of the list put off to its end (card ux-129). */
+  async function alone(work: () => Promise<void>) {
+    changing++;
+    try {
+      await work();
+    } finally {
+      changing--;
+      if (changing === 0 && refreshOwed) {
+        refreshOwed = false;
+        void refreshNow().catch(() => undefined);
+      }
+    }
   }
 
   function changeRead(row: EmailRow, read: boolean) {
@@ -3035,17 +3144,21 @@
 
   /** Snoozes rows until `at` (card ux-56, D61): out of the folder now, back in the Inbox then. */
   async function snoozeRows(rows: EmailRow[], at: number) {
-    for (const row of rows) {
-      const from = rowFolder(row);
-      await removed(row, (b) => b.snoozeEmail(row.id, from, at, asConversation(row, from)));
-    }
-    if (!actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
+    const done = await removeRows(rows, async (b) => {
+      for (const row of rows) {
+        const from = rowFolder(row);
+        await b.snoozeEmail(row.id, from, at, asConversation(row, from));
+      }
+    });
+    if (done && !actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
   }
 
   /** Brings snoozed rows back to the Inbox now (card ux-56). */
   async function unsnoozeRows(rows: EmailRow[]) {
-    for (const row of rows) await removed(row, (b) => b.unsnoozeEmail(row.id));
-    if (!actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
+    const done = await removeRows(rows, async (b) => {
+      for (const row of rows) await b.unsnoozeEmail(row.id);
+    });
+    if (done && !actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
   }
 
   /** Pins or unpins rows (card ux-56, D61): pinned rows are listed first in their folders. */
@@ -3082,14 +3195,39 @@
     if (inList) focusRow(row.id);
   }
 
-  async function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
-    // Taken before the change: the refresh that follows it clears `selected`.
-    const wasOpen = selected?.id === row.id;
+  function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>): Promise<boolean> {
+    return removeRows([row], work);
+  }
+
+  /**
+   * Runs a change that takes rows out of the list: they leave together, then
+   * one other row opens (cards ux-49, ux-129). False if nothing was done,
+   * because an earlier change is taking all of them out already.
+   */
+  async function removeRows(rows: EmailRow[], work: (b: CoreBridge) => Promise<void>): Promise<boolean> {
+    // Taken before the change: the refresh that follows it reads the list again.
+    const ids = rows.map((r) => r.id);
+    // The same key again before the rows have left: they are on their way.
+    if (ids.length > 0 && ids.every((id) => leaving.has(id))) return false;
+    const several = rows.length > 1;
+    const wasOpen = () => selected !== null && ids.includes(selected.id);
+    const opens = several || wasOpen();
     const inList = listHasFocus();
-    const next = nextAfterRemoval(emails.map((e) => e.id), [row.id]);
-    await change(work);
-    // A message that is not the selected one (context menu, drag) leaves the selection alone.
-    if (wasOpen && !emails.some((e) => e.id === row.id)) await openNext(next, inList);
+    const next = nextAfterRemoval(emails.map((e) => e.id), ids);
+    for (const id of ids) leaving.add(id);
+    await alone(async () => {
+      try {
+        await change(work);
+        const gone = ids.some((id) => !emails.some((e) => e.id === id));
+        // A message that is not the selected one (context menu, drag) leaves the selection alone,
+        // and so does another one opened while the change was stored.
+        // One of the rows opened meanwhile gives way like one open before.
+        if (gone && (wasOpen() || (opens && selected === null))) void openNext(next, inList);
+      } finally {
+        for (const id of ids) leaving.delete(id);
+      }
+    });
+    return true;
   }
 
   /** Saves or opens an attachment; returns the text to show as status. */
@@ -3213,11 +3351,11 @@
     const name = accountFolders(rowAccount(row)).find((m) => m.id === to)?.name ?? "folder";
     // A conversation row moves every message of the conversation in this folder.
     if (conversational && row.count !== undefined && from !== null) {
-      await removed(row, (b) => b.moveConversation(row.id, from, to));
+      if (!(await removed(row, (b) => b.moveConversation(row.id, from, to)))) return;
       offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: true }]);
       return;
     }
-    await removed(row, (b) => b.moveEmail(row.id, from, to));
+    if (!(await removed(row, (b) => b.moveEmail(row.id, from, to)))) return;
     if (from !== null) offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: false }]);
   }
 
@@ -3257,11 +3395,9 @@
     const destination = (r: EmailRow): number | null =>
       action === "archive" ? (plan.moves.find((m) => m.row === r)?.to ?? null) : action === "delete" ? roleFolderOf(r, "trash") : (target ?? null);
     const moved: Moved[] = [];
-    const ids = new Set(rows.map((r) => r.id));
-    const next = nextAfterRemoval(emails.map((e) => e.id), ids);
-    const inList = listHasFocus();
     selection = { ids: [], anchor: null };
-    await change(async (b) => {
+    // The row after the last removed one opens, as after a single delete (card ux-49).
+    const done = await removeRows(rows, async (b) => {
       for (const r of rows) {
         const from = rowFolder(r);
         const to = destination(r);
@@ -3277,8 +3413,7 @@
         if (from !== null && to !== null) moved.push({ row: r, from, to, conversation });
       }
     });
-    // The row after the last removed one opens, as after a single delete (card ux-49).
-    if (rows.some((r) => !emails.some((e) => e.id === r.id))) await openNext(next, inList);
+    if (!done) return;
     const n = action === "archive" ? plan.moves.length : rows.length;
     const first = rows.find((r) => destination(r) !== null);
     const name = first ? (accountFolders(rowAccount(first)).find((m) => m.id === destination(first))?.name ?? "folder") : "folder";
@@ -3344,11 +3479,11 @@
     const trash = roleFolderOf(row, "trash");
     const from = box;
     if (conversational && row.count !== undefined && box !== null) {
-      await removed(row, (b) => b.deleteConversation(row.id, box));
+      if (!(await removed(row, (b) => b.deleteConversation(row.id, box)))) return;
       if (trash !== null) offerUndo("Conversation deleted", [{ row, from: box, to: trash, conversation: true }]);
       return;
     }
-    await removed(row, (b) => b.deleteEmail(row.id));
+    if (!(await removed(row, (b) => b.deleteEmail(row.id)))) return;
     if (trash !== null && from !== null) offerUndo("Message deleted", [{ row, from, to: trash, conversation: false }]);
   }
 
@@ -3549,7 +3684,10 @@
     localFailed = failure !== null;
     selected = null;
     message = null;
-    if (failure === null) emails = found;
+    if (failure === null) {
+      emails = found;
+      serverFound.clear();
+    }
   }
 
   /** The typing stopped: the held empty result is shown and the server is asked. */
@@ -3578,6 +3716,8 @@
         try {
           const found = await b.searchServer(t.accountId, text, targetFilters(filters, t));
           if (serial !== searchSerial) return;
+          const listed = new Set(emails.map((e) => e.id));
+          for (const e of found) if (!listed.has(e.id)) serverFound.add(e.id);
           emails = addResults(emails, across ? withAccount(found, t.accountId) : found);
         } catch {
           failed.push(accounts.find((a) => a.id === t.accountId)?.name ?? "an account");
@@ -5073,7 +5213,7 @@
   /** Junk or Not junk: the message leaves the list it is shown in. */
   async function junkRow(row: EmailRow, junk: boolean) {
     const from = rowFolder(row);
-    await removed(row, (b) => b.markJunk(row.id, from, junk));
+    if (!(await removed(row, (b) => b.markJunk(row.id, from, junk)))) return;
     toast = { text: junk ? "Moved to Junk" : "Moved to the Inbox" };
   }
 

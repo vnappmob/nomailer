@@ -20,6 +20,7 @@ use crate::model::{
     OperationId, PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript,
     RulesState, SearchFilters, UnifiedView, ViewEmail,
 };
+use crate::pending::{ReadMark, ServerFolders};
 use crate::rules::Candidate;
 use crate::templates::{Template, TemplateId};
 
@@ -348,6 +349,92 @@ pub trait Store {
     /// mailbox memberships. Memberships in mailboxes the store does not know
     /// are skipped.
     fn upsert_emails(&self, account: AccountId, emails: &[EmailSummary]) -> Result<(), StoreError>;
+
+    // Server answers and the user's changes (card ux-129). Anything read
+    // from a server is stored through these, never through
+    // `replace_mailboxes` and `upsert_emails`, so that nobody reads an email
+    // in the state before a change the user made.
+
+    /// Called before a request whose answer will be stored, by
+    /// [`crate::pending::ServerRead`]. Until [`Self::end_server_read`] with
+    /// the same mark, the store remembers the changes that finish
+    /// ([`Self::finish_operation`] of an operation in flight, and
+    /// [`Self::complete_mailbox_creation`]). In memory only.
+    fn begin_server_read(&self) -> Result<ReadMark, StoreError>;
+
+    fn end_server_read(&self, mark: ReadMark);
+
+    /// Stores emails the server answered to a request sent at `asked`, as
+    /// [`Self::upsert_emails`] does, with the user's changes applied that
+    /// are waiting, in flight, or finished since `asked`
+    /// ([`crate::pending::UserChanges::lay_over`]), in one transaction. An
+    /// email the user deleted for good is not stored. Folder counts are not
+    /// touched.
+    fn store_server_emails(
+        &self,
+        account: AccountId,
+        emails: &[EmailSummary],
+        asked: ReadMark,
+    ) -> Result<(), StoreError>;
+
+    /// Stores a folder list the server answered to a request sent at
+    /// `asked`, as [`Self::replace_mailboxes`] does, with the same changes
+    /// applied to the folders, to their counts
+    /// ([`crate::pending::UserChanges::folders`]) and to the emails given
+    /// with it, in one transaction. A folder created for the user since
+    /// `asked` is kept.
+    fn store_server_mailboxes(
+        &self,
+        account: AccountId,
+        folders: &ServerFolders<'_>,
+        asked: ReadMark,
+    ) -> Result<(), StoreError>;
+
+    /// The emails stored before `until` with a change in flight or finished
+    /// over an answer that did not show it
+    /// ([`crate::pending::LaidOver::hidden`]), those of
+    /// [`Self::read_emails_again`] and of [`Self::undo_email_change`]. The
+    /// next sync reads them again, so that a change made elsewhere after the
+    /// user's wins in the end. In memory only; clearing the account's mail,
+    /// rebuilding or deleting the account forgets them, with the server ids
+    /// they name.
+    fn hidden_emails(
+        &self,
+        account: AccountId,
+        until: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError>;
+
+    /// Forgets the emails [`Self::hidden_emails`] returned for `until`.
+    fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError>;
+
+    /// Adds to [`Self::hidden_emails`] those of `emails` with a change in
+    /// flight or finished since `asked`: kept although an answer to a request
+    /// sent then no longer lists them.
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError>;
+
+    /// The emails with a change that is waiting, in flight, or finished
+    /// since `asked`.
+    fn emails_with_changes(
+        &self,
+        account: AccountId,
+        asked: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError>;
+
+    /// Applies `undo` to a stored email as [`Self::apply_email_change`]
+    /// does, then its changes that are waiting or in flight, in one
+    /// transaction. The result is a guess at the server's state, so the
+    /// email is added to [`Self::hidden_emails`].
+    fn undo_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        undo: &[EmailChange],
+    ) -> Result<(), StoreError>;
 
     /// Removes emails by server id, with their bodies. Unknown ids are
     /// ignored. Returns how many stored emails were removed.
@@ -891,7 +978,7 @@ pub trait Store {
     /// Applies a change as [`Store::apply_mailbox_change`] does and queues
     /// it, due at `now`, in one transaction. An update drops a waiting
     /// update of the same folder; marking read drops a waiting mark of the
-    /// same folder.
+    /// same folder if nothing was queued after it.
     fn queue_mailbox_change(
         &self,
         account: AccountId,

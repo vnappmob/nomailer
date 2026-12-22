@@ -50,6 +50,9 @@ use nomailer_core::sync::{
     sync_account,
 };
 
+mod during_sync;
+pub use during_sync::*;
+
 /// Generates one `#[test]` per check, each with a store made by `$make`.
 #[macro_export]
 macro_rules! conformance {
@@ -133,6 +136,17 @@ macro_rules! conformance {
             sync_stores_and_updates_mail,
             removed_counts_only_rows_the_store_held,
             unread_counts_keep_pending_changes_through_a_sync,
+            no_reader_sees_the_state_before_a_change,
+            a_change_made_elsewhere_afterwards_wins,
+            a_folder_created_during_a_sync_is_kept,
+            a_dismissed_change_is_not_laid_over_an_answer,
+            older_pages_do_not_undo_a_finished_change,
+            queued_changes_are_laid_over_in_their_order,
+            a_moved_email_with_a_new_id_is_listed_once,
+            emails_to_read_again_go_with_the_accounts_mail,
+            an_id_the_server_cannot_read_does_not_stop_a_sync,
+            a_change_undone_blindly_is_read_again,
+            random_changes_during_syncs_never_show_an_older_state,
             backfill_fills_every_folder_in_order_and_resumes,
             backfill_in_rounds_fills_several_folders_at_once,
             backfill_pages_with_summaries_stop_at_a_failed_page,

@@ -29,6 +29,7 @@ use nomailer_core::model::{
     ReplySignature, RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView,
     ViewEmail, on_computer,
 };
+use nomailer_core::pending::{Counts, FinishedLog, ReadMark, ServerFolders};
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -281,6 +282,69 @@ impl State {
         }
         self.bodies.remove(&id);
         self.images_shown.remove(&id);
+    }
+
+    /// See [`Store::replace_mailboxes`]; folders whose server id `kept`
+    /// accepts are not removed.
+    fn replace_mailboxes(
+        &mut self,
+        account: AccountId,
+        mailboxes: &[RemoteMailbox],
+        kept: impl Fn(&str) -> bool,
+    ) {
+        for m in mailboxes {
+            if let Some(local) = self.local_mailbox(account, &m.id) {
+                if let Some(stored) = self.mailboxes.get_mut(&local) {
+                    stored.name.clone_from(&m.name);
+                    stored.parent.clone_from(&m.parent);
+                    stored.role = m.role;
+                    stored.total = m.total_emails;
+                    stored.unread = m.unread_emails;
+                    stored.access.clone_from(&m.access);
+                }
+            } else {
+                let id = MailboxId(self.next_id());
+                self.mailboxes.insert(
+                    id,
+                    Mailbox {
+                        id,
+                        account,
+                        remote_id: m.id.clone(),
+                        name: m.name.clone(),
+                        parent: m.parent.clone(),
+                        role: m.role,
+                        total: m.total_emails,
+                        unread: m.unread_emails,
+                        list_before: None,
+                        list_complete: false,
+                        backfill_cursor: None,
+                        backfill_done: false,
+                        access: m.access.clone(),
+                        local: false,
+                        local_role: None,
+                    },
+                );
+            }
+        }
+        let gone: BTreeSet<MailboxId> = self
+            .mailboxes
+            .values()
+            .filter(|m| {
+                m.account == account
+                    && !m.local
+                    && !kept(&m.remote_id.0)
+                    // Folders the user made on an account that keeps
+                    // its folders here (card p6-03, D74).
+                    && !nomailer_core::model::made_here(&m.remote_id.0)
+                    && !mailboxes.iter().any(|r| r.id == m.remote_id)
+            })
+            .map(|m| m.id)
+            .collect();
+        self.mailboxes.retain(|id, _| !gone.contains(id));
+        self.repaired.retain(|id, _| !gone.contains(id));
+        for e in self.emails.values_mut() {
+            e.mailboxes.retain(|m| !gone.contains(m));
+        }
     }
 
     fn push_operation(&mut self, account: AccountId, kind: OperationKind, now: i64) {
@@ -743,6 +807,9 @@ impl State {
 #[derive(Default)]
 pub struct MemStore {
     state: RefCell<State>,
+    /// Changes the server accepted while an answer of it is on its way
+    /// (card ux-129).
+    finished: RefCell<FinishedLog>,
 }
 
 impl MemStore {
@@ -998,6 +1065,7 @@ impl Store for MemStore {
         for id in linked {
             self.delete_account(id)?;
         }
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| {
             // As `ON DELETE SET NULL` on `paired_with` in SQLite.
             for a in s.accounts.values_mut() {
@@ -1193,60 +1261,7 @@ impl Store for MemStore {
         account: AccountId,
         mailboxes: &[RemoteMailbox],
     ) -> Result<(), StoreError> {
-        self.with(|s| {
-            for m in mailboxes {
-                if let Some(local) = s.local_mailbox(account, &m.id) {
-                    if let Some(stored) = s.mailboxes.get_mut(&local) {
-                        stored.name.clone_from(&m.name);
-                        stored.parent.clone_from(&m.parent);
-                        stored.role = m.role;
-                        stored.total = m.total_emails;
-                        stored.unread = m.unread_emails;
-                        stored.access.clone_from(&m.access);
-                    }
-                } else {
-                    let id = MailboxId(s.next_id());
-                    s.mailboxes.insert(
-                        id,
-                        Mailbox {
-                            id,
-                            account,
-                            remote_id: m.id.clone(),
-                            name: m.name.clone(),
-                            parent: m.parent.clone(),
-                            role: m.role,
-                            total: m.total_emails,
-                            unread: m.unread_emails,
-                            list_before: None,
-                            list_complete: false,
-                            backfill_cursor: None,
-                            backfill_done: false,
-                            access: m.access.clone(),
-                            local: false,
-                            local_role: None,
-                        },
-                    );
-                }
-            }
-            let gone: BTreeSet<MailboxId> = s
-                .mailboxes
-                .values()
-                .filter(|m| {
-                    m.account == account
-                        && !m.local
-                        // Folders the user made on an account that keeps
-                        // its folders here (card p6-03, D74).
-                        && !nomailer_core::model::made_here(&m.remote_id.0)
-                        && !mailboxes.iter().any(|r| r.id == m.remote_id)
-                })
-                .map(|m| m.id)
-                .collect();
-            s.mailboxes.retain(|id, _| !gone.contains(id));
-            s.repaired.retain(|id, _| !gone.contains(id));
-            for e in s.emails.values_mut() {
-                e.mailboxes.retain(|m| !gone.contains(m));
-            }
-        })
+        self.with(|s| s.replace_mailboxes(account, mailboxes, |_| false))
     }
 
     fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>, StoreError> {
@@ -1306,6 +1321,123 @@ impl Store for MemStore {
         })
     }
 
+    fn begin_server_read(&self) -> Result<ReadMark, StoreError> {
+        Ok(self.finished.borrow_mut().begin())
+    }
+
+    fn end_server_read(&self, mark: ReadMark) {
+        self.finished.borrow_mut().end(mark);
+    }
+
+    fn store_server_emails(
+        &self,
+        account: AccountId,
+        emails: &[EmailSummary],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let operations = self.operations(account)?;
+        let changes = self.finished.borrow().since(account, asked, operations);
+        let laid = changes.lay_over(emails);
+        self.upsert_emails(account, &laid.emails)?;
+        self.remove_emails(account, &laid.gone)?;
+        self.finished.borrow_mut().hid(account, laid.hidden);
+        Ok(())
+    }
+
+    fn store_server_mailboxes(
+        &self,
+        account: AccountId,
+        folders: &ServerFolders<'_>,
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let operations = self.operations(account)?;
+        let changes = self.finished.borrow().since(account, asked, operations);
+        self.with(|s| {
+            let old: HashMap<RemoteMailboxId, Counts> = s
+                .mailboxes
+                .values()
+                .filter(|m| m.account == account)
+                .map(|m| (m.remote_id.clone(), (m.total, m.unread)))
+                .collect();
+            let mailboxes = changes.folders(folders, &old, |id| {
+                s.by_remote.contains_key(&(account, id.clone()))
+            });
+            s.replace_mailboxes(account, &mailboxes, |id| changes.created(id));
+        })?;
+        // The store is single-threaded: nothing reads between the steps.
+        let laid = changes.lay_over(folders.states);
+        self.upsert_emails(account, &laid.emails)?;
+        self.remove_emails(account, &laid.gone)?;
+        self.finished.borrow_mut().hid(account, laid.hidden);
+        self.with(|s| {
+            for change in &changes.folder_changes() {
+                s.apply_mailbox_change(account, change);
+            }
+        })
+    }
+
+    fn hidden_emails(
+        &self,
+        account: AccountId,
+        until: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        Ok(self.finished.borrow().hidden(account, until))
+    }
+
+    fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_hidden(account, until);
+        Ok(())
+    }
+
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let operations = self.operations(account)?;
+        let changes = self.finished.borrow().since(account, asked, operations);
+        self.finished
+            .borrow_mut()
+            .hid(account, changes.sent(emails));
+        Ok(())
+    }
+
+    fn emails_with_changes(
+        &self,
+        account: AccountId,
+        asked: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        let operations = self.operations(account)?;
+        let changes = self.finished.borrow().since(account, asked, operations);
+        Ok(changes.emails().cloned().collect())
+    }
+
+    fn undo_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        undo: &[EmailChange],
+    ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().hid(account, vec![email.clone()]);
+        self.with(|s| {
+            let waiting: Vec<EmailChange> = s
+                .operations
+                .values()
+                .filter(|o| o.account == account && o.state != OperationState::Failed)
+                .filter_map(|o| match &o.kind {
+                    OperationKind::ChangeEmail { email: e, change } if e == email => {
+                        Some(change.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for change in undo.iter().chain(&waiting) {
+                s.apply_change(account, email, change);
+            }
+        })
+    }
+
     fn remove_emails(
         &self,
         account: AccountId,
@@ -1324,6 +1456,7 @@ impl Store for MemStore {
     }
 
     fn clear_emails(&self, account: AccountId) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_all_hidden(account);
         self.with(|s| {
             // Local mail is the only copy and no server lists it (card ux-41).
             let gone: Vec<EmailId> = s
@@ -2574,7 +2707,9 @@ impl Store for MemStore {
 
     fn finish_operation(&self, op: OperationId) -> Result<(), StoreError> {
         self.with(|s| {
-            s.operations.remove(&op);
+            if let Some(done) = s.operations.remove(&op) {
+                self.finished.borrow_mut().finished(&done);
+            }
         })
     }
 
@@ -2718,8 +2853,18 @@ impl Store for MemStore {
     ) -> Result<(), StoreError> {
         self.with(|s| {
             s.apply_mailbox_change(account, change);
+            // Something queued since may have taken mail out of the folder
+            // that only the earlier mark covers.
+            let newest = s
+                .operations
+                .values()
+                .filter(|o| o.account == account)
+                .map(|o| o.id)
+                .max();
+            let marks = matches!(change, MailboxChange::MarkRead { .. });
             s.operations.retain(|_, o| {
                 let same = o.account == account
+                    && (!marks || Some(o.id) == newest)
                     && o.state == OperationState::Pending
                     && matches!(&o.kind, OperationKind::ChangeMailbox { change: c } if match (c, change) {
                         (MailboxChange::Update { mailbox: a, .. }, MailboxChange::Update { mailbox: b, .. })
@@ -2815,6 +2960,7 @@ impl Store for MemStore {
         temp: &RemoteMailboxId,
         created: &RemoteMailbox,
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().created(account, &created.id);
         self.with(|s| {
             let swap = |id: &RemoteMailboxId| {
                 if id == temp {
@@ -3476,6 +3622,7 @@ impl Store for MemStore {
         account: AccountId,
         plan: &nomailer_core::account_change::RebuildPlan,
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| s.rebuild(account, plan))
     }
 
@@ -3568,6 +3715,7 @@ impl Store for MemStore {
         state: Option<&str>,
         connection: Option<&nomailer_core::account_change::NewConnection>,
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| s.restart_downloads(account, state, connection))
     }
 }

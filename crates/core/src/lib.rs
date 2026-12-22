@@ -33,6 +33,7 @@ pub mod mime;
 pub mod model;
 pub mod mute;
 pub mod oauth;
+pub mod pending;
 pub mod pim;
 pub mod pin;
 pub mod prefetch;

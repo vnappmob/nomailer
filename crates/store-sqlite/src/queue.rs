@@ -910,6 +910,16 @@ pub fn operations(conn: &Connection, account: AccountId) -> Result<Vec<Operation
         .map_err(err)
 }
 
+pub fn operation(conn: &Connection, op: OperationId) -> Result<Option<Operation>, StoreError> {
+    conn.query_row(
+        &format!("SELECT {OPERATION_COLUMNS} FROM operations WHERE id = ?1"),
+        [op.0],
+        operation_row,
+    )
+    .optional()
+    .map_err(err)
+}
+
 pub fn begin_attempt(conn: &Connection, op: OperationId) -> Result<bool, StoreError> {
     let changed = conn
         .execute(

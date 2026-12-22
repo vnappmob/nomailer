@@ -6,7 +6,7 @@
 //! core". Local integer ids are primary keys; server ids and sync states are opaque text (invariant 6, D21). No
 //! secret is ever written here (invariant 8).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -23,9 +23,11 @@ use nomailer_core::model::{
     Account, AccountId, ArrivalState, AttachmentId, AutoRepliesState, Conversation, Draft,
     DraftAttachment, DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity,
     IdentityId, ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation,
-    OperationId, PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript,
-    RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
+    OperationId, OperationKind, OperationState, PendingReport, QuotaStatus, ReadFilter,
+    ReplySignature, RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView,
+    ViewEmail,
 };
+use nomailer_core::pending::{Counts, FinishedLog, ReadMark, ServerFolders, UserChanges};
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -660,6 +662,9 @@ fn after_migration(version: usize, tx: &Connection) -> Result<(), StoreError> {
 /// A [`Store`] backed by one SQLite database.
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    /// Changes the server accepted while an answer of it is on its way
+    /// (card ux-129). Locked after `conn` where both are.
+    finished: Mutex<FinishedLog>,
 }
 
 fn err(e: impl std::fmt::Display) -> StoreError {
@@ -742,6 +747,7 @@ impl SqliteStore {
         conn.execute_batch(IMAGES_SHOWN_SCHEMA).map_err(err)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            finished: Mutex::default(),
         })
     }
 
@@ -755,6 +761,25 @@ impl SqliteStore {
     /// step are folded by a later call.
     pub fn refold_search_step(&self, budget: Duration) -> Result<bool, StoreError> {
         changes::refold_step(&mut *self.conn()?, budget)
+    }
+
+    fn finished(&self) -> Result<MutexGuard<'_, FinishedLog>, StoreError> {
+        self.finished
+            .lock()
+            .map_err(|_| StoreError("the store was poisoned by an earlier failure".into()))
+    }
+
+    /// The changes to lay over an answer asked for at `asked`. Read in the
+    /// transaction that stores the answer, whose connection every change
+    /// needs too.
+    fn user_changes(
+        &self,
+        conn: &Connection,
+        account: AccountId,
+        asked: ReadMark,
+    ) -> Result<UserChanges, StoreError> {
+        let operations = queue::operations(conn, account)?;
+        Ok(self.finished()?.since(account, asked, operations))
     }
 
     fn conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
@@ -1259,6 +1284,185 @@ impl SqliteStore {
     }
 }
 
+/// Replaces the account's mailboxes (see [`Store::replace_mailboxes`]);
+/// those whose server id `kept` accepts are not removed.
+fn write_mailboxes(
+    tx: &Connection,
+    account: AccountId,
+    mailboxes: &[RemoteMailbox],
+    kept: impl Fn(&str) -> bool,
+) -> Result<(), StoreError> {
+    let mut upsert = tx
+        .prepare(
+            "INSERT INTO mailboxes
+                (account_id, remote_id, name, parent_remote_id, role, total, unread,
+                 access)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (account_id, remote_id) DO UPDATE SET
+                name = excluded.name,
+                parent_remote_id = excluded.parent_remote_id,
+                role = excluded.role,
+                total = excluded.total,
+                unread = excluded.unread,
+                access = excluded.access",
+        )
+        .map_err(err)?;
+    for m in mailboxes {
+        upsert
+            .execute(params![
+                account.0,
+                m.id.0,
+                m.name,
+                m.parent.as_ref().map(|p| p.0.as_str()),
+                m.role.map(role_to_str),
+                count(m.total_emails),
+                count(m.unread_emails),
+                m.access.as_ref().map(nomailer_core::share::access_to_text),
+            ])
+            .map_err(err)?;
+    }
+    let keep: HashSet<&str> = mailboxes.iter().map(|m| m.id.0.as_str()).collect();
+    let mut existing = tx
+        .prepare("SELECT id, remote_id FROM mailboxes WHERE account_id = ?1")
+        .map_err(err)?;
+    let gone: Vec<i64> = existing
+        .query_map([account.0], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(err)?
+        .filter_map(Result::ok)
+        .filter(|(_, remote)| {
+            !keep.contains(remote.as_str())
+                && !kept(remote)
+            && !remote.starts_with(changes::PLACEHOLDER)
+                && !nomailer_core::model::on_computer(remote)
+                // Folders the user made on an account that keeps
+                // its folders here (card p6-03, D74).
+                && !nomailer_core::model::made_here(remote)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in gone {
+        tx.execute("DELETE FROM mailboxes WHERE id = ?1", [id])
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Inserts or updates emails with their memberships (see
+/// [`Store::upsert_emails`]).
+fn write_emails(
+    tx: &Connection,
+    account: AccountId,
+    emails: &[EmailSummary],
+) -> Result<(), StoreError> {
+    let mut upsert = tx
+        .prepare(
+            "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
+                             received_at, keywords, size, preview, to_json, thread_id,
+                             has_attachment, subject_base, cc_json, importance)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT (account_id, remote_id) DO UPDATE SET
+            message_id = excluded.message_id,
+            subject = excluded.subject,
+            from_json = excluded.from_json,
+            to_json = excluded.to_json,
+            cc_json = excluded.cc_json,
+            received_at = excluded.received_at,
+            keywords = excluded.keywords,
+            size = excluded.size,
+            preview = excluded.preview,
+            thread_id = COALESCE(excluded.thread_id, emails.thread_id),
+            has_attachment = excluded.has_attachment,
+            importance = excluded.importance,
+            subject_base = excluded.subject_base
+         RETURNING id",
+        )
+        .map_err(err)?;
+    let mut clear = tx
+        .prepare("DELETE FROM email_mailboxes WHERE email_id = ?1")
+        .map_err(err)?;
+    let mut link = tx
+        .prepare(
+            "INSERT OR IGNORE INTO email_mailboxes (email_id, mailbox_id)
+         SELECT ?1, id FROM mailboxes WHERE account_id = ?2 AND remote_id = ?3",
+        )
+        .map_err(err)?;
+    for e in emails {
+        let size = i64::try_from(e.size).map_err(err)?;
+        let from = addresses_to_json(&e.from);
+        let to = addresses_to_json(&e.to);
+        let cc = addresses_to_json(&e.cc);
+        let id: i64 = upsert
+            .query_row(
+                params![
+                    account.0,
+                    e.id.0,
+                    e.message_id,
+                    e.subject,
+                    from,
+                    e.received_at,
+                    keywords_to_text(&e.keywords),
+                    size,
+                    e.preview,
+                    to,
+                    e.thread_id,
+                    e.has_attachment,
+                    threading::subject_base(e.subject.as_deref()),
+                    cc,
+                    e.importance.bits(),
+                ],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        threading::store_references(tx, id, &e.references)?;
+        changes::index_summary(
+            tx,
+            id,
+            e.subject.as_deref(),
+            &changes::address_text(&[&from, &to]),
+            e.preview.as_deref(),
+        )?;
+        changes::index_correspondents(tx, id, &[&e.from, &e.to])?;
+        clear.execute([id]).map_err(err)?;
+        for mailbox in &e.mailboxes {
+            link.execute(params![id, account.0, mailbox.0])
+                .map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+fn email_id(
+    conn: &Connection,
+    account: AccountId,
+    remote: &RemoteEmailId,
+) -> Result<Option<EmailId>, StoreError> {
+    conn.query_row(
+        "SELECT id FROM emails WHERE account_id = ?1 AND remote_id = ?2",
+        params![account.0, remote.0],
+        |r| Ok(EmailId(r.get(0)?)),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// Deletes emails by server id; returns how many were stored.
+fn delete_emails(
+    tx: &Connection,
+    account: AccountId,
+    ids: &[RemoteEmailId],
+) -> Result<usize, StoreError> {
+    let mut remove = tx
+        .prepare("DELETE FROM emails WHERE account_id = ?1 AND remote_id = ?2")
+        .map_err(err)?;
+    let mut removed = 0;
+    for id in ids {
+        removed += remove.execute(params![account.0, id.0]).map_err(err)?;
+    }
+    Ok(removed)
+}
+
 impl Store for SqliteStore {
     fn create_account(&self, account: &NewAccount) -> Result<AccountId, StoreError> {
         let conn = self.conn()?;
@@ -1451,6 +1655,14 @@ impl Store for SqliteStore {
     fn delete_account(&self, account: AccountId) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
+        // The accounts reached through it go with it.
+        let gone: Vec<i64> = tx
+            .prepare("SELECT id FROM accounts WHERE id = ?1 OR parent_id = ?1")
+            .map_err(err)?
+            .query_map([account.0], |r| r.get(0))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
         // `ON DELETE SET NULL` ends the pairing; the password is no longer
         // shared with anything either.
         tx.execute(
@@ -1460,7 +1672,12 @@ impl Store for SqliteStore {
         .map_err(err)?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])
             .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        let mut finished = self.finished()?;
+        for id in gone {
+            finished.forget_account(AccountId(id));
+        }
+        Ok(())
     }
 
     fn set_account_pairing(
@@ -1717,61 +1934,7 @@ impl Store for SqliteStore {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
-        {
-            let mut upsert = tx
-                .prepare(
-                    "INSERT INTO mailboxes
-                        (account_id, remote_id, name, parent_remote_id, role, total, unread,
-                         access)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     ON CONFLICT (account_id, remote_id) DO UPDATE SET
-                        name = excluded.name,
-                        parent_remote_id = excluded.parent_remote_id,
-                        role = excluded.role,
-                        total = excluded.total,
-                        unread = excluded.unread,
-                        access = excluded.access",
-                )
-                .map_err(err)?;
-            for m in mailboxes {
-                upsert
-                    .execute(params![
-                        account.0,
-                        m.id.0,
-                        m.name,
-                        m.parent.as_ref().map(|p| p.0.as_str()),
-                        m.role.map(role_to_str),
-                        count(m.total_emails),
-                        count(m.unread_emails),
-                        m.access.as_ref().map(nomailer_core::share::access_to_text),
-                    ])
-                    .map_err(err)?;
-            }
-            let keep: HashSet<&str> = mailboxes.iter().map(|m| m.id.0.as_str()).collect();
-            let mut existing = tx
-                .prepare("SELECT id, remote_id FROM mailboxes WHERE account_id = ?1")
-                .map_err(err)?;
-            let gone: Vec<i64> = existing
-                .query_map([account.0], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(err)?
-                .filter_map(Result::ok)
-                .filter(|(_, remote)| {
-                    !keep.contains(remote.as_str())
-                        && !remote.starts_with(changes::PLACEHOLDER)
-                        && !nomailer_core::model::on_computer(remote)
-                        // Folders the user made on an account that keeps
-                        // its folders here (card p6-03, D74).
-                        && !nomailer_core::model::made_here(remote)
-                })
-                .map(|(id, _)| id)
-                .collect();
-            for id in gone {
-                tx.execute("DELETE FROM mailboxes WHERE id = ?1", [id])
-                    .map_err(err)?;
-            }
-        }
+        write_mailboxes(&tx, account, mailboxes, |_| false)?;
         tx.commit().map_err(err)
     }
 
@@ -1794,86 +1957,137 @@ impl Store for SqliteStore {
         // The default cache comes back also when the write fails.
         let written = (|| {
             let tx = conn.transaction().map_err(err)?;
-            {
-                let mut upsert = tx
-                    .prepare(
-                        "INSERT INTO emails (account_id, remote_id, message_id, subject, from_json,
-                                         received_at, keywords, size, preview, to_json, thread_id,
-                                         has_attachment, subject_base, cc_json, importance)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                     ON CONFLICT (account_id, remote_id) DO UPDATE SET
-                        message_id = excluded.message_id,
-                        subject = excluded.subject,
-                        from_json = excluded.from_json,
-                        to_json = excluded.to_json,
-                        cc_json = excluded.cc_json,
-                        received_at = excluded.received_at,
-                        keywords = excluded.keywords,
-                        size = excluded.size,
-                        preview = excluded.preview,
-                        thread_id = COALESCE(excluded.thread_id, emails.thread_id),
-                        has_attachment = excluded.has_attachment,
-                        importance = excluded.importance,
-                        subject_base = excluded.subject_base
-                     RETURNING id",
-                    )
-                    .map_err(err)?;
-                let mut clear = tx
-                    .prepare("DELETE FROM email_mailboxes WHERE email_id = ?1")
-                    .map_err(err)?;
-                let mut link = tx
-                    .prepare(
-                        "INSERT OR IGNORE INTO email_mailboxes (email_id, mailbox_id)
-                     SELECT ?1, id FROM mailboxes WHERE account_id = ?2 AND remote_id = ?3",
-                    )
-                    .map_err(err)?;
-                for e in emails {
-                    let size = i64::try_from(e.size).map_err(err)?;
-                    let from = addresses_to_json(&e.from);
-                    let to = addresses_to_json(&e.to);
-                    let cc = addresses_to_json(&e.cc);
-                    let id: i64 = upsert
-                        .query_row(
-                            params![
-                                account.0,
-                                e.id.0,
-                                e.message_id,
-                                e.subject,
-                                from,
-                                e.received_at,
-                                keywords_to_text(&e.keywords),
-                                size,
-                                e.preview,
-                                to,
-                                e.thread_id,
-                                e.has_attachment,
-                                threading::subject_base(e.subject.as_deref()),
-                                cc,
-                                e.importance.bits(),
-                            ],
-                            |r| r.get(0),
-                        )
-                        .map_err(err)?;
-                    threading::store_references(&tx, id, &e.references)?;
-                    changes::index_summary(
-                        &tx,
-                        id,
-                        e.subject.as_deref(),
-                        &changes::address_text(&[&from, &to]),
-                        e.preview.as_deref(),
-                    )?;
-                    changes::index_correspondents(&tx, id, &[&e.from, &e.to])?;
-                    clear.execute([id]).map_err(err)?;
-                    for mailbox in &e.mailboxes {
-                        link.execute(params![id, account.0, mailbox.0])
-                            .map_err(err)?;
-                    }
-                }
-            }
+            write_emails(&tx, account, emails)?;
             tx.commit().map_err(err)
         })();
         let restored = large.restore(&conn);
         written.and(restored)
+    }
+
+    fn begin_server_read(&self) -> Result<ReadMark, StoreError> {
+        Ok(self.finished()?.begin())
+    }
+
+    fn end_server_read(&self, mark: ReadMark) {
+        if let Ok(mut finished) = self.finished() {
+            finished.end(mark);
+        }
+    }
+
+    fn store_server_emails(
+        &self,
+        account: AccountId,
+        emails: &[EmailSummary],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let large = LargeCache::for_rows(&conn, emails.len())?;
+        // The default cache comes back also when the write fails.
+        let written = (|| {
+            let tx = conn.transaction().map_err(err)?;
+            let laid = self.user_changes(&tx, account, asked)?.lay_over(emails);
+            write_emails(&tx, account, &laid.emails)?;
+            delete_emails(&tx, account, &laid.gone)?;
+            self.finished()?.hid(account, laid.hidden);
+            tx.commit().map_err(err)
+        })();
+        let restored = large.restore(&conn);
+        written.and(restored)
+    }
+
+    fn store_server_mailboxes(
+        &self,
+        account: AccountId,
+        folders: &ServerFolders<'_>,
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        let changes = self.user_changes(&tx, account, asked)?;
+        let old: HashMap<RemoteMailboxId, Counts> = tx
+            .prepare("SELECT remote_id, total, unread FROM mailboxes WHERE account_id = ?1")
+            .map_err(err)?
+            .query_map([account.0], |r| {
+                Ok((RemoteMailboxId(r.get(0)?), (r.get(1)?, r.get(2)?)))
+            })
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let mut stored: HashSet<&RemoteEmailId> = HashSet::new();
+        for id in changes.emails() {
+            if email_id(&tx, account, id)?.is_some() {
+                stored.insert(id);
+            }
+        }
+        let mailboxes = changes.folders(folders, &old, |id| stored.contains(id));
+        write_mailboxes(&tx, account, &mailboxes, |id| changes.created(id))?;
+        let laid = changes.lay_over(folders.states);
+        write_emails(&tx, account, &laid.emails)?;
+        delete_emails(&tx, account, &laid.gone)?;
+        self.finished()?.hid(account, laid.hidden);
+        for change in &changes.folder_changes() {
+            folders::apply(&tx, account, change)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    fn hidden_emails(
+        &self,
+        account: AccountId,
+        until: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        Ok(self.finished()?.hidden(account, until))
+    }
+
+    fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError> {
+        self.finished()?.forget_hidden(account, until);
+        Ok(())
+    }
+
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        let sent = self.user_changes(&conn, account, asked)?.sent(emails);
+        self.finished()?.hid(account, sent);
+        Ok(())
+    }
+
+    fn emails_with_changes(
+        &self,
+        account: AccountId,
+        asked: ReadMark,
+    ) -> Result<Vec<RemoteEmailId>, StoreError> {
+        let conn = self.conn()?;
+        let changes = self.user_changes(&conn, account, asked)?;
+        Ok(changes.emails().cloned().collect())
+    }
+
+    fn undo_email_change(
+        &self,
+        account: AccountId,
+        email: &RemoteEmailId,
+        undo: &[EmailChange],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(err)?;
+        for change in undo {
+            changes::apply(&tx, account, email, change)?;
+        }
+        for op in queue::operations(&tx, account)? {
+            if let OperationKind::ChangeEmail { email: e, change } = &op.kind
+                && e == email
+                && op.state != OperationState::Failed
+            {
+                changes::apply(&tx, account, email, change)?;
+            }
+        }
+        tx.commit().map_err(err)?;
+        self.finished()?.hid(account, vec![email.clone()]);
+        Ok(())
     }
 
     fn remove_emails(
@@ -1883,15 +2097,7 @@ impl Store for SqliteStore {
     ) -> Result<usize, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
-        let mut removed = 0;
-        {
-            let mut remove = tx
-                .prepare("DELETE FROM emails WHERE account_id = ?1 AND remote_id = ?2")
-                .map_err(err)?;
-            for id in ids {
-                removed += remove.execute(params![account.0, id.0]).map_err(err)?;
-            }
-        }
+        let removed = delete_emails(&tx, account, ids)?;
         tx.commit().map_err(err)?;
         Ok(removed)
     }
@@ -1913,7 +2119,9 @@ impl Store for SqliteStore {
             [account.0],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.finished()?.forget_all_hidden(account);
+        Ok(())
     }
 
     fn emails_in_mailbox(
@@ -2198,14 +2406,7 @@ impl Store for SqliteStore {
         account: AccountId,
         remote: &RemoteEmailId,
     ) -> Result<Option<EmailId>, StoreError> {
-        self.conn()?
-            .query_row(
-                "SELECT id FROM emails WHERE account_id = ?1 AND remote_id = ?2",
-                rusqlite::params![account.0, remote.0],
-                |r| Ok(EmailId(r.get(0)?)),
-            )
-            .optional()
-            .map_err(err)
+        email_id(&*self.conn()?, account, remote)
     }
 
     fn raw_body(&self, email: EmailId) -> Result<Option<Vec<u8>>, StoreError> {
@@ -2535,7 +2736,10 @@ impl Store for SqliteStore {
         account: AccountId,
         plan: &nomailer_core::account_change::RebuildPlan,
     ) -> Result<(), StoreError> {
-        moves::rebuild(&mut *self.conn()?, account, plan)
+        let mut conn = self.conn()?;
+        moves::rebuild(&mut conn, account, plan)?;
+        self.finished()?.forget_account(account);
+        Ok(())
     }
 
     fn held_changes(
@@ -2592,7 +2796,10 @@ impl Store for SqliteStore {
         state: Option<&str>,
         connection: Option<&nomailer_core::account_change::NewConnection>,
     ) -> Result<(), StoreError> {
-        moves::restart_downloads(&mut *self.conn()?, account, state, connection)
+        let mut conn = self.conn()?;
+        moves::restart_downloads(&mut conn, account, state, connection)?;
+        self.finished()?.forget_account(account);
+        Ok(())
     }
 
     fn record_draft_saved(
@@ -2628,7 +2835,15 @@ impl Store for SqliteStore {
     }
 
     fn finish_operation(&self, op: OperationId) -> Result<(), StoreError> {
-        queue::finish_operation(&*self.conn()?, op)
+        let conn = self.conn()?;
+        let done = queue::operation(&conn, op).ok().flatten();
+        queue::finish_operation(&conn, op)?;
+        // Before the connection is released, so that nobody sees the
+        // operation neither in the queue nor finished.
+        if let Some(done) = done {
+            self.finished()?.finished(&done);
+        }
+        Ok(())
     }
 
     fn defer_operation(
@@ -2740,7 +2955,10 @@ impl Store for SqliteStore {
         temp: &RemoteMailboxId,
         created: &RemoteMailbox,
     ) -> Result<(), StoreError> {
-        changes::complete_mailbox_creation(&mut *self.conn()?, account, temp, created)
+        let mut conn = self.conn()?;
+        changes::complete_mailbox_creation(&mut conn, account, temp, created)?;
+        self.finished()?.created(account, &created.id);
+        Ok(())
     }
 
     fn discard_placeholder_mailbox(

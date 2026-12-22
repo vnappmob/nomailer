@@ -19,8 +19,9 @@ use crate::backend::mail::{
     MailBackend, MailError, PageCursor, RemoteEmailId, RemoteMailboxId, SyncScopeKind,
 };
 use crate::model::{AccountId, MailboxId, OperationState};
+use crate::pending::ServerRead;
 use crate::shell::Store;
-use crate::sync::{BACKFILL_PAGE, SyncError, pending_emails, reapply_pending, store_summaries};
+use crate::sync::{BACKFILL_PAGE, SyncError, store_summaries};
 
 /// What [`check`] remembers between syncs for each folder: the stored and
 /// server counts it last found consistent. A folder whose counts have not
@@ -274,6 +275,7 @@ pub async fn repair_step<B: MailBackend, S: Store>(
     if backend.views().await?.contains(&repair.remote) {
         return Ok(RepairStep::Done(RepairReport::default()));
     }
+    let asked = ServerRead::begin(store)?;
     let page = match backend
         .list_ids(&repair.remote, repair.cursor.as_ref(), BACKFILL_PAGE)
         .await
@@ -297,8 +299,7 @@ pub async fn repair_step<B: MailBackend, S: Store>(
     if !missing.is_empty() {
         let summaries = backend.get_emails(&missing).await?;
         repair.fetched += summaries.len();
-        store_summaries(backend, store, account, &mut known, &summaries).await?;
-        reapply_pending(store, account)?;
+        store_summaries(backend, store, account, &mut known, &summaries, &asked).await?;
     }
     repair.listed.extend(page.ids);
     repair.cursor = page.next;
@@ -310,7 +311,10 @@ pub async fn repair_step<B: MailBackend, S: Store>(
         .remote_ids_in_mailbox(repair.mailbox)?
         .into_iter()
         .collect();
-    let pending: HashSet<RemoteEmailId> = pending_emails(store, account)?.into_iter().collect();
+    let pending: HashSet<RemoteEmailId> = store
+        .emails_with_changes(account, asked.mark())?
+        .into_iter()
+        .collect();
     let unlisted: Vec<RemoteEmailId> = repair
         .before
         .iter()
@@ -331,13 +335,12 @@ pub async fn repair_step<B: MailBackend, S: Store>(
         // An email the server still has, in other folders only: its
         // summary moves it out of this one.
         report.removed = found.len() - report.kept;
-        store_summaries(backend, store, account, &mut known, &found).await?;
+        store_summaries(backend, store, account, &mut known, &found, &asked).await?;
         let gone: Vec<RemoteEmailId> = unlisted
             .into_iter()
             .filter(|id| !found_ids.contains(id))
             .collect();
         report.removed += store.remove_emails(account, &gone)?;
-        reapply_pending(store, account)?;
     }
     remember_counts(store, account, repair.mailbox)?;
     Ok(RepairStep::Done(report))

@@ -1,7 +1,7 @@
 //! Mail sync engine: no push.
 //!
 //! See the architecture document, "Mail MVP slice 1", "Sync", and "Mail MVP
-//! slice 3" for older pages and pending changes. The engine
+//! slice 3" for older pages; [`crate::pending`] for pending changes. The engine
 //! branches on the backend's capabilities, never on its protocol
 //! (invariant 5).
 
@@ -9,11 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::backend::mail::{
-    ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError, MailboxRole,
-    PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed,
-    SyncScope, SyncScopeKind, SyncToken,
+    ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError,
+    MailboxChange, MailboxRole, PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox,
+    RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
 use crate::model::{AccountId, EmailId, Mailbox, MailboxId, OperationKind, OperationState};
+use crate::pending::{ServerFolders, ServerRead};
 use crate::shell::Store;
 use crate::shell::persistence::StoreError;
 
@@ -126,12 +127,16 @@ pub async fn sync_account<B: MailBackend, S: Store>(
     }
     let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
 
-    let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
-    store.replace_mailboxes(account, &mailboxes)?;
+    let started = ServerRead::begin(store)?;
+    let again = store.hidden_emails(account, started.mark())?;
+    let mailboxes = visible_mailboxes(refresh_mailboxes(backend, store, account).await?);
     let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
 
     if backend.downloads_mail() {
-        return sync_downloaded(backend, store, account, stored.mail_state, &mut known).await;
+        let report =
+            sync_downloaded(backend, store, account, stored.mail_state, &mut known).await?;
+        store.forget_hidden_emails(account, started.mark())?;
+        return Ok(report);
     }
     if let Some(since) = stored.mail_state {
         let since = SyncToken(since);
@@ -141,10 +146,17 @@ pub async fn sync_account<B: MailBackend, S: Store>(
                 ids.extend(changes.updated);
                 let mut report = SyncReport::default();
                 for chunk in ids.chunks(GET_BATCH) {
+                    let asked = ServerRead::begin(store)?;
                     let summaries = backend.get_emails(chunk).await?;
                     report.stored += summaries.len();
-                    store_summaries(backend, store, account, &mut known, &summaries).await?;
+                    store_summaries(backend, store, account, &mut known, &summaries, &asked)
+                        .await?;
                 }
+                let listed: HashSet<&RemoteEmailId> = match &changes.removed {
+                    Removed::Listed(gone) => ids.iter().chain(gone).collect(),
+                    Removed::AllExcept(_) => ids.iter().collect(),
+                };
+                read_again(backend, store, account, &mut known, &again, &listed).await?;
                 match changes.removed {
                     Removed::Listed(gone) => {
                         report.count_removed(gone.len(), store.remove_emails(account, &gone)?);
@@ -156,7 +168,7 @@ pub async fn sync_account<B: MailBackend, S: Store>(
                 }
                 store.set_mail_state(account, Some(&changes.new_state.0))?;
                 backfill_threads(backend, store, account).await;
-                settle_pending(backend, store, account, &mut known).await?;
+                store.forget_hidden_emails(account, started.mark())?;
                 return Ok(report);
             }
             ChangesOutcome::Reset { .. } => {
@@ -165,7 +177,171 @@ pub async fn sync_account<B: MailBackend, S: Store>(
             }
         }
     }
-    initial_sync(backend, store, account, &mailboxes, &mut known).await
+    let report = initial_sync(backend, store, account, &mailboxes, &mut known).await?;
+    store.forget_hidden_emails(account, started.mark())?;
+    Ok(report)
+}
+
+/// Reads the folder list from the server and stores it with the user's
+/// changes applied (card ux-129), its counts included (card ux-76): the
+/// emails with a change in the queue are read as well, since what a change
+/// does to the server's counts depends on how the server holds the email.
+/// Best effort: when they cannot be read, the stored counts stay. Returns
+/// every folder of the server's list.
+pub(crate) async fn refresh_mailboxes<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<RemoteMailbox>, SyncError> {
+    let asked = ServerRead::begin(store)?;
+    let all = backend.list_mailboxes().await?;
+    store_mailboxes(
+        backend,
+        store,
+        account,
+        &visible_mailboxes(all.clone()),
+        &asked,
+    )
+    .await?;
+    Ok(all)
+}
+
+/// The rest of [`refresh_mailboxes`], for a list asked for at `asked`.
+async fn store_mailboxes<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    mailboxes: &[RemoteMailbox],
+    asked: &ServerRead<'_, S>,
+) -> Result<(), StoreError> {
+    let mut read = HashSet::new();
+    let mut states = Vec::new();
+    // A downloading backend (POP3) holds no state of its own: its counts
+    // are counted from the store.
+    if !backend.downloads_mail() {
+        let ids = queued_emails(store, account)?;
+        for chunk in ids.chunks(GET_BATCH) {
+            let Ok(found) = backend.get_emails(chunk).await else {
+                break;
+            };
+            read.extend(chunk.iter().cloned());
+            states.extend(found.into_iter().filter(|e| !is_template(e)));
+        }
+    }
+    store.store_server_mailboxes(
+        account,
+        &ServerFolders {
+            mailboxes,
+            asked: &read,
+            states: &states,
+        },
+        asked.mark(),
+    )
+}
+
+/// The emails on the server with a change waiting in the queue or in
+/// flight, oldest change first: those the store holds, and those a pending
+/// permanent delete, of the email or of all mail in a folder, already
+/// removed, which the server still counts.
+fn queued_emails<S: Store>(
+    store: &S,
+    account: AccountId,
+) -> Result<Vec<RemoteEmailId>, StoreError> {
+    let mut destroyed = HashSet::new();
+    let mut emptied = false;
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for op in store.operations(account)? {
+        if op.state == OperationState::Failed {
+            continue;
+        }
+        emptied |= matches!(
+            op.kind,
+            OperationKind::ChangeMailbox {
+                change: MailboxChange::Empty { .. } | MailboxChange::Destroy { .. }
+            }
+        );
+        if let OperationKind::ChangeEmail { email, change } = op.kind
+            && !crate::model::on_computer(&email.0)
+        {
+            if change == EmailChange::Destroy {
+                destroyed.insert(email.clone());
+            }
+            if seen.insert(email.clone()) {
+                ids.push(email);
+            }
+        }
+    }
+    let mut wanted = Vec::with_capacity(ids.len());
+    for id in ids {
+        if emptied || destroyed.contains(&id) || store.email_by_remote(account, &id)?.is_some() {
+            wanted.push(id);
+        }
+    }
+    Ok(wanted)
+}
+
+/// Reads the emails of `ids` once more that this sync did not read for
+/// another reason (`listed`): an earlier answer about them was stored with a
+/// change of the user over it, and may have been the newer of the two. The
+/// server's own state is the last word.
+async fn read_again<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    known: &mut HashSet<RemoteMailboxId>,
+    ids: &[RemoteEmailId],
+    listed: &HashSet<&RemoteEmailId>,
+) -> Result<(), SyncError> {
+    let wanted: Vec<_> = ids
+        .iter()
+        .filter(|id| !listed.contains(id))
+        .cloned()
+        .collect();
+    for chunk in wanted.chunks(GET_BATCH) {
+        match read_one_batch(backend, store, account, known, chunk).await {
+            // An id of another server or protocol fails the whole request;
+            // one by one, only that id is passed over.
+            Err(SyncError::Backend(MailError::InvalidReference(_))) => {
+                for id in chunk {
+                    let one = std::slice::from_ref(id);
+                    match read_one_batch(backend, store, account, known, one).await {
+                        Ok(()) | Err(SyncError::Backend(MailError::InvalidReference(_))) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            read => read?,
+        }
+    }
+    Ok(())
+}
+
+/// Reads emails and stores them; one the server no longer has under its id
+/// is removed, unless a change of it is on its way.
+async fn read_one_batch<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    known: &mut HashSet<RemoteMailboxId>,
+    ids: &[RemoteEmailId],
+) -> Result<(), SyncError> {
+    let asked = ServerRead::begin(store)?;
+    let summaries = backend.get_emails(ids).await?;
+    store_summaries(backend, store, account, known, &summaries, &asked).await?;
+    let changing = store.emails_with_changes(account, asked.mark())?;
+    let gone: Vec<RemoteEmailId> = ids
+        .iter()
+        .filter(|id| !summaries.iter().any(|s| s.id == **id))
+        .cloned()
+        .collect();
+    store.read_emails_again(account, &gone, asked.mark())?;
+    let gone: Vec<RemoteEmailId> = gone
+        .into_iter()
+        .filter(|id| !changing.contains(id))
+        .collect();
+    store.remove_emails(account, &gone)?;
+    Ok(())
 }
 
 /// Sync for a backend that only downloads mail (POP3): the store holds the
@@ -219,6 +395,7 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
         }
     }
     for chunk in wanted.chunks(DOWNLOAD_BATCH) {
+        let asked = ServerRead::begin(store)?;
         let mut summaries = backend.get_emails(chunk).await?;
         // After a move to another server, everything there is downloaded
         // again; a message this computer already holds as local mail, by
@@ -261,6 +438,7 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
                 account,
                 known,
                 std::slice::from_ref(&summary),
+                &asked,
             )
             .await?;
             let Some(email) = store.email_by_remote(account, &summary.id)? else {
@@ -278,7 +456,6 @@ async fn sync_downloaded<B: MailBackend, S: Store>(
     }
     backend.release_downloaded(&changes.created).await?;
     store.set_mail_state(account, Some(&changes.new_state.0))?;
-    reapply_pending(store, account)?;
     store.recount_mailboxes(account)?;
     Ok(report)
 }
@@ -309,8 +486,8 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
     account: AccountId,
 ) -> Result<SyncReport, SyncError> {
     let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
+    let started = ServerRead::begin(store)?;
     let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
-    store.replace_mailboxes(account, &mailboxes)?;
     let views: HashSet<RemoteMailboxId> = backend.views().await?.into_iter().collect();
     let model = if views.is_empty() {
         PER_MAILBOX_STATE
@@ -326,7 +503,11 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
         store.set_mail_state(account, None)?;
         report.full = true;
     }
+    // After the clear, which drops the ids of the other model.
+    let again = store.hidden_emails(account, started.mark())?;
+    store_mailboxes(backend, store, account, &mailboxes, &started).await?;
     let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
+    let mut read: HashSet<RemoteEmailId> = HashSet::new();
     for mailbox in mailboxes
         .iter()
         .filter(|m| m.can_hold_emails && !views.contains(&m.id))
@@ -335,7 +516,16 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
             continue;
         };
         let inbox = mailbox.role == Some(MailboxRole::Inbox);
-        match sync_mailbox(backend, store, account, local, &mailbox.id, &mut known).await {
+        let one = sync_mailbox(
+            backend,
+            store,
+            account,
+            local,
+            &mailbox.id,
+            &mut known,
+            &mut read,
+        );
+        match one.await {
             Ok(one) => {
                 report.full |= one.full;
                 report.stored += one.stored;
@@ -348,15 +538,14 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
             }
             // Removed on the server since it was listed; the next sync drops it.
             Err(SyncError::Backend(MailError::NotFound)) => {}
-            Err(e) => {
-                reapply_pending(store, account)?;
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         }
     }
+    let listed = read.iter().collect();
+    read_again(backend, store, account, &mut known, &again, &listed).await?;
     mirror_views(store, account, &views)?;
     store.set_mail_state(account, Some(model))?;
-    settle_pending(backend, store, account, &mut known).await?;
+    store.forget_hidden_emails(account, started.mark())?;
     Ok(report)
 }
 
@@ -391,7 +580,8 @@ fn mirror_views<S: Store>(
     Ok(())
 }
 
-/// Brings one mailbox up to date from its own token.
+/// Brings one mailbox up to date from its own token. The emails whose
+/// summaries were read are added to `read`.
 async fn sync_mailbox<B: MailBackend, S: Store>(
     backend: &mut B,
     store: &S,
@@ -399,8 +589,10 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
     local: MailboxId,
     remote: &RemoteMailboxId,
     known: &mut HashSet<RemoteMailboxId>,
+    read: &mut HashSet<RemoteEmailId>,
 ) -> Result<SyncReport, SyncError> {
     let scope = SyncScope::Mailbox(remote.clone());
+    let started = ServerRead::begin(store)?;
     let outcome = match store.mailbox_sync_state(local)? {
         Some(since) => match backend.changes(&scope, &SyncToken(since)).await {
             Ok(outcome) => Some(outcome),
@@ -433,7 +625,8 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
                 .await?;
             report.full = true;
             report.stored = listing.emails.len();
-            store_summaries(backend, store, account, known, &listing.emails).await?;
+            store_summaries(backend, store, account, known, &listing.emails, &started).await?;
+            read.extend(listing.emails.iter().map(|e| e.id.clone()));
             let oldest = listing.emails.iter().filter_map(|e| e.received_at).min();
             store.set_mailbox_listing(local, oldest, listing.next.is_none())?;
             store.set_mailbox_backfill(local, None, listing.next.is_none())?;
@@ -457,9 +650,11 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
     }
     let created: HashSet<&RemoteEmailId> = changes.created.iter().collect();
     for chunk in wanted.chunks(GET_BATCH) {
+        let asked = ServerRead::begin(store)?;
         let summaries = backend.get_emails(chunk).await?;
         report.stored += summaries.len();
-        store_summaries(backend, store, account, known, &summaries).await?;
+        store_summaries(backend, store, account, known, &summaries, &asked).await?;
+        read.extend(chunk.iter().cloned());
         // Kept for rules that run on arrival (D82); the caller uses them
         // for the Inbox only, and they are few: new mail since the last
         // sync.
@@ -474,31 +669,26 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
         Removed::AllExcept(present) => {
             let mut keep: HashSet<RemoteEmailId> = present.into_iter().collect();
             keep.extend(changes.created);
-            // An email moved here by a change still in the queue keeps the
-            // server id of its old mailbox until the change is sent.
-            keep.extend(pending_emails(store, account)?);
+            // An email moved here by a change still in the queue, or sent
+            // since this mailbox was asked for, keeps the server id of its
+            // old mailbox until a sync reads the new one.
+            let changing = store.emails_with_changes(account, started.mark())?;
+            // One already moved may be listed here under its new id as well,
+            // and this folder may not change again: the next sync asks for
+            // the old id, and removes it if it is gone.
+            let spared: Vec<RemoteEmailId> = changing
+                .iter()
+                .filter(|id| stored.contains(id) && !keep.contains(id))
+                .cloned()
+                .collect();
+            store.read_emails_again(account, &spared, started.mark())?;
+            keep.extend(changing);
             stored.into_iter().filter(|id| !keep.contains(id)).collect()
         }
     };
     report.count_removed(gone.len(), store.remove_emails(account, &gone)?);
     store.set_mailbox_sync_state(local, Some(&changes.new_state.0))?;
     Ok(report)
-}
-
-/// Server ids of emails with a change waiting in the queue or in flight.
-pub(crate) fn pending_emails<S: Store>(
-    store: &S,
-    account: AccountId,
-) -> Result<Vec<RemoteEmailId>, StoreError> {
-    Ok(store
-        .operations(account)?
-        .into_iter()
-        .filter(|op| op.state != OperationState::Failed)
-        .filter_map(|op| match op.kind {
-            OperationKind::ChangeEmail { email, .. } => Some(email),
-            _ => None,
-        })
-        .collect())
 }
 
 /// Lists the newest emails of every mailbox. The state is taken first, so
@@ -520,9 +710,10 @@ async fn initial_sync<B: MailBackend, S: Store>(
         ..SyncReport::default()
     };
     for mailbox in mailboxes.iter().filter(|m| m.can_hold_emails) {
+        let asked = ServerRead::begin(store)?;
         let listing = backend.list_emails(&mailbox.id, &page).await?;
         report.stored += listing.emails.len();
-        store_summaries(backend, store, account, known, &listing.emails).await?;
+        store_summaries(backend, store, account, known, &listing.emails, &asked).await?;
         if let Some(local) = local_mailbox(store, account, &mailbox.id)? {
             let oldest = listing.emails.iter().filter_map(|e| e.received_at).min();
             store.set_mailbox_listing(local, oldest, listing.next.is_none())?;
@@ -532,7 +723,6 @@ async fn initial_sync<B: MailBackend, S: Store>(
     }
     store.set_mail_state(account, Some(&state.0))?;
     backfill_threads(backend, store, account).await;
-    settle_pending(backend, store, account, known).await?;
     Ok(report)
 }
 
@@ -542,9 +732,7 @@ const BACKFILL_LIMIT: u32 = 1000;
 /// Fetches summaries again for stored emails that have no conversation id,
 /// which are the ones stored before schema version 5, so that they join
 /// their conversations. Best effort: a failure leaves the emails as they
-/// are and the next sync tries again. It runs before the pending changes are
-/// applied again, because the summaries it stores are the server's state and
-/// the counts it leaves alone were reset by the mailbox list. An email the server no longer has is
+/// are and the next sync tries again. An email the server no longer has is
 /// asked for again until the next sync removes it.
 async fn backfill_threads<B: MailBackend, S: Store>(
     backend: &mut B,
@@ -558,10 +746,14 @@ async fn backfill_threads<B: MailBackend, S: Store>(
         return;
     };
     for chunk in missing.chunks(GET_BATCH) {
+        let Ok(asked) = ServerRead::begin(store) else {
+            return;
+        };
         let Ok(summaries) = backend.get_emails(chunk).await else {
             return;
         };
-        if store.upsert_emails(account, &summaries).is_err() {
+        let stored = store.store_server_emails(account, &summaries, asked.mark());
+        if stored.is_err() {
             return;
         }
     }
@@ -577,96 +769,6 @@ fn local_mailbox<S: Store>(
         .into_iter()
         .find(|m| &m.remote_id == remote)
         .map(|m| m.id))
-}
-
-/// Applies the account's pending and in-flight email changes again after a
-/// sync took the server's folder list, with its counts (card ux-76).
-///
-/// The server's counts describe the server's state of every email, so the
-/// emails the queue has not sent yet are first read again from the server
-/// and stored as the server holds them; applying the changes on top then
-/// moves the counts by exactly what each change does. Without that, an
-/// email the sync did not otherwise fetch keeps the user's state while its
-/// folders show the server's count, and the change is not counted again
-/// because it is already applied. Best effort: if the emails cannot be read
-/// now, the changes are applied to what is stored and the counts are
-/// corrected by the sync after the queue has sent them.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub(crate) async fn settle_pending<B: MailBackend, S: Store>(
-    backend: &mut B,
-    store: &S,
-    account: AccountId,
-    known: &mut HashSet<RemoteMailboxId>,
-) -> Result<(), StoreError> {
-    // A downloading backend (POP3) holds no state of its own: the store is
-    // the only copy, and its counts are counted from the store.
-    if backend.downloads_mail() {
-        return reapply_pending(store, account);
-    }
-    // Emails the store holds, and emails a pending permanent delete already
-    // removed: the server still counts those, and applying the delete again
-    // takes them out of the counts once more.
-    let destroyed: HashSet<RemoteEmailId> = store
-        .operations(account)?
-        .into_iter()
-        .filter(|op| op.state != OperationState::Failed)
-        .filter_map(|op| match op.kind {
-            OperationKind::ChangeEmail {
-                email,
-                change: EmailChange::Destroy,
-            } => Some(email),
-            _ => None,
-        })
-        .collect();
-    let mut seen = HashSet::new();
-    let mut ids = Vec::new();
-    for id in pending_emails(store, account)? {
-        if seen.insert(id.clone())
-            && (destroyed.contains(&id) || store.email_by_remote(account, &id)?.is_some())
-        {
-            ids.push(id);
-        }
-    }
-    for chunk in ids.chunks(GET_BATCH) {
-        let summaries = match backend.get_emails(chunk).await {
-            Ok(summaries) => summaries,
-            Err(_) => break,
-        };
-        match store_summaries(backend, store, account, known, &summaries).await {
-            Ok(()) => {}
-            Err(SyncError::Store(e)) => return Err(e),
-            Err(_) => break,
-        }
-    }
-    reapply_pending(store, account)
-}
-
-/// Applies the local effects of the account's pending and in-flight email
-/// changes again, oldest first, after server data replaced them in the
-/// store. Applying a change twice has no further effect.
-///
-/// # Errors
-///
-/// Fails if the store fails.
-pub fn reapply_pending<S: Store>(store: &S, account: AccountId) -> Result<(), StoreError> {
-    for op in store.operations(account)? {
-        if op.state == OperationState::Failed {
-            continue;
-        }
-        match &op.kind {
-            OperationKind::ChangeEmail { email, change } => {
-                store.apply_email_change(account, email, change)?;
-            }
-            OperationKind::ChangeMailbox { change } => {
-                store.apply_mailbox_change(account, change)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// Stores the next older page of a mailbox: up to [`INITIAL_PAGE`] emails
@@ -690,6 +792,7 @@ pub async fn load_older<B: MailBackend, S: Store>(
         return Ok((0, true));
     }
     let account = stored.account;
+    let asked = ServerRead::begin(store)?;
     let emails = backend
         .list_before(&stored.remote_id, stored.list_before, INITIAL_PAGE)
         .await?;
@@ -698,8 +801,7 @@ pub async fn load_older<B: MailBackend, S: Store>(
         .into_iter()
         .map(|m| m.remote_id)
         .collect();
-    store_summaries(backend, store, account, &mut known, &emails).await?;
-    reapply_pending(store, account)?;
+    store_summaries(backend, store, account, &mut known, &emails, &asked).await?;
     let oldest = emails
         .iter()
         .filter_map(|e| e.received_at)
@@ -805,13 +907,12 @@ pub async fn backfill_step<B: MailBackend, S: Store>(
     let mut stored = 0;
     if !missing.is_empty() {
         // A message removed since it was listed is left out by the get.
+        let asked = ServerRead::begin(store)?;
         let summaries = backend.get_emails(&missing).await?;
         stored = summaries.len();
         let mut known: HashSet<RemoteMailboxId> =
             mailboxes.iter().map(|m| m.remote_id.clone()).collect();
-        store_summaries(backend, store, account, &mut known, &summaries).await?;
-        // A message the user moved or changed keeps the change's effect.
-        reapply_pending(store, account)?;
+        store_summaries(backend, store, account, &mut known, &summaries, &asked).await?;
     }
     // Written after the summaries: a crash between the two repeats the
     // page, and storing by server id makes the repeat harmless.
@@ -913,13 +1014,14 @@ pub async fn backfill_pages<B: MailBackend, S: Store>(
     let mut requests: u32 = 0;
     let mut stored_count = 0;
     let mut failure: Option<MailError> = None;
-    let mut pending: Option<Wave> = None;
+    let mut pending: Option<Wave<'_, S>> = None;
     for _ in 0..waves.max(1) {
         let targets = plan(&order, &state, pages.max(1), first_only);
         if targets.is_empty() {
             break;
         }
         let asks: Vec<PageAsk> = targets.iter().map(|(_, a)| a.clone()).collect();
+        let asked = ServerRead::begin(store)?;
         let fetch = backend.list_pages(&asks, BACKFILL_PAGE);
         // The previous round is stored while this one's requests run,
         // unless storing it needs a request of its own.
@@ -931,8 +1033,16 @@ pub async fn backfill_pages<B: MailBackend, S: Store>(
                 .await;
                 let (ok, wave) = written?;
                 if !ok {
-                    store_summaries(backend, store, account, &mut known, &wave.summaries).await?;
-                    finish_wave(store, account, &wave)?;
+                    store_summaries(
+                        backend,
+                        store,
+                        account,
+                        &mut known,
+                        &wave.summaries,
+                        &wave.asked,
+                    )
+                    .await?;
+                    finish_wave(store, &wave)?;
                 }
                 stored_count += wave.summaries.len();
                 listed
@@ -940,7 +1050,11 @@ pub async fn backfill_pages<B: MailBackend, S: Store>(
             None => fetch.await,
         };
         requests = requests.saturating_add(listed.requests);
-        let mut wave = Wave::default();
+        let mut wave = Wave {
+            asked,
+            summaries: Vec::new(),
+            places: Vec::new(),
+        };
         for ((target, ask), result) in targets.iter().zip(listed.mailboxes) {
             let place = state.entry(*target).or_default();
             let got = match result {
@@ -1007,8 +1121,16 @@ pub async fn backfill_pages<B: MailBackend, S: Store>(
     }
     if let Some(wave) = pending {
         if !write_wave(store, account, &known, threads, &wave)? {
-            store_summaries(backend, store, account, &mut known, &wave.summaries).await?;
-            finish_wave(store, account, &wave)?;
+            store_summaries(
+                backend,
+                store,
+                account,
+                &mut known,
+                &wave.summaries,
+                &wave.asked,
+            )
+            .await?;
+            finish_wave(store, &wave)?;
         }
         stored_count += wave.summaries.len();
     }
@@ -1039,8 +1161,9 @@ struct Place {
 
 /// One round of [`backfill_pages`]: the summaries the store lacked, then
 /// each mailbox's new place.
-#[derive(Debug, Default)]
-struct Wave {
+struct Wave<'a, S: Store> {
+    /// Begun before the round's first request.
+    asked: ServerRead<'a, S>,
     summaries: Vec<EmailSummary>,
     places: Vec<(MailboxId, Option<String>, bool)>,
 }
@@ -1099,34 +1222,28 @@ fn write_wave<S: Store>(
     account: AccountId,
     known: &HashSet<RemoteMailboxId>,
     server_threads: bool,
-    wave: &Wave,
+    wave: &Wave<'_, S>,
 ) -> Result<bool, SyncError> {
-    let plain = wave.summaries.iter().all(|e| {
-        !e.keywords
-            .iter()
-            .any(|k| k.as_str() == crate::templates::KEYWORD)
-            && e.mailboxes.iter().all(|m| known.contains(m))
-    });
+    let plain = wave
+        .summaries
+        .iter()
+        .all(|e| !is_template(e) && e.mailboxes.iter().all(|m| known.contains(m)));
     if !plain {
         return Ok(false);
     }
     if !wave.summaries.is_empty() {
-        store.upsert_emails(account, &wave.summaries)?;
+        store.store_server_emails(account, &wave.summaries, wave.asked.mark())?;
         if !server_threads {
             crate::thread::thread_pending(store, account)?;
         }
     }
-    finish_wave(store, account, wave)?;
+    finish_wave(store, wave)?;
     Ok(true)
 }
 
-/// After a round's summaries: pending changes applied again, then the new
-/// places, written after the summaries as in [`backfill_step`].
-fn finish_wave<S: Store>(store: &S, account: AccountId, wave: &Wave) -> Result<(), SyncError> {
-    if !wave.summaries.is_empty() {
-        // A message the user moved or changed keeps the change's effect.
-        reapply_pending(store, account)?;
-    }
+/// Records the mailboxes' new places, after the round's summaries were
+/// stored, as in [`backfill_step`].
+fn finish_wave<S: Store>(store: &S, wave: &Wave<'_, S>) -> Result<(), SyncError> {
     for (id, cursor, done) in &wave.places {
         store.set_mailbox_backfill(*id, cursor.as_deref(), *done)?;
     }
@@ -1177,7 +1294,8 @@ pub fn backfill_order(mailboxes: &[Mailbox], focus: Option<MailboxId>) -> Vec<Ma
     open.into_iter().map(|m| m.id).collect()
 }
 
-/// Stores summaries. If one names a mailbox created on the server after the
+/// Stores summaries the server answered to `asked`, with the user's changes
+/// applied. If one names a mailbox created on the server after the
 /// mailbox list was fetched, the list is fetched again first; otherwise the
 /// membership would be dropped and, once the state moves past the change,
 /// the email would stay out of every mailbox (invariant 6).
@@ -1187,40 +1305,33 @@ pub(crate) async fn store_summaries<B: MailBackend, S: Store>(
     account: AccountId,
     known: &mut HashSet<RemoteMailboxId>,
     summaries: &[EmailSummary],
+    asked: &ServerRead<'_, S>,
 ) -> Result<(), SyncError> {
-    // Templates and quick text (card ux-57) are mail on the server but not
-    // mail for the user: they are read by `templates::sync` alone.
-    let marked = |e: &EmailSummary| {
-        e.keywords
-            .iter()
-            .any(|k| k.as_str() == crate::templates::KEYWORD)
-    };
     let mut hidden: HashSet<RemoteMailboxId> = HashSet::new();
     if summaries
         .iter()
-        .filter(|e| !marked(e))
+        .filter(|e| !is_template(e))
         .flat_map(|e| &e.mailboxes)
         .any(|m| !known.contains(m))
     {
-        let all = backend.list_mailboxes().await?;
+        let all = refresh_mailboxes(backend, store, account).await?;
         hidden = all
             .iter()
             .filter(|m| crate::templates::is_folder(m))
             .map(|m| m.id.clone())
             .collect();
-        let fresh = visible_mailboxes(all);
-        store.replace_mailboxes(account, &fresh)?;
-        *known = fresh.into_iter().map(|m| m.id).collect();
+        *known = visible_mailboxes(all).into_iter().map(|m| m.id).collect();
         known.extend(hidden.iter().cloned());
     }
     let shown: Vec<EmailSummary>;
     let summaries = if summaries.iter().any(|e| {
-        marked(e) || (!e.mailboxes.is_empty() && e.mailboxes.iter().all(|m| hidden.contains(m)))
+        is_template(e)
+            || (!e.mailboxes.is_empty() && e.mailboxes.iter().all(|m| hidden.contains(m)))
     }) {
         shown = summaries
             .iter()
             .filter(|e| {
-                !marked(e)
+                !is_template(e)
                     && (e.mailboxes.is_empty() || !e.mailboxes.iter().all(|m| hidden.contains(m)))
             })
             .cloned()
@@ -1229,11 +1340,20 @@ pub(crate) async fn store_summaries<B: MailBackend, S: Store>(
     } else {
         summaries
     };
-    store.upsert_emails(account, summaries)?;
+    store.store_server_emails(account, summaries, asked.mark())?;
     if !backend.capabilities().server_threads {
         crate::thread::thread_pending(store, account)?;
     }
     Ok(())
+}
+
+/// Templates and quick text (card ux-57) are mail on the server but not mail
+/// for the user: they are read by `templates::sync` alone.
+fn is_template(email: &EmailSummary) -> bool {
+    email
+        .keywords
+        .iter()
+        .any(|k| k.as_str() == crate::templates::KEYWORD)
 }
 
 /// The mailboxes the user sees: without the folder that holds templates
