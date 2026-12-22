@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.33] - 2026-12-22
+
 ### Added
 
 - **Download speed** in Settings, Offline mail, Advanced: Fast, Standard or Slow for each account. Standard is the default; Fast fills a new account sooner, and some mail servers may limit it.
