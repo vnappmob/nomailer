@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::backend::mail::{
-    ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError, MailboxRole,
-    PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed,
-    SyncScope, SyncScopeKind, SyncToken,
+    ChangeTracking, ChangesOutcome, EmailChange, EmailSummary, MailBackend, MailError,
+    MailboxChange, MailboxRole, PageAsk, PageCursor, PageRequest, RemoteEmailId, RemoteMailbox,
+    RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
 use crate::model::{AccountId, EmailId, Mailbox, MailboxId, OperationKind, OperationState};
 use crate::pending::{ServerFolders, ServerRead};
@@ -241,18 +241,26 @@ async fn store_mailboxes<B: MailBackend, S: Store>(
 
 /// The emails on the server with a change waiting in the queue or in
 /// flight, oldest change first: those the store holds, and those a pending
-/// permanent delete already removed, which the server still counts.
+/// permanent delete, of the email or of all mail in a folder, already
+/// removed, which the server still counts.
 fn queued_emails<S: Store>(
     store: &S,
     account: AccountId,
 ) -> Result<Vec<RemoteEmailId>, StoreError> {
     let mut destroyed = HashSet::new();
+    let mut emptied = false;
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for op in store.operations(account)? {
         if op.state == OperationState::Failed {
             continue;
         }
+        emptied |= matches!(
+            op.kind,
+            OperationKind::ChangeMailbox {
+                change: MailboxChange::Empty { .. } | MailboxChange::Destroy { .. }
+            }
+        );
         if let OperationKind::ChangeEmail { email, change } = op.kind
             && !crate::model::on_computer(&email.0)
         {
@@ -266,7 +274,7 @@ fn queued_emails<S: Store>(
     }
     let mut wanted = Vec::with_capacity(ids.len());
     for id in ids {
-        if destroyed.contains(&id) || store.email_by_remote(account, &id)?.is_some() {
+        if emptied || destroyed.contains(&id) || store.email_by_remote(account, &id)?.is_some() {
             wanted.push(id);
         }
     }
@@ -291,10 +299,48 @@ async fn read_again<B: MailBackend, S: Store>(
         .cloned()
         .collect();
     for chunk in wanted.chunks(GET_BATCH) {
-        let asked = ServerRead::begin(store)?;
-        let summaries = backend.get_emails(chunk).await?;
-        store_summaries(backend, store, account, known, &summaries, &asked).await?;
+        match read_one_batch(backend, store, account, known, chunk).await {
+            // An id of another server or protocol fails the whole request;
+            // one by one, only that id is passed over.
+            Err(SyncError::Backend(MailError::InvalidReference(_))) => {
+                for id in chunk {
+                    let one = std::slice::from_ref(id);
+                    match read_one_batch(backend, store, account, known, one).await {
+                        Ok(()) | Err(SyncError::Backend(MailError::InvalidReference(_))) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            read => read?,
+        }
     }
+    Ok(())
+}
+
+/// Reads emails and stores them; one the server no longer has under its id
+/// is removed, unless a change of it is on its way.
+async fn read_one_batch<B: MailBackend, S: Store>(
+    backend: &mut B,
+    store: &S,
+    account: AccountId,
+    known: &mut HashSet<RemoteMailboxId>,
+    ids: &[RemoteEmailId],
+) -> Result<(), SyncError> {
+    let asked = ServerRead::begin(store)?;
+    let summaries = backend.get_emails(ids).await?;
+    store_summaries(backend, store, account, known, &summaries, &asked).await?;
+    let changing = store.emails_with_changes(account, asked.mark())?;
+    let gone: Vec<RemoteEmailId> = ids
+        .iter()
+        .filter(|id| !summaries.iter().any(|s| s.id == **id))
+        .cloned()
+        .collect();
+    store.read_emails_again(account, &gone, asked.mark())?;
+    let gone: Vec<RemoteEmailId> = gone
+        .into_iter()
+        .filter(|id| !changing.contains(id))
+        .collect();
+    store.remove_emails(account, &gone)?;
     Ok(())
 }
 
@@ -441,7 +487,6 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
 ) -> Result<SyncReport, SyncError> {
     let stored = store.account(account)?.ok_or(SyncError::NotFound)?;
     let started = ServerRead::begin(store)?;
-    let again = store.hidden_emails(account, started.mark())?;
     let mailboxes = visible_mailboxes(backend.list_mailboxes().await?);
     let views: HashSet<RemoteMailboxId> = backend.views().await?.into_iter().collect();
     let model = if views.is_empty() {
@@ -458,6 +503,8 @@ async fn sync_per_mailbox<B: MailBackend, S: Store>(
         store.set_mail_state(account, None)?;
         report.full = true;
     }
+    // After the clear, which drops the ids of the other model.
+    let again = store.hidden_emails(account, started.mark())?;
     store_mailboxes(backend, store, account, &mailboxes, &started).await?;
     let mut known: HashSet<RemoteMailboxId> = mailboxes.iter().map(|m| m.id.clone()).collect();
     let mut read: HashSet<RemoteEmailId> = HashSet::new();
@@ -625,7 +672,17 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
             // An email moved here by a change still in the queue, or sent
             // since this mailbox was asked for, keeps the server id of its
             // old mailbox until a sync reads the new one.
-            keep.extend(store.emails_with_changes(account, started.mark())?);
+            let changing = store.emails_with_changes(account, started.mark())?;
+            // One already moved may be listed here under its new id as well,
+            // and this folder may not change again: the next sync asks for
+            // the old id, and removes it if it is gone.
+            let spared: Vec<RemoteEmailId> = changing
+                .iter()
+                .filter(|id| stored.contains(id) && !keep.contains(id))
+                .cloned()
+                .collect();
+            store.read_emails_again(account, &spared, started.mark())?;
+            keep.extend(changing);
             stored.into_iter().filter(|id| !keep.contains(id)).collect()
         }
     };

@@ -10,7 +10,7 @@ use nomailer_core::backend::mail::{
     MailBackend, MailCapabilities, MailError, MailboxChange, MailboxRole, PageRequest,
     RemoteEmailId, RemoteMailbox, RemoteMailboxId, Removed, SyncScope, SyncScopeKind, SyncToken,
 };
-use nomailer_core::model::{AccountId, ListSort, OperationKind};
+use nomailer_core::model::{AccountId, ListSort, OperationKind, OperationState};
 use nomailer_core::queue;
 use nomailer_core::shell::Store;
 use nomailer_core::sync::{load_older, sync_account};
@@ -28,6 +28,10 @@ struct Mail {
     emails: BTreeMap<String, (EmailSummary, u64)>,
     gone: Vec<(String, u64)>,
     changes: u64,
+    /// The last change in each folder, an email leaving it included.
+    folder_changes: BTreeMap<RemoteMailboxId, u64>,
+    /// An email gets a new id when it changes folder, as on IMAP.
+    renumbers: bool,
 }
 
 impl Mail {
@@ -55,8 +59,15 @@ impl Mail {
 
     fn put(&mut self, email: EmailSummary) {
         self.changes += 1;
+        self.touch(&email.mailboxes);
         self.emails
             .insert(email.id.0.clone(), (email, self.changes));
+    }
+
+    fn touch(&mut self, folders: &[RemoteMailboxId]) {
+        for f in folders {
+            self.folder_changes.insert(f.clone(), self.changes);
+        }
     }
 
     /// Changes the emails `which` selects; those left in no folder go.
@@ -73,14 +84,20 @@ impl Mail {
             .collect();
         for mut email in found {
             let mut mailboxes = email.mailboxes.iter().cloned().collect();
-            if change(&mut email.keywords, &mut mailboxes) && !mailboxes.is_empty() {
+            let old = email.clone();
+            let kept = change(&mut email.keywords, &mut mailboxes) && !mailboxes.is_empty();
+            let moved = mailboxes != old.mailboxes.iter().cloned().collect();
+            if !kept || (moved && self.renumbers) {
+                self.changes += 1;
+                self.emails.remove(&old.id.0);
+                self.gone.push((old.id.0, self.changes));
+                email.id = rid(&format!("n{}", self.changes));
+            }
+            if kept {
                 email.mailboxes = mailboxes.into_iter().collect();
                 self.put(email);
-            } else {
-                self.changes += 1;
-                self.emails.remove(&email.id.0);
-                self.gone.push((email.id.0, self.changes));
             }
+            self.touch(&old.mailboxes);
         }
     }
 
@@ -90,15 +107,17 @@ impl Mail {
                 self.edit(|e| e.id == *email, |k, m| change.apply(k, m));
             }
             OperationKind::ChangeMailbox { change } => match change {
-                MailboxChange::MarkRead { mailbox, .. } => self.edit(
-                    |e| e.mailboxes.contains(mailbox),
+                MailboxChange::MarkRead { mailbox, before } => self.edit(
+                    |e| e.mailboxes.contains(mailbox) && e.received_at < Some(*before),
                     |k, _| {
                         k.insert(Keyword::new(Keyword::SEEN));
                         true
                     },
                 ),
-                MailboxChange::Empty { mailbox, .. } => self.edit(
-                    |e| e.mailboxes.contains(mailbox),
+                MailboxChange::Empty {
+                    mailbox, before, ..
+                } => self.edit(
+                    |e| e.mailboxes.contains(mailbox) && e.received_at < Some(*before),
                     |_, m| {
                         m.remove(mailbox);
                         true
@@ -160,7 +179,8 @@ impl Mail {
             {
                 let unread = !e.keywords.contains(&Keyword::new(Keyword::SEEN));
                 let flagged = e.keywords.contains(&Keyword::new(Keyword::FLAGGED));
-                rows.push(format!("{}/{} {unread} {flagged}", f.name, e.id.0));
+                let id = e.subject.as_deref().unwrap().replace("Subject ", "");
+                rows.push(format!("{}/{id} {unread} {flagged}", f.name));
             }
         }
         rows.sort();
@@ -202,6 +222,8 @@ struct Live<'a> {
     requests: usize,
     before: Box<dyn Fn(usize) + 'a>,
     after: Box<dyn Fn(usize) + 'a>,
+    /// Ids this server cannot read, as those of another protocol.
+    foreign: Vec<RemoteEmailId>,
 }
 
 impl<'a> Live<'a> {
@@ -224,6 +246,7 @@ impl<'a> Live<'a> {
             requests: 0,
             before: Box::new(|_| {}),
             after: Box::new(|_| {}),
+            foreign: Vec::new(),
         }
     }
 
@@ -281,6 +304,11 @@ impl MailBackend for Live<'_> {
     }
 
     async fn get_emails(&mut self, ids: &[RemoteEmailId]) -> Result<Vec<EmailSummary>, MailError> {
+        if ids.iter().any(|id| self.foreign.contains(id)) {
+            return Err(MailError::InvalidReference(
+                "not an id of this server".into(),
+            ));
+        }
         Ok(self.answer(|mail| {
             ids.iter()
                 .filter_map(|id| mail.emails.get(&id.0))
@@ -323,6 +351,12 @@ impl MailBackend for Live<'_> {
                             .map(|(id, _)| rid(id))
                             .collect(),
                     ),
+                    // The folder's state is unchanged: nothing to compare.
+                    SyncScope::Mailbox(m)
+                        if mail.folder_changes.get(m).copied().unwrap_or(0) <= since =>
+                    {
+                        Removed::Listed(Vec::new())
+                    }
                     SyncScope::Mailbox(_) => {
                         Removed::AllExcept(shown().map(|(e, _)| e.id.clone()).collect())
                     }
@@ -431,6 +465,11 @@ fn finish<S: Store>(store: &S, account: AccountId) {
 fn changed<S: Store>(store: &S, scope: SyncScopeKind, case: &str) -> (AccountId, RefCell<Mail>) {
     let account = account(store);
     let mail = RefCell::new(Mail::new());
+    if scope == SyncScopeKind::Account {
+        // In two folders.
+        let both = email("m1", &["a", "h"], Some(120), false);
+        mail.borrow_mut().put(threaded(both, "m1"));
+    }
     now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
     assert_eq!(seen(store, account), mail.borrow().seen());
     mail.borrow_mut().edit(
@@ -652,5 +691,401 @@ pub fn older_pages_do_not_undo_a_finished_change<S: Store>(store: &S) {
         assert!(server.requests > 0);
         drop(server);
         assert_eq!(seen(store, account), wanted);
+    }
+}
+
+fn ids(ids: &[&str]) -> Vec<RemoteEmailId> {
+    ids.iter().map(|id| rid(id)).collect()
+}
+
+/// Several changes wait at once, those of folders between those of emails:
+/// each one acts on what the earlier ones left, not on what came after it.
+pub fn queued_changes_are_laid_over_in_their_order<S: Store>(store: &S) {
+    let unread = |store: &S, account| {
+        let e1 = store.emails_by_remote(account, &[rid("e1")]).unwrap()[0].id;
+        queue::set_keyword(store, &TestClock, e1, Keyword::SEEN, false).unwrap();
+    };
+    let to_inbox = |store: &S, account| {
+        let t1 = store.emails_by_remote(account, &[rid("t1")]).unwrap()[0].id;
+        let (from, to) = (local(store, account, "t"), local(store, account, "a"));
+        queue::move_email(store, &TestClock, t1, Some(from), to).unwrap();
+    };
+    let leave_other = |store: &S, account| {
+        let m1 = store.emails_by_remote(account, &[rid("m1")]).unwrap()[0].id;
+        let (from, to) = (local(store, account, "h"), local(store, account, "a"));
+        queue::move_email(store, &TestClock, m1, Some(from), to).unwrap();
+    };
+    for scope in [SyncScopeKind::Account, SyncScopeKind::PerMailbox] {
+        for changes in [
+            &["empty", "delete"][..],
+            &["delete", "empty"],
+            &["mark read", "unread"],
+            &["unread", "mark read"],
+            &["to inbox", "empty"],
+            &["to inbox", "mark read"],
+            &["mark read", "to inbox"],
+            &["mark read", "delete"],
+            &["delete", "mark read"],
+            &["move", "drop"],
+            &["rename", "move"],
+            // The second mark does not cover the email that left.
+            &["mark read", "move", "mark read"],
+            // The email was in the marked folder before it left the other.
+            &["mark read", "leave other"],
+        ] {
+            if scope == SyncScopeKind::PerMailbox && changes.contains(&"leave other") {
+                continue;
+            }
+            for timing in [
+                Timing::Waits,
+                Timing::AnswerIncludesIt,
+                Timing::AnswerIsOlder,
+            ] {
+                let mut at = 1;
+                loop {
+                    let (account, mail) = changed(store, scope, "flag");
+                    for change in changes {
+                        match *change {
+                            "unread" => unread(store, account),
+                            "to inbox" => to_inbox(store, account),
+                            "leave other" => leave_other(store, account),
+                            other => make_change(store, account, other),
+                        }
+                    }
+                    let when = (scope, timing, at);
+                    let wanted = seen(store, account);
+                    let requests = sync_meanwhile(
+                        store,
+                        account,
+                        &mail,
+                        when,
+                        &|n| {
+                            assert_eq!(
+                                seen(store, account),
+                                wanted,
+                                "{changes:?} {when:?}, request {n}"
+                            );
+                        },
+                        &|| {},
+                    );
+                    assert_eq!(seen(store, account), wanted, "{changes:?} {when:?}, stored");
+                    begin(store, account);
+                    if timing == Timing::Waits {
+                        carry_out(store, account, &mail);
+                    }
+                    finish(store, account);
+                    now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+                    assert_eq!(seen(store, account), wanted, "{changes:?} {when:?}, next");
+                    assert_eq!(mail.borrow().seen(), wanted, "{changes:?} {when:?}, server");
+                    if at >= requests || timing == Timing::Waits {
+                        break;
+                    }
+                    at += 1;
+                }
+            }
+        }
+    }
+}
+
+/// On a server that gives a moved email a new id, the email is listed once
+/// after the next sync, whenever the queue sent the move.
+pub fn a_moved_email_with_a_new_id_is_listed_once<S: Store>(store: &S) {
+    for case in ["move", "delete", "destroy", "empty"] {
+        for timing in TIMINGS {
+            let mut at = 1;
+            loop {
+                let when = (SyncScopeKind::PerMailbox, timing, at);
+                let (account, mail) = changed(store, when.0, case);
+                mail.borrow_mut().renumbers = true;
+                let requests = sync_meanwhile(store, account, &mail, when, &|_| {}, &|| {});
+                begin(store, account);
+                if timing == Timing::Waits {
+                    carry_out(store, account, &mail);
+                }
+                finish(store, account);
+                now(sync_account(&mut Live::new(&mail, when.0), store, account)).unwrap();
+                assert_eq!(
+                    seen(store, account),
+                    mail.borrow().seen(),
+                    "{case} {when:?}"
+                );
+                if at >= requests || timing == Timing::Waits {
+                    break;
+                }
+                at += 1;
+            }
+        }
+    }
+}
+
+/// Records `e1` and `h1` as emails whose answer a change in flight hid.
+fn hide<S: Store>(store: &S, account: AccountId) {
+    let set = |id: &str| {
+        let email = store.emails_by_remote(account, &[rid(id)]).unwrap()[0].id;
+        queue::set_keyword(store, &TestClock, email, Keyword::SEEN, true).unwrap();
+    };
+    set("e1");
+    set("h1");
+    begin(store, account);
+    let asked = store.begin_server_read().unwrap();
+    store
+        .store_server_emails(
+            account,
+            &[
+                email("e1", &["a"], Some(100), false),
+                email("h1", &["h"], Some(150), false),
+            ],
+            asked,
+        )
+        .unwrap();
+    store.end_server_read(asked);
+    finish(store, account);
+    assert_eq!(hidden(store, account), ids(&["e1", "h1"]));
+}
+
+fn hidden<S: Store>(store: &S, account: AccountId) -> Vec<RemoteEmailId> {
+    let now = store.begin_server_read().unwrap();
+    let mut found = store.hidden_emails(account, now).unwrap();
+    store.end_server_read(now);
+    found.sort();
+    found
+}
+
+/// The emails to read again go with the server ids they name.
+pub fn emails_to_read_again_go_with_the_accounts_mail<S: Store>(store: &S) {
+    use nomailer_core::account_change::{self, RebuildPlan};
+    let forgets: [&dyn Fn(AccountId); 4] = [
+        &|a| store.clear_emails(a).unwrap(),
+        &|a| account_change::rebuild(store, a, &RebuildPlan::default()).unwrap(),
+        &|a| store.restart_downloads(a, None, None).unwrap(),
+        &|a| store.delete_account(a).unwrap(),
+    ];
+    for (n, forget) in forgets.iter().enumerate() {
+        let (account, _) = changed(store, SyncScopeKind::Account, "flag");
+        let (other, _) = changed(store, SyncScopeKind::Account, "flag");
+        hide(store, account);
+        hide(store, other);
+        forget(account);
+        assert!(hidden(store, account).is_empty(), "{n}");
+        assert_eq!(hidden(store, other), ids(&["e1", "h1"]), "{n}");
+    }
+}
+
+/// An id the server cannot read does not fail the sync, nor keep the
+/// others from being read again.
+pub fn an_id_the_server_cannot_read_does_not_stop_a_sync<S: Store>(store: &S) {
+    for scope in [SyncScopeKind::Account, SyncScopeKind::PerMailbox] {
+        let account = account(store);
+        let mail = RefCell::new(Mail::new());
+        now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+        hide(store, account);
+        let mut server = Live::new(&mail, scope);
+        server.foreign = ids(&["h1"]);
+        now(sync_account(&mut server, store, account)).unwrap();
+        drop(server);
+        assert!(hidden(store, account).is_empty(), "{scope:?}");
+        let e1 = &store.emails_by_remote(account, &[rid("e1")]).unwrap()[0];
+        assert!(e1.is_unread(), "{scope:?}");
+    }
+}
+
+/// A change undone without the server's answer is checked by the next sync.
+pub fn a_change_undone_blindly_is_read_again<S: Store>(store: &S) {
+    let account = account(store);
+    let mail = RefCell::new(Mail::new());
+    let scope = SyncScopeKind::Account;
+    now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+    store
+        .undo_email_change(
+            account,
+            &rid("e1"),
+            &[EmailChange::Keyword {
+                keyword: Keyword::new(Keyword::SEEN),
+                set: true,
+            }],
+        )
+        .unwrap();
+    assert_eq!(hidden(store, account), ids(&["e1"]));
+    now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+    assert!(store.emails_by_remote(account, &[rid("e1")]).unwrap()[0].is_unread());
+}
+
+/// A small generator with a fixed seed (xorshift).
+struct Dice(Cell<u64>);
+
+impl Dice {
+    fn roll(&self, sides: u64) -> u64 {
+        let mut x = self.0.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0.set(x);
+        (x >> 11) % sides
+    }
+}
+
+/// One change of the user, chosen at random; some are refused, for example
+/// deleting what is already in Deleted Items.
+fn random_change<S: Store>(store: &S, account: AccountId, dice: &Dice) {
+    let folders = store.mailboxes(account).unwrap();
+    let remote = |id: &str| folders.iter().find(|m| m.remote_id.0 == id);
+    let any = |n: usize| usize::try_from(dice.roll(n as u64)).unwrap();
+    let queue_folder = |change: &MailboxChange| {
+        store.queue_mailbox_change(account, change, 1_000).unwrap();
+    };
+    match dice.roll(12) {
+        0 => queue_folder(&MailboxChange::MarkRead {
+            mailbox: folders[any(folders.len())].remote_id.clone(),
+            before: 1_000,
+        }),
+        1 => queue_folder(&MailboxChange::Empty {
+            mailbox: folder("t"),
+            before: 1_000,
+            children: Vec::new(),
+            emails: Vec::new(),
+        }),
+        2 if remote("h").is_some() => queue_folder(&MailboxChange::Update {
+            mailbox: folder("h"),
+            name: format!("Projects {}", dice.roll(100)),
+            parent: None,
+        }),
+        3 if remote("h").is_some() && dice.roll(4) == 0 => queue_folder(&MailboxChange::Destroy {
+            mailboxes: vec![folder("h")],
+            emails: Vec::new(),
+        }),
+        roll => {
+            let from = &folders[any(folders.len())];
+            let rows = store
+                .emails_in_mailbox(from.id, ListSort::default(), 0, 50)
+                .unwrap();
+            if rows.is_empty() {
+                return;
+            }
+            let row = &rows[any(rows.len())];
+            let to = folders[any(folders.len())].id;
+            // A refusal changes nothing.
+            let _ = match roll {
+                4 | 5 => {
+                    queue::set_keyword(store, &TestClock, row.id, Keyword::SEEN, row.is_unread())
+                }
+                6 => queue::set_keyword(
+                    store,
+                    &TestClock,
+                    row.id,
+                    Keyword::FLAGGED,
+                    !row.is_flagged(),
+                ),
+                7 | 8 => queue::delete_email(store, &TestClock, row.id),
+                9 => queue::destroy_email(store, &TestClock, row.id),
+                _ => queue::move_email(store, &TestClock, row.id, Some(from.id), to),
+            };
+        }
+    }
+}
+
+/// The queue at random moments: it sends one operation at a time, oldest
+/// first, and learns the result some time after the server carried it out.
+fn random_queue_step<S: Store>(
+    store: &S,
+    account: AccountId,
+    mail: &RefCell<Mail>,
+    carried: &Cell<bool>,
+) {
+    let Some(op) = store.operations(account).unwrap().into_iter().next() else {
+        return;
+    };
+    if op.state == OperationState::Pending {
+        store.begin_attempt(op.id).unwrap();
+        carried.set(false);
+    } else if carried.replace(true) {
+        store.finish_operation(op.id).unwrap();
+        carried.set(false);
+    } else {
+        mail.borrow_mut().carry_out(&op.kind);
+    }
+}
+
+/// Changes of emails and folders, the queue and two syncs interleaved at
+/// random, with a fixed seed: every reader sees exactly what the user left,
+/// and once the queue is done the store agrees with the server. In every
+/// other round another device changes mail too, and only the end is checked.
+pub fn random_changes_during_syncs_never_show_an_older_state<S: Store>(store: &S) {
+    for round in 0..200u64 {
+        let scope = if round % 2 == 0 {
+            SyncScopeKind::Account
+        } else {
+            SyncScopeKind::PerMailbox
+        };
+        let elsewhere = round % 4 >= 2;
+        let dice = Dice(Cell::new(0x9e37_79b9_7f4a_7c15 ^ (round + 1)));
+        let account = account(store);
+        let mail = RefCell::new(Mail::new());
+        // Received after every folder change was made.
+        mail.borrow_mut()
+            .put(threaded(email("e9", &["a"], Some(2_000), false), "e9"));
+        if scope == SyncScopeKind::Account {
+            mail.borrow_mut()
+                .put(threaded(email("m1", &["a", "h"], Some(120), false), "m1"));
+        }
+        now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+        let wanted = RefCell::new(seen(store, account));
+        let carried = Cell::new(false);
+        let step = |moment: &str, n: usize| {
+            if !elsewhere {
+                assert_eq!(
+                    seen(store, account),
+                    *wanted.borrow(),
+                    "round {round}, {moment} {n}"
+                );
+            }
+            for _ in 0..dice.roll(4) {
+                if dice.roll(3) == 0 {
+                    random_change(store, account, &dice);
+                    *wanted.borrow_mut() = seen(store, account);
+                } else {
+                    random_queue_step(store, account, &mail, &carried);
+                }
+            }
+            if elsewhere && dice.roll(3) == 0 {
+                let id = ["e1", "e2", "h1", "t1"][usize::try_from(dice.roll(4)).unwrap()];
+                let (flag, away) = (dice.roll(2) == 0, dice.roll(3) == 0);
+                mail.borrow_mut().edit(
+                    |e| e.id == rid(id),
+                    |keywords, mailboxes| {
+                        if flag {
+                            keywords.clear();
+                        } else {
+                            keywords.insert(Keyword::new(Keyword::FLAGGED));
+                        }
+                        if away {
+                            *mailboxes = BTreeSet::from([folder("a")]);
+                        }
+                        true
+                    },
+                );
+            }
+        };
+        for sync in 0..2 {
+            for n in 0..2 {
+                step("between", n);
+            }
+            let mut server = Live::new(&mail, scope);
+            server.before = Box::new(|n| step("before", n + 100 * sync));
+            server.after = Box::new(|n| step("after", n + 100 * sync));
+            now(sync_account(&mut server, store, account)).unwrap();
+        }
+        while !store.operations(account).unwrap().is_empty() {
+            random_queue_step(store, account, &mail, &carried);
+        }
+        now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+        assert_eq!(
+            seen(store, account),
+            mail.borrow().seen(),
+            "round {round}, at the end"
+        );
+        if !elsewhere {
+            assert_eq!(seen(store, account), *wanted.borrow(), "round {round}");
+        }
+        store.delete_account(account).unwrap();
     }
 }

@@ -392,9 +392,12 @@ pub trait Store {
 
     /// The emails stored before `until` with a change in flight or finished
     /// over an answer that did not show it
-    /// ([`crate::pending::LaidOver::hidden`]). The next sync reads them again,
-    /// so that a change made elsewhere after the user's wins in the end. In
-    /// memory only.
+    /// ([`crate::pending::LaidOver::hidden`]), those of
+    /// [`Self::read_emails_again`] and of [`Self::undo_email_change`]. The
+    /// next sync reads them again, so that a change made elsewhere after the
+    /// user's wins in the end. In memory only; clearing the account's mail,
+    /// rebuilding or deleting the account forgets them, with the server ids
+    /// they name.
     fn hidden_emails(
         &self,
         account: AccountId,
@@ -403,6 +406,16 @@ pub trait Store {
 
     /// Forgets the emails [`Self::hidden_emails`] returned for `until`.
     fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError>;
+
+    /// Adds to [`Self::hidden_emails`] those of `emails` with a change in
+    /// flight or finished since `asked`: kept although an answer to a request
+    /// sent then no longer lists them.
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError>;
 
     /// The emails with a change that is waiting, in flight, or finished
     /// since `asked`.
@@ -414,7 +427,8 @@ pub trait Store {
 
     /// Applies `undo` to a stored email as [`Self::apply_email_change`]
     /// does, then its changes that are waiting or in flight, in one
-    /// transaction.
+    /// transaction. The result is a guess at the server's state, so the
+    /// email is added to [`Self::hidden_emails`].
     fn undo_email_change(
         &self,
         account: AccountId,
@@ -964,7 +978,7 @@ pub trait Store {
     /// Applies a change as [`Store::apply_mailbox_change`] does and queues
     /// it, due at `now`, in one transaction. An update drops a waiting
     /// update of the same folder; marking read drops a waiting mark of the
-    /// same folder.
+    /// same folder if nothing was queued after it.
     fn queue_mailbox_change(
         &self,
         account: AccountId,

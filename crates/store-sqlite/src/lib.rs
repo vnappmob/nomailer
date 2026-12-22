@@ -1655,6 +1655,14 @@ impl Store for SqliteStore {
     fn delete_account(&self, account: AccountId) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
+        // The accounts reached through it go with it.
+        let gone: Vec<i64> = tx
+            .prepare("SELECT id FROM accounts WHERE id = ?1 OR parent_id = ?1")
+            .map_err(err)?
+            .query_map([account.0], |r| r.get(0))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
         // `ON DELETE SET NULL` ends the pairing; the password is no longer
         // shared with anything either.
         tx.execute(
@@ -1664,7 +1672,12 @@ impl Store for SqliteStore {
         .map_err(err)?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])
             .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        let mut finished = self.finished()?;
+        for id in gone {
+            finished.forget_account(AccountId(id));
+        }
+        Ok(())
     }
 
     fn set_account_pairing(
@@ -2012,7 +2025,7 @@ impl Store for SqliteStore {
         write_emails(&tx, account, &laid.emails)?;
         delete_emails(&tx, account, &laid.gone)?;
         self.finished()?.hid(account, laid.hidden);
-        for change in changes.folder_changes() {
+        for change in &changes.folder_changes() {
             folders::apply(&tx, account, change)?;
         }
         tx.commit().map_err(err)
@@ -2028,6 +2041,18 @@ impl Store for SqliteStore {
 
     fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError> {
         self.finished()?.forget_hidden(account, until);
+        Ok(())
+    }
+
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        let sent = self.user_changes(&conn, account, asked)?.sent(emails);
+        self.finished()?.hid(account, sent);
         Ok(())
     }
 
@@ -2060,7 +2085,9 @@ impl Store for SqliteStore {
                 changes::apply(&tx, account, email, change)?;
             }
         }
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.finished()?.hid(account, vec![email.clone()]);
+        Ok(())
     }
 
     fn remove_emails(
@@ -2092,7 +2119,9 @@ impl Store for SqliteStore {
             [account.0],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.finished()?.forget_all_hidden(account);
+        Ok(())
     }
 
     fn emails_in_mailbox(
@@ -2707,7 +2736,10 @@ impl Store for SqliteStore {
         account: AccountId,
         plan: &nomailer_core::account_change::RebuildPlan,
     ) -> Result<(), StoreError> {
-        moves::rebuild(&mut *self.conn()?, account, plan)
+        let mut conn = self.conn()?;
+        moves::rebuild(&mut conn, account, plan)?;
+        self.finished()?.forget_account(account);
+        Ok(())
     }
 
     fn held_changes(
@@ -2764,7 +2796,10 @@ impl Store for SqliteStore {
         state: Option<&str>,
         connection: Option<&nomailer_core::account_change::NewConnection>,
     ) -> Result<(), StoreError> {
-        moves::restart_downloads(&mut *self.conn()?, account, state, connection)
+        let mut conn = self.conn()?;
+        moves::restart_downloads(&mut conn, account, state, connection)?;
+        self.finished()?.forget_account(account);
+        Ok(())
     }
 
     fn record_draft_saved(

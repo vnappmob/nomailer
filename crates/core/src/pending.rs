@@ -147,6 +147,19 @@ impl FinishedLog {
             .retain(|(a, _), seq| *a != account || *seq > mark.0);
     }
 
+    /// Forgets which emails of the account to read again, when its stored
+    /// server mail is cleared: everything is listed again.
+    pub fn forget_all_hidden(&mut self, account: AccountId) {
+        self.hidden.retain(|(a, _), _| *a != account);
+    }
+
+    /// Forgets everything about an account that is deleted or gets another
+    /// mailbox or server, whose ids mean something else.
+    pub fn forget_account(&mut self, account: AccountId) {
+        self.forget_all_hidden(account);
+        self.entries.retain(|(_, a, _)| *a != account);
+    }
+
     /// The changes to lay over an answer to a request sent at `mark`:
     /// `operations` are the account's, in every state, oldest first.
     #[must_use]
@@ -259,9 +272,45 @@ impl UserChanges {
         self.emails.keys()
     }
 
-    /// The folder changes, to be applied again after the server's list was
-    /// stored.
-    pub fn folder_changes(&self) -> impl Iterator<Item = &MailboxChange> {
+    /// The emails among them with a change in flight or finished.
+    #[must_use]
+    pub fn sent(&self, emails: &[RemoteEmailId]) -> Vec<RemoteEmailId> {
+        let sent = |at: &usize| {
+            self.list
+                .get(*at)
+                .is_some_and(|(_, state)| *state != State::Waiting)
+        };
+        emails
+            .iter()
+            .filter(|id| self.emails.get(id).is_some_and(|own| own.iter().any(sent)))
+            .cloned()
+            .collect()
+    }
+
+    /// What the user changed about the folders themselves, to be applied
+    /// again after the server's list was stored: names, places, shares and
+    /// deletions. Never the mail in them: the stored emails already show
+    /// every change in the order the user made it, and marking a folder read
+    /// or emptying it once more would also catch what the user did later.
+    #[must_use]
+    pub fn folder_changes(&self) -> Vec<MailboxChange> {
+        self.folder_list()
+            .filter_map(|change| match change {
+                MailboxChange::Update { .. }
+                | MailboxChange::Share { .. }
+                | MailboxChange::Destroy { .. } => Some(change.clone()),
+                MailboxChange::Empty { children, .. } if !children.is_empty() => {
+                    Some(MailboxChange::Destroy {
+                        mailboxes: children.clone(),
+                        emails: Vec::new(),
+                    })
+                }
+                MailboxChange::Empty { .. } | MailboxChange::MarkRead { .. } => None,
+            })
+            .collect()
+    }
+
+    fn folder_list(&self) -> impl Iterator<Item = &MailboxChange> {
         self.folders
             .iter()
             .filter_map(|at| match self.list.get(*at) {
@@ -310,7 +359,13 @@ impl UserChanges {
         let mut mailboxes: BTreeSet<RemoteMailboxId> = email.mailboxes.iter().cloned().collect();
         let before = mailboxes.clone();
         let (mut kept, mut hidden) = (true, false);
-        for (change, state) in order.iter().filter_map(|at| self.list.get(*at)) {
+        for (at, (change, state)) in order
+            .iter()
+            .filter_map(|at| self.list.get(*at).map(|entry| (*at, entry)))
+        {
+            if matches!(change, Change::Mailbox(_)) && self.already_made(own, at, &mailboxes) {
+                continue;
+            }
             let was = (*state != State::Waiting && !hidden)
                 .then(|| (email.keywords.clone(), mailboxes.clone()));
             kept = match change {
@@ -326,6 +381,33 @@ impl UserChanges {
             email.mailboxes = mailboxes.into_iter().collect();
         }
         (kept, hidden)
+    }
+
+    /// Whether the server already made the folder change at `at` when it
+    /// answered, told by the email's next move after it: the server makes
+    /// changes in their order, so an answer that shows the move includes
+    /// everything before. Then the folder change must not be made again: the
+    /// move may have brought the email into the folder only later.
+    fn already_made(
+        &self,
+        own: &[usize],
+        at: usize,
+        mailboxes: &BTreeSet<RemoteMailboxId>,
+    ) -> bool {
+        own.iter()
+            .filter(|own| **own > at)
+            .find_map(|own| match self.list.get(*own) {
+                Some((Change::Email(EmailChange::Mailboxes { remove, add, .. }), _)) => {
+                    Some((remove, add))
+                }
+                _ => None,
+            })
+            .is_some_and(|(remove, add)| {
+                let mut left = remove.iter().filter(|m| *m != add).peekable();
+                left.peek().is_some()
+                    && mailboxes.contains(add)
+                    && !left.any(|m| mailboxes.contains(m))
+            })
     }
 
     /// The folder list to store: the server's, with counts that include the
@@ -347,6 +429,15 @@ impl UserChanges {
         let moved = self
             .counts_comparable(server, stored)
             .then(|| self.count_moves(server.states));
+        // What emptying takes from the server's count is not known, since
+        // the store may not hold all of the folder's mail.
+        let emptied: HashSet<&RemoteMailboxId> = self
+            .folder_list()
+            .filter_map(|change| match change {
+                MailboxChange::Empty { mailbox, .. } => Some(mailbox),
+                _ => None,
+            })
+            .collect();
         let plus = |count: Option<u32>, by: i64| {
             count.map(|n| u32::try_from((i64::from(n) + by).max(0)).unwrap_or(u32::MAX))
         };
@@ -356,7 +447,7 @@ impl UserChanges {
             .map(|m| {
                 let mut m = m.clone();
                 let kept = old.get(&m.id);
-                match (&moved, kept) {
+                match (moved.as_ref().filter(|_| !emptied.contains(&m.id)), kept) {
                     (None, Some((total, unread))) => {
                         m.total_emails = *total;
                         m.unread_emails = *unread;
@@ -392,7 +483,12 @@ impl UserChanges {
                     Change::Mailbox(MailboxChange::Update { .. } | MailboxChange::Share { .. })
                 )
         });
-        if finished {
+        // Marking a folder read changes the unread count of every folder its
+        // mail is also in, by emails the store may not hold.
+        let marked = self
+            .folder_list()
+            .any(|change| matches!(change, MailboxChange::MarkRead { .. }));
+        if finished || marked {
             return false;
         }
         let states: HashMap<&RemoteEmailId, &EmailSummary> =
@@ -405,8 +501,13 @@ impl UserChanges {
                 if !server.asked.contains(id) {
                     // Changed after the emails were read. One that was never
                     // stored here moved no count.
-                    let destroyed =
-                        own().any(|(c, _)| matches!(c, Change::Email(EmailChange::Destroy)));
+                    let destroyed = self.folder_list().any(|c| {
+                        matches!(
+                            c,
+                            MailboxChange::Empty { .. } | MailboxChange::Destroy { .. }
+                        )
+                    }) || own()
+                        .any(|(c, _)| matches!(c, Change::Email(EmailChange::Destroy)));
                     return !destroyed && !stored(id);
                 }
                 // In flight and already visible in the email: the server

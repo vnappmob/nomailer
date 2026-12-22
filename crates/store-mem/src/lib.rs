@@ -1065,6 +1065,7 @@ impl Store for MemStore {
         for id in linked {
             self.delete_account(id)?;
         }
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| {
             // As `ON DELETE SET NULL` on `paired_with` in SQLite.
             for a in s.accounts.values_mut() {
@@ -1369,7 +1370,7 @@ impl Store for MemStore {
         self.remove_emails(account, &laid.gone)?;
         self.finished.borrow_mut().hid(account, laid.hidden);
         self.with(|s| {
-            for change in changes.folder_changes() {
+            for change in &changes.folder_changes() {
                 s.apply_mailbox_change(account, change);
             }
         })
@@ -1385,6 +1386,20 @@ impl Store for MemStore {
 
     fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError> {
         self.finished.borrow_mut().forget_hidden(account, until);
+        Ok(())
+    }
+
+    fn read_emails_again(
+        &self,
+        account: AccountId,
+        emails: &[RemoteEmailId],
+        asked: ReadMark,
+    ) -> Result<(), StoreError> {
+        let operations = self.operations(account)?;
+        let changes = self.finished.borrow().since(account, asked, operations);
+        self.finished
+            .borrow_mut()
+            .hid(account, changes.sent(emails));
         Ok(())
     }
 
@@ -1404,6 +1419,7 @@ impl Store for MemStore {
         email: &RemoteEmailId,
         undo: &[EmailChange],
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().hid(account, vec![email.clone()]);
         self.with(|s| {
             let waiting: Vec<EmailChange> = s
                 .operations
@@ -1440,6 +1456,7 @@ impl Store for MemStore {
     }
 
     fn clear_emails(&self, account: AccountId) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_all_hidden(account);
         self.with(|s| {
             // Local mail is the only copy and no server lists it (card ux-41).
             let gone: Vec<EmailId> = s
@@ -2836,8 +2853,18 @@ impl Store for MemStore {
     ) -> Result<(), StoreError> {
         self.with(|s| {
             s.apply_mailbox_change(account, change);
+            // Something queued since may have taken mail out of the folder
+            // that only the earlier mark covers.
+            let newest = s
+                .operations
+                .values()
+                .filter(|o| o.account == account)
+                .map(|o| o.id)
+                .max();
+            let marks = matches!(change, MailboxChange::MarkRead { .. });
             s.operations.retain(|_, o| {
                 let same = o.account == account
+                    && (!marks || Some(o.id) == newest)
                     && o.state == OperationState::Pending
                     && matches!(&o.kind, OperationKind::ChangeMailbox { change: c } if match (c, change) {
                         (MailboxChange::Update { mailbox: a, .. }, MailboxChange::Update { mailbox: b, .. })
@@ -3595,6 +3622,7 @@ impl Store for MemStore {
         account: AccountId,
         plan: &nomailer_core::account_change::RebuildPlan,
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| s.rebuild(account, plan))
     }
 
@@ -3687,6 +3715,7 @@ impl Store for MemStore {
         state: Option<&str>,
         connection: Option<&nomailer_core::account_change::NewConnection>,
     ) -> Result<(), StoreError> {
+        self.finished.borrow_mut().forget_account(account);
         self.with(|s| s.restart_downloads(account, state, connection))
     }
 }
