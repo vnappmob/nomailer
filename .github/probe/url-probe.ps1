@@ -1,26 +1,8 @@
 # Working aid (card sec-06): what explorer.exe and ShellExecute hand to the
-# registered handler for hostile addresses. Runs on a throwaway CI runner
-# only: it registers a recorder as the handler of http, https and mailto for
-# the runner's user. Synthetic addresses only.
+# program that opens them for hostile addresses, read from the command lines
+# of the processes that appear. Runs on a throwaway CI runner only: it ends
+# the browser processes. Synthetic addresses only.
 $ErrorActionPreference = 'Continue'
-$dir = Join-Path $env:RUNNER_TEMP 'urlprobe'
-New-Item -ItemType Directory -Force $dir | Out-Null
-$log = Join-Path $dir 'seen.log'
-$exe = Join-Path $dir 'recorder.exe'
-Add-Type -OutputType ConsoleApplication -OutputAssembly $exe -TypeDefinition @"
-public static class Recorder {
-    public static void Main(string[] args) {
-        System.IO.File.AppendAllText(@"$log", "args=" + args.Length + " [" + string.Join("] [", args) + "]\n");
-    }
-}
-"@
-foreach ($scheme in 'http', 'https', 'mailto') {
-    $key = "HKCU:\Software\Classes\$scheme"
-    New-Item -Force "$key\shell\open\command" | Out-Null
-    New-ItemProperty -Force -Path $key -Name 'URL Protocol' -Value '' | Out-Null
-    Set-Item "$key\shell\open\command" -Value "`"$exe`" `"%1`""
-}
-
 function Get-Folders { @((New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.LocationURL }) }
 
 # The command line Rust's std::process::Command builds for one argument.
@@ -47,7 +29,6 @@ $cases = @(
 )
 foreach ($how in 'explorer', 'shellexecute') {
     foreach ($url in $cases) {
-        Remove-Item $log -ErrorAction SilentlyContinue
         $before = Get-Folders
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         if ($how -eq 'explorer') {
@@ -59,16 +40,22 @@ foreach ($how in 'explorer', 'shellexecute') {
             $psi.UseShellExecute = $true
         }
         try { [System.Diagnostics.Process]::Start($psi) | Out-Null } catch { Write-Host "  start failed: $($_.Exception.Message)" }
-        $until = (Get-Date).AddSeconds(5)
-        while (-not (Test-Path $log) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-        Start-Sleep -Milliseconds 500
-        $seen = if (Test-Path $log) { (Get-Content $log) -join ' | ' } else { '(handler not run)' }
+        Start-Sleep -Seconds 4
+        $started = @(Get-CimInstance Win32_Process | Where-Object {
+            $_.ProcessId -ne $PID -and $_.CommandLine -match 'example\.test' -and $_.CommandLine -notmatch '--type='
+        })
         $folders = @(Get-Folders | Where-Object { $before -notcontains $_ })
         $shown = if ($url.Length -gt 90) { $url.Substring(0, 60) + "... ($($url.Length) chars)" } else { $url }
-        $seen = if ($seen.Length -gt 200) { $seen.Substring(0, 120) + "... ($($seen.Length) chars)" } else { $seen }
         Write-Host "$how | $shown"
-        Write-Host "    handler: $seen"
+        if (-not $started.Count) { Write-Host "    received by: (nothing)" }
+        foreach ($p in $started) {
+            $line = $p.CommandLine
+            if ($line.Length -gt 300) { $line = $line.Substring(0, 220) + "... ($($line.Length) chars)" }
+            Write-Host "    received by $($p.Name): $line"
+        }
         if ($folders.Count) { Write-Host "    new folder windows: $($folders -join ', ')" }
+        Get-Process msedge, OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
     }
 }
 exit 0
