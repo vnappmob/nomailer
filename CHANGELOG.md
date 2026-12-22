@@ -20,7 +20,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Links in mail open on Windows.** A click showed "This content is blocked" in place of the message; it now opens your browser, and suspicious links ask first, as on macOS.
-- **Search finds "đ" when you type "d".** "dong" finds "đồng". After the update, older mail is brought up to date in the background.
+- **Search finds "đ" when you type "d"**, as it already did for other accented letters. After the update, older mail is brought up to date in the background.
 
 ### Security
 
