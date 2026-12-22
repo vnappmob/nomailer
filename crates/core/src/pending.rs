@@ -272,17 +272,12 @@ impl UserChanges {
         self.emails.keys()
     }
 
-    /// The emails among them with a change in flight or finished.
+    /// Those of `emails` that have a change of their own.
     #[must_use]
-    pub fn sent(&self, emails: &[RemoteEmailId]) -> Vec<RemoteEmailId> {
-        let sent = |at: &usize| {
-            self.list
-                .get(*at)
-                .is_some_and(|(_, state)| *state != State::Waiting)
-        };
+    pub fn changed(&self, emails: &[RemoteEmailId]) -> Vec<RemoteEmailId> {
         emails
             .iter()
-            .filter(|id| self.emails.get(id).is_some_and(|own| own.iter().any(sent)))
+            .filter(|id| self.emails.contains_key(id))
             .cloned()
             .collect()
     }
@@ -562,34 +557,101 @@ fn apply_folder(
     email: &mut EmailSummary,
     mailboxes: &mut BTreeSet<RemoteMailboxId>,
 ) -> bool {
-    let old = |before: i64| email.received_at.is_none_or(|t| t < before);
-    let mut left = false;
-    match change {
+    on_email(change, email.received_at, mailboxes)
+        .is_none_or(|change| change.apply(&mut email.keywords, mailboxes))
+}
+
+/// What a folder change does to one email in `mailboxes`, if anything.
+fn on_email(
+    change: &MailboxChange,
+    received_at: Option<i64>,
+    mailboxes: &BTreeSet<RemoteMailboxId>,
+) -> Option<EmailChange> {
+    let old = |before: i64| received_at.is_none_or(|t| t < before);
+    let left: Vec<&RemoteMailboxId> = match change {
         MailboxChange::MarkRead { mailbox, before } => {
-            if mailboxes.contains(mailbox) && old(*before) {
-                email.keywords.insert(Keyword::new(Keyword::SEEN));
-            }
+            return (mailboxes.contains(mailbox) && old(*before)).then(|| EmailChange::Keyword {
+                keyword: Keyword::new(Keyword::SEEN),
+                set: true,
+            });
         }
         MailboxChange::Empty {
             mailbox,
             before,
             children,
             ..
-        } => {
-            left = old(*before) && mailboxes.remove(mailbox);
-            for child in children {
-                left |= mailboxes.remove(child);
-            }
-        }
-        MailboxChange::Destroy {
-            mailboxes: destroyed,
-            ..
-        } => {
-            for mailbox in destroyed {
-                left |= mailboxes.remove(mailbox);
-            }
-        }
-        MailboxChange::Update { .. } | MailboxChange::Share { .. } => {}
+        } => children
+            .iter()
+            .chain(old(*before).then_some(mailbox))
+            .collect(),
+        MailboxChange::Destroy { mailboxes, .. } => mailboxes.iter().collect(),
+        MailboxChange::Update { .. } | MailboxChange::Share { .. } => return None,
+    };
+    if !left.iter().any(|m| mailboxes.contains(*m)) {
+        return None;
     }
-    !(left && mailboxes.is_empty())
+    Some(match mailboxes.iter().find(|m| !left.contains(m)) {
+        Some(stays) => EmailChange::Mailboxes {
+            remove: left.into_iter().cloned().collect(),
+            add: stays.clone(),
+            replace: false,
+        },
+        None => EmailChange::Destroy,
+    })
+}
+
+/// A stored email, as far as the user's changes touch it.
+#[derive(Debug, Clone)]
+pub struct StoredState {
+    pub keywords: BTreeSet<Keyword>,
+    pub mailboxes: BTreeSet<RemoteMailboxId>,
+    pub received_at: Option<i64>,
+}
+
+/// The changes to make to a stored email to undo a refused one (`undo`)
+/// while `operations`, the account's, still wait or are in flight. The email
+/// first goes back through its later moves, so that a change of a whole
+/// folder finds it where it was; after the undo, each operation is made
+/// again, oldest first. `Store::undo_email_change` applies them.
+#[must_use]
+pub fn undo_changes(
+    email: &RemoteEmailId,
+    mut state: StoredState,
+    undo: &[EmailChange],
+    operations: &[Operation],
+) -> Vec<EmailChange> {
+    let waiting = || {
+        operations
+            .iter()
+            .filter(|op| op.state != OperationState::Failed)
+    };
+    let moves_back = waiting().rev().filter_map(|op| match &op.kind {
+        OperationKind::ChangeEmail { email: e, change }
+            if e == email && matches!(change, EmailChange::Mailboxes { .. }) =>
+        {
+            Some(change.undo())
+        }
+        _ => None,
+    });
+    let mut made: Vec<EmailChange> = moves_back.flatten().chain(undo.iter().cloned()).collect();
+    for change in &made {
+        change.apply(&mut state.keywords, &mut state.mailboxes);
+    }
+    for op in waiting() {
+        let change = match &op.kind {
+            OperationKind::ChangeEmail { email: e, change } if e == email => Some(change.clone()),
+            OperationKind::ChangeMailbox { change } => {
+                on_email(change, state.received_at, &state.mailboxes)
+            }
+            _ => None,
+        };
+        if let Some(change) = change {
+            let kept = change.apply(&mut state.keywords, &mut state.mailboxes);
+            made.push(change);
+            if !kept {
+                break;
+            }
+        }
+    }
+    made
 }

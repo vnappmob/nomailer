@@ -407,9 +407,9 @@ pub trait Store {
     /// Forgets the emails [`Self::hidden_emails`] returned for `until`.
     fn forget_hidden_emails(&self, account: AccountId, until: ReadMark) -> Result<(), StoreError>;
 
-    /// Adds to [`Self::hidden_emails`] those of `emails` with a change in
-    /// flight or finished since `asked`: kept although an answer to a request
-    /// sent then no longer lists them.
+    /// Adds to [`Self::hidden_emails`] those of `emails` with a change that is
+    /// waiting, in flight, or finished since `asked`: kept although an answer
+    /// to a request sent then no longer lists them.
     fn read_emails_again(
         &self,
         account: AccountId,
@@ -426,7 +426,8 @@ pub trait Store {
     ) -> Result<Vec<RemoteEmailId>, StoreError>;
 
     /// Applies `undo` to a stored email as [`Self::apply_email_change`]
-    /// does, then its changes that are waiting or in flight, in one
+    /// does, then the changes that are waiting or in flight, its own and those
+    /// of whole folders ([`crate::pending::undo_changes`]), in one
     /// transaction. The result is a guess at the server's state, so the
     /// email is added to [`Self::hidden_emails`].
     fn undo_email_change(

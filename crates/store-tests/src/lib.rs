@@ -146,6 +146,8 @@ macro_rules! conformance {
             emails_to_read_again_go_with_the_accounts_mail,
             an_id_the_server_cannot_read_does_not_stop_a_sync,
             a_change_undone_blindly_is_read_again,
+            a_change_undone_blindly_keeps_the_later_ones,
+            an_email_deleted_elsewhere_goes_after_its_change,
             random_changes_during_syncs_never_show_an_older_state,
             backfill_fills_every_folder_in_order_and_resumes,
             backfill_in_rounds_fills_several_folders_at_once,

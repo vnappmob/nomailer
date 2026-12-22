@@ -674,8 +674,9 @@ async fn sync_mailbox<B: MailBackend, S: Store>(
             // old mailbox until a sync reads the new one.
             let changing = store.emails_with_changes(account, started.mark())?;
             // One already moved may be listed here under its new id as well,
-            // and this folder may not change again: the next sync asks for
-            // the old id, and removes it if it is gone.
+            // or it was deleted elsewhere, and this folder may not change
+            // again: each sync asks for the old id until its change is
+            // settled, and removes it then if it is gone.
             let spared: Vec<RemoteEmailId> = changing
                 .iter()
                 .filter(|id| stored.contains(id) && !keep.contains(id))
