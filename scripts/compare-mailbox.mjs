@@ -21,7 +21,7 @@
 // `seed` appends over --connections connections at once (default 4), each waiting
 // for the server before its next message.
 // `plan` prints what `seed` would append, without connecting; with --record it
-// writes that description into docs/performance/comparison.json. `seed` is resumable:
+// writes that description into docs/performance/comparison.json (not committed, D113). `seed` is resumable:
 // a second run skips the messages whose Message-ID is already there. Every seeded message carries the header
 // `X-NoMailer-Seed: perfcmp`; `clean` deletes exactly the messages with that header
 // in every folder (wherever an app moved them) and then every `perfcmp` folder that
