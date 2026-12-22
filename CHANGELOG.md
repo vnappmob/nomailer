@@ -4,6 +4,14 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Search shows mail as you type.** Results from this computer appear with each key; the server is still asked only when you stop typing.
+
+### Fixed
+
+- **Search finds "đ" when you type "d".** "dong" finds "đồng". After the update, older mail is brought up to date in the background.
+
 ## [0.1.32] - 2026-12-12
 
 ### Changed

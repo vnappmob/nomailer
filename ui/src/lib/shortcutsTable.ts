@@ -4,6 +4,7 @@
  * with what the keys do. Pure functions; the page only draws them.
  */
 
+import { foldText } from "./foldText.ts";
 import { SHORTCUTS, bindingLabel, shortcutLabel, type Binding, type ShortcutAction } from "./shortcuts.ts";
 
 export type ShortcutGroup = "Mail" | "Follow up" | "Navigation" | "Calendar" | "Compose";
@@ -116,18 +117,17 @@ export function shortcutRows(): ShortcutRow[] {
   return rows;
 }
 
-const fold = (t: string) => t.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 /** Key text without spaces and plus signs, so "ctrl q", "Ctrl+Q" and "⌘T" all compare. */
-const squash = (t: string) => fold(t).replace(/[\s+]/g, "");
+const squash = (t: string) => foldText(t).replace(/[\s+]/g, "");
 
 /** The rows whose name or keys contain every word of the query; all rows for an empty query. */
 export function filterRows(rows: ShortcutRow[], query: string): ShortcutRow[] {
   const q = query.trim();
   if (q === "") return rows;
-  const words = fold(q).split(/\s+/).filter(Boolean);
+  const words = foldText(q).split(/\s+/).filter(Boolean);
   const squashed = squash(q);
   return rows.filter((r) => {
-    const name = fold(r.label);
+    const name = foldText(r.label);
     const keys = [r.mac.join(""), r.windows.join(""), ...r.alsoMac, ...r.alsoWindows].map(squash);
     if (words.every((w) => name.includes(w))) return true;
     return keys.some((k) => k.includes(squashed)) || keys.some((k) => k.includes(squash(words.join(" "))));

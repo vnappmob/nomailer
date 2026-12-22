@@ -56,3 +56,15 @@ test("nothing to match gives one plain part, and the parts rebuild the text", ()
   const text = "a<b> & c, d-e";
   assert.equal(highlight(text, ["c", "d"]).map((p) => p.text).join(""), text);
 });
+
+test("đ is matched and marked like d, in either direction", () => {
+  assert.deepEqual(searchWords("Đồng ĐÀ"), ["dong", "da"]);
+  assert.deepEqual(highlight("Hợp đồng", searchWords("dong")), [
+    { text: "Hợp ", match: false },
+    { text: "đồng", match: true },
+  ]);
+  assert.deepEqual(highlight("Dong Nai", searchWords("đồng")), [
+    { text: "Dong", match: true },
+    { text: " Nai", match: false },
+  ]);
+});

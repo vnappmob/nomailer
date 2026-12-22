@@ -5,6 +5,7 @@
  */
 
 import type { SearchFilters } from "../bridge";
+import { foldText } from "./foldText.ts";
 
 export type DatePreset = "any" | "today" | "week" | "month" | "year" | "custom";
 
@@ -76,17 +77,12 @@ export function filtersActive(f: SearchFilters | undefined): boolean {
   );
 }
 
-/** Lower case without accents, so that the match is as forgiving as the index. */
-function fold(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
-
 /**
  * The words of a search text, as the core's index reads them: runs of
  * letters and digits (punctuation separates words), each matched as a prefix.
  */
 export function searchWords(text: string): string[] {
-  return fold(text)
+  return foldText(text)
     .split(/[^\p{L}\p{N}]+/u)
     .filter((w) => w !== "")
     .slice(0, 10);
@@ -112,7 +108,7 @@ export function highlight(text: string, words: string[]): Part[] {
   };
   // Words are runs of letters and digits; everything between them is plain.
   for (const piece of text.split(/([\p{L}\p{N}]+)/u)) {
-    const folded = fold(piece);
+    const folded = foldText(piece);
     const hit = /[\p{L}\p{N}]/u.test(piece) && words.some((w) => folded.startsWith(w));
     add(piece, hit);
   }

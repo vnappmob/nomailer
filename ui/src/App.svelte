@@ -171,6 +171,7 @@
   } from "./lib/searchScope";
   import SearchPim from "./lib/SearchPim.svelte";
   import { PIM_SEARCH_DELAY_MS, anyHits, noPimResults } from "./lib/pimSearch";
+  import { latestOnly } from "./lib/liveSearch";
   import {
     type Favourite,
     isFavourite,
@@ -266,8 +267,8 @@
   const OUTBOX_FALLBACK_MS = 60_000;
   /** How long after a sync opening the account syncs it again, when the shell cannot say (card p2-34). */
   const OPEN_SYNC_FRESH_MS = 60_000;
-  /** Pause after typing before searching. */
-  const SEARCH_DELAY_MS = 200;
+  /** Pause after typing before the server is asked; the store is searched at once (D111). */
+  const SERVER_SEARCH_DELAY_MS = 200;
 
   let bridge = $state<CoreBridge | null>(null);
   let startError = $state<string | null>(null);
@@ -792,8 +793,16 @@
   /** Bumped when a sync changed the store: the peek and My Day read again. */
   let calendarVersion = $state(0);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Increases with every search, so a late answer to an older one is dropped. */
+  /** Increases with every keystroke and search, so a late server answer to an older text is dropped. */
   let searchSerial = 0;
+  /** Increases when a search is left or started afresh (filters, scope), so local results asked before are dropped. */
+  let searchEpoch = 0;
+  /** The store is searched as the user types, one query at a time, the newest text next (D111). */
+  const typedSearch = latestOnly((asked: { text: string; epoch: number }) => showLocal(asked.text, asked.epoch, true));
+  /** The store's search failed, so its message stays and the server is not asked. */
+  let localFailed = false;
+  /** What `typedSearch` last found nothing for, shown when the typing stops. */
+  let heldSearch: string | null = null;
 
   $effect(() => {
     savedSearches = account ? loadSavedSearches(() => localStorage, account.id) : [];
@@ -3413,6 +3422,9 @@
   function clearSearch() {
     clearTimeout(searchTimer);
     searchSerial++;
+    searchEpoch++;
+    typedSearch.drop();
+    heldSearch = null;
     query = "";
     searched = null;
     filters = {};
@@ -3447,7 +3459,10 @@
       backFromSearch();
       return;
     }
-    searchTimer = setTimeout(() => void search(query.trim()), SEARCH_DELAY_MS);
+    const text = query.trim();
+    const serial = ++searchSerial;
+    typedSearch.request({ text, epoch: searchEpoch });
+    searchTimer = setTimeout(() => void typingPaused(text, serial), SERVER_SEARCH_DELAY_MS);
   }
 
   /** A filter changed: the search runs again at once, with the text that is shown. */
@@ -3479,17 +3494,27 @@
     return b.searchLocalIn(targets, text, { ...filters, mailboxId: null });
   }
 
-  /** Local results at once; each account's server results are added when they arrive. */
+  /** A search run whole and at once (a filter, the scope, a saved search): the store, then the server. */
   async function search(text: string) {
     if (!bridge || !account) return;
-    const b = bridge;
     const serial = ++searchSerial;
-    if (searched === null) searchHome = account.id;
-    searched = text;
-    searchNote = null;
-    void loadOfflineMail();
-    selected = null;
-    message = null;
+    const epoch = ++searchEpoch;
+    typedSearch.drop();
+    heldSearch = null;
+    await showLocal(text, epoch, false);
+    if (serial !== searchSerial || searched !== text) return;
+    // A Search folder opens like a folder; a search the person typed does not (card ux-29).
+    if (activeSaved !== null) await openOnArrival();
+    await askServer(text, serial);
+  }
+
+  /**
+   * Shows what the store has for `text`. While the user types, nothing found
+   * leaves the list as it is until the typing stops, so that the list does not
+   * empty between two keys and fill again with the server's results.
+   */
+  async function showLocal(text: string, epoch: number, typing: boolean) {
+    if (!bridge || !account) return;
     const targets = scopeTargets(
       scope,
       scopeContext,
@@ -3497,20 +3522,55 @@
       (id) => accountFolders(id).find((m) => m.role === "inbox")?.id ?? null,
       filters.mailboxId,
     );
-    searchTargets = targets;
-    const across = new Set(targets.map((t) => t.accountId)).size > 1;
+    let found: EmailRow[] = [];
+    let failure: string | null = null;
     try {
-      const local = await localResults(b, targets, text);
-      if (serial !== searchSerial) return;
-      emails = local;
+      found = await localResults(bridge, targets, text);
     } catch (e) {
-      if (serial === searchSerial) searchNote = errorText(e);
+      failure = errorText(e);
+    }
+    if (epoch !== searchEpoch) return;
+    if (typing && failure === null && found.length === 0) {
+      heldSearch = text;
       return;
     }
-    // A Search folder opens like a folder; a search the person typed does not (card ux-29).
-    if (activeSaved !== null) await openOnArrival();
+    heldSearch = null;
+    applyLocal(text, targets, found, failure);
+  }
+
+  function applyLocal(text: string, targets: SearchTarget[], found: EmailRow[], failure: string | null) {
+    if (searched === null) {
+      searchHome = account?.id ?? null;
+      void loadOfflineMail();
+    }
+    searched = text;
+    searchTargets = targets;
+    searchNote = failure;
+    localFailed = failure !== null;
+    selected = null;
+    message = null;
+    if (failure === null) emails = found;
+  }
+
+  /** The typing stopped: the held empty result is shown and the server is asked. */
+  async function typingPaused(text: string, serial: number) {
+    await typedSearch.idle();
+    if (serial !== searchSerial) return;
+    if (heldSearch === text) await showLocal(text, searchEpoch, false);
+    if (serial !== searchSerial || searched !== text) return;
+    await askServer(text, serial);
+  }
+
+  /** Each account's server results, added to the local ones when they arrive. */
+  async function askServer(text: string, serial: number) {
     // The server searches text only; with filters alone there is nothing to ask it.
-    if (text === "") return;
+    if (text === "" || !bridge || localFailed) {
+      searchingServer = false;
+      return;
+    }
+    const b = bridge;
+    const targets = searchTargets;
+    const across = new Set(targets.map((t) => t.accountId)).size > 1;
     searchingServer = true;
     const failed: string[] = [];
     await Promise.all(
