@@ -321,7 +321,8 @@ function updateDoc() {
         : `| ${[e.label, e.commitDate, `skipped: ${e.reason}`, ...HISTORY.slice(1).map(() => "")].join(" | ")} |`,
     ),
   ].join("\n");
-  const after = current && !current.release ? current : undefined;
+  // The first measured commit with the fix of card perf-01 (also in site/src/perf.ts).
+  const after = ok.find((e) => e.commit.startsWith("f101a7f"));
   const before = after ? ok.filter((e) => e.release && e.commitDate <= after.commitDate).at(-1) : undefined;
   if (before && after) {
     const rows = Object.entries(STEPS)

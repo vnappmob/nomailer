@@ -33,8 +33,8 @@ export const measured = entries.filter((e) => e.status === "ok");
 export const skipped = entries.filter((e) => e.status === "skipped");
 export const current = measured.at(-1);
 
-/** The perf-01 comparison: the last release before the newest entry, when that entry is not a release. */
-export const after = current && !current.release ? current : undefined;
+/** The perf-01 comparison: the first measured commit with the fix, and the last release before it. */
+export const after = measured.find((e) => e.commit.startsWith("f101a7f"));
 export const before = after ? measured.filter((e) => e.release && e.commitDate <= after.commitDate).at(-1) : undefined;
 
 export function ms(n: number | undefined): string {
