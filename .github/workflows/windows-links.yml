@@ -19,11 +19,13 @@ env:
 jobs:
   links:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The commit without the fix is checked too.
+          fetch-depth: 0
 
       - name: How the system opens hostile addresses
         shell: powershell
@@ -49,4 +51,26 @@ jobs:
           npm --prefix ui run build:e2e
 
       - name: Link checks in WebView2
+        env:
+          NOMAILER_URL_PROBE: "1"
         run: cargo test -p nomailer-desktop --test shell_win -- --nocapture
+
+      # The same checks on the checks-only commit: they must fail there.
+      - name: Link checks without the fix (expected to fail)
+        if: success() || failure()
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/unfixed" a949a329
+          cd "$RUNNER_TEMP/unfixed"
+          npm --prefix ui ci
+          npm --prefix ui run build
+          npm --prefix ui run build:e2e
+          if cargo test -p nomailer-desktop --test shell_win -- --nocapture > result.txt 2>&1; then
+            cat result.txt
+            echo "error: the checks pass without the fix" >&2
+            exit 1
+          fi
+          grep -E '^ +(ok|FAIL|info|warn|log) |link checks' result.txt
+          grep -q '^  FAIL' result.txt
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target

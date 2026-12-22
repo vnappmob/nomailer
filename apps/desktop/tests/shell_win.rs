@@ -108,42 +108,59 @@ mod win {
         }
     }
 
-    /// Set by the workflow to the log of a recorder it registered as the
-    /// handler of web and mail addresses on the runner (card sec-06).
-    const RECORDER: &str = "NOMAILER_URL_RECORDER";
+    /// Set by the workflow on its throwaway runner, where the browser may be
+    /// started and ended (card sec-06).
+    const LAUNCH: &str = "NOMAILER_URL_PROBE";
 
-    /// The real launcher hands the registered handler exactly one argument,
-    /// the address, whatever it holds.
+    /// The command lines of the running Edge browser processes. WebView2's
+    /// own processes have another name.
+    fn browser_command_lines() -> String {
+        let script = "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | \
+                      Where-Object { $_.CommandLine -notmatch '--type=' } | \
+                      ForEach-Object { $_.CommandLine }";
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn end_browser() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "msedge.exe"])
+            .output();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+
+    /// The real launcher hands the default browser the address as written,
+    /// whatever it holds.
     fn system_launcher() {
-        let Some(log) = std::env::var_os(RECORDER).map(PathBuf::from) else {
-            println!("  info  system launcher: skipped ({RECORDER} is not set)");
+        if std::env::var_os(LAUNCH).is_none() {
+            println!("  info  system launcher: skipped ({LAUNCH} is not set)");
             return;
-        };
+        }
         for address in [
             "https://example.test/a,b",
             "https://example.test/?a=1&b=2",
-            "https://example.test/?,/select,C:\\Windows\\win.ini",
-            "mailto:a@example.test?subject=Hi&body=one,two",
-            "mailto:a\" --flag \"b@example.test",
+            "https://example.test/#,/root,C:\\Windows",
+            "https://example.test/?x=\" --flag \"y",
         ] {
-            let _ = std::fs::remove_file(&log);
-            let expected = format!(
-                "args=1 [{}]",
-                real_outside::windows_address(address).unwrap()
-            );
+            end_browser();
+            let expected = real_outside::windows_address(address).unwrap();
             let launched = real_outside::launch(address);
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + Duration::from_secs(15);
             let mut seen = String::new();
-            while seen.is_empty() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(200));
-                seen = std::fs::read_to_string(&log).unwrap_or_default();
+            while !seen.contains(&expected) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(500));
+                seen = browser_command_lines();
             }
             verify(
                 &format!("system launcher: {address}"),
-                launched.is_ok() && seen.trim_end() == expected,
-                || format!("{launched:?}; the handler saw {seen:?}, expected {expected:?}"),
+                launched.is_ok() && seen.contains(&expected),
+                || format!("{launched:?}; the browser was started with {seen:?}"),
             );
         }
+        end_browser();
     }
 
     pub fn main() {

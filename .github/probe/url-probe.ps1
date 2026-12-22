@@ -58,6 +58,4 @@ foreach ($how in 'explorer', 'shellexecute') {
         Start-Sleep -Milliseconds 500
     }
 }
-# The shell checks (tests/shell_win.rs) read what the recorder saw.
-if ($env:GITHUB_ENV) { Add-Content -Path $env:GITHUB_ENV -Value "NOMAILER_URL_RECORDER=$log" }
 exit 0
