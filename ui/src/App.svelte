@@ -3090,21 +3090,21 @@
 
   /** Snoozes rows until `at` (card ux-56, D61): out of the folder now, back in the Inbox then. */
   async function snoozeRows(rows: EmailRow[], at: number) {
-    await removeRows(rows, async (b) => {
+    const done = await removeRows(rows, async (b) => {
       for (const row of rows) {
         const from = rowFolder(row);
         await b.snoozeEmail(row.id, from, at, asConversation(row, from));
       }
     });
-    if (!actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
+    if (done && !actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
   }
 
   /** Brings snoozed rows back to the Inbox now (card ux-56). */
   async function unsnoozeRows(rows: EmailRow[]) {
-    await removeRows(rows, async (b) => {
+    const done = await removeRows(rows, async (b) => {
       for (const row of rows) await b.unsnoozeEmail(row.id);
     });
-    if (!actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
+    if (done && !actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
   }
 
   /** Pins or unpins rows (card ux-56, D61): pinned rows are listed first in their folders. */
@@ -3141,16 +3141,20 @@
     if (inList) focusRow(row.id);
   }
 
-  function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
+  function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>): Promise<boolean> {
     return removeRows([row], work);
   }
 
-  /** Runs a change that takes rows out of the list: they leave together, then one other row opens (cards ux-49, ux-129). */
-  async function removeRows(rows: EmailRow[], work: (b: CoreBridge) => Promise<void>) {
+  /**
+   * Runs a change that takes rows out of the list: they leave together, then
+   * one other row opens (cards ux-49, ux-129). False if nothing was done,
+   * because an earlier change is taking all of them out already.
+   */
+  async function removeRows(rows: EmailRow[], work: (b: CoreBridge) => Promise<void>): Promise<boolean> {
     // Taken before the change: the refresh that follows it reads the list again.
     const ids = rows.map((r) => r.id);
     // The same key again before the rows have left: they are on their way.
-    if (ids.length > 0 && ids.every((id) => leaving.has(id))) return;
+    if (ids.length > 0 && ids.every((id) => leaving.has(id))) return false;
     const several = rows.length > 1;
     const wasOpen = () => selected !== null && ids.includes(selected.id);
     const opens = several || wasOpen();
@@ -3163,11 +3167,13 @@
         const gone = ids.some((id) => !emails.some((e) => e.id === id));
         // A message that is not the selected one (context menu, drag) leaves the selection alone,
         // and so does another one opened while the change was stored.
-        if (gone && opens && (selected === null || wasOpen())) void openNext(next, inList);
+        // One of the rows opened meanwhile gives way like one open before.
+        if (gone && (wasOpen() || (opens && selected === null))) void openNext(next, inList);
       } finally {
         for (const id of ids) leaving.delete(id);
       }
     });
+    return true;
   }
 
   /** Saves or opens an attachment; returns the text to show as status. */
@@ -3291,11 +3297,11 @@
     const name = accountFolders(rowAccount(row)).find((m) => m.id === to)?.name ?? "folder";
     // A conversation row moves every message of the conversation in this folder.
     if (conversational && row.count !== undefined && from !== null) {
-      await removed(row, (b) => b.moveConversation(row.id, from, to));
+      if (!(await removed(row, (b) => b.moveConversation(row.id, from, to)))) return;
       offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: true }]);
       return;
     }
-    await removed(row, (b) => b.moveEmail(row.id, from, to));
+    if (!(await removed(row, (b) => b.moveEmail(row.id, from, to)))) return;
     if (from !== null) offerUndo(`Moved to ${name}`, [{ row, from, to, conversation: false }]);
   }
 
@@ -3337,7 +3343,7 @@
     const moved: Moved[] = [];
     selection = { ids: [], anchor: null };
     // The row after the last removed one opens, as after a single delete (card ux-49).
-    await removeRows(rows, async (b) => {
+    const done = await removeRows(rows, async (b) => {
       for (const r of rows) {
         const from = rowFolder(r);
         const to = destination(r);
@@ -3353,6 +3359,7 @@
         if (from !== null && to !== null) moved.push({ row: r, from, to, conversation });
       }
     });
+    if (!done) return;
     const n = action === "archive" ? plan.moves.length : rows.length;
     const first = rows.find((r) => destination(r) !== null);
     const name = first ? (accountFolders(rowAccount(first)).find((m) => m.id === destination(first))?.name ?? "folder") : "folder";
@@ -3418,11 +3425,11 @@
     const trash = roleFolderOf(row, "trash");
     const from = box;
     if (conversational && row.count !== undefined && box !== null) {
-      await removed(row, (b) => b.deleteConversation(row.id, box));
+      if (!(await removed(row, (b) => b.deleteConversation(row.id, box)))) return;
       if (trash !== null) offerUndo("Conversation deleted", [{ row, from: box, to: trash, conversation: true }]);
       return;
     }
-    await removed(row, (b) => b.deleteEmail(row.id));
+    if (!(await removed(row, (b) => b.deleteEmail(row.id)))) return;
     if (trash !== null && from !== null) offerUndo("Message deleted", [{ row, from, to: trash, conversation: false }]);
   }
 
@@ -5147,7 +5154,7 @@
   /** Junk or Not junk: the message leaves the list it is shown in. */
   async function junkRow(row: EmailRow, junk: boolean) {
     const from = rowFolder(row);
-    await removed(row, (b) => b.markJunk(row.id, from, junk));
+    if (!(await removed(row, (b) => b.markJunk(row.id, from, junk)))) return;
     toast = { text: junk ? "Moved to Junk" : "Moved to the Inbox" };
   }
 

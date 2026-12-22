@@ -39,7 +39,7 @@ test.beforeEach(async ({ page }) => {
       preview: `Preview ${id}`,
     }));
     const folders: Record<number, [number, string, string | null][]> = {
-      1: [[1, "Inbox", "inbox"], [6, "Projects", null], [8, "Deleted Items", "trash"]],
+      1: [[1, "Inbox", "inbox"], [6, "Projects", null], [7, "Archive", "archive"], [8, "Deleted Items", "trash"]],
       2: [[21, "Inbox", "inbox"], [24, "Receipts", null], [23, "Deleted Items", "trash"]],
     };
     // The answer is what the store holds when it is asked; it arrives later.
@@ -66,6 +66,7 @@ test.beforeEach(async ({ page }) => {
       listViewEmails: (_view: unknown, _accounts: unknown, offset: unknown) => later("listViewEmails", offset === 0 ? rows : []),
       deleteEmail: out("deleteEmail"),
       snoozeEmail: out("snoozeEmail"),
+      moveEmail: out("moveEmail"),
       loadMessage: (id: unknown) => ({
         subject: `Message ${String(id)}`,
         from: [],
@@ -181,4 +182,90 @@ test("a delete that fails part way shows what was deleted", async ({ page }) => 
   await page.locator(".summary").getByRole("button", { name: "Delete" }).click();
   await expect(page.locator("button.row")).toHaveCount(ids.length - 2);
   await expect(page.locator("#row-105")).toBeVisible();
+});
+
+/** The texts of the notices shown from now on, in order. */
+async function notices(page: Page) {
+  await page.evaluate(() => {
+    const texts: string[] = [];
+    (window as unknown as { __toasts: string[] }).__toasts = texts;
+    new MutationObserver(() => {
+      for (const el of document.querySelectorAll(".toast")) {
+        const text = (el as HTMLElement).innerText.split("\n")[0]!.trim();
+        if (text && texts.at(-1) !== text) texts.push(text);
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { __toasts: string[] }).__toasts);
+}
+
+const twice: { name: string; call: string; ids: number[]; act: (page: Page) => Promise<void> }[] = [
+  {
+    name: "snooze",
+    call: "snoozeEmail",
+    ids: [103],
+    act: async (page) => {
+      await page.locator("#row-103").click({ button: "right" });
+      await page.getByRole("menuitem", { name: /^Snooze/ }).click();
+      await page.getByRole("menuitem", { name: /Tomorrow/ }).first().click();
+    },
+  },
+  {
+    name: "delete",
+    call: "deleteEmail",
+    ids: [103],
+    act: async (page) => {
+      await page.locator("#row-103").click({ button: "right" });
+      await page.getByRole("menuitem", { name: /^Delete/ }).click();
+    },
+  },
+  {
+    name: "delete of several",
+    call: "deleteEmail",
+    ids: [103, 104],
+    act: async (page) => {
+      await page.locator("#row-103").click();
+      await page.locator("#row-104").click({ modifiers: ["Shift"] });
+      await page.keyboard.press("Delete");
+    },
+  },
+  {
+    // Personal has no Archive folder: its message stays, which the notice says.
+    name: "archive of several",
+    call: "moveEmail",
+    ids: [102],
+    act: async (page) => {
+      await page.locator("#row-102").click();
+      await page.locator("#row-103").click({ modifiers: ["Shift"] });
+      await page.locator("#row-103").click({ button: "right" });
+      await page.getByRole("menuitem", { name: /^Archive/ }).click();
+    },
+  },
+];
+for (const { name, call, ids, act } of twice) {
+  test(`a second ${name} of rows on their way out announces nothing`, async ({ page }) => {
+    const shown = await notices(page);
+    await wait(page, { [call]: 1500 });
+    await act(page);
+    await act(page);
+    await page.waitForTimeout(100);
+    // The first is still being stored: neither may have said it is done.
+    expect(await shown()).toEqual([]);
+    await expect(page.locator(`#row-${ids[0]}`)).toHaveCount(0, { timeout: 10_000 });
+    await expect.poll(async () => (await shown()).length).toBe(1);
+    expect(await asked(page, call)).toEqual(ids);
+  });
+}
+
+test("a message opened while it is being deleted does not stay in the reading pane", async ({ page }) => {
+  await page.locator("#row-107").click();
+  await expect(reader(page)).toContainText("Body 107");
+  await wait(page, { deleteEmail: 500 });
+  await page.locator("#row-103").click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await page.locator("#row-103").click();
+  await expect(reader(page)).toContainText("Body 103");
+  await expect(page.locator("#row-103")).toHaveCount(0);
+  await expect(reader(page)).toContainText("Body 104");
+  await expect(reader(page)).not.toContainText("Body 103");
 });
