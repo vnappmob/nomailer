@@ -254,6 +254,10 @@ fn slope(values: &[f64]) -> f64 {
 }
 
 pub fn run(handle: &AppHandle) {
+    if let Ok(remedy) = std::env::var("NOMAILER_SOAK_RECLAIM") {
+        reclaim(handle, &remedy);
+        return;
+    }
     let rounds: u64 = std::env::var("NOMAILER_SOAK_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -416,4 +420,115 @@ fn judge(samples: &[Sample], every: u64) {
             );
         }
     }
+}
+
+/// Reclaim experiment (card perf-11, numbers only): bloat the web process with the hop
+/// activity, then apply one remedy and measure the web process before, after and after
+/// 1000 more hops. `NOMAILER_SOAK_RECLAIM` is `reload`, `recreate` or `cache`.
+fn reclaim(handle: &AppHandle, remedy: &str) {
+    let target: f64 = std::env::var("NOMAILER_SOAK_RECLAIM_TARGET").ok().and_then(|v| v.parse().ok()).unwrap_or(200.0);
+    let init = "window.__soakOnly = 'hop,noprobe';\nwindow.__soakContactRows = 0;\n".to_string() + include_str!("soak.init.js");
+    let ready = "document.readyState === 'complete' && !!window.__nomailerStub && !!window.soak && !!document.querySelector('#app *, body > div *') && !window.__marker";
+    let mut window = open(handle, "index.html", &init);
+    if !wait_for(&window, ready, Duration::from_secs(30)) {
+        println!("RECLAIM: the UI did not start");
+        return;
+    }
+    let measure = |w: &WebviewWindow, label: &str| -> Sample {
+        std::thread::sleep(Duration::from_secs(2));
+        let v = view(w, true);
+        std::thread::sleep(Duration::from_secs(2));
+        let sm = sample(v.web_pid);
+        println!("RECLAIM {remedy} {label}: web pid {}, web {:.1} MiB, gpu {:.1}, total {:.1}", v.web_pid, sm.web, sm.gpu, sm.total());
+        sm
+    };
+    let hops = |w: &WebviewWindow, n: u64| -> bool { scenario(w, &format!("return await window.soak.chunk({n});"), Duration::from_secs(900)).is_ok() };
+    let mut done = 0u64;
+    let mut s = measure(&window, "start");
+    while s.web < target && done < 5000 {
+        if !hops(&window, 250) {
+            println!("RECLAIM: hops failed");
+            return;
+        }
+        done += 250;
+        s = measure(&window, &format!("after {done} hops"));
+    }
+    let before = measure(&window, "bloated (before)");
+    let pid_before = view(&window, false).web_pid;
+    let t0 = std::time::Instant::now();
+    match remedy {
+        "reload" => {
+            let _ = eval(&window, "window.__marker = 1;");
+            let (tx, rx) = mpsc::channel();
+            let _ = window.with_webview(move |wv| {
+                let view = wv.inner().cast::<AnyObject>();
+                // SAFETY: the window's WKWebView on the main thread; `reload` is public API.
+                unsafe {
+                    let _: *mut AnyObject = msg_send![&*view, reload];
+                }
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(300));
+            if !wait_for(&window, ready, Duration::from_secs(60)) {
+                println!("RECLAIM: no UI after reload");
+                return;
+            }
+        }
+        "recreate" => {
+            let _ = window.destroy();
+            std::thread::sleep(Duration::from_millis(500));
+            window = open(handle, "index.html", &init);
+            if !wait_for(&window, ready, Duration::from_secs(60)) {
+                println!("RECLAIM: no UI after recreate");
+                return;
+            }
+        }
+        "cache" => {
+            let (tx, rx) = mpsc::channel();
+            let _ = window.with_webview(move |wv| {
+                let view = wv.inner().cast::<AnyObject>();
+                // SAFETY: the window's WKWebView on the main thread. `removeDataOfTypes:modifiedSince:completionHandler:`
+                // of `WKWebsiteDataStore` is public API; the selector names are checked by listing them first.
+                unsafe {
+                    let config: *mut AnyObject = msg_send![&*view, configuration];
+                    let store: *mut AnyObject = msg_send![&*config, websiteDataStore];
+                    println!("SELECTORS store {:?}", methods_like(store, &["emory", "ache", "ressure"]));
+                    let pool: *mut AnyObject = msg_send![&*config, processPool];
+                    println!("SELECTORS pool {:?}", methods_like(pool, &["emory", "ache", "ressure"]));
+                    println!("SELECTORS view {:?}", methods_like(view, &["emory", "ache", "ressure"]));
+                    let kind = objc2_foundation::NSString::from_str("WKWebsiteDataTypeMemoryCache");
+                    let kinds = objc2_foundation::NSSet::from_slice(&[&*kind]);
+                    let since: *mut AnyObject = msg_send![objc2::class!(NSDate), distantPast];
+                    let done = tx.clone();
+                    let block = block2::RcBlock::new(move || {
+                        let _ = done.send(());
+                    });
+                    let _: () = msg_send![&*store, removeDataOfTypes: &*kinds, modifiedSince: &*since, completionHandler: &*block];
+                }
+            });
+            let waited = rx.recv_timeout(Duration::from_secs(30)).is_ok();
+            println!("RECLAIM cache: memory cache removal completed: {waited}");
+        }
+        other => {
+            println!("RECLAIM: unknown remedy {other}");
+            return;
+        }
+    }
+    let took = t0.elapsed();
+    let pid_after = view(&window, false).web_pid;
+    println!("RECLAIM {remedy}: time until the UI answered {:.2} s; web pid {pid_before} -> {pid_after}", took.as_secs_f64());
+    let after = measure(&window, "after the remedy");
+    let mut last = after.clone();
+    let mut n = 0u64;
+    while n < 1000 {
+        if !hops(&window, 250) {
+            println!("RECLAIM: hops failed");
+            break;
+        }
+        n += 250;
+        last = measure(&window, &format!("after the remedy + {n} hops"));
+    }
+    println!("RECLAIM {remedy} SUMMARY macOS: web {:.1} (before) -> {:.1} (after) -> {:.1} (+1000 hops); total {:.1} -> {:.1} -> {:.1}", before.web, after.web, last.web, before.total(), after.total(), last.total());
+    let _ = window.destroy();
 }
