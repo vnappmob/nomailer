@@ -10,6 +10,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ### Fixed
 
+- **Links in mail open on Windows.** A click showed "This content is blocked" in place of the message; it now opens your browser, and suspicious links ask first, as on macOS.
 - **Search finds "đ" when you type "d".** "dong" finds "đồng". After the update, older mail is brought up to date in the background.
 
 ## [0.1.32] - 2026-12-12

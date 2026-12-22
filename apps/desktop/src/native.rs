@@ -86,9 +86,40 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
 /// payload is the link's id.
 pub const MAIL_LINK_EVENT: &str = "mail-link";
 
+/// Decides a navigation of a frame, or a request for a new window from one
+/// (card ux-102, Windows, where the webview reports them apart). The frames
+/// of the app hold mail: they load their own `srcdoc` document and never go
+/// anywhere else, not even to the app's pages (a relative link of a message
+/// resolves to one). A link opens outside or warns only when the user acted.
+#[must_use]
+pub fn frame_navigation(url: &Url, user_initiated: bool) -> Navigation {
+    match navigation(url, false) {
+        Navigation::Allow if url.scheme() == "about" => Navigation::Allow,
+        Navigation::Allow => Navigation::Block,
+        Navigation::OpenOutside | Navigation::Warn(_) if !user_initiated => Navigation::Block,
+        decision => decision,
+    }
+}
+
 /// Applies [`navigation`]: true lets the webview navigate.
 fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
-    match navigation(url, cfg!(debug_assertions)) {
+    apply(webview, url, navigation(url, cfg!(debug_assertions)))
+}
+
+/// Applies [`frame_navigation`] to the address as the webview reports it, or
+/// as the document of a frame has it: a relative one does not parse and does
+/// nothing.
+fn on_frame_navigation<R: Runtime>(
+    webview: &Webview<R>,
+    address: &str,
+    user_initiated: bool,
+) -> bool {
+    Url::parse(address)
+        .is_ok_and(|url| apply(webview, &url, frame_navigation(&url, user_initiated)))
+}
+
+fn apply<R: Runtime>(webview: &Webview<R>, url: &Url, decision: Navigation) -> bool {
+    match decision {
         Navigation::Allow => true,
         Navigation::Warn(id) => {
             use tauri::Emitter;
@@ -188,17 +219,7 @@ pub fn mail_link(address: &str) -> Option<Url> {
 
 /// Opens a web or mail address with the system's handler.
 pub fn open_outside(url: &Url) -> std::io::Result<()> {
-    let url = &outside_url(url);
-    let mut command = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(target_os = "windows") {
-        // `explorer` hands a URL to the registered handler without a shell,
-        // so characters in the address are not interpreted.
-        std::process::Command::new("explorer")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    command.arg(url.as_str()).spawn().map(|_| ())
+    crate::outside::launch(outside_url(url).as_str())
 }
 
 /// The plugin that applies the navigation policy and the platform settings
@@ -214,7 +235,14 @@ fn configure<R: Runtime>(webview: &Webview<R>) {
     #[cfg(target_os = "macos")]
     let result = webview.with_webview(|platform| platform_mac::install(platform.inner()));
     #[cfg(target_os = "windows")]
-    let result = webview.with_webview(|platform| platform_win::install(&platform.controller()));
+    let result = {
+        let target = webview.clone();
+        webview.with_webview(move |platform| {
+            platform_win::install(&platform.controller(), move |address, user_initiated| {
+                on_frame_navigation(&target, address, user_initiated)
+            });
+        })
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let result: tauri::Result<()> = {
         let _ = webview;
@@ -462,6 +490,13 @@ pub fn suggested_name(url: &Url) -> String {
     }
 }
 
+/// A link of a message frame the user clicked, cancelled in the frame by the
+/// UI (card ux-102): decided as a navigation of that frame would be.
+#[tauri::command]
+pub fn follow_frame_link<R: Runtime>(webview: Webview<R>, url: String) {
+    on_frame_navigation(&webview, &url, true);
+}
+
 /// The developer tools: only in debug builds, from the View menu or the
 /// UI's shortcut, never from a context menu.
 #[tauri::command]
@@ -621,6 +656,32 @@ mod tests {
         ] {
             assert!(mail_link(s).is_none(), "{s}");
         }
+    }
+
+    #[test]
+    fn frames_of_mail_never_leave_their_document() {
+        assert_eq!(
+            frame_navigation(&url("about:srcdoc"), false),
+            Navigation::Allow
+        );
+        for s in [
+            "http://tauri.localhost/index.html",
+            "tauri://localhost/",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,x",
+        ] {
+            assert_eq!(frame_navigation(&url(s), true), Navigation::Block, "{s}");
+        }
+        let web = url("https://example.test/");
+        assert_eq!(frame_navigation(&web, true), Navigation::OpenOutside);
+        // A redirect nobody asked for opens nothing and asks nothing.
+        assert_eq!(frame_navigation(&web, false), Navigation::Block);
+        let warned = url("https://nomailer-link.invalid/0123456789abcdef");
+        assert_eq!(frame_navigation(&warned, false), Navigation::Block);
+        assert!(matches!(
+            frame_navigation(&warned, true),
+            Navigation::Warn(_)
+        ));
     }
 
     #[test]

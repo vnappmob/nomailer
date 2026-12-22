@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-follow-frame-link"
+description = "Enables the follow_frame_link command without any pre-configured scope."
+commands.allow = ["follow_frame_link"]
+
+[[permission]]
+identifier = "deny-follow-frame-link"
+description = "Denies the follow_frame_link command without any pre-configured scope."
+commands.deny = ["follow_frame_link"]
