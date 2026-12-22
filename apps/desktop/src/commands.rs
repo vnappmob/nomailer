@@ -956,18 +956,26 @@ pub struct FoundServerDto {
 /// server's text, card p5-12) in the system browser, never in a webview.
 /// Only `https:` addresses are opened; the address is not logged.
 #[tauri::command]
-pub fn open_link(url: String) -> Result<(), String> {
+pub async fn open_link(url: String) -> Result<(), String> {
     let url = https_link(&url).ok_or("Only secure web addresses (https) can be opened.")?;
-    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    open_in_browser(url).await
+}
+
+/// Off the thread of the windows: the system may take a while to answer.
+async fn open_in_browser(url: tauri::Url) -> Result<(), String> {
+    blocking(move || {
+        crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    })
+    .await
 }
 
 /// Opens a link of a message body after the user confirmed the warning of
 /// a suspicious link (card ux-101, D97): any web address a click in the
 /// message would open, `http:` included.
 #[tauri::command]
-pub fn open_mail_link(url: String) -> Result<(), String> {
+pub async fn open_mail_link(url: String) -> Result<(), String> {
     let url = crate::native::mail_link(&url).ok_or("Only web addresses can be opened.")?;
-    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    open_in_browser(url).await
 }
 
 /// `url` when it is an `https:` address with a host.

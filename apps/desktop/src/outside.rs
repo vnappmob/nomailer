@@ -29,6 +29,36 @@ pub fn launch(address: &str) -> io::Result<()> {
         .map(|_| ())
 }
 
+/// How long a caller that wants to know of a failure waits for the launcher.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Runs `open` on a thread of its own, which logs a failure. The result
+/// arrives on the receiver; dropping it leaves the launcher to finish alone.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn on_a_thread(
+    open: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<std::sync::mpsc::Receiver<io::Result<()>>> {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("open-outside".into())
+        .spawn(move || {
+            let outcome = open();
+            if let Err(error) = &outcome {
+                crate::logging::warn("app", &format!("the shell could not open a link: {error}"));
+            }
+            let _ = done.send(outcome);
+        })?;
+    Ok(result)
+}
+
+/// Starts `open` and does not wait for it: the thread of the windows must
+/// not wait for a slow handler.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn start(open: impl FnOnce() -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    on_a_thread(open).map(drop)
+}
+
 /// The longest address handed to Windows, in bytes: a command line holds at
 /// most 32,767 characters, the handler's own path included.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -65,26 +95,35 @@ pub fn windows_address(address: &str) -> Option<String> {
 ///
 /// The call is made on a thread of its own, with the single-threaded
 /// apartment some shell extensions need; this waits a little for its result,
-/// so that a failure can be shown to the user.
+/// so that a failure can be shown to the user. Not for the thread of the
+/// windows.
 #[cfg(target_os = "windows")]
 pub fn launch(address: &str) -> io::Result<()> {
-    let address = windows_address(address)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "address not allowed"))?;
-    let (done, result) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("open-outside".into())
-        .spawn(move || {
-            let outcome = shell_execute(&address);
-            if let Err(error) = &outcome {
-                crate::logging::warn("app", &format!("the shell could not open a link: {error}"));
-            }
-            let _ = done.send(outcome);
-        })?;
+    let address = allowed(address)?;
     // Still running after this long (a handler is starting, or Windows asks
     // which one to use): not a failure.
-    result
-        .recv_timeout(std::time::Duration::from_secs(3))
+    on_a_thread(move || shell_execute(&address))?
+        .recv_timeout(ANSWER_WAIT)
         .unwrap_or(Ok(()))
+}
+
+/// The same without waiting: a failure is only logged.
+#[cfg(target_os = "windows")]
+pub fn launch_detached(address: &str) -> io::Result<()> {
+    let address = allowed(address)?;
+    start(move || shell_execute(&address))
+}
+
+/// `open` and `xdg-open` are started, not waited for, as above.
+#[cfg(not(target_os = "windows"))]
+pub fn launch_detached(address: &str) -> io::Result<()> {
+    launch(address)
+}
+
+#[cfg(target_os = "windows")]
+fn allowed(address: &str) -> io::Result<String> {
+    windows_address(address)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "address not allowed"))
 }
 
 #[cfg(target_os = "windows")]
@@ -123,6 +162,23 @@ fn shell_execute(address: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_launcher_does_not_hold_the_call() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let started = std::time::Instant::now();
+        start(move || {
+            let _ = held.recv_timeout(std::time::Duration::from_secs(10));
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the call waited {:?}",
+            started.elapsed()
+        );
+        drop(release);
+    }
 
     #[test]
     fn web_and_mail_addresses_pass_unchanged() {
