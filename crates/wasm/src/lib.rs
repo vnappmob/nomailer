@@ -24,7 +24,8 @@ use nomailer_core::backend::mail::Keyword;
 use nomailer_core::compose::ReplyMode;
 use nomailer_core::housekeeping;
 use nomailer_core::model::{
-    AccountId, AttachmentId, DraftId, EmailId, IdentityId, MailboxId, OperationId, SearchFilters,
+    AccountId, AttachmentId, DraftId, EmailId, IdentityId, ListSort, MailboxId, OperationId,
+    SearchFilters,
 };
 use nomailer_core::pim::SuggestionKind;
 use nomailer_core::queue::{self, QueueError};
@@ -205,12 +206,26 @@ pub fn list_mailboxes(account_id: f64) -> Answer {
     json(&list)
 }
 
+/// The list order `sort` names (the desktop's `ListSortDto` as JSON; without
+/// it, newest first) and the emails it holds (card ux-132).
+fn list_sort(sort: Option<&str>) -> Result<(ListSort<'static>, Vec<EmailId>), JsValue> {
+    Ok(match sort {
+        Some(s) if !s.is_empty() => {
+            let sort = parse::<dto::ListSortDto>(s)?;
+            let held = sort.held();
+            (sort.into(), held)
+        }
+        _ => (ListSort::default(), Vec::new()),
+    })
+}
+
 /// `sort` is the desktop's `ListSortDto` as JSON; without it, newest first.
 #[wasm_bindgen(js_name = listEmails)]
 pub fn list_emails(mailbox_id: f64, offset: u32, limit: u32, sort: Option<String>) -> Answer {
-    let sort = match sort.as_deref() {
-        Some(s) if !s.is_empty() => parse::<dto::ListSortDto>(s)?.into(),
-        _ => nomailer_core::model::ListSort::default(),
+    let (sort, held) = list_sort(sort.as_deref())?;
+    let sort = ListSort {
+        held: &held,
+        ..sort
     };
     let list = app()
         .store
@@ -229,9 +244,10 @@ pub fn list_conversations(
 ) -> Answer {
     // The list's sort object as JSON (card ux-19, D69), newest first without
     // one; `read` takes the place of its read filter when given.
-    let mut order = match sort.as_deref() {
-        Some(s) if !s.is_empty() => parse::<dto::ListSortDto>(s)?.into(),
-        _ => nomailer_core::model::ListSort::default(),
+    let (sort, held) = list_sort(sort.as_deref())?;
+    let mut order = ListSort {
+        held: &held,
+        ..sort
     };
     if read.is_some() {
         order.read = dto::read_filter(read.as_deref());

@@ -1,6 +1,7 @@
 /**
  * The filter of the message list (card ux-20, D57): its choices,
- * texts and the rule that keeps a row whose read state the user just changed in place. See
+ * texts, and the messages kept in the list although the user changed their
+ * read state (card ux-132, D114). See
  * "Read-state filter of the message list" in docs/02-architecture.md. The
  * filtering itself is a condition of the store's list queries; nothing here
  * decides which messages match.
@@ -59,29 +60,47 @@ export function incompleteNote(read: ReadFilter): string | null {
   }
 }
 
-/** Whether a change of read state keeps its row in place: under Unread or Read only; a row that stops matching another filter leaves at once. */
-export function holdsReadChanges(read: ReadFilter): boolean {
-  return read === "unread" || read === "read";
+/** The read state a list is about: the one its rows have, or null for a list of both. */
+export type ListedState = "unread" | "read" | null;
+
+/** What the open list shows by read state: a search with its Unread toggle on, the Unread view, or the filter. */
+export function listedState(list: { searching: boolean; searchUnread: boolean; unreadView: boolean; filter: ReadFilter }): ListedState {
+  if (list.searching) return list.searchUnread ? "unread" : null;
+  if (list.unreadView) return "unread";
+  return list.filter === "unread" || list.filter === "read" ? list.filter : null;
 }
 
 /**
- * The rows to show after a reload: `next` is what the store lists for the
- * filter now; a row in `held` that is no longer listed but was before stays
- * where it was, in the state the user gave it (read under Unread, unread
- * under Read), until it is released. Rows `held` does not name leave as the
- * store says.
+ * The messages the user marked read (or unread, under Read) while the list
+ * is open, each with the folders it was in (card ux-132, D114). Their ids go
+ * to the store with the list's query, which lists them whatever their read
+ * state as long as every other condition holds; so they keep their place, and
+ * leave when they are deleted or moved.
  */
-export function holdRows(previous: readonly EmailRow[], next: readonly EmailRow[], held: ReadonlySet<number>, read: ReadFilter): EmailRow[] {
-  const result = [...next];
-  if (!holdsReadChanges(read) || held.size === 0) return result;
-  const listed = new Set(next.map((r) => r.id));
-  previous.forEach((row, index) => {
-    if (!held.has(row.id) || listed.has(row.id)) return;
-    const kept: EmailRow =
-      read === "unread"
-        ? { ...row, unread: false, ...(row.unreadCount === undefined ? {} : { unreadCount: 0 }) }
-        : { ...row, unread: true, ...(row.unreadCount === undefined ? {} : { unreadCount: Math.max(1, row.unreadCount) }) };
-    result.splice(Math.min(index, result.length), 0, kept);
+export type Held = Map<number, readonly number[]>;
+
+/** Notes a change of read state: held if it would take the message out of the list, an ordinary row again if not. */
+export function noteRead(held: Held, listed: ListedState, id: number, folders: readonly number[], read: boolean): void {
+  if (listed === null) return;
+  if ((listed === "unread") === read) held.set(id, folders);
+  else held.delete(id);
+}
+
+/**
+ * Releases the held messages that left a folder they were in, and returns
+ * `rows` without them. For the Unread view, which spans folders: there the
+ * store still lists a message that was moved to another folder.
+ */
+export function releaseMoved(held: Held, rows: EmailRow[]): EmailRow[] {
+  return rows.filter((row) => {
+    const { mailboxIds } = row;
+    if (mailboxIds === undefined || held.get(row.id)?.every((f) => mailboxIds.includes(f)) !== false) return true;
+    held.delete(row.id);
+    return row.unread;
   });
-  return result;
+}
+
+/** Releases the held messages of a folder that was marked read as a whole. */
+export function releaseFolder(held: Held, mailboxId: number): void {
+  for (const [id, folders] of held) if (folders.includes(mailboxId)) held.delete(id);
 }

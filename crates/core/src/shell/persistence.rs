@@ -451,7 +451,7 @@ pub trait Store {
     fn emails_in_mailbox(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<EmailListItem>, StoreError>;
@@ -464,7 +464,7 @@ pub trait Store {
         &self,
         view: UnifiedView,
         accounts: &[AccountId],
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ViewEmail>, StoreError>;
@@ -514,7 +514,7 @@ pub trait Store {
     fn conversations_sorted(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError>;

@@ -882,6 +882,10 @@ pub struct SearchFiltersDto {
     has_attachment: bool,
     #[serde(default)]
     unread: bool,
+    /// Emails read while the results are shown, which pass `unread` (card
+    /// ux-132).
+    #[serde(default)]
+    held: Vec<i64>,
     /// Seconds since the Unix epoch, inclusive.
     after: Option<i64>,
     /// Seconds since the Unix epoch, exclusive.
@@ -910,6 +914,7 @@ impl From<SearchFiltersDto> for nomailer_core::model::SearchFilters {
             from: f.from,
             has_attachment: f.has_attachment,
             unread: f.unread,
+            held: email_ids(&f.held),
             after: f.after,
             before: f.before,
             within: None,
@@ -943,9 +948,28 @@ pub struct ListSortDto {
     /// `all`, `unread` or `read`; absent means `all` (card ux-20).
     #[serde(default)]
     read: Option<String>,
+    /// Emails read (or marked unread) while the list is open: they stay in a
+    /// list by read state (card ux-132, D114).
+    #[serde(default)]
+    held: Vec<i64>,
 }
 
-impl From<ListSortDto> for nomailer_core::model::ListSort {
+impl ListSortDto {
+    pub fn held(&self) -> Vec<nomailer_core::model::EmailId> {
+        email_ids(&self.held)
+    }
+}
+
+/// Local ids as the UI sends them.
+fn email_ids(ids: &[i64]) -> Vec<nomailer_core::model::EmailId> {
+    ids.iter()
+        .copied()
+        .map(nomailer_core::model::EmailId)
+        .collect()
+}
+
+/// `held` is left empty: the caller lends it.
+impl From<ListSortDto> for nomailer_core::model::ListSort<'_> {
     fn from(s: ListSortDto) -> Self {
         use nomailer_core::model::SortKey;
         Self {
@@ -958,6 +982,7 @@ impl From<ListSortDto> for nomailer_core::model::ListSort {
             },
             descending: s.descending,
             read: read_filter(s.read.as_deref()),
+            held: &[],
         }
     }
 }

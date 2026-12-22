@@ -454,6 +454,7 @@ fn read_filtered(store: &SqliteStore, inbox: MailboxId, r: &mut Report) {
                 key,
                 descending: true,
                 read,
+                held: &[],
             };
             let rows = r.timed(
                 &format!("filtered {read:?} first page of 200 messages by {key:?}"),

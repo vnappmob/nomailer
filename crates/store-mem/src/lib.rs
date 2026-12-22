@@ -546,8 +546,12 @@ impl State {
 
     /// Emails in a mailbox in the order of `sort` (card p4-19), with the
     /// same keys and ties as the SQLite store.
-    fn in_mailbox_sorted(&self, mailbox: MailboxId, sort: ListSort) -> Vec<(EmailId, &EmailRow)> {
-        self.sorted(|e| e.mailboxes.contains(&mailbox), sort)
+    fn in_mailbox_sorted(
+        &self,
+        mailbox: MailboxId,
+        sort: ListSort<'_>,
+    ) -> Vec<(EmailId, &EmailRow)> {
+        self.sorted(|_, e| e.mailboxes.contains(&mailbox), sort)
     }
 
     /// The emails of a unified view over `accounts` (card ux-38, D50).
@@ -555,12 +559,12 @@ impl State {
         &self,
         view: UnifiedView,
         accounts: &[AccountId],
-        sort: ListSort,
+        sort: ListSort<'_>,
     ) -> Vec<(EmailId, &EmailRow)> {
         let role = |m: &MailboxId| self.mailboxes.get(m).and_then(|m| m.role);
         let excluded = view.excluded_roles();
         self.sorted(
-            |e| {
+            |id, e| {
                 if !accounts.contains(&e.account) || e.mailboxes.is_empty() {
                     return false;
                 }
@@ -575,7 +579,7 @@ impl State {
                         .mailboxes
                         .iter()
                         .any(|m| role(m) == Some(MailboxRole::Inbox)),
-                    UnifiedView::Unread => e.is_unread(),
+                    UnifiedView::Unread => e.is_unread() || sort.held.contains(id),
                     UnifiedView::Flagged => e.is_flagged(),
                 }
             },
@@ -619,13 +623,17 @@ impl State {
     /// The emails `keep` selects in the order of `sort`.
     fn sorted(
         &self,
-        keep: impl Fn(&EmailRow) -> bool,
-        sort: ListSort,
+        keep: impl Fn(&EmailId, &EmailRow) -> bool,
+        sort: ListSort<'_>,
     ) -> Vec<(EmailId, &EmailRow)> {
         let mut list: Vec<_> = self
             .emails
             .iter()
-            .filter(|(_, e)| keep(e) && self.matches(e, sort.read))
+            .filter(|(id, e)| {
+                keep(id, e)
+                    && (self.matches(e, sort.read)
+                        || (sort.read.by_read_state() && sort.held.contains(id)))
+            })
             .map(|(id, e)| (*id, e))
             .collect();
         list.sort_by(|(a_id, a), (b_id, b)| list_order(sort, (*a_id, a), (*b_id, b)));
@@ -832,7 +840,7 @@ impl MemStore {
 /// The order of two emails in a list sorted by `sort`: the key, then the
 /// date, then the local id, all in the same direction.
 fn list_order(
-    sort: ListSort,
+    sort: ListSort<'_>,
     (a_id, a): (EmailId, &EmailRow),
     (b_id, b): (EmailId, &EmailRow),
 ) -> std::cmp::Ordering {
@@ -1502,7 +1510,7 @@ impl Store for MemStore {
     fn emails_in_mailbox(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<EmailListItem>, StoreError> {
@@ -1526,7 +1534,7 @@ impl Store for MemStore {
         &self,
         view: UnifiedView,
         accounts: &[AccountId],
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ViewEmail>, StoreError> {
@@ -1536,6 +1544,7 @@ impl Store for MemStore {
                     .into_iter()
                     .map(|(id, e)| ViewEmail {
                         account: e.account,
+                        mailboxes: e.mailboxes.iter().copied().collect(),
                         email: e.item(id, &s.mailboxes),
                     }),
                 offset,
@@ -1568,7 +1577,7 @@ impl Store for MemStore {
     fn conversations_sorted(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {
@@ -1576,13 +1585,15 @@ impl Store for MemStore {
         self.with(|s| {
             // Newest first, so the first email seen of a group is its row.
             // How many emails of each group pass the filter; Read is the
-            // complement of Unread.
+            // complement of Unread. Held emails (card ux-132) keep theirs.
+            let held = |id: &EmailId| read.by_read_state() && sort.held.contains(id);
             let wanted = if read == ReadFilter::Read {
                 ReadFilter::Unread
             } else {
                 read
             };
             let mut matching: Vec<u32> = Vec::new();
+            let mut kept: Vec<bool> = Vec::new();
             let mut groups: Vec<Conversation> = Vec::new();
             let mut index: HashMap<&str, usize> = HashMap::new();
             for (id, e) in s.in_mailbox(mailbox) {
@@ -1591,6 +1602,9 @@ impl Store for MemStore {
                 let existing = e.thread_id.as_deref().and_then(|t| index.get(t).copied());
                 if let Some(n) = existing.and_then(|i| matching.get_mut(i)) {
                     *n += hit;
+                }
+                if let Some(k) = existing.and_then(|i| kept.get_mut(i)) {
+                    *k |= held(&id);
                 }
                 if let Some(group) = existing.and_then(|i| groups.get_mut(i)) {
                     group.count += 1;
@@ -1602,6 +1616,7 @@ impl Store for MemStore {
                     index.insert(thread, groups.len());
                 }
                 matching.push(hit);
+                kept.push(held(&id));
                 groups.push(Conversation {
                     latest: e.item(id, &s.mailboxes),
                     count: 1,
@@ -1612,11 +1627,11 @@ impl Store for MemStore {
             }
             let mut groups: Vec<Conversation> = groups
                 .into_iter()
-                .zip(matching)
-                .filter(|(_, n)| match read {
+                .zip(matching.into_iter().zip(kept))
+                .filter(|(_, (n, kept))| match read {
                     ReadFilter::All => true,
-                    ReadFilter::Read => *n == 0,
-                    _ => *n > 0,
+                    ReadFilter::Read => *n == 0 || *kept,
+                    _ => *n > 0 || *kept,
                 })
                 .map(|(g, _)| g)
                 .collect();
@@ -3399,7 +3414,7 @@ impl Store for MemStore {
                         && contains(&people(&e.to), &filters.to)
                         && contains(e.subject.as_deref().unwrap_or(""), &filters.subject)
                         && (!filters.flagged || e.is_flagged())
-                        && (!filters.unread || e.is_unread())
+                        && (!filters.unread || e.is_unread() || filters.held.contains(id))
                         && (!filters.has_attachment || e.has_attachment)
                         && filters
                             .after

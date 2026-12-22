@@ -171,7 +171,7 @@ test("one server's search results that arrive while another's are read again are
   expect(await size(page)).toBe(90);
 });
 
-/** The Unread list of the folder: rows read since leave the store's answer but the open one stays shown. */
+/** The Unread list of the folder: the store lists rows read since only while the window holds them. */
 async function openUnread(page: Page) {
   await open(page, 1000, false);
   await page.evaluate(() => {
@@ -179,10 +179,10 @@ async function openUnread(page: Page) {
     const rows = overrides.listEmails!;
     const read = new Set<unknown>();
     overrides.setRead = (id) => void read.add(id);
-    overrides.listEmails = (box, offset, limit) =>
+    overrides.listEmails = (box, offset, limit, sort) =>
       (rows(box, 0, 500) as { id: number }[])
         .concat(rows(box, 500, 500) as { id: number }[])
-        .filter((r) => !read.has(r.id))
+        .filter((r) => !read.has(r.id) || !!(sort as { held?: number[] } | null)?.held?.includes(r.id))
         .slice(Number(offset), Number(offset) + Math.min(Number(limit), 500))
         .map((r) => ({ ...r, unread: true }));
   });
