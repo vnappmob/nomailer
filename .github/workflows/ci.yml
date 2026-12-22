@@ -181,8 +181,12 @@ jobs:
       - name: build, desktop shell
         run: cargo build -p nomailer-desktop --features custom-protocol
 
+      # On Windows the link checks (tests/shell_win.rs) also start the real
+      # launcher, and end the browser it opens: only for a throwaway runner.
       - name: test, desktop shell
         if: matrix.test
+        env:
+          NOMAILER_URL_PROBE: "1"
         run: cargo test -p nomailer-desktop
 
   # The project website (site/, D54), when it is in the repository. Cloudflare
