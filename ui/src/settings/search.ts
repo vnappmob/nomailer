@@ -5,6 +5,8 @@
  * indexed page is one the window can show.
  */
 
+import { foldText } from "../lib/foldText.ts";
+
 export type SettingsPageId =
   | "accounts"
   | "general"
@@ -117,26 +119,21 @@ export const INDEX: readonly SearchEntry[] = [
   page("outlook", "advanced admin it pst import migrate migration move moving switch change from outlook data file signature rules density reading pane"),
 ];
 
-/** Lower case, accents folded, so "Notifications" and "notifications" match. */
-function fold(text: string): string {
-  return text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-}
-
 /**
  * The entries that match every word of `query`, best first: a title that
  * starts with the query, then other title matches, then matches in the extra
  * words. An empty query matches nothing.
  */
 export function searchSettings(query: string, index: readonly SearchEntry[] = INDEX): SearchEntry[] {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = foldText(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const scored: { entry: SearchEntry; score: number; order: number }[] = [];
   index.forEach((entry, order) => {
-    const title = fold(`${entry.title} ${entry.within}`);
-    const all = `${title} ${fold(entry.words)}`;
+    const title = foldText(`${entry.title} ${entry.within}`);
+    const all = `${title} ${foldText(entry.words)}`;
     if (!words.every((w) => all.includes(w))) return;
     let score = 0;
-    if (fold(entry.title).startsWith(words[0] ?? "")) score += 4;
+    if (foldText(entry.title).startsWith(words[0] ?? "")) score += 4;
     if (words.every((w) => title.includes(w))) score += 2;
     if (entry.within === "") score += 1;
     scored.push({ entry, score, order });

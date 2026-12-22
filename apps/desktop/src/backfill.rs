@@ -147,6 +147,28 @@ pub fn start(app: Arc<App>) {
     std::thread::spawn(move || run(&app, &woken));
 }
 
+/// Longest one step of [`refold_search`] holds the database.
+const REFOLD_STEP: Duration = Duration::from_millis(20);
+
+/// Folds `đ` in the search index rows of an older version, once, in the
+/// background (card perf-12, D111). Each step is short and the pause after it
+/// lets the UI's reads through; a failure is logged and the rest is folded at
+/// the next start.
+pub fn refold_search(app: Arc<App>) {
+    std::thread::spawn(move || {
+        loop {
+            match app.store.refold_search_step(REFOLD_STEP) {
+                Ok(true) => std::thread::sleep(REFOLD_STEP),
+                Ok(false) => return,
+                Err(e) => {
+                    logging::warn("search", &format!("updating the search index failed: {e}"));
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Wakes the thread after a successful sync of `account`. Does nothing
 /// before [`start`] (tests).
 pub fn synced(account: AccountId) {

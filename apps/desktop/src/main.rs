@@ -376,6 +376,7 @@ fn main() {
             let state = Arc::new(state);
             runner::start(Arc::clone(&state), woken);
             backfill::start(Arc::clone(&state));
+            backfill::refold_search(Arc::clone(&state));
             let push = Arc::new(push::Push::new(Arc::clone(&state), app.handle().clone()));
             push.start_all();
             app.manage(Arc::clone(&state));
