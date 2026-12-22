@@ -91,7 +91,6 @@ pub const MAIL_LINK_EVENT: &str = "mail-link";
 /// of the app hold mail: they load their own `srcdoc` document and never go
 /// anywhere else, not even to the app's pages (a relative link of a message
 /// resolves to one). A link opens outside or warns only when the user acted.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[must_use]
 pub fn frame_navigation(url: &Url, user_initiated: bool) -> Navigation {
     match navigation(url, false) {
@@ -107,8 +106,9 @@ fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
     apply(webview, url, navigation(url, cfg!(debug_assertions)))
 }
 
-/// Applies [`frame_navigation`] to the address as the webview reports it.
-#[cfg(target_os = "windows")]
+/// Applies [`frame_navigation`] to the address as the webview reports it, or
+/// as the document of a frame has it: a relative one does not parse and does
+/// nothing.
 fn on_frame_navigation<R: Runtime>(
     webview: &Webview<R>,
     address: &str,
@@ -488,6 +488,13 @@ pub fn suggested_name(url: &Url) -> String {
     } else {
         clean
     }
+}
+
+/// A link of a message frame the user clicked, cancelled in the frame by the
+/// UI (card ux-102): decided as a navigation of that frame would be.
+#[tauri::command]
+pub fn follow_frame_link<R: Runtime>(webview: Webview<R>, url: String) {
+    on_frame_navigation(&webview, &url, true);
 }
 
 /// The developer tools: only in debug builds, from the View menu or the

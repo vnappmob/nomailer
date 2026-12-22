@@ -1,6 +1,8 @@
 /**
  * Which link of a message frame is under the pointer or focused (card
  * ux-101, D97), for the hover chip.
+ * Watching a frame also takes over its link clicks (card ux-102,
+ * `frameLinks.ts`).
  *
  * The frame is sandboxed without scripts, and WebKit does not run listeners
  * the page adds to its document, but `allow-same-origin` lets the page read
@@ -8,6 +10,8 @@
  * (checked in a real WKWebView, `apps/desktop/tests/shell.rs`). One timer
  * for every frame of the window reads it while a frame is shown.
  */
+
+import { guardLinks } from "./frameLinks";
 
 /** The link a frame reports: its `href` as written, and where it is in the window. */
 export interface HoveredLink {
@@ -46,6 +50,8 @@ export function linkIn(frame: HTMLIFrameElement): HoveredLink | null {
 function tick(): void {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   for (const [frame, watch] of frames) {
+    // A new `srcdoc` is a new document.
+    guardLinks(frame.contentDocument);
     const link = linkIn(frame);
     const key = link ? `${link.href}\n${Math.round(link.rect.left)},${Math.round(link.rect.top)}` : null;
     if (key === watch.last) continue;
@@ -57,6 +63,11 @@ function tick(): void {
 /** Svelte action: calls `report` when the hovered or focused link of the frame changes, with null when there is none. */
 export function linkHover(frame: HTMLIFrameElement, report: Report) {
   frames.set(frame, { report, last: null });
+  // As soon as the document is there, and before a click reaches it.
+  const guard = () => guardLinks(frame.contentDocument);
+  frame.addEventListener("load", guard);
+  frame.addEventListener("mouseenter", guard);
+  guard();
   timer ??= setInterval(tick, PERIOD_MS);
   return {
     update(next: Report) {
@@ -64,6 +75,8 @@ export function linkHover(frame: HTMLIFrameElement, report: Report) {
       if (watch) watch.report = next;
     },
     destroy() {
+      frame.removeEventListener("load", guard);
+      frame.removeEventListener("mouseenter", guard);
       const watch = frames.get(frame);
       frames.delete(frame);
       if (watch?.last) watch.report(null);

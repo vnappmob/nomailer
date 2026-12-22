@@ -907,6 +907,12 @@ export interface CoreBridge {
    */
   openMailLink(url: string): Promise<void>;
   /**
+   * A link of a message frame was clicked and cancelled in the frame (card
+   * ux-102): the address as the document has it, for the shell to decide as
+   * it decides a navigation (open outside, warn or nothing). Desktop only.
+   */
+  followFrameLink?(href: string): Promise<void>;
+  /**
    * A suspicious link was clicked in a message frame of this window (card
    * ux-101): the handler gets the link's id, from the `href` of its
    * stand-in address. Desktop only; the web client's frames have no

@@ -169,6 +169,7 @@ mod win {
             security["freezePrototype"].as_bool().unwrap_or(false);
         let app = tauri::Builder::<Wry>::default()
             .plugin(native::plugin())
+            .invoke_handler(tauri::generate_handler![native::follow_frame_link])
             .setup(move |app| {
                 let handle = app.handle().clone();
                 let data = data.clone();
@@ -476,7 +477,8 @@ mod win {
         system_launcher();
         let init = format!(
             "{}\ntry {{ localStorage.setItem('whenFolderOpens', 'none'); }} catch (e) {{}}\n\
-             window.__nomailerStubOverrides = {{ loadMessage: () => ({}) }};",
+             window.__nomailerStubOverrides = {{ loadMessage: () => ({}), \
+             followFrameLink: (url) => window.__TAURI_INTERNALS__.invoke('follow_frame_link', {{ url }}) }};",
             include_str!("shell_ui/helpers.js"),
             loaded()
         );

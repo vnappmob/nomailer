@@ -4,6 +4,7 @@
   import LinkWarning from "./LinkWarning.svelte";
   import Toast from "./Toast.svelte";
   import { LINK_COPIED, linkById } from "./mailLinks";
+  import { setLinkFollower } from "./frameLinks";
 
   /**
    * Asks before a suspicious link of a message opens (card ux-101, D97).
@@ -26,6 +27,9 @@
   }
 
   onMount(() => {
+    // Where the webview does not ask the shell about a frame's link, the
+    // click is cancelled in the frame and handed over (card ux-102).
+    if (bridge.followFrameLink) setLinkFollower((href) => void bridge.followFrameLink?.(href));
     let stop: (() => void) | null = null;
     let gone = false;
     void bridge.onMailLink?.((id) => void ask(id)).then((unlisten) => {
