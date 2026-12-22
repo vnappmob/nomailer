@@ -2555,32 +2555,67 @@
     if (due && account?.id === a.id) await sync([target]);
   }
 
-  /** Reads the folders and the shown list again from the store, keeping
-   * as many rows as are shown. */
+  /** Changes being stored (card ux-129): until the last one is done, the list is read by it alone. */
+  let changing = 0;
+  /** Something asked for a refresh meanwhile. */
+  let refreshOwed = false;
+  /** Rows a change is taking out of the list; the open one stays in the reading pane until the next opens. */
+  const leaving = new Set<number>();
+  /** The refresh started last. An earlier one still waiting for its answers leaves the state to it. */
+  let refreshing: { done: Promise<void> } | null = null;
+
+  /**
+   * Reads the folders and the shown list again from the store, keeping as
+   * many rows as are shown. While a change runs, its own refresh shows
+   * everything at its end, so rows it removes leave together (card ux-129).
+   */
   async function refresh() {
+    if (changing > 0) refreshOwed = true;
+    else await refreshNow();
+  }
+
+  async function refreshNow() {
+    const run = { done: Promise.resolve() };
+    refreshing = run;
+    run.done = readList(() => refreshing === run);
+    await run.done;
+    // An older refresh ends when the newer one has shown its list.
+    while (refreshing !== null && refreshing !== run) {
+      const newer: { done: Promise<void> } = refreshing;
+      await newer.done;
+      if (refreshing === newer) break;
+    }
+  }
+
+  async function readList(latest: () => boolean) {
     if (!bridge || !account) return;
     exhaustedAt = null;
     const id = account.id;
-    mailboxes = await bridge.listMailboxes(id);
-    folderSets = { ...folderSets, [id]: mailboxes };
+    const boxes = await bridge.listMailboxes(id);
+    if (!latest()) return;
+    folderSets = { ...folderSets, [id]: boxes };
+    // Opening a row of another account made that one current meanwhile; its
+    // folders are shown already.
+    if (account?.id === id) mailboxes = boxes;
     // A row of another account in a search across accounts made its account
     // current; the folder the search started from stays (D68).
     const away = searched !== null && searchHome !== null && searchHome !== id;
     if (view === null && !away && (mailboxId === null || !mailboxes.some((m) => m.id === mailboxId))) {
       mailboxId = (mailboxes.find((m) => m.role === "inbox") ?? mailboxes[0])?.id ?? null;
     }
-    if (searched !== null) {
-      emails = await localResults(bridge, searchTargets, searched);
-    } else if (view !== null) {
-      emails = holdRows(emails, await viewPage(bridge, view, 0, Math.max(PAGE, emails.length)), heldRows, readFilter);
-    } else {
-      emails = holdRows(
-        emails,
-        mailboxId === null ? [] : await folderPage(bridge, mailboxId, 0, Math.max(PAGE, emails.length)),
-        heldRows,
-        readFilter,
-      );
-    }
+    const shown = [searched, view, viewOnly, mailboxId] as const;
+    const size = Math.max(PAGE, emails.length);
+    const rows =
+      searched !== null
+        ? await localResults(bridge, searchTargets, searched)
+        : view !== null
+          ? await viewPage(bridge, view, 0, size)
+          : mailboxId === null
+            ? []
+            : await folderPage(bridge, mailboxId, 0, size);
+    // Another folder, view or search was opened meanwhile and reads its own list.
+    if (!latest() || searched !== shown[0] || view !== shown[1] || viewOnly !== shown[2] || mailboxId !== shown[3]) return;
+    emails = searched !== null ? rows : holdRows(emails, rows, heldRows, readFilter);
     listLoading = false;
     if (arrivalPending !== null && arrivalPending === openedKey() && emails.length > 0) await openOnArrival();
     if (selection.ids.length > 0) {
@@ -2593,7 +2628,7 @@
       if (row) {
         selected = row;
         if (row.count !== undefined) void loadThread(row);
-      } else {
+      } else if (!leaving.has(id)) {
         selected = null;
         message = null;
         thread = [];
@@ -2961,11 +2996,31 @@
     if (!bridge) return;
     const b = bridge;
     const across = listAcross;
-    await act(async () => {
-      await work(b);
-      await refresh();
-      if (across) await loadFolderSets();
-    });
+    await alone(() =>
+      act(async () => {
+        try {
+          await work(b);
+        } finally {
+          // Also after a failure: part of the change may be stored.
+          await refreshNow();
+        }
+        if (across) await loadFolderSets();
+      }),
+    );
+  }
+
+  /** Runs `work` with every other refresh of the list put off to its end (card ux-129). */
+  async function alone(work: () => Promise<void>) {
+    changing++;
+    try {
+      await work();
+    } finally {
+      changing--;
+      if (changing === 0 && refreshOwed) {
+        refreshOwed = false;
+        void refreshNow().catch(() => undefined);
+      }
+    }
   }
 
   function changeRead(row: EmailRow, read: boolean) {
@@ -3035,16 +3090,20 @@
 
   /** Snoozes rows until `at` (card ux-56, D61): out of the folder now, back in the Inbox then. */
   async function snoozeRows(rows: EmailRow[], at: number) {
-    for (const row of rows) {
-      const from = rowFolder(row);
-      await removed(row, (b) => b.snoozeEmail(row.id, from, at, asConversation(row, from)));
-    }
+    await removeRows(rows, async (b) => {
+      for (const row of rows) {
+        const from = rowFolder(row);
+        await b.snoozeEmail(row.id, from, at, asConversation(row, from));
+      }
+    });
     if (!actionError) toast = { text: `${rows.length === 1 ? "Snoozed" : `${rows.length} snoozed`} until ${choiceHint(at, new Date())}.` };
   }
 
   /** Brings snoozed rows back to the Inbox now (card ux-56). */
   async function unsnoozeRows(rows: EmailRow[]) {
-    for (const row of rows) await removed(row, (b) => b.unsnoozeEmail(row.id));
+    await removeRows(rows, async (b) => {
+      for (const row of rows) await b.unsnoozeEmail(row.id);
+    });
     if (!actionError) toast = { text: rows.length === 1 ? "Moved back to the Inbox." : `${rows.length} moved back to the Inbox.` };
   }
 
@@ -3082,14 +3141,33 @@
     if (inList) focusRow(row.id);
   }
 
-  async function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
-    // Taken before the change: the refresh that follows it clears `selected`.
-    const wasOpen = selected?.id === row.id;
+  function removed(row: EmailRow, work: (b: CoreBridge) => Promise<void>) {
+    return removeRows([row], work);
+  }
+
+  /** Runs a change that takes rows out of the list: they leave together, then one other row opens (cards ux-49, ux-129). */
+  async function removeRows(rows: EmailRow[], work: (b: CoreBridge) => Promise<void>) {
+    // Taken before the change: the refresh that follows it reads the list again.
+    const ids = rows.map((r) => r.id);
+    // The same key again before the rows have left: they are on their way.
+    if (ids.length > 0 && ids.every((id) => leaving.has(id))) return;
+    const several = rows.length > 1;
+    const wasOpen = () => selected !== null && ids.includes(selected.id);
+    const opens = several || wasOpen();
     const inList = listHasFocus();
-    const next = nextAfterRemoval(emails.map((e) => e.id), [row.id]);
-    await change(work);
-    // A message that is not the selected one (context menu, drag) leaves the selection alone.
-    if (wasOpen && !emails.some((e) => e.id === row.id)) await openNext(next, inList);
+    const next = nextAfterRemoval(emails.map((e) => e.id), ids);
+    for (const id of ids) leaving.add(id);
+    await alone(async () => {
+      try {
+        await change(work);
+        const gone = ids.some((id) => !emails.some((e) => e.id === id));
+        // A message that is not the selected one (context menu, drag) leaves the selection alone,
+        // and so does another one opened while the change was stored.
+        if (gone && opens && (selected === null || wasOpen())) void openNext(next, inList);
+      } finally {
+        for (const id of ids) leaving.delete(id);
+      }
+    });
   }
 
   /** Saves or opens an attachment; returns the text to show as status. */
@@ -3257,11 +3335,9 @@
     const destination = (r: EmailRow): number | null =>
       action === "archive" ? (plan.moves.find((m) => m.row === r)?.to ?? null) : action === "delete" ? roleFolderOf(r, "trash") : (target ?? null);
     const moved: Moved[] = [];
-    const ids = new Set(rows.map((r) => r.id));
-    const next = nextAfterRemoval(emails.map((e) => e.id), ids);
-    const inList = listHasFocus();
     selection = { ids: [], anchor: null };
-    await change(async (b) => {
+    // The row after the last removed one opens, as after a single delete (card ux-49).
+    await removeRows(rows, async (b) => {
       for (const r of rows) {
         const from = rowFolder(r);
         const to = destination(r);
@@ -3277,8 +3353,6 @@
         if (from !== null && to !== null) moved.push({ row: r, from, to, conversation });
       }
     });
-    // The row after the last removed one opens, as after a single delete (card ux-49).
-    if (rows.some((r) => !emails.some((e) => e.id === r.id))) await openNext(next, inList);
     const n = action === "archive" ? plan.moves.length : rows.length;
     const first = rows.find((r) => destination(r) !== null);
     const name = first ? (accountFolders(rowAccount(first)).find((m) => m.id === destination(first))?.name ?? "folder") : "folder";
