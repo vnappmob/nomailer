@@ -23,11 +23,12 @@ use nomailer_core::model::{
     Account, AccountId, ArrivalState, AttachmentId, AutoRepliesState, Conversation, Draft,
     DraftAttachment, DraftContent, DraftId, EmailId, EmailListItem, EmailLocator, Identity,
     IdentityId, ListSort, LocalSignature, Mailbox, MailboxId, NewAccount, NewDraft, Operation,
-    OperationId, OperationKind, OperationState, PendingReport, QuotaStatus, ReadFilter,
-    ReplySignature, RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView,
-    ViewEmail,
+    OperationId, PendingReport, QuotaStatus, ReadFilter, ReplySignature, RulesSave, RulesScript,
+    RulesState, SearchFilters, SortKey, UnifiedView, ViewEmail,
 };
-use nomailer_core::pending::{Counts, FinishedLog, ReadMark, ServerFolders, UserChanges};
+use nomailer_core::pending::{
+    Counts, FinishedLog, ReadMark, ServerFolders, UserChanges, undo_changes,
+};
 use nomailer_core::share::{Principal, PrincipalKind};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -2051,8 +2052,8 @@ impl Store for SqliteStore {
         asked: ReadMark,
     ) -> Result<(), StoreError> {
         let conn = self.conn()?;
-        let sent = self.user_changes(&conn, account, asked)?.sent(emails);
-        self.finished()?.hid(account, sent);
+        let changed = self.user_changes(&conn, account, asked)?.changed(emails);
+        self.finished()?.hid(account, changed);
         Ok(())
     }
 
@@ -2074,15 +2075,10 @@ impl Store for SqliteStore {
     ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(err)?;
-        for change in undo {
-            changes::apply(&tx, account, email, change)?;
-        }
-        for op in queue::operations(&tx, account)? {
-            if let OperationKind::ChangeEmail { email: e, change } = &op.kind
-                && e == email
-                && op.state != OperationState::Failed
-            {
-                changes::apply(&tx, account, email, change)?;
+        if let Some((_, state)) = changes::stored(&tx, account, email)? {
+            let operations = queue::operations(&tx, account)?;
+            for change in undo_changes(email, state, undo, &operations) {
+                changes::apply(&tx, account, email, &change)?;
             }
         }
         tx.commit().map_err(err)?;

@@ -29,7 +29,9 @@ use nomailer_core::model::{
     ReplySignature, RulesSave, RulesScript, RulesState, SearchFilters, SortKey, UnifiedView,
     ViewEmail, on_computer,
 };
-use nomailer_core::pending::{Counts, FinishedLog, ReadMark, ServerFolders};
+use nomailer_core::pending::{
+    Counts, FinishedLog, ReadMark, ServerFolders, StoredState, undo_changes,
+};
 use nomailer_core::share::{self, MailboxAccess, Principal};
 use nomailer_core::shell::Store;
 use nomailer_core::shell::persistence::{
@@ -1399,7 +1401,7 @@ impl Store for MemStore {
         let changes = self.finished.borrow().since(account, asked, operations);
         self.finished
             .borrow_mut()
-            .hid(account, changes.sent(emails));
+            .hid(account, changes.changed(emails));
         Ok(())
     }
 
@@ -1420,20 +1422,26 @@ impl Store for MemStore {
         undo: &[EmailChange],
     ) -> Result<(), StoreError> {
         self.finished.borrow_mut().hid(account, vec![email.clone()]);
+        let operations = self.operations(account)?;
         self.with(|s| {
-            let waiting: Vec<EmailChange> = s
-                .operations
-                .values()
-                .filter(|o| o.account == account && o.state != OperationState::Failed)
-                .filter_map(|o| match &o.kind {
-                    OperationKind::ChangeEmail { email: e, change } if e == email => {
-                        Some(change.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            for change in undo.iter().chain(&waiting) {
-                s.apply_change(account, email, change);
+            let Some(row) = s
+                .by_remote
+                .get(&(account, email.clone()))
+                .and_then(|id| s.emails.get(id))
+            else {
+                return;
+            };
+            let state = StoredState {
+                keywords: row.keywords.clone(),
+                mailboxes: row
+                    .mailboxes
+                    .iter()
+                    .filter_map(|m| s.mailboxes.get(m).map(|m| m.remote_id.clone()))
+                    .collect(),
+                received_at: row.received_at,
+            };
+            for change in undo_changes(email, state, undo, &operations) {
+                s.apply_change(account, email, &change);
             }
         })
     }

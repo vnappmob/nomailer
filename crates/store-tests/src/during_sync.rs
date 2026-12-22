@@ -386,13 +386,14 @@ fn make_change<S: Store>(store: &S, account: AccountId, case: &str) {
     let queue_folder = |change: &MailboxChange| {
         store.queue_mailbox_change(account, change, 1_000).unwrap();
     };
+    let shift = |id: &str, from: &str, to: &str| {
+        let (from, to) = (local(store, account, from), local(store, account, to));
+        queue::move_email(store, &TestClock, e(id), Some(from), to).unwrap();
+    };
     match case {
         "read" => queue::set_keyword(store, &TestClock, e("e1"), Keyword::SEEN, true).unwrap(),
         "flag" => queue::set_keyword(store, &TestClock, e("e1"), Keyword::FLAGGED, true).unwrap(),
-        "move" => {
-            let (from, to) = (local(store, account, "a"), local(store, account, "h"));
-            queue::move_email(store, &TestClock, e("e1"), Some(from), to).unwrap();
-        }
+        "move" => shift("e1", "a", "h"),
         "delete" => queue::delete_email(store, &TestClock, e("e1")).unwrap(),
         "destroy" => queue::destroy_email(store, &TestClock, e("t1")).unwrap(),
         "mark read" => queue_folder(&MailboxChange::MarkRead {
@@ -414,6 +415,9 @@ fn make_change<S: Store>(store: &S, account: AccountId, case: &str) {
             mailboxes: vec![folder("h")],
             emails: Vec::new(),
         }),
+        "h1 to inbox" => shift("h1", "h", "a"),
+        "t1 to inbox" => shift("t1", "t", "a"),
+        "m1 leaves projects" => shift("m1", "h", "a"),
         _ => unreachable!("{case}"),
     }
 }
@@ -908,6 +912,84 @@ pub fn a_change_undone_blindly_is_read_again<S: Store>(store: &S) {
     assert_eq!(hidden(store, account), ids(&["e1"]));
     now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
     assert!(store.emails_by_remote(account, &[rid("e1")]).unwrap()[0].is_unread());
+}
+
+/// Undoing a refused change without the server's answer keeps every later
+/// change that still waits, those of whole folders included, in their order.
+pub fn a_change_undone_blindly_keeps_the_later_ones<S: Store>(store: &S) {
+    for changes in [
+        // The first one is refused.
+        &["read", "mark read"][..],
+        &["read", "move", "mark read"],
+        &["read", "mark read", "move"],
+        &["read", "mark read", "move", "drop"],
+        &["move", "mark read", "delete"],
+        &["h1 to inbox", "mark read"],
+        &["h1 to inbox", "drop"],
+        &["t1 to inbox", "empty"],
+        &["m1 leaves projects", "drop"],
+        &["flag", "mark read", "rename"],
+    ] {
+        let (account, mail) = changed(store, SyncScopeKind::Account, changes[0]);
+        for case in &changes[1..] {
+            make_change(store, account, case);
+        }
+        let refused = store.operations(account).unwrap().remove(0);
+        store.begin_attempt(refused.id).unwrap();
+        store.fail_operation(refused.id, "refused").unwrap();
+        let OperationKind::ChangeEmail { email, change } = &refused.kind else {
+            unreachable!("{changes:?}");
+        };
+        store
+            .undo_email_change(account, email, &change.undo())
+            .unwrap();
+        for op in &store.operations(account).unwrap()[1..] {
+            mail.borrow_mut().carry_out(&op.kind);
+        }
+        // Not known any more: whether the email was unread before the folder
+        // was marked, and that it was in both folders before the move. The
+        // sync below reads it again.
+        let guessed = [["h1 to inbox", "mark read"], ["m1 leaves projects", "drop"]];
+        if !guessed.iter().any(|g| changes == g) {
+            assert_eq!(seen(store, account), mail.borrow().seen(), "{changes:?}");
+        }
+        for op in &store.operations(account).unwrap()[1..] {
+            store.begin_attempt(op.id).unwrap();
+            store.finish_operation(op.id).unwrap();
+        }
+        let scope = SyncScopeKind::Account;
+        now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+        assert_eq!(
+            seen(store, account),
+            mail.borrow().seen(),
+            "{changes:?}, next"
+        );
+    }
+}
+
+/// An email deleted elsewhere while a change of it waits is kept for that
+/// change, and goes once the change is settled, although its folder does not
+/// change again.
+pub fn an_email_deleted_elsewhere_goes_after_its_change<S: Store>(store: &S) {
+    for syncs_while_waiting in [1, 3] {
+        let scope = SyncScopeKind::PerMailbox;
+        let (account, mail) = changed(store, scope, "flag");
+        mail.borrow_mut().edit(|e| e.id == rid("e1"), |_, _| false);
+        let sync = || now(sync_account(&mut Live::new(&mail, scope), store, account)).unwrap();
+        for _ in 0..syncs_while_waiting {
+            sync();
+            let kept = store.email_by_remote(account, &rid("e1")).unwrap();
+            assert!(kept.is_some(), "{syncs_while_waiting}");
+        }
+        begin(store, account);
+        finish(store, account);
+        sync();
+        assert_eq!(
+            seen(store, account),
+            mail.borrow().seen(),
+            "{syncs_while_waiting}"
+        );
+    }
 }
 
 /// A small generator with a fixed seed (xorshift).

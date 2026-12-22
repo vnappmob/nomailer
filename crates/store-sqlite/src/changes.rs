@@ -4,7 +4,6 @@
 //! are the server's from the last sync, adjusted here by local changes.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use nomailer_core::backend::mail::{
@@ -13,6 +12,7 @@ use nomailer_core::backend::mail::{
 use nomailer_core::model::{
     AccountId, EmailId, EmailListItem, Mailbox, MailboxId, OperationKind, SearchFilters,
 };
+use nomailer_core::pending::StoredState;
 use nomailer_core::search::fold;
 use nomailer_core::shell::persistence::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -86,37 +86,54 @@ fn adjust(conn: &Connection, mailbox: i64, total: i64, unread: i64) -> Result<()
     Ok(())
 }
 
-pub fn apply(
+/// The local id of an email and what the user's changes touch of it.
+pub fn stored(
     conn: &Connection,
     account: AccountId,
     email: &RemoteEmailId,
-    change: &EmailChange,
-) -> Result<bool, StoreError> {
-    let Some((id, keywords)): Option<(i64, String)> = conn
+) -> Result<Option<(i64, StoredState)>, StoreError> {
+    let Some((id, keywords, received_at)): Option<(i64, String, Option<i64>)> = conn
         .query_row(
-            "SELECT id, keywords FROM emails WHERE account_id = ?1 AND remote_id = ?2",
+            "SELECT id, keywords, received_at FROM emails WHERE account_id = ?1 AND remote_id = ?2",
             params![account.0, email.0],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(err)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let mut keywords = keywords_from_text(&keywords);
-    let seen = Keyword::new(Keyword::SEEN);
-    let was_unread = i64::from(!keywords.contains(&seen));
     let mut stmt = conn
         .prepare(
             "SELECT b.remote_id FROM email_mailboxes m JOIN mailboxes b ON b.id = m.mailbox_id
              WHERE m.email_id = ?1",
         )
         .map_err(err)?;
-    let before: BTreeSet<RemoteMailboxId> = stmt
+    let mailboxes = stmt
         .query_map([id], |r| r.get::<_, String>(0).map(RemoteMailboxId))
         .map_err(err)?
         .collect::<Result<_, _>>()
         .map_err(err)?;
+    let state = StoredState {
+        keywords: keywords_from_text(&keywords),
+        mailboxes,
+        received_at,
+    };
+    Ok(Some((id, state)))
+}
+
+pub fn apply(
+    conn: &Connection,
+    account: AccountId,
+    email: &RemoteEmailId,
+    change: &EmailChange,
+) -> Result<bool, StoreError> {
+    let Some((id, state)) = stored(conn, account, email)? else {
+        return Ok(false);
+    };
+    let (mut keywords, before) = (state.keywords, state.mailboxes);
+    let seen = Keyword::new(Keyword::SEEN);
+    let was_unread = i64::from(!keywords.contains(&seen));
     let mut after = before.clone();
     let local = |remote: &RemoteMailboxId| -> Result<Option<i64>, StoreError> {
         conn.query_row(
