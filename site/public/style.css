@@ -308,10 +308,127 @@ main {
   margin: 0;
   color: var(--fg2);
 }
-.points p.perf-line {
-  margin-top: 8px;
-  font-size: 14px;
+
+/* ---------- speed ---------- */
+.speed {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-rows: auto 1fr;
+  column-gap: 48px;
+  padding: 104px 0 0;
+}
+.speed h2 {
+  margin: 0 0 14px;
+  font-size: clamp(26px, 3.6vw, 36px);
+}
+.speed-shot {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+/* The ratio of the recording, so nothing moves when it loads. */
+.speed-frame {
+  position: relative;
+  aspect-ratio: 1280 / 1010;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  background: var(--bg2);
+}
+.speed-frame img,
+.speed-frame video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: left top;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.speed-shot figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
   color: var(--muted);
+  font-size: 14px;
+  text-align: left;
+}
+.speed-play {
+  flex: none;
+  min-width: 104px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--fg);
+  font: 600 14px var(--sans);
+  cursor: pointer;
+}
+/* Shown by speed.js; keeps its place until then. */
+.speed-play[hidden] {
+  display: block;
+  visibility: hidden;
+}
+.speed-play:hover {
+  border-color: var(--accent);
+}
+.speed-play:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.speed-nums {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.speed-nums li {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.speed-nums li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.speed-nums strong {
+  display: block;
+  color: var(--accent);
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.speed-nums strong small {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.speed-nums b {
+  display: block;
+  color: var(--fg);
+  font-size: 16px;
+}
+.speed-nums span {
+  color: var(--fg2);
+  font-size: 14.5px;
+  line-height: 1.45;
+}
+.speed-note {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* ---------- feature grid ---------- */
@@ -595,6 +712,18 @@ code {
 
 /* ---------- responsive ---------- */
 @media (max-width: 960px) {
+  .speed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: 28px;
+  }
+  .speed-shot {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .speed .feature-text > p:last-child {
+    margin-bottom: 0;
+  }
   .feature,
   .move {
     grid-template-columns: minmax(0, 1fr);
@@ -647,8 +776,25 @@ code {
   .platforms {
     padding-top: 64px;
   }
-  .feature {
+  .feature,
+  .speed {
     padding-top: 64px;
+  }
+  .speed {
+    row-gap: 24px;
+  }
+  .speed-frame {
+    aspect-ratio: 720 / 780;
+  }
+  .speed-nums li {
+    grid-template-columns: 124px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .speed-nums strong {
+    font-size: 38px;
+  }
+  .speed-nums strong small {
+    font-size: 17px;
   }
   .move {
     margin-top: 64px;

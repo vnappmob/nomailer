@@ -154,6 +154,7 @@ mod notify;
 mod oauth;
 mod oauth_sign_in;
 mod os_notify;
+mod outside;
 #[cfg(test)]
 mod perf_seed_account_test;
 mod platform;
@@ -169,6 +170,8 @@ mod report;
 mod rules_arrival;
 mod runner;
 mod search;
+#[cfg(test)]
+mod search_recording_test;
 mod secrets;
 mod sharing;
 mod side_steps;
@@ -376,6 +379,7 @@ fn main() {
             let state = Arc::new(state);
             runner::start(Arc::clone(&state), woken);
             backfill::start(Arc::clone(&state));
+            backfill::refold_search(Arc::clone(&state));
             let push = Arc::new(push::Push::new(Arc::clone(&state), app.handle().clone()));
             push.start_all();
             app.manage(Arc::clone(&state));
@@ -417,6 +421,7 @@ fn main() {
             commands::discover_server,
             commands::open_link,
             commands::open_mail_link,
+            native::follow_frame_link,
             commands::add_account,
             subscription::preview_subscription,
             subscription::add_subscription,

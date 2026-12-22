@@ -23,8 +23,9 @@ fn a_store_at_the_previous_version_gains_the_speed_column_as_standard() {
     let _ = std::fs::remove_file(&path);
     drop(SqliteStore::open(&path).unwrap());
     let current = version(&path);
-    // The column comes with schema version 39 (card perf-07, D109).
-    assert_eq!(current, 39);
+    // The column comes with schema version 39 (card perf-07, D109); version
+    // 40 may run again.
+    assert_eq!(current, 40);
     {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(&format!(
@@ -34,7 +35,7 @@ fn a_store_at_the_previous_version_gains_the_speed_column_as_standard() {
                VALUES (2, 'Shared', 'https://jmap.example.test', 'a@example.test', 1);
              ALTER TABLE accounts DROP COLUMN download_speed;
              PRAGMA user_version = {};",
-            current - 1
+            38
         ))
         .unwrap();
     }

@@ -73,6 +73,7 @@ macro_rules! conformance {
             conversations_group_by_thread,
             unified_views_select_by_role_and_keyword_across_accounts,
             search_scope_merges_accounts_newest_first,
+            search_treats_d_with_stroke_as_d,
             all_inboxes_conversations_stay_within_their_account,
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
@@ -895,6 +896,61 @@ pub fn search_scope_merges_accounts_newest_first<S: Store>(store: &S) {
     assert_eq!(merged.len(), LOCAL_LIMIT as usize);
     assert_eq!(merged[0], row(c, "c209"));
     assert!(merged.iter().all(|(account, _)| *account == c));
+}
+
+/// `đ` is found by `d` and `đ` by either (card perf-12). A store that keeps
+/// no full-text index finds nothing for any of the queries; one that does
+/// finds the same for all of them.
+pub fn search_treats_d_with_stroke_as_d<S: Store>(store: &S) {
+    let account = account(store);
+    store
+        .replace_mailboxes(account, &[mailbox("a", "Inbox", Some(MailboxRole::Inbox))])
+        .unwrap();
+    let mut lease = email("m1", &["a"], Some(200), false);
+    lease.subject = Some("Hợp đồng thuê nhà Đà Nẵng".into());
+    lease.from = vec![EmailAddress {
+        name: Some("Đỗ Đạt".into()),
+        email: "dat@example.test".into(),
+    }];
+    lease.preview = Some("đặt cọc".into());
+    let other = email("m2", &["a"], Some(100), false);
+    store.upsert_emails(account, &[lease, other]).unwrap();
+    let id = store
+        .email_by_remote(account, &RemoteEmailId("m1".into()))
+        .unwrap()
+        .unwrap();
+    store
+        .set_body_text(id, "ĐIỀU KHOẢN đền bù, đầy đủ")
+        .unwrap();
+    let find = |text: &str| {
+        let found = nomailer_core::search::local(store, account, text, &SearchFilters::default());
+        found.unwrap().iter().map(|e| e.id).collect::<Vec<_>>()
+    };
+    let baseline = find("thue");
+    assert!(baseline.is_empty() || baseline == [id]);
+    for text in [
+        // subject
+        "dong",
+        "đồng",
+        "Đồng",
+        "ĐỒNG",
+        "DONG",
+        "da nang",
+        "đà nẵng",
+        "Đà",
+        // addresses, preview, body
+        "do dat",
+        "Đỗ",
+        "coc",
+        "cọc đặt",
+        "dieu khoan",
+        "đền",
+        "den bu",
+        "day du",
+    ] {
+        assert_eq!(find(text), baseline, "{text}");
+    }
+    assert!(find("dongx").is_empty());
 }
 
 pub fn unified_views_select_by_role_and_keyword_across_accounts<S: Store>(store: &S) {

@@ -1,5 +1,5 @@
 ---
-// Home page: the message (a familiar client for mail, calendar and contacts on open standards), download,
+// Home page: the message (a familiar client for mail, calendar and contacts on open standards), download, speed,
 // the servers it works with, what it does today, privacy, moving in, and the platforms.
 // Claim only what the linked release does; the docs in /docs of the repository are the source.
 // Detail lives in the docs (Starlight, /docs/). The screenshots come from site/scripts/screenshots.mjs
@@ -8,9 +8,23 @@ import Icon from "../components/Icon.astro";
 
 import { disclaimer } from "../disclaimer";
 import { current, ms } from "../perf";
-// Two current numbers from docs/performance/results.json for the "Fast" point (D106).
-const perfSwitch = current?.steps["spread/folder-switch-inbox-200-conversations"]?.median;
-const perfSearch = current?.steps["spread/search-common-word-invoice-limit-200"]?.median;
+// The current numbers from docs/performance/results.json for the speed section (D106).
+const median = (key: string) => current?.steps[`spread/${key}`]?.median;
+const searchWord = median("search-common-word-invoice-limit-200");
+const searchPrefix = median("search-prefix-numb-limit-200");
+const speed = [
+  {
+    value: median("launch-open-folders-inbox-conversations-200"),
+    title: "Open the message list",
+    text: "The folders and the first 200 conversations",
+  },
+  {
+    value: median("folder-switch-inbox-200-conversations"),
+    title: "Switch folders",
+    text: "The first 200 conversations of the Inbox",
+  },
+  { value: searchWord, title: "Search", text: "A common word, in all 50,000 messages" },
+].filter((n) => n.value !== undefined);
 const site = "https://nomailer.vnappmob.com/";
 const repo = "https://github.com/vnappmob/nomailer";
 
@@ -113,6 +127,7 @@ const everyday = [
     <link rel="icon" href="/favicon.png" />
     <link rel="stylesheet" href="/style.css" />
     <script is:inline src="/app.js" defer></script>
+    <script is:inline src="/speed.js" defer></script>
   </head>
   <body>
     <header class="nav">
@@ -166,19 +181,81 @@ const everyday = [
           <span class="emo"><Icon name="sync" /></span>
           <h3>Fast, and fine offline</h3>
           <p>Everything you see comes from a copy on your computer. Changes made offline are sent when you're back.</p>
-          {
-            perfSwitch !== undefined && perfSearch !== undefined && (
-              <p class="perf-line">
-                On 50,000 messages: {ms(perfSwitch)} to switch folders, {ms(perfSearch)} to search.{" "}
-                <a href="/docs/performance/">How it's measured</a>
-              </p>
-            )
-          }
         </div>
         <div>
           <span class="emo"><Icon name="inboxes" /></span>
           <h3>Every account, one window</h3>
           <p>Work, personal and shared mailboxes side by side, with All Inboxes, Unread and Flagged across them.</p>
+        </div>
+      </section>
+
+      <section id="speed" class="speed" aria-labelledby="speed-title">
+        <div class="feature-text">
+          <p class="eyebrow">Speed</p>
+          <h2 id="speed-title">Results with every key you press</h2>
+          <p>Mail that matches appears while you type, before you finish the word. And “cafe” finds “café”.</p>
+        </div>
+        {/* Made by scripts/record-search.mjs. The picture is the recording's last frame; public/speed.js plays the video over it. */}
+        <figure class="shot side speed-shot">
+          <div class="speed-frame">
+            <picture>
+              <source srcset="/speed/phone-dark.webp" media="(max-width: 720px) and (prefers-color-scheme: dark)" />
+              <source srcset="/speed/phone-light.webp" media="(max-width: 720px)" />
+              <source srcset="/speed/list-dark.webp" media="(prefers-color-scheme: dark)" />
+              <img
+                src="/speed/list-light.webp"
+                alt="NoMailer after typing invoice in the search field: the list shows only the messages with that word"
+                width="1280"
+                height="1010"
+                loading="lazy"
+              />
+            </picture>
+            <video muted playsinline preload="none" aria-hidden="true"></video>
+          </div>
+          <figcaption>
+            <span>50,000 made-up messages, shown at true speed.</span>
+            <button type="button" class="speed-play" hidden>Play</button>
+          </figcaption>
+        </figure>
+        <div class="speed-side">
+          <ul class="speed-nums">
+            {
+              speed.map((n) => {
+                const [value, unit] = ms(n.value).split(" ");
+                return (
+                  <li>
+                    <strong>
+                      {value}
+                      <small> {unit}</small>
+                    </strong>
+                    <span>
+                      <b>{n.title}</b>
+                      {n.text}
+                    </span>
+                  </li>
+                );
+              })
+            }
+          </ul>
+          <p class="speed-note">
+            {
+              current && (
+                <>
+                  Time to read the mailbox stored on the computer, without drawing the screen: the median of {current.runs} runs on
+                  one Mac ({current.machine.cpu}, {current.machine.ramGB} GB), with 50,000 made-up messages.{" "}
+                </>
+              )
+            }
+            {
+              searchPrefix !== undefined && searchWord !== undefined && (
+                <>
+                  Searching for a half-typed word takes {searchPrefix > searchWord && "longer, "}
+                  {ms(searchPrefix)}.{" "}
+                </>
+              )
+            }
+            <a href="/docs/performance/">How it's measured</a>
+          </p>
         </div>
       </section>
 

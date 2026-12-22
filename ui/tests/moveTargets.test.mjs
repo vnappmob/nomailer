@@ -56,3 +56,10 @@ test("arrow keys step through choosable folders and stop at the ends", () => {
   assert.equal(stepChoice(tree, off, 2, 1), 1);
   assert.equal(stepChoice([], off, null, 1), null);
 });
+
+test("đ in a folder name is matched by d and by đ", () => {
+  const list = [node(1, "Hợp đồng", 0), node(2, "Đơn hàng", 0)];
+  assert.deepEqual(names(filterTree(list, "hop dong")), ["Hợp đồng"]);
+  assert.deepEqual(names(filterTree(list, "don h")), ["Đơn hàng"]);
+  assert.deepEqual(names(filterTree(list, "Đơn h")), ["Đơn hàng"]);
+});

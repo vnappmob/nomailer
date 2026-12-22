@@ -81,6 +81,12 @@ mod menu;
 #[allow(dead_code)]
 #[path = "../src/native.rs"]
 mod native;
+// The real one: these checks record what it runs with a fake `open`.
+#[cfg(target_os = "macos")]
+// Its unit tests are not run here (`harness = false`).
+#[allow(dead_code, unused_imports)]
+#[path = "../src/outside.rs"]
+mod outside;
 #[cfg(target_os = "macos")]
 #[path = "../src/quit_guard.rs"]
 mod quit_guard;
@@ -419,6 +425,23 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             .focusable(false)
             .inner_size(800.0, 600.0)
             .build()
+    }
+
+    /// Destroys a window and waits until the event loop has handled its end.
+    /// tauri-runtime-wry finds a window's `Destroyed` event by the address of
+    /// its `NSWindow`: a window built before that event is handled can get
+    /// the same address, and is then forgotten in place of the old one (every
+    /// later call on it fails with `FailedToReceiveMessage`).
+    fn gone(window: WebviewWindow) {
+        let (tx, rx) = mpsc::channel();
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = tx.send(());
+            }
+        });
+        if window.destroy().is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
     }
 
     fn finish(started: Instant, opens: &FakeOpen) {
@@ -775,6 +798,9 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         true
     }
 
+    /// Modifier keys held during the synthetic clicks.
+    static MODIFIERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     /// Sends a synthetic mouse event to the view object (not to the screen).
     fn send_mouse(view: &AnyObject, css: (f64, f64), right: bool) {
         let (down, up, down_sel, up_sel) = if right {
@@ -797,7 +823,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                     class!(NSEvent),
                     mouseEventWithType: kind,
                     location: location,
-                    modifierFlags: 0usize,
+                    modifierFlags: MODIFIERS.load(std::sync::atomic::Ordering::SeqCst),
                     timestamp: 0.0f64,
                     windowNumber: number,
                     context: std::ptr::null_mut::<AnyObject>(),
@@ -1869,6 +1895,22 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                 || format!("opened {:?}", opens.lines()),
             );
         }
+        // With a modifier key a browser opens a new tab or window; there is
+        // none, so the link opens outside as with a plain click. The checks
+        // for WebView2 (`shell_win.rs`) expect the same.
+        for (name, flags) in [("Cmd", 1usize << 20), ("Shift", 1 << 17)] {
+            let before = opens.lines().len();
+            MODIFIERS.store(flags, std::sync::atomic::Ordering::SeqCst);
+            click(check, (660.0, 320.0), false);
+            MODIFIERS.store(0, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1500));
+            let opened = opens.lines()[before..].to_vec();
+            verify(
+                &format!("navigation: {name}+click in a message frame opens outside"),
+                opened == ["https://example.test/frame3"] && stays(check, marker),
+                || format!("opened {opened:?}"),
+            );
+        }
         // A suspicious link of a message (card ux-101): its stand-in address
         // opens nothing and the window is told the id.
         let (tx, rx) = mpsc::channel();
@@ -1956,7 +1998,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             maximized && !visible,
             || format!("maximized {maximized}, visible {visible}"),
         );
-        let _ = window.destroy();
+        gone(window);
     }
 
     /// The main window is built hidden and shown by `window_state::reveal`
@@ -2010,7 +2052,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             "the reveal check showed no window",
             stays_hidden(&window, before),
         );
-        let _ = window.destroy();
+        gone(window);
 
         // Nothing comes: the timeout shows it.
         let Ok(window) = hidden(handle, "reveal-timeout", "check.html") else {
@@ -2035,7 +2077,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             at.is_some_and(|d| d >= Duration::from_millis(600) && d < Duration::from_millis(900)),
             || format!("shown after {at:?}"),
         );
-        let _ = window.destroy();
+        gone(window);
 
         // Restored maximized: both the first view and the maximized frame.
         let window = WebviewWindowBuilder::new(
@@ -2073,7 +2115,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             matches!(at_show, Ok(Ok(true))),
             || format!("maximized when shown: {at_show:?}"),
         );
-        let _ = window.destroy();
+        gone(window);
 
         // The canvas colour is the window's background before the page paints.
         let Ok(window) = hidden(handle, "reveal-canvas", "check.html") else {
@@ -2088,7 +2130,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             rgb.is_some_and(|(r, g, b)| close(r, want.0) && close(g, want.1) && close(b, want.2)),
             || format!("background {rgb:?}"),
         );
-        let _ = window.destroy();
+        gone(window);
 
         // The page load alone shows the window, without `window_ready`: the
         // launch splash of `index.html` is what a slow start shows (ux-106).
@@ -2126,7 +2168,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             at.is_some() && painted.load(Ordering::Acquire),
             || format!("shown after {at:?}"),
         );
-        let _ = window.destroy();
+        gone(window);
     }
 
     /// Whether a window that `reveal_with` was told not to show is hidden.

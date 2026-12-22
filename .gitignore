@@ -30,6 +30,9 @@ node_modules/
 /ui/wasm-pkg
 /apps/desktop/gen
 
+# Measurements of mail apps, kept on the measuring machine (D113)
+/docs/performance/comparison.json
+
 # Website build output (site/, Astro)
 /site/dist
 /site/.astro

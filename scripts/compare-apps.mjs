@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Measures one mail app from outside, for the comparison with other mail apps
-// (D107, D108; cards perf-05, perf-06), and records the result in docs/performance/comparison.json.
+// (D107, D108; cards perf-05, perf-06), and records the result in docs/performance/comparison.json,
+// which stays on the measuring machine: results are not published (D113).
 // macOS only. It never drives the app and never reads its data: it reads directory
 // sizes (`du`), process counters (scripts/compare-procinfo.c), network counters
 // (`nettop`) and the version in the app bundle's Info.plist.
@@ -19,7 +20,7 @@
 //        [--synced-at <ISO time>] [--samples 3] [--sample-gap 60] [--idle 600] [--idle-windows 3]
 //        [--note <text>] [--dry-run]
 //   node scripts/compare-apps.mjs app-size --bundle <App.app>
-//   node scripts/compare-apps.mjs --update-doc
+//   node scripts/compare-apps.mjs --tables
 //
 // An entry is one row of the results: an app in a round (JMAP or IMAP, D108), with an
 // optional variant label for a second row of the same app (such as NoMailer keeping
@@ -34,7 +35,7 @@
 // already running whose first sync is over, and records them on the entry without
 // adding a run, for a full run whose idle windows were stopped part way.
 // An entry with `"unpublished": true` (set by hand in the JSON file) is kept with its
-// runs but left out of the tables --update-doc writes and of the website's table:
+// runs but left out of the tables --tables prints:
 // a row the maintainers have not decided to publish yet. A later run keeps the flag.
 //
 // `steady` takes the measurements of D110 on an app that is open, has finished its first
@@ -1173,9 +1174,8 @@ const STEADY_HEAD = [
   "|---|---|---|---|---|---|",
 ];
 
-/** The tables between the compare: markers of docs/08-performance.md, one per round. */
-function updateDoc() {
-  const docFile = path.join(root, "docs/08-performance.md");
+/** Prints the results as Markdown tables, one per round. */
+function printTables() {
   const data = JSON.parse(fs.readFileSync(resultsFile, "utf8"));
   const entries = data.entries.filter((e) => !e.unpublished).sort((x, y) => rank(x) - rank(y));
   const num = (n, unit) => (n === null || n === undefined ? "not measured" : `${n.toLocaleString("en-US")} ${unit}`);
@@ -1214,15 +1214,11 @@ function updateDoc() {
     .filter((n) => n.length > 1)
     .map(([name, ...text]) => `- ${name}: ${text.join(" ")}`);
   const block = entries.length === 0 ? "No results are recorded yet." : [...head, ...tables, ...(notes.length ? ["", ...notes] : [])].join("\n");
-  const doc = fs.readFileSync(docFile, "utf8");
-  const re = /(<!-- compare:results -->\n)[\s\S]*?(\n<!-- \/compare:results -->)/;
-  if (!re.test(doc)) throw new Error("compare:results markers not found");
-  fs.writeFileSync(docFile, doc.replace(re, `$1${block}$2`));
-  log("updated docs/08-performance.md");
+  console.log(block);
 }
 
-if (process.argv[2] === "--update-doc") {
-  updateDoc();
+if (process.argv[2] === "--tables") {
+  printTables();
   process.exit(0);
 }
 const a = parseArgs(process.argv.slice(2));

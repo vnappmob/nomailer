@@ -5,12 +5,8 @@
 
 import type { Mailbox } from "../bridge";
 import { mailboxTree, type MailboxNode } from "./format.ts";
+import { foldText } from "./foldText.ts";
 import { folderNames } from "./folderNames.ts";
-
-/** Lower case for matching; folder names are compared as people read them. */
-function fold(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-}
 
 /**
  * The nodes to show for `text`: every folder whose name contains it and the
@@ -19,11 +15,11 @@ function fold(text: string): string {
  * gives it.
  */
 export function filterTree(tree: MailboxNode[], text: string): MailboxNode[] {
-  const needle = fold(text.trim());
+  const needle = foldText(text.trim());
   if (needle === "") return tree;
   const keep = new Array<boolean>(tree.length).fill(false);
   tree.forEach((node, i) => {
-    if (!folderNames(node.mailbox).some((n) => fold(n).includes(needle))) return;
+    if (!folderNames(node.mailbox).some((n) => foldText(n).includes(needle))) return;
     keep[i] = true;
     // Walk back to the nearest shallower node, once per depth, to keep the ancestors.
     let depth = node.depth;
@@ -60,8 +56,8 @@ export function stepChoice(nodes: MailboxNode[], disabled: Set<number>, current:
 
 /** Whether a folder's shown name, or the server's name for it (card ux-28), contains the typed text. */
 export function folderMatches(m: Pick<Mailbox, "name" | "serverName">, text: string): boolean {
-  const needle = fold(text.trim());
-  return needle !== "" && folderNames(m).some((n) => fold(n).includes(needle));
+  const needle = foldText(text.trim());
+  return needle !== "" && folderNames(m).some((n) => foldText(n).includes(needle));
 }
 
 /** A folder matching the typed text, with the account it is in and the name of its parent (for "in Home"). */

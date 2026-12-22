@@ -1,32 +1,98 @@
 //! WebView2 settings on Windows: the default context menu filtered to
 //! editing and link items, and the browser's own keys (reload, find, print,
 //! zoom, history, developer tools), swipe navigation and pinch zoom off.
+//! It also reports the navigations of frames and the requests for new
+//! windows to the navigation policy (card ux-102): `NavigationStarting`,
+//! which the policy is otherwise applied through, is raised for the main
+//! frame only, so without this a link in a message frame is not decided by
+//! the shell.
 //!
 //! WebView2 is reached through its COM interfaces, whose methods are all
 //! `unsafe` in the bindings; the workspace denies `unsafe_code`, so it is
 //! allowed here alone, with the reason at each use.
 //!
-//! Unverified: this module is checked by the compiler for the Windows target
-//! only; it has not run on Windows.
+//! The link handling is checked in a real WebView2 window by
+//! `tests/shell_win.rs`. Unverified: the context menu filter and the
+//! switched-off settings have not been checked on a running Windows.
 #![allow(unsafe_code)]
+
+use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
     ICoreWebView2_11, ICoreWebView2ContextMenuItemCollection, ICoreWebView2Controller,
     ICoreWebView2Settings3, ICoreWebView2Settings5, ICoreWebView2Settings6,
 };
-use webview2_com::{ContextMenuRequestedEventHandler, take_pwstr};
-use windows::core::{Interface, PWSTR};
+use webview2_com::{
+    ContextMenuRequestedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, take_pwstr,
+};
+use windows::core::{BOOL, Interface, PWSTR};
 
 use super::{MenuItem, stray_separators, win_menu_item};
 use crate::logging;
 
 /// Applies the settings to one webview; failures are logged, and the UI's
-/// own handlers still cover the context menu on chrome.
-pub fn install(controller: &ICoreWebView2Controller) {
+/// own handlers still cover the context menu on chrome. `navigate` is asked
+/// about an address a frame is about to load, or a new window is requested
+/// for, with whether the user acted; false refuses it.
+pub fn install(
+    controller: &ICoreWebView2Controller,
+    navigate: impl Fn(&str, bool) -> bool + 'static,
+) {
+    if let Err(error) = watch_links(controller, Rc::new(navigate)) {
+        logging::warn("app", &format!("cannot watch links in WebView2: {error}"));
+    }
     if let Err(error) = try_install(controller) {
         logging::warn("app", &format!("cannot configure WebView2: {error}"));
     }
+}
+
+/// The caller's decision: the address, and whether the user acted.
+type Navigate = Rc<dyn Fn(&str, bool) -> bool>;
+
+fn watch_links(
+    controller: &ICoreWebView2Controller,
+    navigate: Navigate,
+) -> windows::core::Result<()> {
+    // SAFETY: as in `try_install`; the handlers run on the same thread, and
+    // each string returned by WebView2 is taken (and freed) once.
+    unsafe {
+        let webview = controller.CoreWebView2()?;
+        let mut token = Default::default();
+        let ask = navigate.clone();
+        webview.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let mut user = BOOL::default();
+                args.IsUserInitiated(&mut user)?;
+                if !ask(&take_pwstr(uri), user.as_bool()) {
+                    args.SetCancel(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // A link opened in a new tab or window (modifier or middle click).
+        // There is none: the address goes through the same policy. wry's own
+        // handler marks the request handled too.
+        webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                args.SetHandled(true)?;
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let mut user = BOOL::default();
+                args.IsUserInitiated(&mut user)?;
+                navigate(&take_pwstr(uri), user.as_bool());
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
 }
 
 fn try_install(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {

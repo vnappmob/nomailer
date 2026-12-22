@@ -3,7 +3,9 @@
 //! See the architecture document, "Mail MVP slice 3". Stored mailbox counts
 //! are the server's from the last sync, adjusted here by local changes.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use nomailer_core::backend::mail::{
     EmailChange, Keyword, RemoteEmailId, RemoteMailbox, RemoteMailboxId,
@@ -11,6 +13,7 @@ use nomailer_core::backend::mail::{
 use nomailer_core::model::{
     AccountId, EmailId, EmailListItem, Mailbox, MailboxId, OperationKind, SearchFilters,
 };
+use nomailer_core::search::fold;
 use nomailer_core::shell::persistence::StoreError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -480,17 +483,20 @@ pub fn index_summary(
     addresses: &str,
     preview: Option<&str>,
 ) -> Result<(), StoreError> {
+    let subject = fold(subject.unwrap_or(""));
+    let addresses = fold(addresses);
+    let preview = fold(preview.unwrap_or(""));
     let changed = conn
         .execute(
             "UPDATE email_search SET subject = ?2, addresses = ?3, preview = ?4 WHERE rowid = ?1",
-            params![id, subject.unwrap_or(""), addresses, preview.unwrap_or("")],
+            params![id, subject, addresses, preview],
         )
         .map_err(err)?;
     if changed == 0 {
         conn.execute(
             "INSERT INTO email_search (rowid, subject, addresses, preview, body)
              VALUES (?1, ?2, ?3, ?4, '')",
-            params![id, subject.unwrap_or(""), addresses, preview.unwrap_or("")],
+            params![id, subject, addresses, preview],
         )
         .map_err(err)?;
     }
@@ -500,10 +506,82 @@ pub fn index_summary(
 pub fn set_body_text(conn: &Connection, email: EmailId, text: &str) -> Result<(), StoreError> {
     conn.execute(
         "UPDATE email_search SET body = ?2 WHERE rowid = ?1",
-        params![email.0, text],
+        params![email.0, fold(text)],
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// Rows read between two looks at the clock in [`refold_step`].
+const REFOLD_ROWS: i64 = 25;
+
+/// Folds some of the index rows written before schema version 40 (card
+/// perf-12, D111), in one transaction: rows in order until `budget` is spent,
+/// at least one page of them. The text comes from the index itself, so bodies
+/// that are no longer cached keep theirs. `true` while rows are left.
+pub fn refold_step(conn: &mut Connection, budget: Duration) -> Result<bool, StoreError> {
+    let started = Instant::now();
+    let tx = conn.transaction().map_err(err)?;
+    let Some((mut after, upto)) = tx
+        .query_row("SELECT after, upto FROM search_refold", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+        .optional()
+        .map_err(err)?
+    else {
+        return Ok(false);
+    };
+    let mut more = true;
+    {
+        let mut read = tx
+            .prepare(
+                "SELECT rowid, subject, addresses, preview, body FROM email_search
+                 WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
+            )
+            .map_err(err)?;
+        let mut write = tx
+            .prepare(
+                "UPDATE email_search SET subject = ?2, addresses = ?3, preview = ?4, body = ?5
+                 WHERE rowid = ?1",
+            )
+            .map_err(err)?;
+        loop {
+            let rows: Vec<(i64, [String; 4])> = read
+                .query_map(params![after, upto, REFOLD_ROWS], |r| {
+                    Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]))
+                })
+                .map_err(err)?
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
+            let Some(last) = rows.last().map(|r| r.0) else {
+                more = false;
+                break;
+            };
+            for (id, columns) in &rows {
+                let folded = columns.each_ref().map(|c| fold(c));
+                // Rewriting an FTS5 row indexes it again, so rows without
+                // `đ` are left alone.
+                if folded.iter().any(|c| matches!(c, Cow::Owned(_))) {
+                    let [subject, addresses, preview, body] = &folded;
+                    write
+                        .execute(params![id, subject, addresses, preview, body])
+                        .map_err(err)?;
+                }
+            }
+            after = last;
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+    }
+    if more {
+        tx.execute("UPDATE search_refold SET after = ?1", [after])
+            .map_err(err)?;
+    } else {
+        tx.execute("DELETE FROM search_refold", []).map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(more)
 }
 
 /// Indexes the bodies stored before schema version 3, a page at a time so

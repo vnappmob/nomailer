@@ -956,18 +956,26 @@ pub struct FoundServerDto {
 /// server's text, card p5-12) in the system browser, never in a webview.
 /// Only `https:` addresses are opened; the address is not logged.
 #[tauri::command]
-pub fn open_link(url: String) -> Result<(), String> {
+pub async fn open_link(url: String) -> Result<(), String> {
     let url = https_link(&url).ok_or("Only secure web addresses (https) can be opened.")?;
-    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    open_in_browser(url).await
+}
+
+/// Off the thread of the windows: the system may take a while to answer.
+async fn open_in_browser(url: tauri::Url) -> Result<(), String> {
+    blocking(move || {
+        crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    })
+    .await
 }
 
 /// Opens a link of a message body after the user confirmed the warning of
 /// a suspicious link (card ux-101, D97): any web address a click in the
 /// message would open, `http:` included.
 #[tauri::command]
-pub fn open_mail_link(url: String) -> Result<(), String> {
+pub async fn open_mail_link(url: String) -> Result<(), String> {
     let url = crate::native::mail_link(&url).ok_or("Only web addresses can be opened.")?;
-    crate::native::open_outside(&url).map_err(|_| "The browser could not be opened.".to_owned())
+    open_in_browser(url).await
 }
 
 /// `url` when it is an `https:` address with a host.
@@ -3483,17 +3491,23 @@ impl From<SearchFiltersDto> for SearchFilters {
     }
 }
 
+/// Off the main thread, like [`search_local_in`]: it runs as the user types
+/// (D111), and a command on the main thread would hold the keys back.
 #[tauri::command]
-pub fn search_local(
+pub async fn search_local(
     app: AppState<'_>,
     account_id: i64,
     text: String,
     filters: Option<SearchFiltersDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
+    let app = Arc::clone(&app);
     let filters = filters.map(SearchFilters::from).unwrap_or_default();
-    nomailer_core::search::local(&app.store, AccountId(account_id), &text, &filters)
-        .map(rows)
-        .map_err(|e| store_error(&e))
+    blocking(move || {
+        nomailer_core::search::local(&app.store, AccountId(account_id), &text, &filters)
+            .map(rows)
+            .map_err(|e| store_error(&e))
+    })
+    .await
 }
 
 /// One place a search with a scope looks (card ux-42, slice 6, D68).
@@ -3507,12 +3521,13 @@ pub struct SearchTargetDto {
 /// The local search of several accounts or folders, merged newest first;
 /// rows carry their account.
 #[tauri::command]
-pub fn search_local_in(
+pub async fn search_local_in(
     app: AppState<'_>,
     targets: Vec<SearchTargetDto>,
     text: String,
     filters: Option<SearchFiltersDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
+    let app = Arc::clone(&app);
     let filters = filters.map(SearchFilters::from).unwrap_or_default();
     use nomailer_core::search::SearchTarget;
     let targets: Vec<SearchTarget> = targets
@@ -3522,16 +3537,19 @@ pub fn search_local_in(
             mailbox: t.mailbox_id.map(MailboxId),
         })
         .collect();
-    Ok(
-        nomailer_core::search::local_in(&app.store, &targets, &text, &filters)
-            .map_err(|e| store_error(&e))?
-            .into_iter()
-            .map(|r| EmailRowDto {
-                account_id: Some(r.account.0),
-                ..EmailRowDto::from(r.email)
-            })
-            .collect(),
-    )
+    blocking(move || {
+        Ok(
+            nomailer_core::search::local_in(&app.store, &targets, &text, &filters)
+                .map_err(|e| store_error(&e))?
+                .into_iter()
+                .map(|r| EmailRowDto {
+                    account_id: Some(r.account.0),
+                    ..EmailRowDto::from(r.email)
+                })
+                .collect(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

@@ -6,6 +6,7 @@
 //! filters and special characters in the text are searched as words. See
 //! the architecture document, "Mail MVP slice 3", "Search".
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::backend::mail::{MailBackend, RemoteEmailId, RemoteMailboxId};
@@ -26,8 +27,23 @@ pub const LOCAL_LIMIT: u32 = 200;
 /// Most server results.
 pub const SERVER_LIMIT: u32 = 50;
 
+/// Folds the letters that the index's tokenizer keeps apart from their base
+/// letter: `đ` and `Đ` become `d` (card perf-12, D111). Other diacritics and
+/// case are the tokenizer's (`unicode61 remove_diacritics 2`). Text is folded
+/// both when it is indexed and when it is searched.
+#[must_use]
+pub fn fold(text: &str) -> Cow<'_, str> {
+    if text.contains(['đ', 'Đ']) {
+        Cow::Owned(text.replace(['đ', 'Đ'], "d"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// Builds an FTS5 query from the user's text: every word, as a quoted string
-/// with its quotes doubled and a prefix marker, all required. Words without
+/// with its quotes doubled and a prefix marker, all required. A word with `đ`
+/// is searched folded or as typed, so that it also matches text indexed
+/// before folding and not yet folded again. Words without
 /// a letter or digit are dropped, since they cannot match a token. `None`
 /// when nothing is left to search.
 #[must_use]
@@ -43,7 +59,11 @@ pub fn fts_query(text: &str) -> Option<String> {
         .take(MAX_WORDS)
         .map(|w| {
             let word: String = w.chars().take(MAX_WORD).collect();
-            format!("\"{}\"*", word.replace('"', "\"\""))
+            let prefix = |w: &str| format!("\"{}\"*", w.replace('"', "\"\""));
+            match fold(&word) {
+                Cow::Borrowed(_) => prefix(&word),
+                Cow::Owned(folded) => format!("({} OR {})", prefix(&folded), prefix(&word)),
+            }
         })
         .collect();
     if words.is_empty() {
@@ -390,6 +410,20 @@ mod tests {
             Some(
                 "\"subject:x\"* AND \"OR\"* AND \"\"\"a\"* AND \"NEAR(b\"\"\"* AND \"-c\"* AND \"^d\"*"
             )
+        );
+    }
+
+    #[test]
+    fn d_with_stroke_folds_to_d() {
+        assert_eq!(fold("Đà Nẵng, hợp đồng"), "dà Nẵng, hợp dồng");
+        assert!(matches!(fold("Huế"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_word_with_d_stroke_is_searched_folded_or_as_typed() {
+        assert_eq!(
+            fts_query("Đà nẵng").as_deref(),
+            Some("(\"dà\"* OR \"Đà\"*) AND \"nẵng\"*")
         );
     }
 

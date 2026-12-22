@@ -9,6 +9,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use nomailer_core::backend::mail::{
     EmailAddress, EmailChange, EmailSummary, Keyword, MailboxChange, MailboxRole, RemoteEmailId,
@@ -635,6 +636,14 @@ ALTER TABLE drafts ADD COLUMN sensitivity INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE accounts ADD COLUMN download_speed TEXT NOT NULL DEFAULT 'standard';
 ",
+    // Version 40: the search index rows written before `đ` was folded to `d`
+    // (card perf-12, D111). The app folds them in the background
+    // (`refold_search_step`); rows written from now on are folded already.
+    r"
+CREATE TABLE IF NOT EXISTS search_refold (after INTEGER NOT NULL, upto INTEGER NOT NULL);
+DELETE FROM search_refold;
+INSERT INTO search_refold SELECT 0, max(id) FROM emails HAVING count(*) > 0;
+",
 ];
 
 /// Work a migration needs beyond SQL, run in its transaction after it.
@@ -734,6 +743,18 @@ impl SqliteStore {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Folds some of the search index rows of an older version, for about
+    /// `budget` (card perf-12, D111); `true` while rows are left. Searches
+    /// work meanwhile: a row not yet folded matches as it did before.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the database cannot be read or written; the rows of the failed
+    /// step are folded by a later call.
+    pub fn refold_search_step(&self, budget: Duration) -> Result<bool, StoreError> {
+        changes::refold_step(&mut *self.conn()?, budget)
     }
 
     fn conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
