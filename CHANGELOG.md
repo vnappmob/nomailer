@@ -4,14 +4,26 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Download speed** in Settings, Offline mail, Advanced: Fast, Standard or Slow for each account. Standard is the default; Fast fills a new account sooner, and some mail servers may limit it.
+
 ### Changed
 
 - **Search shows mail as you type.** Results from this computer appear with each key; the server is still asked only when you stop typing.
+- **A new account is ready sooner.** The newest mail of the Inbox comes first, and on JMAP servers that support it the contents of messages are fetched several at a time.
+- **Folders open faster**, also when they hold pinned messages: up to 25 ms less for a page of a 50,000-message folder.
+- **Less work while idle.** An open window no longer redraws or checks for a hovered link when nothing changed.
 
 ### Fixed
 
 - **Links in mail open on Windows.** A click showed "This content is blocked" in place of the message; it now opens your browser, and suspicious links ask first, as on macOS.
 - **Search finds "đ" when you type "d".** "dong" finds "đồng". After the update, older mail is brought up to date in the background.
+
+### Security
+
+- Problem reports and the log remove more kinds of addresses and server names, among them names with accented letters and IPv6 addresses.
+- Libraries with known vulnerabilities were updated, and every change is now checked for them.
 
 ## [0.1.32] - 2026-12-12
 
