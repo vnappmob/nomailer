@@ -2125,6 +2125,12 @@ export interface ListSort {
   descending: boolean;
   /** The list filter; absent means all. */
   read?: ReadFilter;
+  /**
+   * Messages that pass the filter Unread or Read, and the Unread view,
+   * whatever their read state: those the user marked while the list is open
+   * (card ux-132, D114). A conversation with one of them is listed too.
+   */
+  held?: number[];
 }
 
 /** Narrows a search; every field that is set must hold. Dates are seconds since the Unix epoch. */
@@ -2139,6 +2145,8 @@ export interface SearchFilters {
   flagged?: boolean;
   hasAttachment?: boolean;
   unread?: boolean;
+  /** Messages that pass `unread` although they are read (card ux-132, D114); never saved with a search. */
+  held?: number[];
   /** Received at or after this time. */
   after?: number | null;
   /** Received before this time. */
@@ -2205,6 +2213,8 @@ export interface EmailRow {
   importance?: "high" | "low";
   /** The account that holds the message; only on rows of a unified view (card ux-38, D50). */
   accountId?: number;
+  /** The folders that hold the message; only on message rows of a unified view (card ux-132). */
+  mailboxIds?: number[];
 }
 
 /** A message file opened in the viewer (card p4-20). */

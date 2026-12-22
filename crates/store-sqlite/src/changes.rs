@@ -327,7 +327,15 @@ pub fn search(
         clauses.push("e.has_attachment = 1".to_owned());
     }
     if filters.unread {
-        clauses.push("instr(' ' || e.keywords || ' ', ' $seen ') = 0".to_owned());
+        let unread = "instr(' ' || e.keywords || ' ', ' $seen ') = 0";
+        clauses.push(if filters.held.is_empty() {
+            unread.to_owned()
+        } else {
+            format!(
+                "({unread} OR {})",
+                crate::held_condition("e", &filters.held)
+            )
+        });
     }
     if let Some(after) = filters.after {
         let n = arg(Value::Integer(after), &mut args);

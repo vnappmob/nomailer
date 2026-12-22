@@ -280,6 +280,9 @@ pub struct SearchFilters {
     pub has_attachment: bool,
     /// Only emails not read.
     pub unread: bool,
+    /// Emails that pass `unread` although they are read: those the user read
+    /// while the results were shown (card ux-132, D114).
+    pub held: Vec<EmailId>,
     /// Only emails with a recipient (To) whose name or address contains
     /// this text, without regard to case (card p4-19).
     pub to: Option<String>,
@@ -347,24 +350,40 @@ pub enum ReadFilter {
     HasAttachment,
 }
 
+impl ReadFilter {
+    /// The filter is about being read or not, so [`ListSort::held`] applies.
+    #[must_use]
+    pub fn by_read_state(self) -> bool {
+        matches!(self, Self::Unread | Self::Read)
+    }
+}
+
 /// The order of the message list, and which messages it shows by read
 /// state. Ties are broken by date in the same direction, then by local id,
 /// so pages never overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListSort {
+pub struct ListSort<'a> {
     pub key: SortKey,
     pub descending: bool,
     /// The read-state filter; applied before paging.
     pub read: ReadFilter,
+    /// Emails the user marked read or unread while the list was open (card
+    /// ux-132, D114): they pass the list's read-state condition (`Unread` or
+    /// `Read` here, and that of the Unread view) whatever their state, and
+    /// keep the conversation they belong to listed. Every other condition,
+    /// the folder among them, still applies, so an email that left the list
+    /// for another reason is not listed.
+    pub held: &'a [EmailId],
 }
 
-impl Default for ListSort {
+impl Default for ListSort<'_> {
     /// Newest first, every message.
     fn default() -> Self {
         Self {
             key: SortKey::Date,
             descending: true,
             read: ReadFilter::All,
+            held: &[],
         }
     }
 }
@@ -404,6 +423,9 @@ impl UnifiedView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewEmail {
     pub account: AccountId,
+    /// The folders that hold the email, in a view; empty in search results.
+    /// The UI tells from them that a held row was moved (card ux-132, D114).
+    pub mailboxes: Vec<MailboxId>,
     pub email: EmailListItem,
 }
 

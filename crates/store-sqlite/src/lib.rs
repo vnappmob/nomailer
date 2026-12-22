@@ -855,7 +855,7 @@ const MAX_PINNED: u32 = u32::MAX;
 fn mailbox_page(
     conn: &Connection,
     mailbox: MailboxId,
-    sort: ListSort,
+    sort: ListSort<'_>,
     pinned: bool,
     offset: u32,
     limit: u32,
@@ -869,7 +869,7 @@ fn mailbox_page(
 
 /// The query of [`mailbox_page`]: the folder as `?1`, the limit and offset
 /// as `?2` and `?3`.
-fn mailbox_page_sql(sort: ListSort, pinned: bool) -> String {
+fn mailbox_page_sql(sort: ListSort<'_>, pinned: bool) -> String {
     // Every order is the leading columns of one index on the folder links
     // (schema versions 10 and 13), walked in one direction; the pinned
     // emails come from their partial index (version 24). The planner is
@@ -886,7 +886,7 @@ fn mailbox_page_sql(sort: ListSort, pinned: bool) -> String {
             ""
         },
         pinned = i32::from(pinned),
-        read = read_condition("e", sort.read),
+        read = list_condition("e", sort),
         order = link_order(sort, false),
     )
 }
@@ -896,7 +896,7 @@ fn mailbox_page_sql(sort: ListSort, pinned: bool) -> String {
 /// expression (`+m.…`), which no index can serve: the planner then reads
 /// the rows a narrower condition selects and sorts them, rather than
 /// walking the whole folder in index order to find them.
-fn link_order(sort: ListSort, unindexed: bool) -> String {
+fn link_order(sort: ListSort<'_>, unindexed: bool) -> String {
     let key = match sort.key {
         SortKey::Date => None,
         SortKey::From => Some("m.sort_from"),
@@ -919,7 +919,7 @@ fn link_order(sort: ListSort, unindexed: bool) -> String {
 fn conversation_page(
     conn: &Connection,
     mailbox: MailboxId,
-    sort: ListSort,
+    sort: ListSort<'_>,
     pinned: bool,
     offset: u32,
     limit: u32,
@@ -943,7 +943,7 @@ fn conversation_page(
 
 /// The query of [`conversation_page`]: the folder as `?1`, the limit and
 /// offset as `?2` and `?3`.
-fn conversation_page_sql(sort: ListSort, pinned: bool) -> String {
+fn conversation_page_sql(sort: ListSort<'_>, pinned: bool) -> String {
     let read = sort.read;
     // A conversation is unread when any of its emails in the folder is
     // (card ux-20, D57); the test runs on the newest email's row only.
@@ -956,20 +956,31 @@ fn conversation_page_sql(sort: ListSort, pinned: bool) -> String {
             } else {
                 read
             };
-            let any = format!(
-                "(CASE WHEN e.thread_id IS NULL THEN {own} ELSE
+            let any = |own: String, other: String| {
+                format!(
+                    "(CASE WHEN e.thread_id IS NULL THEN {own} ELSE
                     EXISTS (SELECT 1 FROM emails t
                        JOIN email_mailboxes tm ON tm.email_id = t.id AND tm.mailbox_id = ?1
                       WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id
                         AND {other})
-                END)",
-                own = read_condition("e", wanted),
-                other = read_condition("t", wanted)
-            );
-            if read == ReadFilter::Read {
-                format!("NOT {any}")
+                END)"
+                )
+            };
+            let matching = any(read_condition("e", wanted), read_condition("t", wanted));
+            let matching = if read == ReadFilter::Read {
+                format!("NOT {matching}")
             } else {
-                any
+                matching
+            };
+            // A held email keeps its conversation listed (card ux-132, D114).
+            if read.by_read_state() && !sort.held.is_empty() {
+                let held = any(
+                    held_condition("e", sort.held),
+                    held_condition("t", sort.held),
+                );
+                format!("({matching} OR {held})")
+            } else {
+                matching
             }
         }
     };
@@ -1128,6 +1139,27 @@ pub(crate) const LIST_COLUMNS: &str = "e.id, e.subject, e.from_json, e.received_
 
 /// The number of columns in [`LIST_COLUMNS`]; a query's own columns follow.
 pub(crate) const LIST_COLUMN_COUNT: usize = 10;
+
+/// The folders of an email `e`, comma-separated, for a row of a view.
+const FOLDERS: &str = "(SELECT group_concat(fm.mailbox_id) FROM email_mailboxes fm \
+     WHERE fm.email_id = e.id)";
+
+/// The condition of a list on an `emails` row: its filter, which held
+/// emails pass when it is about the read state (card ux-132, D114).
+fn list_condition(alias: &str, sort: ListSort<'_>) -> String {
+    let read = read_condition(alias, sort.read);
+    if !sort.read.by_read_state() || sort.held.is_empty() {
+        return read;
+    }
+    format!("({read} OR {})", held_condition(alias, sort.held))
+}
+
+/// Whether an `emails` row is one of `held`. Local ids are integers, so they
+/// are written into the query.
+pub(crate) fn held_condition(alias: &str, held: &[EmailId]) -> String {
+    let ids: Vec<String> = held.iter().map(|id| id.0.to_string()).collect();
+    format!("{alias}.id IN ({})", ids.join(","))
+}
 
 /// The SQL condition on an `emails` row (named by `alias`) for a list filter
 /// (card ux-20, D57): keywords are stored space-separated; addresses are
@@ -2123,7 +2155,7 @@ impl Store for SqliteStore {
     fn emails_in_mailbox(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<EmailListItem>, StoreError> {
@@ -2140,7 +2172,7 @@ impl Store for SqliteStore {
         &self,
         view: UnifiedView,
         accounts: &[AccountId],
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ViewEmail>, StoreError> {
@@ -2189,13 +2221,13 @@ impl Store for SqliteStore {
                          m.sort_subject, m.size, m.flagged FROM email_mailboxes m \
                          JOIN emails x ON x.id = m.email_id \
                          WHERE m.mailbox_id = {id} AND {read} ORDER BY {order} LIMIT {end})",
-                        read = read_condition("x", sort.read)
+                        read = list_condition("x", sort)
                     )
                 })
                 .collect::<Vec<_>>()
                 .join(" UNION ALL ");
             format!(
-                "SELECT {LIST_COLUMNS}, e.account_id FROM ({parts}) m
+                "SELECT {LIST_COLUMNS}, e.account_id, {FOLDERS} FROM ({parts}) m
                  JOIN emails e ON e.id = m.email_id
                  ORDER BY {order} LIMIT ?1 OFFSET ?2"
             )
@@ -2219,8 +2251,14 @@ impl Store for SqliteStore {
             };
             let order = format!("{key}e.received_at {{d}}, e.id {{d}}").replace("{d}", dir);
             let keyword = match view {
-                UnifiedView::Unread => "instr(' ' || e.keywords || ' ', ' $seen ') = 0",
-                _ => "instr(' ' || e.keywords || ' ', ' $flagged ') > 0",
+                UnifiedView::Unread => list_condition(
+                    "e",
+                    ListSort {
+                        read: ReadFilter::Unread,
+                        ..sort
+                    },
+                ),
+                _ => read_condition("e", ReadFilter::Flagged),
             };
             let roles = view
                 .excluded_roles()
@@ -2229,14 +2267,14 @@ impl Store for SqliteStore {
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                "SELECT {LIST_COLUMNS}, e.account_id FROM emails e
+                "SELECT {LIST_COLUMNS}, e.account_id, {FOLDERS} FROM emails e
                  WHERE +e.account_id IN ({ids}) AND {keyword} AND {read}
                    AND EXISTS (SELECT 1 FROM email_mailboxes x WHERE x.email_id = e.id)
                    AND NOT EXISTS (SELECT 1 FROM email_mailboxes x
                                      JOIN mailboxes b ON b.id = x.mailbox_id
                                     WHERE x.email_id = e.id AND b.role IN ({roles}))
                  ORDER BY {order} LIMIT ?1 OFFSET ?2",
-                read = read_condition("e", sort.read)
+                read = list_condition("e", sort)
             )
         };
         let mut stmt = conn.prepare(&sql).map_err(err)?;
@@ -2244,6 +2282,12 @@ impl Store for SqliteStore {
             Ok(ViewEmail {
                 email: list_item(r)?,
                 account: AccountId(r.get(LIST_COLUMN_COUNT)?),
+                mailboxes: r
+                    .get::<_, Option<String>>(LIST_COLUMN_COUNT + 1)?
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(|id| id.parse().ok().map(MailboxId))
+                    .collect(),
             })
         })
         .map_err(err)?
@@ -2286,7 +2330,7 @@ impl Store for SqliteStore {
     fn conversations_sorted(
         &self,
         mailbox: MailboxId,
-        sort: ListSort,
+        sort: ListSort<'_>,
         offset: u32,
         limit: u32,
     ) -> Result<Vec<Conversation>, StoreError> {

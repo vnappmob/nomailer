@@ -257,6 +257,7 @@ pub fn local_in<S: Store>(
                 .into_iter()
                 .map(|email| ViewEmail {
                     account: target.account,
+                    mailboxes: Vec::new(),
                     email,
                 }),
         );

@@ -1,8 +1,8 @@
 /**
  * Card ux-20 (D57): the read-state filter of the message list: a Filter
  * button in the list header with All, Unread and Read; the choice goes to
- * the store's query, resets when another folder is opened, keeps a row the
- * user just read in place until the selection moves away, and is hidden in
+ * the store's query, resets when another folder is opened, keeps the rows the
+ * user read in place until the list is left (card ux-132, D114), and is hidden in
  * the Unread view ("Read-state filter of the message list" in
  * docs/02-architecture.md). The same menu also has Flagged, To me and Has
  * attachments. The stub holds six messages in the Inbox and answers the
@@ -40,13 +40,13 @@ async function setUp(page: Page, options: { conversations?: boolean; allRead?: b
       preview: `Preview ${i}`,
       ...(o.conversations ? { count: 2, unreadCount: i % 2 === 0 ? 1 : 0 } : {}),
     }));
-    const keep = (read: unknown) =>
+    const keep = (read: unknown, held: number[] = []) =>
       rows.filter((r) => {
         switch (read) {
           case "unread":
-            return r.unread;
+            return r.unread || held.includes(r.id);
           case "read":
-            return !r.unread;
+            return !r.unread || held.includes(r.id);
           case "flagged":
             return r.flagged;
           case "toMe":
@@ -58,10 +58,10 @@ async function setUp(page: Page, options: { conversations?: boolean; allRead?: b
         }
       });
     const overrides: Record<string, unknown> = {
-      listEmails: (box: unknown, offset: unknown, _limit: unknown, sort: { read?: string } | null) =>
-        Number(box) === 1 && offset === 0 ? keep(sort?.read) : [],
-      listConversations: (box: unknown, offset: unknown, _limit: unknown, read: unknown) =>
-        Number(box) === 1 && offset === 0 ? keep(read) : [],
+      listEmails: (box: unknown, offset: unknown, _limit: unknown, sort: { read?: string; held?: number[] } | null) =>
+        Number(box) === 1 && offset === 0 ? keep(sort?.read, sort?.held) : [],
+      listConversations: (box: unknown, offset: unknown, _limit: unknown, read: unknown, sort: { held?: number[] } | null) =>
+        Number(box) === 1 && offset === 0 ? keep(read, sort?.held) : [],
       setRead: (id: unknown, read: unknown) => {
         const r = rows.find((x) => x.id === Number(id));
         if (r) {
@@ -147,7 +147,7 @@ test("it works from the keyboard", async ({ page }) => {
   await expect(filter(page)).toHaveText("Unread");
 });
 
-test("a message read while Unread is on stays until the selection moves away", async ({ page }) => {
+test("a message read while Unread is on stays when the selection moves away", async ({ page }) => {
   await setUp(page);
   await choose(page, "Unread");
   await expect(rows(page)).toHaveCount(3);
@@ -157,11 +157,12 @@ test("a message read while Unread is on stays until the selection moves away", a
   await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).nth(0)).toContainText("Subject 0");
   await expect(rows(page).nth(0)).not.toHaveClass(/unread/);
-  // Opening another message lets the first go.
+  // Opening another message leaves the first in place (card ux-132, D114).
   await rows(page).nth(1).click();
   await expect(page.getByText("Body of 102")).toBeVisible();
-  await expect(list(page).getByText("Subject 0")).toHaveCount(0);
-  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).nth(1)).not.toHaveClass(/unread/);
+  await expect(list(page).getByText("Subject 0")).toBeVisible();
+  await expect(rows(page)).toHaveCount(3);
 });
 
 test("it resets to All when another folder is opened", async ({ page }) => {

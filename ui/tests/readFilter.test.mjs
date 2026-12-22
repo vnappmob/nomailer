@@ -4,10 +4,12 @@ import {
   emptyFiltered,
   filterAccessibleName,
   filterButtonLabel,
-  holdRows,
-  holdsReadChanges,
   incompleteNote,
+  listedState,
+  noteRead,
   READ_FILTERS,
+  releaseFolder,
+  releaseMoved,
 } from "../src/lib/readFilter.ts";
 
 const row = (id, unread, extra = {}) => ({ id, subject: `S${id}`, from: [], receivedAt: id, unread, flagged: false, preview: null, ...extra });
@@ -51,43 +53,55 @@ test("every choice but All has an empty state, and the incomplete note says what
   assert.equal(incompleteNote("attachments"), "Showing messages with attachments loaded so far.");
 });
 
-test("only the read states hold a row whose read state changed", () => {
-  assert.equal(holdsReadChanges("unread"), true);
-  assert.equal(holdsReadChanges("read"), true);
-  for (const other of ["all", "flagged", "toMe", "attachments"]) assert.equal(holdsReadChanges(other), false);
-  const previous = [row(3, true)];
-  for (const other of ["flagged", "toMe", "attachments"]) assert.deepEqual(holdRows(previous, [], new Set([3]), other), []);
+const list = (filter, extra = {}) => listedState({ searching: false, searchUnread: false, unreadView: false, filter, ...extra });
+
+test("a list is about a read state under Unread and Read, in the Unread view and with a search's Unread toggle", () => {
+  assert.equal(list("unread"), "unread");
+  assert.equal(list("read"), "read");
+  for (const other of ["all", "flagged", "toMe", "attachments"]) {
+    assert.equal(list(other), null);
+    assert.equal(list(other, { unreadView: true }), "unread");
+  }
+  // While a search shows, its own toggle counts and nothing else.
+  assert.equal(list("unread", { searching: true, unreadView: true }), null);
+  assert.equal(list("all", { searching: true, searchUnread: true }), "unread");
 });
 
-test("a held row stays in place, shown read, under Unread", () => {
-  const previous = [row(4, true), row(3, true), row(2, true)];
-  const next = [row(4, true), row(2, true)];
-  const shown = holdRows(previous, next, new Set([3]), "unread");
-  assert.deepEqual(shown.map((r) => [r.id, r.unread]), [[4, true], [3, false], [2, true]]);
+test("reading holds a message under Unread, and marking it unread makes it an ordinary row", () => {
+  const held = new Map();
+  noteRead(held, "unread", 3, [1], true);
+  noteRead(held, "unread", 4, [1], true);
+  assert.deepEqual([...held], [[3, [1]], [4, [1]]]);
+  noteRead(held, "unread", 3, [1], false);
+  assert.deepEqual([...held.keys()], [4]);
 });
 
-test("a row that is not held leaves, and a held row that is listed is untouched", () => {
-  const previous = [row(4, true), row(3, true)];
-  assert.deepEqual(holdRows(previous, [row(4, true)], new Set(), "unread").map((r) => r.id), [4]);
-  const listed = [row(4, true), row(3, true)];
-  assert.deepEqual(holdRows(previous, listed, new Set([3]), "unread"), listed);
+test("under Read it is the other way round, and a list of both holds nothing", () => {
+  const held = new Map();
+  noteRead(held, "read", 3, [1], false);
+  assert.deepEqual([...held.keys()], [3]);
+  noteRead(held, "read", 3, [1], true);
+  noteRead(held, null, 5, [1], true);
+  assert.equal(held.size, 0);
 });
 
-test("under Read a held row is shown unread; conversation counts follow", () => {
-  const previous = [row(5, false, { count: 3, unreadCount: 0 })];
-  const shown = holdRows(previous, [], new Set([5]), "read");
-  assert.equal(shown[0].unread, true);
-  assert.equal(shown[0].unreadCount, 1);
-  const read = holdRows([row(6, true, { count: 2, unreadCount: 2 })], [], new Set([6]), "unread");
-  assert.equal(read[0].unreadCount, 0);
+test("a held message that left its folder is released, one that gained a folder is not", () => {
+  const held = new Map([[3, [1]], [4, [1]], [5, [1]], [6, [1]]]);
+  const rows = [
+    row(2, true, { mailboxIds: [2] }),
+    row(3, false, { mailboxIds: [2] }),
+    row(4, false, { mailboxIds: [1, 2] }),
+    // Moved, and unread again elsewhere: an ordinary unread row.
+    row(5, true, { mailboxIds: [2] }),
+    // A list of one folder does not say where its rows are.
+    row(6, false),
+  ];
+  assert.deepEqual(releaseMoved(held, rows).map((r) => r.id), [2, 4, 5, 6]);
+  assert.deepEqual([...held.keys()], [4, 6]);
 });
 
-test("nothing is held without a filter", () => {
-  const previous = [row(2, true)];
-  assert.deepEqual(holdRows(previous, [], new Set([2]), "all"), []);
-});
-
-test("a held row past the end of the new list goes last", () => {
-  const shown = holdRows([row(9, true), row(8, true), row(7, true)], [row(9, true)], new Set([7]), "unread");
-  assert.deepEqual(shown.map((r) => r.id), [9, 7]);
+test("marking a folder read releases what is held from it only", () => {
+  const held = new Map([[3, [1]], [4, [2]], [5, [1, 2]]]);
+  releaseFolder(held, 1);
+  assert.deepEqual([...held.keys()], [4]);
 });

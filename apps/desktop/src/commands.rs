@@ -354,6 +354,10 @@ pub struct EmailRowDto {
     /// (card ux-38, D50).
     #[serde(skip_serializing_if = "Option::is_none")]
     account_id: Option<i64>,
+    /// The folders that hold the email; only on message rows of a unified
+    /// view (card ux-132).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mailbox_ids: Vec<i64>,
 }
 
 impl From<Conversation> for EmailRowDto {
@@ -402,6 +406,7 @@ impl From<EmailListItem> for EmailRowDto {
             count: None,
             unread_count: None,
             account_id: None,
+            mailbox_ids: Vec::new(),
         }
     }
 }
@@ -1729,7 +1734,11 @@ pub fn list_emails(
     limit: u32,
     sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
-    let sort = sort.map(ListSort::from).unwrap_or_default();
+    let held = held_in(sort.as_ref());
+    let sort = ListSort {
+        held: &held,
+        ..sort.map(ListSort::from).unwrap_or_default()
+    };
     Ok(app
         .store
         .emails_in_mailbox(MailboxId(mailbox_id), sort, offset, limit.min(500))
@@ -1748,14 +1757,14 @@ pub fn list_conversations(
     read: Option<String>,
     sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
+    let held = held_in(sort.as_ref());
+    let sort = ListSort {
+        held: &held,
+        ..conversation_sort(read, sort)
+    };
     Ok(app
         .store
-        .conversations_sorted(
-            MailboxId(mailbox_id),
-            conversation_sort(read, sort),
-            offset,
-            limit.min(500),
-        )
+        .conversations_sorted(MailboxId(mailbox_id), sort, offset, limit.min(500))
         .map_err(|e| store_error(&e))?
         .into_iter()
         .map(EmailRowDto::from)
@@ -1765,12 +1774,17 @@ pub fn list_conversations(
 /// The order of a conversation list (card ux-19, D69): the list's sort
 /// object, newest first without one, with the `read` argument taking the
 /// place of its read filter when given.
-fn conversation_sort(read: Option<String>, sort: Option<ListSortDto>) -> ListSort {
+fn conversation_sort(read: Option<String>, sort: Option<ListSortDto>) -> ListSort<'static> {
     let mut sort = sort.map(ListSort::from).unwrap_or_default();
     if read.is_some() {
         sort.read = read_filter(read.as_deref());
     }
     sort
+}
+
+/// The emails a list's sort object holds (card ux-132).
+fn held_in(sort: Option<&ListSortDto>) -> Vec<EmailId> {
+    email_ids(sort.map_or(&[], |s| s.held.as_slice()))
 }
 
 /// The unified view a UI name stands for (card ux-38, D50).
@@ -1793,7 +1807,11 @@ pub fn list_view_emails(
     limit: u32,
     sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
-    let sort = sort.map(ListSort::from).unwrap_or_default();
+    let held = held_in(sort.as_ref());
+    let sort = ListSort {
+        held: &held,
+        ..sort.map(ListSort::from).unwrap_or_default()
+    };
     let accounts: Vec<AccountId> = account_ids.into_iter().map(AccountId).collect();
     Ok(app
         .store
@@ -1808,6 +1826,7 @@ pub fn list_view_emails(
         .into_iter()
         .map(|r| EmailRowDto {
             account_id: Some(r.account.0),
+            mailbox_ids: r.mailboxes.iter().map(|m| m.0).collect(),
             ..EmailRowDto::from(r.email)
         })
         .collect())
@@ -1823,11 +1842,16 @@ pub fn list_view_conversations(
     read: Option<String>,
     sort: Option<ListSortDto>,
 ) -> Result<Vec<EmailRowDto>, String> {
+    let held = held_in(sort.as_ref());
+    let sort = ListSort {
+        held: &held,
+        ..conversation_sort(read, sort)
+    };
     let accounts: Vec<AccountId> = account_ids.into_iter().map(AccountId).collect();
     Ok(nomailer_core::unified::conversations_in_all_inboxes(
         &app.store,
         &accounts,
-        conversation_sort(read, sort),
+        sort,
         offset,
         limit.min(500),
     )
@@ -2805,9 +2829,19 @@ pub struct ListSortDto {
     /// `all`, `unread` or `read`; absent means `all` (card ux-20).
     #[serde(default)]
     read: Option<String>,
+    /// Emails read (or marked unread) while the list is open: they stay in a
+    /// list by read state (card ux-132, D114).
+    #[serde(default)]
+    held: Vec<i64>,
 }
 
-impl From<ListSortDto> for ListSort {
+/// Local ids as the UI sends them.
+fn email_ids(ids: &[i64]) -> Vec<EmailId> {
+    ids.iter().copied().map(EmailId).collect()
+}
+
+/// `held` is left empty: the caller lends it.
+impl From<ListSortDto> for ListSort<'_> {
     fn from(s: ListSortDto) -> Self {
         Self {
             key: match s.key.as_str() {
@@ -2819,6 +2853,7 @@ impl From<ListSortDto> for ListSort {
             },
             descending: s.descending,
             read: read_filter(s.read.as_deref()),
+            held: &[],
         }
     }
 }
@@ -3452,6 +3487,10 @@ pub struct SearchFiltersDto {
     has_attachment: bool,
     #[serde(default)]
     unread: bool,
+    /// Emails read while the results are shown, which pass `unread` (card
+    /// ux-132).
+    #[serde(default)]
+    held: Vec<i64>,
     /// Seconds since the Unix epoch, inclusive.
     after: Option<i64>,
     /// Seconds since the Unix epoch, exclusive.
@@ -3480,6 +3519,7 @@ impl From<SearchFiltersDto> for SearchFilters {
             from: f.from,
             has_attachment: f.has_attachment,
             unread: f.unread,
+            held: email_ids(&f.held),
             after: f.after,
             before: f.before,
             within: None,

@@ -32,7 +32,7 @@ use nomailer_core::backend::submit::{
 use nomailer_core::backend::vacation::AutoReplySettings;
 use nomailer_core::model::{
     AccountId, ArrivalState, DownloadSpeed, DraftContent, DraftId, DraftSource, DraftStatus,
-    IdentityId, ListSort, LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind,
+    EmailId, IdentityId, ListSort, LocalSignature, MailboxId, NewAccount, NewDraft, OperationKind,
     OperationState, PendingReport, QuotaStatus, QuotaUsage, Quote, ReadFilter, ReceiptRequests,
     ReplySignature, RulesSave, RulesScript, SearchFilters, SortKey,
 };
@@ -80,6 +80,7 @@ macro_rules! conformance {
             all_inboxes_conversations_stay_within_their_account,
             read_filter_selects_by_seen_in_folders_and_views,
             read_filter_selects_conversations_by_any_unread,
+            held_emails_stay_in_lists_by_read_state,
             list_filters_select_flagged_to_me_and_attachments,
             importance_is_kept_listed_and_learned_from_the_stored_message,
             drafts_keep_their_importance,
@@ -1244,6 +1245,7 @@ pub fn read_filter_selects_by_seen_in_folders_and_views<S: Store>(store: &S) {
                 key,
                 descending,
                 read,
+                held: &[],
             };
             let all = store
                 .emails_in_mailbox(inbox, with(ReadFilter::All), 0, 100)
@@ -1338,7 +1340,7 @@ pub fn pinned_emails_and_conversations_come_first<S: Store>(store: &S) {
             ],
         )
         .unwrap();
-    let list = |sort: ListSort, offset, limit| -> Vec<String> {
+    let list = |sort: ListSort<'_>, offset, limit| -> Vec<String> {
         store
             .emails_in_mailbox(inbox, sort, offset, limit)
             .unwrap()
@@ -1471,7 +1473,7 @@ pub fn conversations_sort_by_their_newest_email<S: Store>(store: &S) {
             ],
         )
         .unwrap();
-    let list = |sort: ListSort, offset, limit| -> Vec<(String, u64)> {
+    let list = |sort: ListSort<'_>, offset, limit| -> Vec<(String, u64)> {
         store
             .conversations_sorted(inbox, sort, offset, limit)
             .unwrap()
@@ -1479,7 +1481,7 @@ pub fn conversations_sort_by_their_newest_email<S: Store>(store: &S) {
             .map(|c| (c.latest.preview.unwrap_or_default(), c.size))
             .collect()
     };
-    let ids = |sort: ListSort| -> Vec<String> {
+    let ids = |sort: ListSort<'_>| -> Vec<String> {
         list(sort, 0, 20).into_iter().map(|(id, _)| id).collect()
     };
     let by = |key, descending| ListSort {
@@ -1541,7 +1543,7 @@ pub fn conversations_sort_by_their_newest_email<S: Store>(store: &S) {
             )],
         )
         .unwrap();
-    let all_inboxes = |sort: ListSort, offset, limit| -> Vec<(AccountId, String)> {
+    let all_inboxes = |sort: ListSort<'_>, offset, limit| -> Vec<(AccountId, String)> {
         conversations_in_all_inboxes(store, &[a, b], sort, offset, limit)
             .unwrap()
             .into_iter()
@@ -1584,6 +1586,168 @@ pub fn conversations_sort_by_their_newest_email<S: Store>(store: &S) {
         ids(by(SortKey::Size, false)),
         ["l1", "t_new", "l2", "u_new"]
     );
+}
+
+/// Held emails pass the read-state condition of a list and no other (card
+/// ux-132, D114): they keep their place and paging, and leave with their
+/// folder.
+pub fn held_emails_stay_in_lists_by_read_state<S: Store>(store: &S) {
+    use nomailer_core::model::UnifiedView;
+    use nomailer_core::unified::conversations_in_all_inboxes;
+    let (a, b, _c) = unified_accounts(store);
+    let inbox = local(store, a, "a");
+    let projects = local(store, a, "h");
+    let seen = |ids: &[(&str, i64, bool)]| -> Vec<EmailSummary> {
+        ids.iter()
+            .map(|(id, at, seen)| email(id, &["a"], Some(*at), *seen))
+            .collect()
+    };
+    store
+        .upsert_emails(
+            a,
+            &seen(&[
+                ("u1", 100, false),
+                ("h1", 200, true),
+                ("r1", 300, true),
+                ("u2", 400, false),
+                ("h2", 500, true),
+            ]),
+        )
+        .unwrap();
+    store
+        .upsert_emails(
+            a,
+            &[
+                threaded(email("t1", &["a"], Some(600), true), "T"),
+                threaded(email("t2", &["a"], Some(610), true), "T"),
+            ],
+        )
+        .unwrap();
+    let id = |remote: &str| store.email_by_remote(a, &rid(remote)).unwrap().unwrap();
+    let held = [id("h1"), id("h2"), id("t1")];
+    let sort = |read| ListSort {
+        read,
+        held: &held,
+        ..ListSort::default()
+    };
+    let subjects = |list: Vec<nomailer_core::model::EmailListItem>| -> Vec<String> {
+        list.into_iter()
+            .map(|e| e.subject.unwrap().replace("Subject ", ""))
+            .collect()
+    };
+    let folder = |read, offset, limit| {
+        subjects(
+            store
+                .emails_in_mailbox(inbox, sort(read), offset, limit)
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        folder(ReadFilter::Unread, 0, 10),
+        ["t1", "h2", "u2", "h1", "u1"]
+    );
+    assert_eq!(folder(ReadFilter::Unread, 1, 2), ["h2", "u2"]);
+    // Only the read-state filters look at them.
+    assert!(folder(ReadFilter::Flagged, 0, 10).is_empty());
+    assert_eq!(folder(ReadFilter::All, 0, 10).len(), 7);
+
+    let conversations = |read| -> Vec<(String, u32)> {
+        store
+            .conversations_sorted(inbox, sort(read), 0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.latest.subject.unwrap().replace("Subject ", ""), c.unread))
+            .collect()
+    };
+    // T is listed by its newest email, though an older one is held.
+    let kept: Vec<(String, u32)> = [("t2", 0), ("h2", 0), ("u2", 1), ("h1", 0), ("u1", 1)]
+        .map(|(s, n)| (s.to_string(), n))
+        .to_vec();
+    assert_eq!(conversations(ReadFilter::Unread), kept);
+    let merged: Vec<_> =
+        conversations_in_all_inboxes(store, &[a, b], sort(ReadFilter::Unread), 0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.conversation.latest.id)
+            .collect();
+    assert_eq!(merged.len(), kept.len());
+
+    let view = |v, read| -> Vec<(String, Vec<MailboxId>)> {
+        store
+            .emails_in_view(v, &[a, b], sort(read), 0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                (
+                    r.email.subject.unwrap().replace("Subject ", ""),
+                    r.mailboxes,
+                )
+            })
+            .collect()
+    };
+    let names = |rows: Vec<(String, Vec<MailboxId>)>| -> Vec<String> {
+        rows.into_iter().map(|r| r.0).collect()
+    };
+    let expected = ["t1", "h2", "u2", "h1", "u1"];
+    assert_eq!(names(view(UnifiedView::Unread, ReadFilter::All)), expected);
+    assert_eq!(
+        names(view(UnifiedView::AllInboxes, ReadFilter::Unread)),
+        expected
+    );
+    assert!(view(UnifiedView::Flagged, ReadFilter::All).is_empty());
+
+    // Moved: out of the folder; the Unread view says where it is now.
+    // Deleted: out of both. Gone: never listed.
+    store
+        .upsert_emails(
+            a,
+            &[
+                email("h1", &["h"], Some(200), true),
+                email("h2", &["t"], Some(500), true),
+            ],
+        )
+        .unwrap();
+    assert_eq!(folder(ReadFilter::Unread, 0, 10), ["t1", "u2", "u1"]);
+    let rows = view(UnifiedView::Unread, ReadFilter::All);
+    assert!(rows.contains(&("h1".to_string(), vec![projects])));
+    assert_eq!(names(rows), ["t1", "u2", "h1", "u1"]);
+    store.remove_emails(a, &[rid("t1"), rid("t2")]).unwrap();
+    assert_eq!(folder(ReadFilter::Unread, 0, 10), ["u2", "u1"]);
+
+    // Under Read, a held email is one marked unread.
+    let marked = [id("u2")];
+    let read = ListSort {
+        read: ReadFilter::Read,
+        held: &marked,
+        ..ListSort::default()
+    };
+    assert_eq!(
+        subjects(store.emails_in_mailbox(inbox, read, 0, 10).unwrap()),
+        ["u2", "r1"]
+    );
+    let conversations = store.conversations_sorted(inbox, read, 0, 10).unwrap();
+    assert_eq!(conversations.len(), 2);
+
+    // A search for unread mail lists them too, within its other filters.
+    let search = |held: Vec<EmailId>| {
+        subjects(
+            store
+                .search_emails(
+                    a,
+                    None,
+                    &SearchFilters {
+                        mailbox: Some(inbox),
+                        unread: true,
+                        held,
+                        ..SearchFilters::default()
+                    },
+                    10,
+                )
+                .unwrap(),
+        )
+    };
+    assert_eq!(search(vec![id("r1"), id("h1")]), ["u2", "r1", "u1"]);
+    assert_eq!(search(Vec::new()), ["u2", "u1"]);
 }
 
 pub fn read_filter_selects_conversations_by_any_unread<S: Store>(store: &S) {
@@ -1821,6 +1985,7 @@ pub fn list_filters_select_flagged_to_me_and_attachments<S: Store>(store: &S) {
                 key,
                 descending,
                 read,
+                held: &[],
             };
             let all = store
                 .emails_in_mailbox(inbox, with(ReadFilter::All), 0, 100)

@@ -30,7 +30,7 @@ use crate::shell::persistence::StoreError;
 pub fn conversations_in_all_inboxes<S: Store>(
     store: &S,
     accounts: &[AccountId],
-    sort: ListSort,
+    sort: ListSort<'_>,
     offset: u32,
     limit: u32,
 ) -> Result<Vec<ViewConversation>, StoreError> {
@@ -61,7 +61,7 @@ pub fn conversations_in_all_inboxes<S: Store>(
 /// stores keep for the row's email (schema version 13 in SQLite): the first
 /// sender's name, or address when it has none, and the base subject, both
 /// in ASCII lower case; the size; whether it is flagged.
-fn order(sort: ListSort, a: &Conversation, b: &Conversation) -> Ordering {
+fn order(sort: ListSort<'_>, a: &Conversation, b: &Conversation) -> Ordering {
     let (x, y) = (&a.latest, &b.latest);
     let primary = match sort.key {
         SortKey::Date => Ordering::Equal,

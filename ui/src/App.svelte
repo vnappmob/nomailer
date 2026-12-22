@@ -234,8 +234,8 @@
   import { addressLabel, fileSize, initials, mailboxTree, readingDate } from "./lib/format";
   import { folderHint } from "./lib/folderNames";
   import { folderAt, reorderAt, startsRowDrag, trackRowDrag, type ReorderTarget } from "./lib/rowDrag";
-  import { emptyFiltered, filterAccessibleName, filterButtonLabel, holdRows, holdsReadChanges, incompleteNote, READ_FILTERS } from "./lib/readFilter";
-  import { readMore, readPages, storedRows, type Rows } from "./lib/listPages";
+  import { emptyFiltered, filterAccessibleName, filterButtonLabel, incompleteNote, listedState, noteRead, READ_FILTERS, releaseFolder, releaseMoved, type Held } from "./lib/readFilter";
+  import { readMore, readPages, type Rows } from "./lib/listPages";
   import { conversationKey, recall, unreadOnOpen } from "./lib/threadView";
   import { memoryKey, loadLastOpened, pickOnOpen, rememberOpened } from "./lib/openFolder";
   import { clickSelection, emptyList, isMulti, readPlan, shownInSelection, viewMode, type ClickKeys, type Selection } from "./lib/mailview";
@@ -614,8 +614,8 @@
   /** The read-state filter of the open list and its menu (card ux-20, D57). It resets to All when a folder or view is opened and is never stored. */
   let readFilter = $state<ReadFilter>("all");
   let filterMenu = $state<{ x: number; y: number } | null>(null);
-  /** Rows the user read (or marked unread, under Read) while the filter is on: they stay in the list until the selection moves away. */
-  const heldRows = new Set<number>();
+  /** Messages the user read (or marked unread, under Read) in a list by read state: they stay in it until the user leaves it (card ux-132, D114). */
+  const heldRows: Held = new Map();
   /** A question in a small dialog: a confirmation or a name; `run` does the work. */
   let ask = $state<{
     title: string;
@@ -1383,9 +1383,11 @@
       action: "Mark as read",
       run: async () => {
         for (const m of foldersOf(a.id)) {
-          if ((m.unread ?? 0) > 0 && !NOT_UNREAD_ROLES.has(m.role ?? "")) await bridge!.markMailboxRead(m.id);
+          if (NOT_UNREAD_ROLES.has(m.role ?? "")) continue;
+          if ((m.unread ?? 0) > 0) await bridge!.markMailboxRead(m.id);
+          releaseFolder(heldRows, m.id);
         }
-        if (view === "unread" && viewOnly === a.id) await refresh();
+        if (view === "unread" && viewAccounts.includes(a.id)) await refresh();
         await loadFolderSets(a.id);
       },
     };
@@ -1401,8 +1403,11 @@
       run: async () => {
         const boxes = await bridge!.listMailboxes(a.id);
         const inbox = boxes.find((m) => m.role === "inbox");
-        if (inbox) await bridge!.markMailboxRead(inbox.id);
-        if (account?.id === a.id) await refresh();
+        if (inbox) {
+          await bridge!.markMailboxRead(inbox.id);
+          releaseFolder(heldRows, inbox.id);
+        }
+        if (account?.id === a.id || listAcross) await refresh();
         await loadFolderSets(a.id);
       },
     };
@@ -1755,9 +1760,23 @@
     openSettings(account ? accountPage(page, account.id) : page);
   }
 
+  /** The read state the open list is about, or null. */
+  const listed = () => listedState({ searching: searched !== null, searchUnread: !!filters.unread, unreadView: view === "unread", filter: readFilter });
+
+  /** Notes that the user is changing the read state of a message shown in, or in the conversation of, `row`. */
+  function hold(row: EmailRow, id: number, read: boolean) {
+    const folder = rowFolder(row);
+    noteRead(heldRows, listed(), id, row.mailboxIds ?? (folder === null ? [] : [folder]), read);
+  }
+
+  /** The list's order with the messages held in it. */
+  function listOrder(): ListSort {
+    return heldRows.size > 0 && listed() !== null ? { ...listSort, held: [...heldRows.keys()] } : listSort;
+  }
+
   /** A page of the folder: conversations or messages, as chosen. */
   function folderPage(b: CoreBridge, id: number, offset: number, limit: number) {
-    return grouped ? b.listConversations(id, offset, limit, readFilter, listSort) : b.listEmails(id, offset, limit, { ...listSort, read: readFilter });
+    return grouped ? b.listConversations(id, offset, limit, readFilter, listOrder()) : b.listEmails(id, offset, limit, { ...listOrder(), read: readFilter });
   }
 
   /** A page of a unified view over the included accounts (D50). */
@@ -1766,8 +1785,8 @@
     // Unread Mail of one account takes the other choices (Flagged, To me, Has attachments).
     const read = name === "unread" && viewOnly === null ? "all" : readFilter;
     return name === "inboxes" && grouped
-      ? b.listViewConversations(viewAccounts, offset, limit, read, listSort)
-      : b.listViewEmails(name, viewAccounts, offset, limit, { ...listSort, read });
+      ? b.listViewConversations(viewAccounts, offset, limit, read, listOrder())
+      : b.listViewEmails(name, viewAccounts, offset, limit, { ...listOrder(), read });
   }
 
   /** The folders of an account: the open account's live list, the stored one of the others. */
@@ -2040,7 +2059,7 @@
         newEventRequest = { meeting: false };
         return;
       case "sync":
-        await sync();
+        await syncNow();
         return;
       case "reportProblem":
         openReportProblem();
@@ -2577,7 +2596,7 @@
         return found && (row.accountId === undefined ? found : { ...found, accountId: row.accountId });
       }),
     );
-    return now.filter((e) => e !== undefined);
+    return now.filter((e) => e !== undefined).filter((e) => !filters.unread || e.unread || heldRows.has(e.id));
   }
 
   /** Changes being stored (card ux-129): until the last one is done, the list is read by it alone. */
@@ -2636,7 +2655,7 @@
     if (text !== null) {
       // Another scope or filter of the same text is another search.
       const epoch = searchEpoch;
-      const rows = await localResults(b, searchTargets, text);
+      const rows = await localResults(b, searchTargets, text, [...heldRows.keys()]);
       const before = new Set(emails.map((e) => e.id));
       const found = await foundByServer(b, new Set(rows.map((e) => e.id)));
       if (!current() || epoch !== searchEpoch) return;
@@ -2646,9 +2665,9 @@
     } else {
       const read = (offset: number, limit: number) =>
         name !== null ? viewPage(b, name, offset, limit) : box !== null ? folderPage(b, box, offset, limit) : Promise.resolve([]);
-      const list = await readPages(read, (listed) => Math.max(PAGE, storedRows(emails, heldRows, listed)), current);
+      const list = await readPages(read, () => Math.max(PAGE, emails.length), current);
       if (list === null) return;
-      emails = holdRows(emails, list.rows, heldRows, readFilter);
+      emails = name === "unread" ? releaseMoved(heldRows, list.rows) : list.rows;
       moreRows = list.more;
     }
     listLoading = false;
@@ -2704,6 +2723,25 @@
     } catch {
       // The dialog button stays hidden; the next poll tries again.
     }
+  }
+
+  /** The Sync command and F9: a list by read state shows only what matches it again, but for what is open or selected (card ux-132), and the accounts sync. */
+  function syncNow(): Promise<void> {
+    void releaseHeld().catch(() => undefined);
+    return sync();
+  }
+
+  /** Releases what is held, except the messages of the open row and of the selected ones. */
+  async function releaseHeld() {
+    if (!bridge || heldRows.size === 0) return;
+    const b = bridge;
+    // What is read while the conversations are looked up stays held.
+    const before = [...heldRows.keys()];
+    const rows = emails.filter((e) => e.id === selected?.id || selection.ids.includes(e.id));
+    const keep = new Set(rows.map((r) => r.id));
+    for (const r of rows) if ((r.count ?? 1) > 1) for (const m of await b.listConversation(r.id)) keep.add(m.id);
+    for (const id of before) if (!keep.has(id)) heldRows.delete(id);
+    await refresh();
   }
 
   /**
@@ -2891,7 +2929,7 @@
     actionError = null;
     try {
       const b = bridge;
-      const older = () => readMore((offset, limit) => folderPage(b, id, offset, limit), emails, heldRows, PAGE);
+      const older = () => readMore((offset, limit) => folderPage(b, id, offset, limit), emails, PAGE);
       let next = await older();
       if (next.rows.length === 0 && currentMailbox && !folderComplete(currentMailbox)) {
         if (backfills(currentMailbox) && !bridge.backfillOnScroll) {
@@ -2931,7 +2969,7 @@
     loadingOlder = true;
     try {
       const b = bridge;
-      const next = await readMore((offset, limit) => viewPage(b, name, offset, limit), emails, heldRows, PAGE);
+      const next = await readMore((offset, limit) => viewPage(b, name, offset, limit), emails, PAGE);
       if (view === name && searched === null) append(next);
     } catch (e) {
       exhaustedAt = emails.length;
@@ -2973,7 +3011,7 @@
     if (selected?.id !== row.id || multi || composing) return;
     const ids = new Set(unreadOnOpen(all, recall(conversationKey(all))));
     if (ids.size === 0) return;
-    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
+    for (const id of ids) hold(row, id, true);
     await change(async (b) => {
       for (const id of ids) await b.setRead(id, true);
     });
@@ -3080,14 +3118,13 @@
   }
 
   function changeRead(row: EmailRow, read: boolean) {
-    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
+    hold(row, row.id, read);
     return change((b) => b.setRead(row.id, read));
   }
 
   /** Mark read on a conversation marks all its unread messages; mark unread acts on the newest. */
   async function changeConversationRead(row: EmailRow, read: boolean): Promise<number[]> {
     const changed: number[] = [];
-    if (holdsReadChanges(readFilter)) heldRows.add(row.id);
     await change(async (b) => {
       // The open conversation is already loaded; another row's (context menu) is read from the store.
       const all = !read || row.count === undefined || row.count < 2
@@ -3096,6 +3133,7 @@
           ? thread
           : await b.listConversation(row.id);
       for (const t of read ? all.filter((x) => x.unread) : all) {
+        hold(row, t.id, read);
         await b.setRead(t.id, read);
         // Only a real change is undone: marking an unread message unread is not.
         if (read || !t.unread) changed.push(t.id);
@@ -3336,12 +3374,15 @@
   }
 
   async function readRows(rows: EmailRow[], read: boolean) {
-    const changed: number[] = [];
-    for (const r of rows) changed.push(...(await changeConversationRead(r, read)));
+    const changed: { row: EmailRow; id: number }[] = [];
+    for (const r of rows) for (const id of await changeConversationRead(r, read)) changed.push({ row: r, id });
     if (actionError !== null || changed.length === 0) return;
     remember(read ? "Mark as read" : "Mark as unread", () =>
       change(async (b) => {
-        for (const id of changed) await b.setRead(id, !read);
+        for (const c of changed) {
+          hold(c.row, c.id, !read);
+          await b.setRead(c.id, !read);
+        }
       }),
     );
   }
@@ -3562,6 +3603,7 @@
     searchEpoch++;
     typedSearch.drop();
     heldSearch = null;
+    heldRows.clear();
     query = "";
     searched = null;
     filters = {};
@@ -3623,12 +3665,13 @@
     void search(query.trim());
   }
 
-  /** The local results of the targets: one account through `searchLocal`, several merged by the shell. */
-  async function localResults(b: CoreBridge, targets: SearchTarget[], text: string): Promise<EmailRow[]> {
+  /** The local results of the targets: one account through `searchLocal`, several merged by the shell; `held` ones pass the Unread toggle. */
+  async function localResults(b: CoreBridge, targets: SearchTarget[], text: string, held: number[] = []): Promise<EmailRow[]> {
     if (targets.length === 0) return [];
+    const asked = filters.unread && held.length > 0 ? { ...filters, held } : filters;
     const [only] = targets;
-    if (targets.length === 1 && only) return b.searchLocal(only.accountId, text, targetFilters(filters, only));
-    return b.searchLocalIn(targets, text, { ...filters, mailboxId: null });
+    if (targets.length === 1 && only) return b.searchLocal(only.accountId, text, targetFilters(asked, only));
+    return b.searchLocalIn(targets, text, { ...asked, mailboxId: null });
   }
 
   /** A search run whole and at once (a filter, the scope, a saved search): the store, then the server. */
@@ -3686,6 +3729,7 @@
     localFailed = failure !== null;
     selected = null;
     message = null;
+    heldRows.clear();
     if (failure === null) {
       emails = found;
       serverFound.clear();
@@ -3797,7 +3841,7 @@
         newMessage();
         return true;
       case "sync":
-        void sync();
+        void syncNow();
         return true;
       case "next":
       case "previous":
@@ -4523,7 +4567,7 @@
       hint: hint("sync"),
       pressed: syncing,
       busy: syncing,
-      run: () => void sync(),
+      run: () => void syncNow(),
     };
     const groups: Command[][] = [
       [
@@ -4654,7 +4698,7 @@
       work();
     };
     return [
-      { label: syncing ? "Syncing…" : "Sync", hint: hint("sync"), disabled: syncing, onselect: choose(() => void sync()) },
+      { label: syncing ? "Syncing…" : "Sync", hint: hint("sync"), disabled: syncing, onselect: choose(() => void syncNow()) },
       { label: "Open message file…", hint: hint("openFile"), onselect: choose(() => void openEmlFile()) },
       // Reached from here on macOS, where Outlook has no key for it (card ux-42, D88).
       ...(module === "mail" && account
@@ -4943,6 +4987,7 @@
       action: "Mark as read",
       run: async () => {
         await bridge!.markMailboxRead(m.id);
+        releaseFolder(heldRows, m.id);
         await refresh();
       },
     };
@@ -4951,6 +4996,7 @@
   async function markAllRead(m: Mailbox) {
     await act(async () => {
       await bridge!.markMailboxRead(m.id);
+      releaseFolder(heldRows, m.id);
       await refresh();
     });
   }
@@ -5066,17 +5112,6 @@
 
   /** The filter shows for lists of a folder or view, not in the Unread view (it is moot there) or for search results (which have their own Unread toggle). */
   const canFilter = $derived(searched === null && (view !== "unread" || viewOnly !== null) && (view !== null || mailboxId !== null));
-
-  /** A row held in place leaves when the selection moves to another message or is cleared. */
-  $effect(() => {
-    const keep = selected?.id ?? null;
-    untrack(() => {
-      const gone = [...heldRows].filter((id) => id !== keep);
-      if (gone.length === 0) return;
-      for (const id of gone) heldRows.delete(id);
-      if (holdsReadChanges(readFilter)) void refresh().catch(() => undefined);
-    });
-  });
 
   const sortItems = $derived.by((): MenuItem[] => {
     const choose = (next: ListSort) => () => {
@@ -6121,7 +6156,7 @@
             onaccountserver={(id) => openSettings(serverPage(id))}
             onaccountpassword={(id) => openSettings(passwordPage(id))}
             onreportproblem={(id) => openReportProblemFor(id)}
-            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onneweventused={() => (newEventRequest = null)} newMenu={() => newMenuFor("calendar")} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => sync()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
+            active={module === "calendar"} onmore={(a, hidden) => (moreMenu = { ...below(a), anchor: a, hidden: hidden ?? [] })} {eventToShow} {dayToShow} prefsVersion={pimPrefsVersion} printRequest={calendarPrint} {newEventRequest} onneweventused={() => (newEventRequest = null)} newMenu={() => newMenuFor("calendar")} onnotice={(text) => (toast = { text })} onundo={offerCalendarUndo} onsync={() => syncNow()} oncompose={(id, to) => void composeTo(id, to)} {syncing} />
         {:else}
           <EmptyState icon="calendar" title="Calendar is not in the web client yet" text="Use the desktop app for your calendars for now." />
         {/if}
@@ -6142,7 +6177,7 @@
           onopenevent={pimShowEvent}
           prefsVersion={pimPrefsVersion}
           onnotice={(text) => (toast = { text })}
-          onsync={() => sync()}
+          onsync={() => syncNow()}
           {syncing}
         />
       {/if}

@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages you read stay in the Unread list** until you leave it, so the list no longer jumps while you read through it. This applies to Unread, to a folder filtered by Unread or Read, and to search results filtered by Unread. Opening the list again shows only unread mail, and so does Sync (F9), which keeps the message you have open.
+
 ## [0.1.34] - 2026-12-22
 
 ### Fixed
