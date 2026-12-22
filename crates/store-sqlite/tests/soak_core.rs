@@ -11,9 +11,9 @@
 //! kernel's `phys_footprint`, as Activity Monitor shows it) and the
 //! allocator's bytes in use are sampled. After a warm-up the footprint must
 //! level off: see `docs/08-performance.md`, "Memory under repeated use".
-//! macOS only (the samplers read Mach counters); elsewhere the test says so
-//! and passes.
+//! macOS only (the samplers read Mach counters); elsewhere this file is empty.
 
+#![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used, unsafe_code)]
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -58,7 +58,6 @@ const MAX_GROWTH_PERCENT: f64 = 5.0;
 
 // ---- samplers ----------------------------------------------------------------
 
-#[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::c_void;
 
@@ -412,7 +411,6 @@ fn run(dir: &Path) -> Vec<Sample> {
     let mut samples = Vec::new();
     for round in 0..=ITERATIONS {
         if round % SAMPLE_EVERY == 0 {
-            #[cfg(target_os = "macos")]
             samples.push(Sample {
                 round,
                 footprint: mib(mac::footprint()),
@@ -506,10 +504,6 @@ fn run(dir: &Path) -> Vec<Sample> {
 #[test]
 #[ignore = "memory soak; opt-in, see docs/08-performance.md"]
 fn soak_core() {
-    if !cfg!(target_os = "macos") {
-        println!("SOAK core: skipped (macOS only)");
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("nomailer-soak-core-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let samples = run(&dir);
