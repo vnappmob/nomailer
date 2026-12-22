@@ -83,6 +83,8 @@ mod menu;
 mod native;
 // The real one: these checks record what it runs with a fake `open`.
 #[cfg(target_os = "macos")]
+// Its unit tests are not run here (`harness = false`).
+#[allow(dead_code, unused_imports)]
 #[path = "../src/outside.rs"]
 mod outside;
 #[cfg(target_os = "macos")]
@@ -779,6 +781,9 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         true
     }
 
+    /// Modifier keys held during the synthetic clicks.
+    static MODIFIERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
     /// Sends a synthetic mouse event to the view object (not to the screen).
     fn send_mouse(view: &AnyObject, css: (f64, f64), right: bool) {
         let (down, up, down_sel, up_sel) = if right {
@@ -801,7 +806,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                     class!(NSEvent),
                     mouseEventWithType: kind,
                     location: location,
-                    modifierFlags: 0usize,
+                    modifierFlags: MODIFIERS.load(std::sync::atomic::Ordering::SeqCst),
                     timestamp: 0.0f64,
                     windowNumber: number,
                     context: std::ptr::null_mut::<AnyObject>(),
@@ -1871,6 +1876,22 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
                 &format!("navigation: a link clicked in {id} opens outside"),
                 wait_open(&expected) && stays(check, marker),
                 || format!("opened {:?}", opens.lines()),
+            );
+        }
+        // With a modifier key a browser opens a new tab or window; there is
+        // none, so the link opens outside as with a plain click. The checks
+        // for WebView2 (`shell_win.rs`) expect the same.
+        for (name, flags) in [("Cmd", 1usize << 20), ("Shift", 1 << 17)] {
+            let before = opens.lines().len();
+            MODIFIERS.store(flags, std::sync::atomic::Ordering::SeqCst);
+            click(check, (660.0, 320.0), false);
+            MODIFIERS.store(0, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1500));
+            let opened = opens.lines()[before..].to_vec();
+            verify(
+                &format!("navigation: {name}+click in a message frame opens outside"),
+                opened == ["https://example.test/frame3"] && stays(check, marker),
+                || format!("opened {opened:?}"),
             );
         }
         // A suspicious link of a message (card ux-101): its stand-in address

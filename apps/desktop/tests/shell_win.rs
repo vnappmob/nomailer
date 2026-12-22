@@ -42,6 +42,10 @@ mod outside {
 #[allow(dead_code, unused_imports)]
 #[path = "../src/native.rs"]
 mod native;
+#[cfg(target_os = "windows")]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/outside.rs"]
+mod real_outside;
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
@@ -69,7 +73,7 @@ mod win {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows::core::HSTRING;
 
-    use crate::{native, outside};
+    use crate::{native, outside, real_outside};
 
     static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -101,6 +105,44 @@ mod win {
         }
         fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> {
             Box::new(std::iter::empty())
+        }
+    }
+
+    /// Set by the workflow to the log of a recorder it registered as the
+    /// handler of web and mail addresses on the runner (card sec-06).
+    const RECORDER: &str = "NOMAILER_URL_RECORDER";
+
+    /// The real launcher hands the registered handler exactly one argument,
+    /// the address, whatever it holds.
+    fn system_launcher() {
+        let Some(log) = std::env::var_os(RECORDER).map(PathBuf::from) else {
+            println!("  info  system launcher: skipped ({RECORDER} is not set)");
+            return;
+        };
+        for address in [
+            "https://example.test/a,b",
+            "https://example.test/?a=1&b=2",
+            "https://example.test/?,/select,C:\\Windows\\win.ini",
+            "mailto:a@example.test?subject=Hi&body=one,two",
+            "mailto:a\" --flag \"b@example.test",
+        ] {
+            let _ = std::fs::remove_file(&log);
+            let expected = format!(
+                "args=1 [{}]",
+                real_outside::windows_address(address).unwrap()
+            );
+            let launched = real_outside::launch(address);
+            let until = Instant::now() + Duration::from_secs(10);
+            let mut seen = String::new();
+            while seen.is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(200));
+                seen = std::fs::read_to_string(&log).unwrap_or_default();
+            }
+            verify(
+                &format!("system launcher: {address}"),
+                launched.is_ok() && seen.trim_end() == expected,
+                || format!("{launched:?}; the handler saw {seen:?}, expected {expected:?}"),
+            );
         }
     }
 
@@ -285,6 +327,8 @@ mod win {
         <p><a href=\"file:///C:/Windows/win.ini\">file link</a></p>\
         <p><a href=\"javascript:alert(1)\">script link</a></p>\
         <p><a href=\"ms-settings:display\">custom scheme</a></p>\
+        <p><a href=\"index.html?from=mail\">relative link</a></p>\
+        <p><a href=\"#marker\">anchor link</a></p>\
         <meta http-equiv=\"refresh\" content=\"0;url=https://example.test/refresh\">";
 
     fn loaded() -> Value {
@@ -429,6 +473,7 @@ mod win {
     }
 
     fn run(handle: &AppHandle, data: &Path) {
+        system_launcher();
         let init = format!(
             "{}\ntry {{ localStorage.setItem('whenFolderOpens', 'none'); }} catch (e) {{}}\n\
              window.__nomailerStubOverrides = {{ loadMessage: () => ({}) }};",
@@ -511,7 +556,7 @@ mod win {
             &Outcome::Nothing,
         );
 
-        let message: [(&str, Outcome); 7] = [
+        let message: [(&str, Outcome); 9] = [
             ("plain link", Outcome::Opens("https://example.test/plain")),
             ("www.example.com", Outcome::Warns),
             (
@@ -522,6 +567,8 @@ mod win {
             ("file link", Outcome::Nothing),
             ("script link", Outcome::Nothing),
             ("custom scheme", Outcome::Nothing),
+            ("relative link", Outcome::Nothing),
+            ("anchor link", Outcome::Nothing),
         ];
         for (text, expected) in &message {
             let gestures: &[Gesture] = if matches!(expected, Outcome::Nothing) {

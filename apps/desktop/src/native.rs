@@ -86,9 +86,40 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
 /// payload is the link's id.
 pub const MAIL_LINK_EVENT: &str = "mail-link";
 
+/// Decides a navigation of a frame, or a request for a new window from one
+/// (card ux-102, Windows, where the webview reports them apart). The frames
+/// of the app hold mail: they load their own `srcdoc` document and never go
+/// anywhere else, not even to the app's pages (a relative link of a message
+/// resolves to one). A link opens outside or warns only when the user acted.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[must_use]
+pub fn frame_navigation(url: &Url, user_initiated: bool) -> Navigation {
+    match navigation(url, false) {
+        Navigation::Allow if url.scheme() == "about" => Navigation::Allow,
+        Navigation::Allow => Navigation::Block,
+        Navigation::OpenOutside | Navigation::Warn(_) if !user_initiated => Navigation::Block,
+        decision => decision,
+    }
+}
+
 /// Applies [`navigation`]: true lets the webview navigate.
 fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
-    match navigation(url, cfg!(debug_assertions)) {
+    apply(webview, url, navigation(url, cfg!(debug_assertions)))
+}
+
+/// Applies [`frame_navigation`] to the address as the webview reports it.
+#[cfg(target_os = "windows")]
+fn on_frame_navigation<R: Runtime>(
+    webview: &Webview<R>,
+    address: &str,
+    user_initiated: bool,
+) -> bool {
+    Url::parse(address)
+        .is_ok_and(|url| apply(webview, &url, frame_navigation(&url, user_initiated)))
+}
+
+fn apply<R: Runtime>(webview: &Webview<R>, url: &Url, decision: Navigation) -> bool {
+    match decision {
         Navigation::Allow => true,
         Navigation::Warn(id) => {
             use tauri::Emitter;
@@ -204,7 +235,14 @@ fn configure<R: Runtime>(webview: &Webview<R>) {
     #[cfg(target_os = "macos")]
     let result = webview.with_webview(|platform| platform_mac::install(platform.inner()));
     #[cfg(target_os = "windows")]
-    let result = webview.with_webview(|platform| platform_win::install(&platform.controller()));
+    let result = {
+        let target = webview.clone();
+        webview.with_webview(move |platform| {
+            platform_win::install(&platform.controller(), move |address, user_initiated| {
+                on_frame_navigation(&target, address, user_initiated)
+            });
+        })
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let result: tauri::Result<()> = {
         let _ = webview;
@@ -611,6 +649,32 @@ mod tests {
         ] {
             assert!(mail_link(s).is_none(), "{s}");
         }
+    }
+
+    #[test]
+    fn frames_of_mail_never_leave_their_document() {
+        assert_eq!(
+            frame_navigation(&url("about:srcdoc"), false),
+            Navigation::Allow
+        );
+        for s in [
+            "http://tauri.localhost/index.html",
+            "tauri://localhost/",
+            "file:///C:/Windows/win.ini",
+            "data:text/html,x",
+        ] {
+            assert_eq!(frame_navigation(&url(s), true), Navigation::Block, "{s}");
+        }
+        let web = url("https://example.test/");
+        assert_eq!(frame_navigation(&web, true), Navigation::OpenOutside);
+        // A redirect nobody asked for opens nothing and asks nothing.
+        assert_eq!(frame_navigation(&web, false), Navigation::Block);
+        let warned = url("https://nomailer-link.invalid/0123456789abcdef");
+        assert_eq!(frame_navigation(&warned, false), Navigation::Block);
+        assert!(matches!(
+            frame_navigation(&warned, true),
+            Navigation::Warn(_)
+        ));
     }
 
     #[test]
