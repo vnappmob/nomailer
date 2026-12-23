@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.36] - 2026-12-23
+
 ### Changed
 
 - **Pictures from the internet in Sent and Drafts ask first.** They load on their own only in a reply or forward of a message whose pictures you allowed. Other messages there offer Show images, unless you chose Always show in Settings, Privacy.

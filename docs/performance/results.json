@@ -35956,6 +35956,1159 @@
           "max": 82
         }
       }
+    },
+    {
+      "version": "0.1.36",
+      "label": "0.1.36",
+      "release": true,
+      "commit": "1c4617da06daf6a89c729c092acfb34706397081",
+      "commitDate": "2026-12-23",
+      "measured": "2026-12-23",
+      "machine": {
+        "cpu": "Apple M4 Pro",
+        "ramGB": 24,
+        "os": "macOS 27.4",
+        "cores": 12
+      },
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "status": "ok",
+      "command": "cargo test -p nomailer-store-sqlite --release --test perf_50k -- --ignored --nocapture --test-threads=1 perf_50k --skip perf_50k_prefetch",
+      "runs": 3,
+      "load": [
+        5.22,
+        3.84,
+        4.14
+      ],
+      "exits": [
+        0,
+        0,
+        0
+      ],
+      "steps": {
+        "spread/load-50000-emails-batches-of-500": {
+          "label": "load 50000 emails (batches of 500)",
+          "median": 6171.6,
+          "min": 6132.3,
+          "max": 6331.9
+        },
+        "spread/launch-open-folders-inbox-conversations-200": {
+          "label": "launch: open, folders, inbox conversations (200)",
+          "median": 2,
+          "min": 2,
+          "max": 2.2,
+          "budget": 250
+        },
+        "spread/folder-switch-archive-200-conversations": {
+          "label": "folder switch, archive, 200 conversations",
+          "median": 1.1,
+          "min": 1.1,
+          "max": 1.1,
+          "budget": 60
+        },
+        "spread/folder-switch-inbox-200-conversations": {
+          "label": "folder switch, inbox, 200 conversations",
+          "median": 1.1,
+          "min": 1.1,
+          "max": 1.1,
+          "budget": 60
+        },
+        "spread/folder-switch-archive-200-messages": {
+          "label": "folder switch, archive, 200 messages",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/folder-switch-inbox-200-messages": {
+          "label": "folder switch, inbox, 200 messages",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/scroll-total": {
+          "label": "scroll total",
+          "median": 26.9,
+          "min": 26.6,
+          "max": 27.4
+        },
+        "spread/scroll-slowest-page": {
+          "label": "scroll slowest page",
+          "median": 4.4,
+          "min": 4.3,
+          "max": 4.5,
+          "budget": 60
+        },
+        "spread/refresh-with-2000-conversations-shown": {
+          "label": "refresh with 2000 conversations shown",
+          "median": 9.4,
+          "min": 9.4,
+          "max": 9.7,
+          "budget": 120
+        },
+        "spread/page-of-200-messages-at-offset-29800-oldest": {
+          "label": "page of 200 messages at offset 29800 (oldest)",
+          "median": 8.6,
+          "min": 8.3,
+          "max": 8.8,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-date-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Date, descending true, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-date-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Date, descending true, at offset 10000",
+          "median": 3,
+          "min": 2.8,
+          "max": 3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-date-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Date, descending true, at offset 0",
+          "median": 1.2,
+          "min": 1.2,
+          "max": 1.3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-date-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Date, descending true, at offset 2000",
+          "median": 4.6,
+          "min": 4.6,
+          "max": 5,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-date-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Date, descending false, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-date-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Date, descending false, at offset 10000",
+          "median": 2.4,
+          "min": 2.3,
+          "max": 2.5,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-date-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Date, descending false, at offset 0",
+          "median": 1.3,
+          "min": 1.3,
+          "max": 1.3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-date-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Date, descending false, at offset 2000",
+          "median": 4.4,
+          "min": 4.4,
+          "max": 4.4,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-from-descending-true-at-offset-0": {
+          "label": "page of 200 messages by From, descending true, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-from-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by From, descending true, at offset 10000",
+          "median": 5,
+          "min": 5,
+          "max": 5.1,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-from-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by From, descending true, at offset 0",
+          "median": 1.5,
+          "min": 1.5,
+          "max": 1.5,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-from-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by From, descending true, at offset 2000",
+          "median": 6.2,
+          "min": 6.2,
+          "max": 6.2,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-from-descending-false-at-offset-0": {
+          "label": "page of 200 messages by From, descending false, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-from-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by From, descending false, at offset 10000",
+          "median": 6,
+          "min": 6,
+          "max": 6.1,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-from-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by From, descending false, at offset 0",
+          "median": 2,
+          "min": 2,
+          "max": 2,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-from-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by From, descending false, at offset 2000",
+          "median": 7.8,
+          "min": 7.8,
+          "max": 7.8,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-subject-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Subject, descending true, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-subject-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Subject, descending true, at offset 10000",
+          "median": 11.8,
+          "min": 11.7,
+          "max": 11.8,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-subject-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Subject, descending true, at offset 0",
+          "median": 1.9,
+          "min": 1.9,
+          "max": 1.9,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-subject-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Subject, descending true, at offset 2000",
+          "median": 10.5,
+          "min": 10.4,
+          "max": 10.5,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-subject-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Subject, descending false, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-subject-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Subject, descending false, at offset 10000",
+          "median": 11.6,
+          "min": 11.3,
+          "max": 11.6,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-subject-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Subject, descending false, at offset 0",
+          "median": 1.9,
+          "min": 1.9,
+          "max": 1.9,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-subject-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Subject, descending false, at offset 2000",
+          "median": 10.4,
+          "min": 10.3,
+          "max": 10.7,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-size-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Size, descending true, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-size-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Size, descending true, at offset 10000",
+          "median": 4.3,
+          "min": 4.3,
+          "max": 4.3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-size-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Size, descending true, at offset 0",
+          "median": 1.5,
+          "min": 1.5,
+          "max": 1.5,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-size-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Size, descending true, at offset 2000",
+          "median": 6,
+          "min": 6,
+          "max": 6,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-size-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Size, descending false, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-size-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Size, descending false, at offset 10000",
+          "median": 4.3,
+          "min": 4.3,
+          "max": 4.3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-size-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Size, descending false, at offset 0",
+          "median": 1.5,
+          "min": 1.5,
+          "max": 1.5,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-size-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Size, descending false, at offset 2000",
+          "median": 6,
+          "min": 6,
+          "max": 6,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-flagged-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Flagged, descending true, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-flagged-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Flagged, descending true, at offset 10000",
+          "median": 4,
+          "min": 4,
+          "max": 4.1,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-flagged-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Flagged, descending true, at offset 0",
+          "median": 1.5,
+          "min": 1.5,
+          "max": 1.6,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-flagged-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Flagged, descending true, at offset 2000",
+          "median": 6.3,
+          "min": 6.3,
+          "max": 6.3,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-flagged-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Flagged, descending false, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "spread/page-of-200-messages-by-flagged-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Flagged, descending false, at offset 10000",
+          "median": 2.4,
+          "min": 2.4,
+          "max": 2.5,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-flagged-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Flagged, descending false, at offset 0",
+          "median": 1.3,
+          "min": 1.3,
+          "max": 1.3,
+          "budget": 60
+        },
+        "spread/page-of-200-conversations-by-flagged-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Flagged, descending false, at offset 2000",
+          "median": 4.5,
+          "min": 4.5,
+          "max": 4.5,
+          "budget": 60
+        },
+        "spread/filtered-unread-first-page-of-200-messages-by-date": {
+          "label": "filtered Unread first page of 200 messages by Date",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 100
+        },
+        "spread/filtered-unread-first-page-of-200-messages-by-from": {
+          "label": "filtered Unread first page of 200 messages by From",
+          "median": 0.7,
+          "min": 0.6,
+          "max": 0.7,
+          "budget": 100
+        },
+        "spread/filtered-unread-first-page-of-200-messages-by-subject": {
+          "label": "filtered Unread first page of 200 messages by Subject",
+          "median": 1,
+          "min": 1,
+          "max": 1,
+          "budget": 100
+        },
+        "spread/filtered-unread-first-page-of-200-messages-by-size": {
+          "label": "filtered Unread first page of 200 messages by Size",
+          "median": 0.6,
+          "min": 0.6,
+          "max": 0.6,
+          "budget": 100
+        },
+        "spread/filtered-unread-first-page-of-200-messages-by-flagged": {
+          "label": "filtered Unread first page of 200 messages by Flagged",
+          "median": 0.7,
+          "min": 0.7,
+          "max": 0.7,
+          "budget": 100
+        },
+        "spread/filtered-unread-page-of-200-messages-near-the-end-of-the-matches": {
+          "label": "filtered Unread page of 200 messages near the end of the matches",
+          "median": 8.9,
+          "min": 8.7,
+          "max": 9.2,
+          "budget": 100
+        },
+        "spread/filtered-unread-first-page-of-200-conversations": {
+          "label": "filtered Unread first page of 200 conversations",
+          "median": 1.7,
+          "min": 1.7,
+          "max": 1.8,
+          "budget": 100
+        },
+        "spread/filtered-unread-2000-conversations-a-refresh": {
+          "label": "filtered Unread 2000 conversations (a refresh)",
+          "median": 13.3,
+          "min": 13,
+          "max": 13.3,
+          "budget": 200
+        },
+        "spread/filtered-read-first-page-of-200-messages-by-date": {
+          "label": "filtered Read first page of 200 messages by Date",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 100
+        },
+        "spread/filtered-read-first-page-of-200-messages-by-from": {
+          "label": "filtered Read first page of 200 messages by From",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 100
+        },
+        "spread/filtered-read-first-page-of-200-messages-by-subject": {
+          "label": "filtered Read first page of 200 messages by Subject",
+          "median": 0.6,
+          "min": 0.6,
+          "max": 0.6,
+          "budget": 100
+        },
+        "spread/filtered-read-first-page-of-200-messages-by-size": {
+          "label": "filtered Read first page of 200 messages by Size",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 100
+        },
+        "spread/filtered-read-first-page-of-200-messages-by-flagged": {
+          "label": "filtered Read first page of 200 messages by Flagged",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 100
+        },
+        "spread/filtered-read-page-of-200-messages-near-the-end-of-the-matches": {
+          "label": "filtered Read page of 200 messages near the end of the matches",
+          "median": 9.1,
+          "min": 9.1,
+          "max": 9.2,
+          "budget": 100
+        },
+        "spread/filtered-read-first-page-of-200-conversations": {
+          "label": "filtered Read first page of 200 conversations",
+          "median": 2.3,
+          "min": 2.3,
+          "max": 2.4,
+          "budget": 100
+        },
+        "spread/filtered-read-2000-conversations-a-refresh": {
+          "label": "filtered Read 2000 conversations (a refresh)",
+          "median": 20.2,
+          "min": 19.8,
+          "max": 20.2,
+          "budget": 200
+        },
+        "spread/search-common-word-invoice-limit-200": {
+          "label": "search common word \"invoice\" (limit 200)",
+          "median": 21.7,
+          "min": 21.6,
+          "max": 21.7,
+          "budget": 150
+        },
+        "spread/search-rare-word-limit-200": {
+          "label": "search rare word (limit 200)",
+          "median": 0.2,
+          "min": 0.2,
+          "max": 0.2,
+          "budget": 150
+        },
+        "spread/search-prefix-numb-limit-200": {
+          "label": "search prefix \"numb\" (limit 200)",
+          "median": 43.3,
+          "min": 42.7,
+          "max": 43.7,
+          "budget": 150
+        },
+        "spread/search-word-in-bodies-only-paragraph-limit-200": {
+          "label": "search word in bodies only \"paragraph\" (limit 200)",
+          "median": 2.1,
+          "min": 2,
+          "max": 2.2,
+          "budget": 150
+        },
+        "spread/search-two-words-meeting-review-limit-200": {
+          "label": "search two words \"meeting review\" (limit 200)",
+          "median": 8.7,
+          "min": 8.7,
+          "max": 9,
+          "budget": 150
+        },
+        "spread/search-report-among-unread": {
+          "label": "search \"report\" among unread",
+          "median": 11.3,
+          "min": 11.3,
+          "max": 11.5,
+          "budget": 150
+        },
+        "spread/filter-by-category-project-1-in-13-limit-200": {
+          "label": "filter by category \"Project\" (1 in 13) (limit 200)",
+          "median": 9.5,
+          "min": 9.3,
+          "max": 10,
+          "budget": 150
+        },
+        "spread/filter-by-category-board-1-in-997-limit-200": {
+          "label": "filter by category \"Board\" (1 in 997) (limit 200)",
+          "median": 6.1,
+          "min": 5.9,
+          "max": 6.5,
+          "budget": 150
+        },
+        "spread/filter-by-category-project-with-invoice-limit-200": {
+          "label": "filter by category \"Project\" with \"invoice\" (limit 200)",
+          "median": 6.7,
+          "min": 6.6,
+          "max": 6.9,
+          "budget": 150
+        },
+        "spread/open-message-conversation-body-render-60-kb-html": {
+          "label": "open message: conversation, body, render (60 KB HTML)",
+          "median": 2.6,
+          "min": 2.5,
+          "max": 3,
+          "budget": 60
+        },
+        "spread/queue-500-flag-changes-500-transactions": {
+          "label": "queue 500 flag changes (500 transactions)",
+          "median": 127.7,
+          "min": 127.6,
+          "max": 128.2
+        },
+        "spread/sync-of-a-change-1-new-1-changed-500-pending-recount": {
+          "label": "sync of a change: 1 new, 1 changed, 500 pending, recount",
+          "median": 16,
+          "min": 15.9,
+          "max": 16.6,
+          "budget": 100
+        },
+        "spread/muted-conversations-after-a-sync-1-in-50-muted-1-new-message": {
+          "label": "muted conversations after a sync (1 in 50 muted, 1 new message)",
+          "median": 9.3,
+          "min": 9.1,
+          "max": 9.7,
+          "budget": 100
+        },
+        "spread/folders-after-the-sync": {
+          "label": "folders after the sync",
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "budget": 60
+        },
+        "unified/load-25000-emails-batches-of-500": {
+          "label": "load 25000 emails (batches of 500)",
+          "median": 3308.6,
+          "min": 3208.3,
+          "max": 3327
+        },
+        "unified/load-25000-emails-batches-of-500-2": {
+          "label": "load 25000 emails (batches of 500)",
+          "median": 3332.2,
+          "min": 3298.1,
+          "max": 3378.8
+        },
+        "unified/allinboxes-over-3-accounts-200-messages-at-offset-0": {
+          "label": "AllInboxes over 3 accounts, 200 messages at offset 0",
+          "median": 0.7,
+          "min": 0.7,
+          "max": 0.7,
+          "budget": 60
+        },
+        "unified/allinboxes-over-3-accounts-200-messages-at-offset-5000": {
+          "label": "AllInboxes over 3 accounts, 200 messages at offset 5000",
+          "median": 10.5,
+          "min": 10.5,
+          "max": 10.5,
+          "budget": 60
+        },
+        "unified/unread-over-3-accounts-200-messages-at-offset-0": {
+          "label": "Unread over 3 accounts, 200 messages at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "unified/unread-over-3-accounts-200-messages-at-offset-5000": {
+          "label": "Unread over 3 accounts, 200 messages at offset 5000",
+          "median": 5,
+          "min": 5,
+          "max": 5.1,
+          "budget": 60
+        },
+        "unified/flagged-over-3-accounts-200-messages-at-offset-0": {
+          "label": "Flagged over 3 accounts, 200 messages at offset 0",
+          "median": 0.8,
+          "min": 0.8,
+          "max": 0.8,
+          "budget": 60
+        },
+        "unified/flagged-over-3-accounts-200-messages-at-offset-5000": {
+          "label": "Flagged over 3 accounts, 200 messages at offset 5000",
+          "median": 13.8,
+          "min": 13.8,
+          "max": 13.9,
+          "budget": 60
+        },
+        "unified/allinboxes-over-3-accounts-by-sender-200-messages": {
+          "label": "AllInboxes over 3 accounts by sender, 200 messages",
+          "median": 1.4,
+          "min": 1.4,
+          "max": 1.6,
+          "budget": 60
+        },
+        "unified/unread-over-3-accounts-by-subject-200-messages": {
+          "label": "Unread over 3 accounts by subject, 200 messages",
+          "median": 26.8,
+          "min": 26.5,
+          "max": 26.8,
+          "budget": 60
+        },
+        "unified/allinboxes-over-3-accounts-200-conversations-at-offset-0": {
+          "label": "AllInboxes over 3 accounts, 200 conversations at offset 0",
+          "median": 3.9,
+          "min": 3.9,
+          "max": 4,
+          "budget": 60
+        },
+        "unified/allinboxes-over-3-accounts-200-conversations-at-offset-2000": {
+          "label": "AllInboxes over 3 accounts, 200 conversations at offset 2000",
+          "median": 32.7,
+          "min": 32.6,
+          "max": 33,
+          "budget": 60
+        },
+        "single/load-50000-emails-batches-of-500": {
+          "label": "load 50000 emails (batches of 500)",
+          "median": 5977,
+          "min": 5843.4,
+          "max": 6053.2
+        },
+        "single/launch-open-folders-inbox-conversations-200": {
+          "label": "launch: open, folders, inbox conversations (200)",
+          "median": 2,
+          "min": 2,
+          "max": 2.2,
+          "budget": 250
+        },
+        "single/folder-switch-empty-archive": {
+          "label": "folder switch, empty archive",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "single/folder-switch-inbox-200-conversations": {
+          "label": "folder switch, inbox, 200 conversations",
+          "median": 1.2,
+          "min": 1.2,
+          "max": 1.2,
+          "budget": 60
+        },
+        "single/folder-switch-inbox-200-messages": {
+          "label": "folder switch, inbox, 200 messages",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "single/scroll-total": {
+          "label": "scroll total",
+          "median": 30.9,
+          "min": 30.5,
+          "max": 30.9
+        },
+        "single/scroll-slowest-page": {
+          "label": "scroll slowest page",
+          "median": 4.8,
+          "min": 4.8,
+          "max": 4.9,
+          "budget": 60
+        },
+        "single/refresh-with-2000-conversations-shown": {
+          "label": "refresh with 2000 conversations shown",
+          "median": 10.2,
+          "min": 10.1,
+          "max": 10.4,
+          "budget": 120
+        },
+        "single/page-of-200-messages-at-offset-29800-oldest": {
+          "label": "page of 200 messages at offset 29800 (oldest)",
+          "median": 7.3,
+          "min": 7.2,
+          "max": 7.4,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-date-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Date, descending true, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-date-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Date, descending true, at offset 10000",
+          "median": 2.5,
+          "min": 2.5,
+          "max": 2.5,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-date-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Date, descending true, at offset 0",
+          "median": 1.3,
+          "min": 1.3,
+          "max": 1.3,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-date-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Date, descending true, at offset 2000",
+          "median": 5.5,
+          "min": 5.5,
+          "max": 5.5,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-date-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Date, descending false, at offset 0",
+          "median": 0.3,
+          "min": 0.2,
+          "max": 0.3,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-date-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Date, descending false, at offset 10000",
+          "median": 2,
+          "min": 1.9,
+          "max": 2,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-date-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Date, descending false, at offset 0",
+          "median": 1.4,
+          "min": 1.4,
+          "max": 1.4,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-date-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Date, descending false, at offset 2000",
+          "median": 5.1,
+          "min": 5.1,
+          "max": 5.2,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-from-descending-true-at-offset-0": {
+          "label": "page of 200 messages by From, descending true, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-from-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by From, descending true, at offset 10000",
+          "median": 5.3,
+          "min": 5.3,
+          "max": 5.4,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-from-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by From, descending true, at offset 0",
+          "median": 1.8,
+          "min": 1.8,
+          "max": 1.8,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-from-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by From, descending true, at offset 2000",
+          "median": 8.3,
+          "min": 8.3,
+          "max": 8.6,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-from-descending-false-at-offset-0": {
+          "label": "page of 200 messages by From, descending false, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.5,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-from-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by From, descending false, at offset 10000",
+          "median": 5.7,
+          "min": 5.7,
+          "max": 5.8,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-from-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by From, descending false, at offset 0",
+          "median": 2,
+          "min": 1.9,
+          "max": 2.2,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-from-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by From, descending false, at offset 2000",
+          "median": 8.7,
+          "min": 8.7,
+          "max": 8.7,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-subject-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Subject, descending true, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.5,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-subject-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Subject, descending true, at offset 10000",
+          "median": 11.8,
+          "min": 11.4,
+          "max": 12.1,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-subject-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Subject, descending true, at offset 0",
+          "median": 2.2,
+          "min": 2.1,
+          "max": 2.3,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-subject-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Subject, descending true, at offset 2000",
+          "median": 12.9,
+          "min": 12.7,
+          "max": 13.8,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-subject-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Subject, descending false, at offset 0",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.6,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-subject-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Subject, descending false, at offset 10000",
+          "median": 11.2,
+          "min": 11.1,
+          "max": 12.4,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-subject-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Subject, descending false, at offset 0",
+          "median": 2.2,
+          "min": 2.1,
+          "max": 2.4,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-subject-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Subject, descending false, at offset 2000",
+          "median": 12.8,
+          "min": 12.5,
+          "max": 14.7,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-size-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Size, descending true, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.6,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-size-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Size, descending true, at offset 10000",
+          "median": 3.9,
+          "min": 3.9,
+          "max": 4.4,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-size-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Size, descending true, at offset 0",
+          "median": 1.7,
+          "min": 1.6,
+          "max": 1.7,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-size-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Size, descending true, at offset 2000",
+          "median": 7.2,
+          "min": 7.2,
+          "max": 7.4,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-size-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Size, descending false, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-size-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Size, descending false, at offset 10000",
+          "median": 4,
+          "min": 4,
+          "max": 4.1,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-size-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Size, descending false, at offset 0",
+          "median": 1.6,
+          "min": 1.6,
+          "max": 1.6,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-size-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Size, descending false, at offset 2000",
+          "median": 7.2,
+          "min": 7.2,
+          "max": 7.4,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-flagged-descending-true-at-offset-0": {
+          "label": "page of 200 messages by Flagged, descending true, at offset 0",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-flagged-descending-true-at-offset-10000": {
+          "label": "page of 200 messages by Flagged, descending true, at offset 10000",
+          "median": 4.3,
+          "min": 4.2,
+          "max": 4.7,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-flagged-descending-true-at-offset-0": {
+          "label": "page of 200 conversations by Flagged, descending true, at offset 0",
+          "median": 1.6,
+          "min": 1.6,
+          "max": 1.8,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-flagged-descending-true-at-offset-2000": {
+          "label": "page of 200 conversations by Flagged, descending true, at offset 2000",
+          "median": 8.1,
+          "min": 8,
+          "max": 8.5,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-flagged-descending-false-at-offset-0": {
+          "label": "page of 200 messages by Flagged, descending false, at offset 0",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.3,
+          "budget": 60
+        },
+        "single/page-of-200-messages-by-flagged-descending-false-at-offset-10000": {
+          "label": "page of 200 messages by Flagged, descending false, at offset 10000",
+          "median": 1.9,
+          "min": 1.9,
+          "max": 2,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-flagged-descending-false-at-offset-0": {
+          "label": "page of 200 conversations by Flagged, descending false, at offset 0",
+          "median": 1.4,
+          "min": 1.4,
+          "max": 1.6,
+          "budget": 60
+        },
+        "single/page-of-200-conversations-by-flagged-descending-false-at-offset-2000": {
+          "label": "page of 200 conversations by Flagged, descending false, at offset 2000",
+          "median": 5.2,
+          "min": 5.1,
+          "max": 5.2,
+          "budget": 60
+        },
+        "single/filtered-unread-first-page-of-200-messages-by-date": {
+          "label": "filtered Unread first page of 200 messages by Date",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 100
+        },
+        "single/filtered-unread-first-page-of-200-messages-by-from": {
+          "label": "filtered Unread first page of 200 messages by From",
+          "median": 0.6,
+          "min": 0.6,
+          "max": 0.7,
+          "budget": 100
+        },
+        "single/filtered-unread-first-page-of-200-messages-by-subject": {
+          "label": "filtered Unread first page of 200 messages by Subject",
+          "median": 1,
+          "min": 1,
+          "max": 1,
+          "budget": 100
+        },
+        "single/filtered-unread-first-page-of-200-messages-by-size": {
+          "label": "filtered Unread first page of 200 messages by Size",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.7,
+          "budget": 100
+        },
+        "single/filtered-unread-first-page-of-200-messages-by-flagged": {
+          "label": "filtered Unread first page of 200 messages by Flagged",
+          "median": 0.6,
+          "min": 0.6,
+          "max": 0.6,
+          "budget": 100
+        },
+        "single/filtered-unread-page-of-200-messages-near-the-end-of-the-matches": {
+          "label": "filtered Unread page of 200 messages near the end of the matches",
+          "median": 7.9,
+          "min": 7.9,
+          "max": 8.1,
+          "budget": 100
+        },
+        "single/filtered-unread-first-page-of-200-conversations": {
+          "label": "filtered Unread first page of 200 conversations",
+          "median": 1.6,
+          "min": 1.6,
+          "max": 1.6,
+          "budget": 100
+        },
+        "single/filtered-unread-2000-conversations-a-refresh": {
+          "label": "filtered Unread 2000 conversations (a refresh)",
+          "median": 13.1,
+          "min": 13,
+          "max": 13.2,
+          "budget": 200
+        },
+        "single/filtered-read-first-page-of-200-messages-by-date": {
+          "label": "filtered Read first page of 200 messages by Date",
+          "median": 0.3,
+          "min": 0.3,
+          "max": 0.4,
+          "budget": 100
+        },
+        "single/filtered-read-first-page-of-200-messages-by-from": {
+          "label": "filtered Read first page of 200 messages by From",
+          "median": 0.5,
+          "min": 0.5,
+          "max": 0.7,
+          "budget": 100
+        },
+        "single/filtered-read-first-page-of-200-messages-by-subject": {
+          "label": "filtered Read first page of 200 messages by Subject",
+          "median": 0.6,
+          "min": 0.6,
+          "max": 0.7,
+          "budget": 100
+        },
+        "single/filtered-read-first-page-of-200-messages-by-size": {
+          "label": "filtered Read first page of 200 messages by Size",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 100
+        },
+        "single/filtered-read-first-page-of-200-messages-by-flagged": {
+          "label": "filtered Read first page of 200 messages by Flagged",
+          "median": 0.4,
+          "min": 0.4,
+          "max": 0.4,
+          "budget": 100
+        },
+        "single/filtered-read-page-of-200-messages-near-the-end-of-the-matches": {
+          "label": "filtered Read page of 200 messages near the end of the matches",
+          "median": 8.1,
+          "min": 8,
+          "max": 8.4,
+          "budget": 100
+        },
+        "single/filtered-read-first-page-of-200-conversations": {
+          "label": "filtered Read first page of 200 conversations",
+          "median": 29.1,
+          "min": 29,
+          "max": 29.8,
+          "budget": 100
+        },
+        "single/filtered-read-2000-conversations-a-refresh": {
+          "label": "filtered Read 2000 conversations (a refresh)",
+          "median": 29.3,
+          "min": 29.2,
+          "max": 30.1,
+          "budget": 200
+        },
+        "single/background-refresh-all-50000-messages-shown": {
+          "label": "background refresh, all 50000 messages shown",
+          "median": 52.9,
+          "min": 52.5,
+          "max": 53
+        },
+        "single/background-refresh-all-conversations-shown": {
+          "label": "background refresh, all conversations shown",
+          "median": 84.1,
+          "min": 84,
+          "max": 86.7
+        },
+        "backfill/backfill-total": {
+          "label": "backfill total",
+          "median": 7300,
+          "min": 7300,
+          "max": 7600
+        },
+        "backfill/backfill-slowest-page": {
+          "label": "backfill slowest page",
+          "median": 128.8,
+          "min": 128.3,
+          "max": 132.3,
+          "budget": 1000
+        },
+        "backfill/backfilled-inbox-all-conversations": {
+          "label": "backfilled inbox, all conversations",
+          "median": 78.3,
+          "min": 78.1,
+          "max": 79
+        }
+      }
     }
   ]
 }

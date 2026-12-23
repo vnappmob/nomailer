@@ -55,32 +55,32 @@ git worktree remove ../nomailer-v0.1.20
 ## Current results
 
 <!-- perf:current -->
-0.1.35 (commit `2c3d4bc`), measured 2026-12-23 on Apple M4 Pro, 24 GB, macOS 27.4, rustc 1.100.1; median of 3 runs, load average at the start of each run 6.59, 6.57, 5.07.
+0.1.36 (commit `1c4617d`), measured 2026-12-23 on Apple M4 Pro, 24 GB, macOS 27.4, rustc 1.100.1; median of 3 runs, load average at the start of each run 5.22, 3.84, 4.14.
 
 | Step | Median | Range | Budget |
 |---|---|---|---|
-| Open the app: folders and the first 200 conversations | 2.2 ms | 2.1 ms to 2.3 ms | 250 ms |
-| Switch folder (Inbox, 200 conversations) | 1.2 ms | 1.1 ms to 1.2 ms | 60 ms |
-| Switch folder (Archive, 200 conversations) | 1.1 ms | 1.1 ms to 1.2 ms | 60 ms |
+| Open the app: folders and the first 200 conversations | 2 ms | 2 ms to 2.2 ms | 250 ms |
+| Switch folder (Inbox, 200 conversations) | 1.1 ms | 1.1 ms to 1.1 ms | 60 ms |
+| Switch folder (Archive, 200 conversations) | 1.1 ms | 1.1 ms to 1.1 ms | 60 ms |
 | Switch folder (Inbox, 200 messages) | 0.3 ms | 0.3 ms to 0.3 ms | 60 ms |
-| Scroll 10 pages of conversations, slowest page | 4.7 ms | 4.5 ms to 7.6 ms | 60 ms |
-| Scroll 10 pages of conversations, all pages | 29.4 ms | 27.6 ms to 31.3 ms | none |
-| Refresh with 2,000 conversations shown | 9.7 ms | 9.6 ms to 10.4 ms | 120 ms |
-| Jump to the oldest page of the Inbox | 8.7 ms | 8.6 ms to 9.8 ms | 60 ms |
-| Sort by subject: conversations at row 2,000 | 12.2 ms | 12 ms to 13 ms | 60 ms |
-| Sort by sender: messages at row 10,000 | 6.6 ms | 6.6 ms to 7 ms | 60 ms |
-| Show only unread: first 200 conversations | 1.8 ms | 1.6 ms to 1.8 ms | 100 ms |
-| All Inboxes over 3 accounts: conversations at row 2,000 | 35.1 ms | 34.4 ms to 38.9 ms | 60 ms |
-| Unread over 3 accounts, by subject | 29 ms | 28.4 ms to 37 ms | 60 ms |
-| Open a message (60 KB of HTML) | 2.7 ms | 2.6 ms to 2.9 ms | 60 ms |
-| Search a common word | 22.9 ms | 22.5 ms to 23 ms | 150 ms |
-| Search a word prefix | 45.5 ms | 45.1 ms to 48.9 ms | 150 ms |
-| Search two words | 9.5 ms | 9.4 ms to 9.7 ms | 150 ms |
-| Apply a sync with 500 changes pending | 18 ms | 17.1 ms to 19.8 ms | 100 ms |
-| Open the app, 50,000 messages in one folder | 2.3 ms | 2.2 ms to 2.3 ms | 250 ms |
-| Scroll, 50,000 in one folder, slowest page | 5.2 ms | 5.1 ms to 7.7 ms | 60 ms |
-| Header backfill, slowest page of 500 | 140.8 ms | 134.5 ms to 144.5 ms | 1.0 s |
-| Header backfill, 50,000 summaries in all | 8.0 s | 7.8 s to 8.1 s | none |
+| Scroll 10 pages of conversations, slowest page | 4.4 ms | 4.3 ms to 4.5 ms | 60 ms |
+| Scroll 10 pages of conversations, all pages | 26.9 ms | 26.6 ms to 27.4 ms | none |
+| Refresh with 2,000 conversations shown | 9.4 ms | 9.4 ms to 9.7 ms | 120 ms |
+| Jump to the oldest page of the Inbox | 8.6 ms | 8.3 ms to 8.8 ms | 60 ms |
+| Sort by subject: conversations at row 2,000 | 10.4 ms | 10.3 ms to 10.7 ms | 60 ms |
+| Sort by sender: messages at row 10,000 | 6 ms | 6 ms to 6.1 ms | 60 ms |
+| Show only unread: first 200 conversations | 1.7 ms | 1.7 ms to 1.8 ms | 100 ms |
+| All Inboxes over 3 accounts: conversations at row 2,000 | 32.7 ms | 32.6 ms to 33 ms | 60 ms |
+| Unread over 3 accounts, by subject | 26.8 ms | 26.5 ms to 26.8 ms | 60 ms |
+| Open a message (60 KB of HTML) | 2.6 ms | 2.5 ms to 3 ms | 60 ms |
+| Search a common word | 21.7 ms | 21.6 ms to 21.7 ms | 150 ms |
+| Search a word prefix | 43.3 ms | 42.7 ms to 43.7 ms | 150 ms |
+| Search two words | 8.7 ms | 8.7 ms to 9 ms | 150 ms |
+| Apply a sync with 500 changes pending | 16 ms | 15.9 ms to 16.6 ms | 100 ms |
+| Open the app, 50,000 messages in one folder | 2 ms | 2 ms to 2.2 ms | 250 ms |
+| Scroll, 50,000 in one folder, slowest page | 4.8 ms | 4.8 ms to 4.9 ms | 60 ms |
+| Header backfill, slowest page of 500 | 128.8 ms | 128.3 ms to 132.3 ms | 1.0 s |
+| Header backfill, 50,000 summaries in all | 7.3 s | 7.3 s to 7.6 s | none |
 <!-- /perf:current -->
 
 ## Across releases
@@ -91,7 +91,7 @@ What the history shows:
 
 - **0.1.4 made list pages slower.** Opening the app went from 1.7 to 7.3 ms, switching to the Inbox's conversations from 0.9 to 6.4 ms and the slowest page while scrolling from 3.7 to 9.3 ms, all within budget. This is the pinned-mail regression described below; it stayed until the fix after 0.1.32.
 - **0.1.13 made the header backfill about four times faster.** The slowest page of 500 summaries went from about 525 to 128 ms, and the whole backfill of 50,000 summaries from 25 to 7 s, when every foreign key of the store got an index (a change made to speed up clearing mail).
-- From 0.1.13 to 0.1.35 the steps other than the list pages above stay within a few percent of each other, which is about the spread between runs on a shared machine.
+- From 0.1.13 to 0.1.36 the steps other than the list pages above stay within a few percent of each other, which is about the spread between runs on a shared machine.
 
 <!-- perf:history -->
 | Version | Date | Open the app | Switch folder | Scroll, slowest page | Sort by subject | Search a prefix | Apply a sync | Backfill, slowest page |
@@ -128,6 +128,7 @@ What the history shows:
 | 0.1.33 | 2026-12-22 | 2.1 ms | 1.2 ms | 4.4 ms | 11 ms | 45.5 ms | 28.6 ms | 144.4 ms |
 | 0.1.34 | 2026-12-22 | 2.2 ms | 1.2 ms | 4.6 ms | 12.2 ms | 46.3 ms | 17.6 ms | 140.4 ms |
 | 0.1.35 | 2026-12-23 | 2.2 ms | 1.2 ms | 4.7 ms | 12.2 ms | 45.5 ms | 18 ms | 140.8 ms |
+| 0.1.36 | 2026-12-23 | 2 ms | 1.1 ms | 4.4 ms | 10.4 ms | 43.3 ms | 16 ms | 128.8 ms |
 <!-- /perf:history -->
 
 ## A regression and its fix: pinned mail (card perf-01)
