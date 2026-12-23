@@ -21,9 +21,8 @@ async function painted(page: Page): Promise<{ rows: string[]; quick: number }> {
     const rows = Array.from(document.querySelectorAll<HTMLElement>("button.row"))
       .filter((r) => getComputedStyle(r).backgroundColor === hover)
       .map((r) => r.id);
-    // A focused row shows its quick actions too; only the ones shown for the pointer count.
     const quick = Array.from(document.querySelectorAll<HTMLElement>(".viewport .quick")).filter(
-      (q) => getComputedStyle(q).display !== "none" && !q.closest("li")?.matches(":focus-within"),
+      (q) => getComputedStyle(q).display !== "none",
     ).length;
     return { rows, quick };
   });
@@ -217,4 +216,20 @@ test("the engine's own hover state never paints a row: only the pointer position
     target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: x, clientY: y, pointerId: 1 }));
   }, [b.x, b.y]);
   await expect.poll(() => painted(page)).toEqual({ rows: [ids[4]], quick: 1 });
+});
+
+test("the quick actions of a clicked row go when the pointer leaves it (ux-137)", async ({ page }) => {
+  await page.goto("/");
+  await page.locator(ROW(1)).click();
+  await expect(page.locator(ROW(1))).toBeFocused();
+  await expect.poll(async () => (await painted(page)).quick).toBe(1);
+  // Over another row only that row shows them; over the reading pane none does.
+  const id = await page.locator(ROW(0)).getAttribute("id");
+  const other = await centre(page, ROW(0));
+  await page.mouse.move(other.x, other.y, { steps: 3 });
+  await expect.poll(() => painted(page)).toEqual({ rows: [id], quick: 1 });
+  const reader = await centre(page, "article.reader");
+  await page.mouse.move(reader.x, reader.y, { steps: 5 });
+  await expect.poll(() => painted(page)).toEqual({ rows: [], quick: 0 });
+  await expect(page.locator(ROW(1))).toBeFocused();
 });

@@ -576,7 +576,8 @@
   .row.multi.hovered {
     background: var(--surface-pressed);
   }
-  /* Quick actions: over the right end of the first line while the pointer or focus is on the row (D28 mockup). */
+  /* Quick actions: over the right end of the first line while the pointer is on the row (D28 mockup).
+     Not for focus: a clicked row keeps it, and its bar stayed after the pointer left (card ux-137). */
   .quick {
     position: absolute;
     top: var(--space-2);
@@ -589,8 +590,7 @@
     background: var(--surface);
     box-shadow: var(--shadow-1);
   }
-  li.hovered .quick,
-  li:focus-within .quick {
+  li.hovered .quick {
     display: flex;
   }
   .quick button {
