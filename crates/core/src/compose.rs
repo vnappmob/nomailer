@@ -67,25 +67,65 @@ const IMAGE_TYPES: &[(&str, &str)] = &[
 
 /// Sanitizes the editor's HTML with the composer's allow-list: links to web
 /// and mail addresses, pictures only from `data:` URLs of accepted types and
-/// size (nothing is ever fetched, invariant 7), text styles on `span`,
+/// size (nothing is ever fetched, invariant 7), remote pictures of the
+/// original of a reply or forward without a `src`, their `https:` address in
+/// [`ORIGINAL_SRC`] (card ux-134, D115), text styles on `span`,
 /// alignment and indent on blocks, and simple tables (card p4-18). The
 /// output is a fragment. Pictures may be up to [`MAX_BODY_PICTURE_BYTES`]
 /// each and [`MAX_BODY_PICTURES_TOTAL`] together: the limits of a message
 /// body.
 #[must_use]
 pub fn sanitize_composed(html: &str) -> String {
-    sanitize_composed_with(html, MAX_BODY_PICTURE_BYTES)
+    sanitize_composed_with(html, MAX_BODY_PICTURE_BYTES, Remote::Marked)
 }
 
 /// Like [`sanitize_composed`] with a smaller limit for one picture: a
-/// signature's pictures are at most [`MAX_INLINE_IMAGE_BYTES`].
+/// signature's pictures are at most [`MAX_INLINE_IMAGE_BYTES`], and none is
+/// remote.
 #[must_use]
 pub fn sanitize_signature_html(html: &str) -> String {
-    sanitize_composed_with(html, MAX_INLINE_IMAGE_BYTES)
+    sanitize_composed_with(html, MAX_INLINE_IMAGE_BYTES, Remote::None)
 }
 
-fn sanitize_composed_with(html: &str, max_picture: usize) -> String {
-    drop_images_without_source(&composer_builder(max_picture, &[]).clean(html).to_string())
+fn sanitize_composed_with(html: &str, max_picture: usize, remote: Remote) -> String {
+    let builder = composer_builder(max_picture, &[], remote);
+    finish_images(&builder.clean(html).to_string())
+}
+
+/// The attribute that holds the address of a remote picture of the original
+/// in a draft's body (card ux-134, D115). Such an `img` has no `src`: a
+/// browser starts loading one as soon as an editor creates the element, and
+/// a remote `src` from anywhere else (a paste, a template) stays refused.
+/// [`inline_images`] turns it into `src` when the message is built.
+pub const ORIGINAL_SRC: &str = "data-original-src";
+
+/// Which remote pictures a sanitizer of the composer keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Remote {
+    /// None: signatures and templates.
+    None,
+    /// Those marked with [`ORIGINAL_SRC`]: a draft's body.
+    Marked,
+    /// Those with a remote `src`, which [`finish_images`] then marks: the
+    /// original on its way into the editor.
+    Original,
+}
+
+/// A remote picture address that may be carried: `https:` with a host, and
+/// not a known tracker (D64). Returned as written, without the white space
+/// around it.
+fn remote_picture(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let url = ammonia::url::Url::parse(value).ok()?;
+    (is_https(value)
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && !crate::trackers::is_known_tracker(value))
+    .then_some(value)
+}
+
+fn is_https(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 /// Block elements of received mail that the editor turns into its own
@@ -117,22 +157,27 @@ const STRUCTURAL_TAGS: &[&str] = &[
 /// reading pane's rules ([`crate::message::sanitize_original`]), for the
 /// composer's editor (card ux-91, D89): the composer's allow-list with
 /// [`STRUCTURAL_TAGS`] added, the content of `style` and `script` elements
-/// dropped, pictures only from `data:` URLs within the body's limits.
+/// dropped, pictures from `data:` URLs within the body's limits, and remote
+/// pictures with their address in [`ORIGINAL_SRC`] (card ux-134, D115).
 #[must_use]
 pub fn sanitize_for_editor(html: &str) -> String {
-    let mut builder = composer_builder(MAX_BODY_PICTURE_BYTES, STRUCTURAL_TAGS);
+    let mut builder = composer_builder(MAX_BODY_PICTURE_BYTES, STRUCTURAL_TAGS, Remote::Original);
     builder.clean_content_tags(HashSet::from(["style", "script"]));
-    drop_images_without_source(&builder.clean(html).to_string())
+    finish_images(&builder.clean(html).to_string())
 }
 
 /// The composer's allow-list, with `extra` tags allowed without attributes.
-fn composer_builder(max_picture: usize, extra: &[&'static str]) -> ammonia::Builder<'static> {
+fn composer_builder(
+    max_picture: usize,
+    extra: &[&'static str],
+    remote: Remote,
+) -> ammonia::Builder<'static> {
     let total = Arc::new(AtomicUsize::new(0));
     let mut builder = ammonia::Builder::empty();
     builder
         .tags(COMPOSER_TAGS.iter().chain(extra).copied().collect())
         .add_tag_attributes("a", ["href"])
-        .add_tag_attributes("img", ["src", "alt", "width", "height"])
+        .add_tag_attributes("img", ["src", ORIGINAL_SRC, "alt", "width", "height"])
         .add_tag_attributes("span", ["style"])
         .add_tag_attributes("p", ["style"])
         .add_tag_attributes("h1", ["style"])
@@ -152,7 +197,16 @@ fn composer_builder(max_picture: usize, extra: &[&'static str]) -> ammonia::Buil
         .strip_comments(true)
         .attribute_filter(
             move |element, attribute, value| match (element, attribute) {
+                ("img", ORIGINAL_SRC) => (remote == Remote::Marked)
+                    .then(|| remote_picture(value))
+                    .flatten()
+                    .map(Into::into),
                 ("img", "src") => {
+                    if remote == Remote::Original
+                        && let Some(address) = remote_picture(value)
+                    {
+                        return Some(address.into());
+                    }
                     let (_, data) = data_image_within(value, max_picture)?;
                     let used = total.fetch_add(data.len(), Ordering::Relaxed) + data.len();
                     (used <= MAX_BODY_PICTURES_TOTAL).then(|| value.into())
@@ -366,26 +420,106 @@ fn is_plain_size(value: &str) -> bool {
             .is_ok_and(|n| (6.0..=72.0).contains(&n))
 }
 
-/// Removes `img` elements whose source the sanitizer dropped, so a remote or
-/// refused picture leaves nothing behind. The input is the sanitizer's
-/// output, in which `<` in text is escaped.
-fn drop_images_without_source(html: &str) -> String {
+/// Removes `img` elements whose source the sanitizer dropped, so a refused
+/// picture leaves nothing behind, and moves a remote `src` (which only the
+/// original on its way into the editor can still have) to [`ORIGINAL_SRC`].
+/// The input is the sanitizer's output, in which `<` in text is escaped and
+/// attribute values are double-quoted.
+fn finish_images(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(at) = rest.find("<img") {
+    while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
-        let end = tag_end(after);
-        let tag = &after[..end.min(after.len())];
-        if attribute(tag, "src").is_some() {
-            out.push('<');
-            out.push_str(tag);
-            out.push('>');
-        }
-        rest = after.get(end + 1..).unwrap_or_default();
+        let Some(end) = serialized_tag_end(after) else {
+            out.push_str(&rest[at..]);
+            return out;
+        };
+        let tag = &after[..end];
+        rest = &after[end + 1..];
+        let tag = if tag_name(tag) == "img" {
+            match (image_source(tag), value_of(tag, ORIGINAL_SRC)) {
+                (Some((start, len)), _) if is_https(&tag[start..start + len]) => {
+                    let name = start - "src=\"".len();
+                    format!("{}{ORIGINAL_SRC}{}", &tag[..name], &tag[name + 3..])
+                }
+                // One source only: the picture the message itself carries.
+                (Some(_), Some((start, len))) => {
+                    let name = start - ORIGINAL_SRC.len() - " =\"".len();
+                    format!("{}{}", &tag[..name], &tag[start + len + 1..])
+                }
+                (None, None) => continue,
+                _ => tag.to_owned(),
+            }
+        } else {
+            tag.to_owned()
+        };
+        out.push('<');
+        out.push_str(&tag);
+        out.push('>');
     }
     out.push_str(rest);
     out
+}
+
+/// A quote for a frame that may load nothing (card ux-134, D115): each
+/// remote picture's address is replaced by a drawn "image blocked" box, a
+/// `data:` picture of the size the `img` declares. The element keeps its
+/// other attributes, so the original's layout and hidden pictures stay as
+/// they are. The input is the reading pane's sanitizer output.
+#[must_use]
+pub fn block_remote_pictures(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let end = serialized_tag_end(rest).unwrap_or(rest.len());
+        let tag = &rest[..end];
+        match image_source(tag) {
+            Some((start, len)) if tag_name(tag) == "img" && is_https(&tag[start..start + len]) => {
+                out.push_str(&tag[..start]);
+                out.push_str(&blocked_box(tag));
+                out.push_str(&tag[start + len..]);
+            }
+            _ => out.push_str(tag),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The box drawn for a blocked picture (design system, "The original in the
+/// body"), without its text when it does not fit.
+fn blocked_box(tag: &str) -> String {
+    let style = attribute(tag, "style").unwrap_or_default();
+    let declared = |name: &str| {
+        let own = style
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .find(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+            .and_then(|(_, v)| v.trim().strip_suffix("px").map(str::to_owned));
+        own.or_else(|| attribute(tag, name))
+            .and_then(|v| bounded_number(&v, 1, 2000))
+            .and_then(|v| v.parse::<u32>().ok())
+    };
+    let (width, height) = match (declared("width"), declared("height")) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, w.min(70)),
+        (None, h) => (132, h.unwrap_or(34)),
+    };
+    let text = if width >= 80 && height >= 16 {
+        "%3Ctext x='50%25' y='50%25' dy='.35em' text-anchor='middle' font-family='sans-serif' \
+         font-size='11' fill='%23566663'%3Eimage blocked%3C/text%3E"
+    } else {
+        ""
+    };
+    format!(
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='{width}' \
+         height='{height}'%3E%3Crect width='100%25' height='100%25' rx='4' \
+         fill='%23dfe6ec'/%3E{text}%3C/svg%3E"
+    )
 }
 
 /// A sanitized fragment without its pictures: the version of a signature
@@ -406,7 +540,9 @@ pub fn without_pictures(html: &str) -> String {
 /// Replaces every `data:` picture in a sanitized body with a `cid:`
 /// reference and returns the pictures as inline parts. The Content-IDs are
 /// derived from `message_id`, so every attempt builds the same message; one
-/// picture used twice becomes one part.
+/// picture used twice becomes one part. A remote picture of the original
+/// gets its address back as `src` (card ux-134, D115); any other source is
+/// emptied.
 #[must_use]
 pub fn inline_images(html: &str, message_id: &str) -> (String, Vec<OutgoingAttachment>) {
     let mut out = String::with_capacity(html.len());
@@ -428,6 +564,8 @@ pub fn inline_images(html: &str, message_id: &str) -> (String, Vec<OutgoingAttac
         out.push('<');
         match tag_name(tag).as_str() {
             "img" => match image_source(tag) {
+                // A picture of a quote, which keeps the original's address.
+                Some((start, len)) if is_https(&tag[start..start + len]) => out.push_str(tag),
                 Some((start, len)) => {
                     let src = &tag[start..start + len];
                     let content_id = if let Some((_, part)) = parts.iter().find(|(s, _)| s == src) {
@@ -459,7 +597,15 @@ pub fn inline_images(html: &str, message_id: &str) -> (String, Vec<OutgoingAttac
                     }
                     out.push_str(&tag[start + len..]);
                 }
-                None => out.push_str(tag),
+                None => match value_of(tag, ORIGINAL_SRC) {
+                    Some((start, _)) => {
+                        let name = start - ORIGINAL_SRC.len() - "=\"".len();
+                        out.push_str(&tag[..name]);
+                        out.push_str("src");
+                        out.push_str(&tag[name + ORIGINAL_SRC.len()..]);
+                    }
+                    None => out.push_str(tag),
+                },
             },
             "style" => {
                 // A style sheet's text is copied as it is, up to its end tag.
@@ -504,7 +650,15 @@ fn tag_name(tag: &str) -> String {
 
 /// Where the double-quoted `src` value sits in a sanitized `img` tag.
 fn image_source(tag: &str) -> Option<(usize, usize)> {
-    let at = tag.find(" src=\"")? + " src=\"".len();
+    value_of(tag, "src")
+}
+
+/// Where the double-quoted value of an attribute sits in a sanitized tag. A
+/// value holds no `"`, so the name with its opening quote is never found
+/// inside one.
+fn value_of(tag: &str, name: &str) -> Option<(usize, usize)> {
+    let opening = format!(" {name}=\"");
+    let at = tag.find(&opening)? + opening.len();
     let len = tag[at..].find('"')?;
     Some((at, len))
 }
@@ -870,7 +1024,10 @@ impl TextWriter {
                 self.brk(2);
             }
             ("img", _) => {
-                if let Some(alt) = attribute(tag, "alt").filter(|a| !a.trim().is_empty()) {
+                // A remote picture of the original is not mentioned (D115).
+                if value_of(tag, ORIGINAL_SRC).is_none()
+                    && let Some(alt) = attribute(tag, "alt").filter(|a| !a.trim().is_empty())
+                {
                     self.text(&alt);
                 }
             }
@@ -1053,7 +1210,8 @@ pub struct QuotedOriginal {
     /// every value escaped; passes [`sanitize_composed`] unchanged.
     pub header_html: String,
     /// The original body: HTML sanitized by the reading pane's rules without
-    /// remote content and with its `cid:` pictures as `data:` URLs, or plain
+    /// trackers, its remote pictures with their `https:` address (D115) and
+    /// its `cid:` pictures as `data:` URLs, or plain
     /// text as escaped paragraphs.
     pub body_html: String,
     /// The original's plain text.
@@ -1611,7 +1769,7 @@ mod tests {
         );
         let html = seed.original.body_html.to_ascii_lowercase();
         assert!(html.contains("line one"));
-        for bad in ["onclick", "<script", "bad()", "t.example.net"] {
+        for bad in ["onclick", "<script", "bad()"] {
             assert!(!html.contains(bad), "{bad} survived: {html}");
         }
         assert!(!seed.original.complex);
@@ -1622,7 +1780,10 @@ mod tests {
         assert!(quote.is_none());
         assert_eq!(
             body,
-            format!("{}<p>Line one</p>", seed.original.header_html)
+            format!(
+                "{}<p>Line one</p><img data-original-src=\"https://t.example.net/p.gif\">",
+                seed.original.header_html
+            )
         );
         assert_eq!(sanitize_composed(&body), body);
         assert_eq!(
@@ -1787,7 +1948,6 @@ mod tests {
             "{}",
             seed.original.body_html
         );
-        assert!(!seed.original.body_html.contains("t.example.net"));
         assert!(!seed.original.complex);
         let (body, _) = seed.original.draft_parts();
         // The editor gets the picture, and the composer's sanitizer keeps it.
@@ -1803,6 +1963,182 @@ mod tests {
             "{html}"
         );
         assert!(!html.contains("data:"));
+    }
+
+    // ---- the original's remote pictures (card ux-134, D115) ----------------
+
+    /// A forward of an HTML mail with `html` as its body: what is stored as
+    /// the draft, and the HTML that is sent after a save.
+    fn forwarded(html: &str) -> (QuotedOriginal, String) {
+        let raw = format!(
+            "From: Shop <shop@example.org>\r\nTo: alice@example.test\r\nSubject: Offers\r\n\
+             MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n"
+        );
+        let seed = reply_seed(raw.as_bytes(), ReplyMode::Forward, &[]).unwrap();
+        let (body, quote) = seed.original.draft_parts();
+        let saved = sanitize_composed(&body);
+        let (sent, parts) =
+            inline_images(&outgoing_html(&saved, quote.as_ref()), "m1@example.test");
+        assert!(parts.is_empty());
+        (seed.original, sent)
+    }
+
+    #[test]
+    fn a_simple_originals_remote_picture_is_sent_as_a_link() {
+        let (original, sent) = forwarded(
+            "<p>Hi</p><img src=\"https://img.example.test/a.png?x=1&amp;y=2\" alt=\"Logo\" width=\"120\" height=\"40\">",
+        );
+        assert!(!original.complex);
+        assert!(
+            sent.contains(
+                "<img src=\"https://img.example.test/a.png?x=1&amp;y=2\" alt=\"Logo\" width=\"120\" height=\"40\">"
+            ),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn a_complex_originals_remote_pictures_are_sent_as_links() {
+        let (original, sent) = forwarded(
+            "<style>.hero{background-image:url(https://img.example.test/hero.png)}</style>\
+             <table align=\"center\"><tr><td class=\"hero\" style=\"background:url('https://img.example.test/bg.png')\">\
+             <img src=\"https://img.example.test/a.png\" alt=\"Pallet\" width=\"300\"></td></tr></table>",
+        );
+        assert!(original.complex);
+        for kept in [
+            "hero.png",
+            "bg.png",
+            "src=\"https://img.example.test/a.png\"",
+            "width=\"300\"",
+        ] {
+            assert!(sent.contains(kept), "{kept}: {sent}");
+        }
+    }
+
+    #[test]
+    fn every_remote_address_is_sent_over_https_and_trackers_are_not() {
+        let html = "<img src=\"http://img.example.test/b.png\"><img src=\"//img.example.test/c.png\">\
+             <img src=\"https://open.example.test/o.gif\" width=\"1\" height=\"1\">\
+             <img src=\"https://mailtrack.io/t.png\" width=\"300\"><img src=\"file:///x.png\"><img src=\"x.png\">";
+        for html in [
+            html.to_owned(),
+            format!("<table align=\"center\"><tr><td>{html}</td></tr></table>"),
+        ] {
+            let (_, sent) = forwarded(&html);
+            assert!(
+                sent.contains("src=\"https://img.example.test/b.png\""),
+                "{sent}"
+            );
+            assert!(
+                sent.contains("src=\"https://img.example.test/c.png\""),
+                "{sent}"
+            );
+            for gone in [
+                "http://",
+                "open.example.test",
+                "mailtrack.io",
+                "file:",
+                "x.png",
+                "data-original",
+            ] {
+                assert!(!sent.contains(gone), "{gone}: {sent}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_draft_holds_a_remote_picture_without_a_source() {
+        let (original, _) =
+            forwarded("<p>Hi</p><img src=\"https://img.example.test/a.png\" alt=\"Logo\">");
+        let (body, _) = original.draft_parts();
+        let marked = "<img data-original-src=\"https://img.example.test/a.png\" alt=\"Logo\">";
+        assert!(body.contains(marked), "{body}");
+        // Saving keeps it, any number of times.
+        assert_eq!(sanitize_composed(&body), body);
+        // The plain-text part does not mention it.
+        assert!(!html_to_text(&body).contains("Logo"));
+        // Edit original gives the editor the same form.
+        let quote = "<table align=\"center\"><tr><td><img src=\"https://img.example.test/a.png\" alt=\"Logo\"></td></tr></table>";
+        assert!(sanitize_for_editor(quote).contains(marked));
+    }
+
+    #[test]
+    fn only_a_marked_https_picture_is_kept_and_never_in_a_signature() {
+        // A pasted remote picture is still dropped.
+        assert_eq!(
+            sanitize_composed("<img src=\"https://img.example.test/a.png\">"),
+            ""
+        );
+        for bad in [
+            "http://img.example.test/a.png",
+            "//img.example.test/a.png",
+            "javascript:alert(1)",
+            "data:image/svg+xml,x",
+            "https://",
+            "https://mailtrack.io/p.png",
+            "a.png",
+            "",
+        ] {
+            let html = format!("<p><img data-original-src=\"{bad}\"></p>");
+            assert_eq!(sanitize_composed(&html), "<p></p>", "{bad}");
+        }
+        let good = "<p>a<img data-original-src=\"https://img.example.test/a.png\"></p>";
+        assert_eq!(sanitize_signature_html(good), "<p>a</p>");
+        assert_eq!(
+            sanitize_composed(
+                "<span data-original-src=\"https://img.example.test/a.png\">a</span>"
+            ),
+            "<span>a</span>"
+        );
+        // A picture the message carries wins over an address beside it.
+        let both = format!(
+            "<img src=\"{}\" data-original-src=\"https://img.example.test/a.png\" alt=\"x\">",
+            pixel_url()
+        );
+        let kept = sanitize_composed(&both);
+        assert!(
+            kept.contains("data:image/png") && !kept.contains("img.example.test"),
+            "{kept}"
+        );
+        assert!(kept.ends_with(" alt=\"x\">"), "{kept}");
+    }
+
+    #[test]
+    fn a_pictures_address_and_text_cannot_add_markup() {
+        let html = "<p><img data-original-src=\"https://img.example.test/a.png?&quot; onerror=&quot;x()&quot; <script>\" \
+             onerror=\"x()\" alt=\"&quot; src=&quot;https://img.example.test/b.png&quot; <img src=x>\"></p>";
+        let saved = sanitize_composed(html);
+        assert_eq!(sanitize_composed(&saved), saved);
+        let (sent, _) = inline_images(&saved, "m@x.test");
+        // One element, whose only attributes are `src` and `alt`.
+        let tag = &sent["<p><".len()..];
+        let tag = &tag[..serialized_tag_end(tag).unwrap()];
+        assert_eq!(tag.matches('"').count(), 4, "{sent}");
+        assert!(
+            tag.starts_with("img src=\"https://img.example.test/a.png?"),
+            "{sent}"
+        );
+        assert!(sent.ends_with("\"></p>"), "{sent}");
+    }
+
+    #[test]
+    fn a_blocked_quote_shows_boxes_and_holds_no_picture_address() {
+        let html = "<table><tr><td><img src=\"https://img.example.test/a.png\" alt=\"A\" width=\"300\" height=\"90\">\
+             <img class=\"m\" src=\"https://img.example.test/b.png\" style=\"display:none;width:24px\">\
+             <img src=\"data:image/png;base64,AAAA\">it's</td></tr></table>";
+        let blocked = block_remote_pictures(html);
+        assert!(!blocked.contains("img.example.test"), "{blocked}");
+        assert!(blocked.contains("width='300' height='90'") && blocked.contains("image blocked"));
+        assert!(blocked.contains("width='24' height='24'"), "{blocked}");
+        assert!(
+            blocked.contains("style=\"display:none;width:24px\""),
+            "{blocked}"
+        );
+        assert!(
+            blocked.contains("src=\"data:image/png;base64,AAAA\">it's</td>"),
+            "{blocked}"
+        );
+        assert_eq!(blocked.matches("image blocked").count(), 1);
     }
 
     #[test]
@@ -1887,7 +2223,8 @@ mod tests {
         );
         assert_eq!(
             clean,
-            "<div><div>one</div><section>two</section></div><a>j</a>red<h5>five</h5>"
+            "<div><div>one</div><section>two</section></div>\
+             <img data-original-src=\"https://t.example.net/p.gif\"><a>j</a>red<h5>five</h5>"
         );
     }
 

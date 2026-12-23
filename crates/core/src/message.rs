@@ -441,14 +441,25 @@ pub fn html_document_with(body: &str, allow_images: bool) -> String {
     framed(body, csp, FRAME_STYLE)
 }
 
-/// Like [`html_document`], with [`QUOTE_FRAME_STYLE`]: the document of the
-/// composer's quote frame. Remote images are never admitted there, and its
+/// Like [`html_document_with`], with [`QUOTE_FRAME_STYLE`]: the document of
+/// the composer's quote frame. Unless `allow_images` (the reader allowed the
+/// original's, D52), its policy admits no remote image and each remote
+/// picture is replaced by a drawn box (card ux-134, D115). Its
 /// links lead nowhere: the frame cannot show the warning before a
 /// suspicious link (card ux-101), and the original is there to be read and
 /// sent, not followed. What is sent keeps the addresses.
 #[must_use]
-pub fn quote_document(body: &str) -> String {
-    framed(&crate::links::inert(body), MESSAGE_CSP, QUOTE_FRAME_STYLE)
+pub fn quote_document(body: &str, allow_images: bool) -> String {
+    let body = crate::links::inert(body);
+    if allow_images {
+        framed(&body, MESSAGE_CSP_IMAGES, QUOTE_FRAME_STYLE)
+    } else {
+        framed(
+            &crate::compose::block_remote_pictures(&body),
+            MESSAGE_CSP,
+            QUOTE_FRAME_STYLE,
+        )
+    }
 }
 
 /// The frame's document. DNS prefetching is turned off so that the host
@@ -489,9 +500,13 @@ pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
 }
 
 /// The HTML body of a parsed message sanitized for the composer (card
-/// ux-91, D89): the reading pane's rules without remote content, its
-/// `cid:` pictures as `data:` URLs within the body's limits, as
-/// [`render`] shows them. The output is a fragment.
+/// ux-91, D89): the reading pane's rules with images allowed, so trackers
+/// are removed and remote pictures keep an `https:` address to be sent
+/// (card ux-134, D115); its `cid:` pictures as `data:` URLs within the
+/// body's limits, as [`render`] shows them. The output is a fragment. It
+/// is shown only through [`quote_document`], which blocks those pictures
+/// unless the reader allowed them, or
+/// [`crate::compose::sanitize_for_editor`].
 #[must_use]
 pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> String {
     let parts = if contains_ignore_case(html, "cid:") {
@@ -499,7 +514,7 @@ pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> Stri
     } else {
         Vec::new()
     };
-    sanitize_message(html, false, parts, None).html
+    sanitize_message(html, true, parts, None).html
 }
 
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
@@ -1369,7 +1384,7 @@ mod tests {
         for html in [
             html_document("<a href=\"https://tracker.example.test/\">x</a>"),
             html_document_with("<p>x</p>", true),
-            quote_document("<p>x</p>"),
+            quote_document("<p>x</p>", false),
         ] {
             let off = html
                 .find("<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">")
@@ -1387,7 +1402,7 @@ mod tests {
         for html in [
             html_document("<p>x</p>"),
             html_document_with("<img src=\"https://images.example.com/a.png\">", true),
-            quote_document("<p>x</p>"),
+            quote_document("<p>x</p>", false),
         ] {
             let meta = html
                 .find("<meta name=\"referrer\" content=\"no-referrer\">")
@@ -1470,14 +1485,27 @@ mod tests {
             body.contains("href=\"https://login.example.net/\""),
             "{body}"
         );
-        let html = quote_document(&body);
+        let html = quote_document(&body, false);
         assert!(!html.contains("href"), "{html}");
         assert!(html.contains("billing.example.com") && html.contains("News"));
     }
 
     #[test]
+    fn quote_document_loads_remote_pictures_only_when_allowed() {
+        let body = "<p style=\"background:url(https://img.example.test/bg.png)\">x</p>\
+             <img src=\"https://img.example.test/a.png\">";
+        let blocked = quote_document(body, false);
+        assert!(blocked.contains(MESSAGE_CSP));
+        assert!(!blocked.contains("img.example.test/a.png"), "{blocked}");
+        let allowed = quote_document(body, true);
+        assert!(allowed.contains(MESSAGE_CSP_IMAGES));
+        assert!(allowed.contains("src=\"https://img.example.test/a.png\""));
+        assert!(allowed.contains("content=\"no-referrer\""));
+    }
+
+    #[test]
     fn quote_document_uses_the_quote_style_and_the_strict_policy() {
-        let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>");
+        let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>", false);
         assert!(html.contains(&format!("<style>{QUOTE_FRAME_STYLE}</style>")));
         assert!(!html.contains(FRAME_STYLE));
         assert!(html.contains(MESSAGE_CSP));

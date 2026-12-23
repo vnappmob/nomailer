@@ -24,7 +24,7 @@ export interface PlainNode {
   content?: PlainNode[];
 }
 
-/** A picture taken out of the body. */
+/** A picture taken out of the body, with its `data:` source. */
 export interface PlainPicture {
   src: string;
   alt: string | null;
@@ -37,6 +37,8 @@ export interface PlainLosses {
   tables: number;
   links: number;
   pictures: number;
+  /** Remote pictures of the original, which cannot be attached (card ux-134). */
+  remotePictures: number;
 }
 
 /** The line between the message and the original of a reply or forward. */
@@ -78,7 +80,7 @@ function inlineLines(node: PlainNode, pictures: PlainPicture[]): string[] {
       lines.push("");
     } else if (child.type === "image") {
       flush();
-      pictures.push(pictureOf(child));
+      takePicture(child, pictures);
     } else {
       flush();
       lines[lines.length - 1] += textOf(child);
@@ -88,9 +90,11 @@ function inlineLines(node: PlainNode, pictures: PlainPicture[]): string[] {
   return lines;
 }
 
-function pictureOf(node: PlainNode): PlainPicture {
-  const alt = node.attrs?.alt;
-  return { src: String(node.attrs?.src ?? ""), alt: typeof alt === "string" && alt !== "" ? alt : null };
+/** Adds a picture the message carries; a remote one of the original has no `src` and goes. */
+function takePicture(node: PlainNode, pictures: PlainPicture[]) {
+  const { src, alt } = node.attrs ?? {};
+  if (typeof src !== "string" || src === "") return;
+  pictures.push({ src, alt: typeof alt === "string" && alt !== "" ? alt : null });
 }
 
 /** All text of a node, without line breaks. */
@@ -107,7 +111,7 @@ function blockLines(node: PlainNode, pictures: PlainPicture[]): string[] {
     case "heading":
       return inlineLines(node, pictures);
     case "image":
-      pictures.push(pictureOf(node));
+      takePicture(node, pictures);
       return [];
     case "horizontalRule":
       return [ORIGINAL_RULE];
@@ -222,11 +226,11 @@ export function cleanPlainContent(content: PlainNode[]): PlainConversion {
 
 /** What switching would lose, for the confirmation. */
 export function plainLosses(content: PlainNode[]): PlainLosses {
-  const losses: PlainLosses = { formatting: false, tables: 0, links: 0, pictures: 0 };
+  const losses: PlainLosses = { formatting: false, tables: 0, links: 0, pictures: 0, remotePictures: 0 };
   const hrefs = new Set<string>();
   const walk = (node: PlainNode) => {
     if (node.type === "table") losses.tables += 1;
-    if (node.type === "image") losses.pictures += 1;
+    if (node.type === "image") losses[node.attrs?.original ? "remotePictures" : "pictures"] += 1;
     if (["heading", "bulletList", "orderedList", "blockquote", "codeBlock"].includes(node.type ?? "")) losses.formatting = true;
     const align = node.attrs?.textAlign;
     if (typeof align === "string" && align !== "left" && align !== "") losses.formatting = true;
@@ -248,6 +252,7 @@ export function lossLines(l: PlainLosses): string[] {
   if (l.tables > 0) out.push(`${l.tables === 1 ? "1 table" : `${l.tables} tables`} (its text is kept, one row per line)`);
   if (l.links > 0) out.push("links (the address is kept after the text)");
   if (l.pictures > 0) out.push(`${l.pictures === 1 ? "1 picture" : `${l.pictures} pictures`} (attached to the message instead)`);
+  if (l.remotePictures > 0) out.push(`${l.remotePictures === 1 ? "1 linked picture" : `${l.remotePictures} linked pictures`} of the original`);
   return out;
 }
 

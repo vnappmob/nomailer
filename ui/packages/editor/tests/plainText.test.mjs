@@ -69,7 +69,7 @@ test("pictures leave the text and are listed", () => {
 
 test("the confirmation lists only what is lost", () => {
   const losses = plainLosses(message);
-  assert.deepEqual(losses, { formatting: true, tables: 1, links: 2, pictures: 0 });
+  assert.deepEqual(losses, { formatting: true, tables: 1, links: 2, pictures: 0, remotePictures: 0 });
   assert.deepEqual(lossLines(losses), [
     "bold, colours, fonts and sizes",
     "1 table (its text is kept, one row per line)",
@@ -85,4 +85,11 @@ test("a body in plain text is cleaned after a paste without adding empty lines",
   assert.equal(needsPlainCleanup(pasted), true);
   assert.deepEqual(cleanPlainContent(pasted).lines, ["a", "bold", "- x", ""]);
   assert.deepEqual(cleanPlainContent([p(t("one"), { type: "hardBreak" }, t("two"))]).lines, ["one", "two"]);
+});
+
+// Card ux-134 (D115): a remote picture of the original has no bytes to attach.
+test("a remote picture of the original is not attached and the confirmation says it goes", () => {
+  const body = [p(t("Hi"), { type: "image", attrs: { src: null, original: "https://img.example.test/a.png", alt: "Logo" } })];
+  assert.deepEqual(toPlainText(body), { lines: ["Hi"], pictures: [] });
+  assert.deepEqual(lossLines(plainLosses(body)), ["1 linked picture of the original"]);
 });

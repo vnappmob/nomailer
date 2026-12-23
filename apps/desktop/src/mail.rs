@@ -2256,6 +2256,33 @@ fn placement(
     Ok(place)
 }
 
+/// Whether the composer may load the remote pictures of a draft's original
+/// (card ux-134, D115): the decision of D52 for the message the draft
+/// answers or forwards, taken again every time the draft is opened. False
+/// when the draft records no original or it is no longer stored.
+pub(crate) fn draft_pictures_allowed(
+    store: &impl Store,
+    settings: &crate::config::Stored,
+    draft: &nomailer_core::model::Draft,
+) -> Result<bool, nomailer_core::shell::persistence::StoreError> {
+    let Some(source) = &draft.source else {
+        return Ok(false);
+    };
+    let Some(email) = store.email_by_remote(draft.account, &source.email)? else {
+        return Ok(false);
+    };
+    let Some(original) = store.email(email)? else {
+        return Ok(false);
+    };
+    let decision = crate::config::decide_images(
+        settings,
+        original.from.first().map(|a| a.email.as_str()),
+        placement(store, email)?,
+        store.images_shown(email)?,
+    );
+    Ok(decision == crate::config::ImageDecision::Allowed)
+}
+
 /// Renders `raw` under the settings for a message at `place`.
 pub(crate) fn render_under(
     settings: &crate::config::Stored,
@@ -2525,7 +2552,10 @@ mod tests {
             thread_id: None,
             references: Vec::new(),
             subject: None,
-            from: Vec::new(),
+            from: vec![nomailer_core::backend::mail::EmailAddress {
+                name: None,
+                email: "news@shop.example.test".into(),
+            }],
             to: Vec::new(),
             received_at: Some(1),
             keywords: Default::default(),
@@ -2582,6 +2612,52 @@ mod tests {
         // Sent and Drafts: loaded under ask.
         assert_eq!(open(&ask, "s", false).images, ImageDecision::Allowed);
         assert_eq!(open(&ask, "d", false).images, ImageDecision::Allowed);
+
+        // The composer follows the same decision for the message a draft
+        // forwards, each time it is opened (card ux-134, D115).
+        let forward = |r: &str| {
+            let id = queue::create_reply(
+                &store,
+                &OsRandom,
+                &SystemClock,
+                id(r),
+                raw,
+                ReplyMode::Forward,
+            )
+            .unwrap();
+            store.draft(id).unwrap().unwrap()
+        };
+        let allowed = |settings: &crate::config::Stored, d: &nomailer_core::model::Draft| {
+            draft_pictures_allowed(&store, settings, d).unwrap()
+        };
+        let (inbox, junk, sent) = (forward("i"), forward("j"), forward("s"));
+        assert!(!allowed(&ask, &inbox));
+        assert!(allowed(&trusted, &inbox));
+        assert!(allowed(&ask, &sent));
+        let always = crate::config::Stored {
+            remote_images: crate::config::RemoteImages::Always,
+            ..Default::default()
+        };
+        assert!(allowed(&always, &inbox));
+        store.show_images(id("j")).unwrap();
+        assert!(!allowed(&always, &junk) && !allowed(&trusted, &junk));
+        // Show images on the original, then under "Never load".
+        store.show_images(id("i")).unwrap();
+        assert!(allowed(&ask, &inbox));
+        let never = crate::config::Stored {
+            remote_images: crate::config::RemoteImages::Block,
+            ..Default::default()
+        };
+        assert!(!allowed(&never, &inbox));
+        // No original on record, or one no longer stored: blocked.
+        let mut unknown = inbox.clone();
+        unknown.source = None;
+        assert!(!allowed(&always, &unknown));
+        let mut gone = inbox;
+        if let Some(source) = &mut gone.source {
+            source.email = nomailer_core::backend::mail::RemoteEmailId("gone".into());
+        }
+        assert!(!allowed(&always, &gone));
     }
 
     #[test]

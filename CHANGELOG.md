@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pictures stay in mail you forward or reply to.** Pictures that a message loads from the internet were missing from the copy your recipients got. They are now sent along as links, as in the original; tracking pixels are not. While you write, a picture you have not allowed shows as an "image blocked" box and nothing is loaded.
+
 ## [0.1.35] - 2026-12-23
 
 ### Changed

@@ -790,6 +790,18 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_picture_keeps_its_address() {
+        let mut m = message();
+        let address = format!(
+            "https://img.example.test/{}.png?a=1&amp;b=2",
+            "x".repeat(200)
+        );
+        m.html = format!("<p><img src=\"{address}\" alt=\"Logo\"></p>");
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        assert_eq!(parse(&raw).body_html(0).as_deref(), Some(m.html.as_str()));
+    }
+
+    #[test]
     fn inline_pictures_go_into_multipart_related_with_the_html() {
         let mut m = message();
         m.html = "<p>Hi</p><img src=\"cid:image1.m1@example.test\" alt=\"Logo\">".into();

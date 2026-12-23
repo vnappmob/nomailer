@@ -622,7 +622,7 @@ fn documents_and_inert_quotes_keep_the_invariants() {
         let (clean, _) = sanitize_html_with(s, false);
         let inert = links::inert(&clean);
         check_fragment(&inert, false).map_err(|e| format!("inert: {e}"))?;
-        let quote = quote_document(&clean);
+        let quote = quote_document(&clean, false);
         let head = html_document_with("", false);
         let head = head.strip_suffix("</body></html>").unwrap_or(&head);
         let body = quote
@@ -636,8 +636,42 @@ fn documents_and_inert_quotes_keep_the_invariants() {
         // The same functions on the raw input, which is not their contract
         // but must never panic.
         let _ = links::inert(s);
-        let _ = quote_document(s);
+        let _ = quote_document(s, false);
         let _ = html_document_with(s, true);
+        Ok(())
+    });
+}
+
+/// The original of a reply or forward (card ux-134, D115): what the editor
+/// and the blocked frame get names no remote picture as a source, and what
+/// a save lets through is stable and sent only over `https:`.
+#[test]
+fn originals_keep_the_invariants() {
+    use nomailer_core::compose::{
+        block_remote_pictures, inline_images, sanitize_composed, sanitize_for_editor,
+    };
+    run("original", 0x5001, cases() / 2, &|s| {
+        let (clean, _) = sanitize_html_with(s, true);
+        let editor = sanitize_for_editor(&clean);
+        check_fragment(&editor, false).map_err(|e| format!("editor: {e}"))?;
+        let saved = sanitize_composed(&editor);
+        check_fragment(&saved, false).map_err(|e| format!("saved: {e}"))?;
+        if sanitize_composed(&saved) != saved {
+            return Err("saving again changes the body".into());
+        }
+        let (sent, _) = inline_images(&saved, "m@example.test");
+        check_fragment(&sent, true).map_err(|e| format!("sent: {e}"))?;
+        if sent.contains(" data-original-src=") {
+            return Err("a marker is sent".into());
+        }
+        // The frame's policy stops CSS addresses; pictures are replaced.
+        let blocked = block_remote_pictures(&clean);
+        check_fragment(&blocked, true).map_err(|e| format!("blocked: {e}"))?;
+        // Raw input is not their contract, but they must never panic, and
+        // a save takes whatever the editor sends.
+        let _ = block_remote_pictures(s);
+        let direct = sanitize_composed(s);
+        check_fragment(&direct, false).map_err(|e| format!("direct: {e}"))?;
         Ok(())
     });
 }
