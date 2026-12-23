@@ -366,6 +366,20 @@ pub const CATEGORY: crate::os_notify::Category = (
     ],
 );
 
+/// The snooze choices of [`SNOOZES`] in the menu of a Windows notification
+/// (`win_toast.rs`), under the title "Snooze for".
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const MENU: &[(&str, &str)] = &[
+    ("snooze-5", "5 minutes"),
+    ("snooze-10", "10 minutes"),
+    ("snooze-start", "Until it starts"),
+    ("snooze-60", "1 hour"),
+];
+
+/// The other button of that notification.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const DISMISS: (&str, &str) = ("dismiss", "Dismiss");
+
 /// What a response to a reminder notification asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Response {
@@ -622,6 +636,11 @@ mod tests {
         for ((id, label), (sid, slabel, _)) in CATEGORY.1.iter().zip(SNOOZES) {
             assert_eq!((id, label), (sid, slabel));
         }
+        // The Windows menu offers the same times, and the same Dismiss.
+        let menu: Vec<&str> = MENU.iter().map(|(id, _)| *id).collect();
+        assert_eq!(menu, expected[..menu.len()]);
+        assert_eq!(menu.len(), SNOOZES.len());
+        assert_eq!(CATEGORY.1.last(), Some(&DISMISS));
     }
 
     #[test]

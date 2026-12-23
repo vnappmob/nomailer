@@ -17,8 +17,9 @@
 //!   `UNUserNotificationCenter` raises an exception there, so the plugin
 //!   shows the notification without an action handler, which returns once
 //!   it is delivered (at most about two seconds). Clicks are not reported.
-//! - **Windows and Linux:** the plugin with an action handler, unchanged.
-//!   Windows waits on a channel (no polling) while the toast is on screen;
+//! - **Windows and Linux:** the plugin with an action handler, except the
+//!   notifications with actions on Windows, which `win_toast.rs` shows with
+//!   a menu (card ux-138). For the plugin's, Windows waits on a channel (no polling) while the toast is on screen;
 //!   Linux listens on one D-Bus connection for all notifications.
 //!
 //! Nothing here logs titles, bodies or ids.
@@ -89,6 +90,10 @@ pub fn post(handle: &AppHandle, post: Post) {
     if mac::post(post.clone()) {
         return;
     }
+    #[cfg(target_os = "windows")]
+    if post.category.is_some() && windows_menu(handle, &post) {
+        return;
+    }
     let builder = handle
         .notification()
         .builder()
@@ -108,6 +113,36 @@ pub fn post(handle: &AppHandle, post: Post) {
         builder
     };
     let _ = builder.show();
+}
+
+/// Shows an event reminder with its snooze times in a menu; `false` when
+/// the system refused it, and the plugin's buttons are the fallback.
+#[cfg(target_os = "windows")]
+fn windows_menu(handle: &AppHandle, post: &Post) -> bool {
+    // PowerShell's id: an app that is not installed has none of its own that
+    // Windows knows. The plugin chooses in the same way.
+    const NOT_INSTALLED: &str =
+        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
+    let built_here = tauri::utils::platform::current_exe().is_ok_and(|exe| {
+        exe.parent()
+            .is_some_and(|dir| dir.ends_with(r"target\debug") || dir.ends_with(r"target\release"))
+    });
+    let app_id = if built_here {
+        NOT_INSTALLED
+    } else {
+        handle.config().identifier.as_str()
+    };
+    let xml = crate::win_toast::xml(
+        &post.title,
+        &post.body,
+        crate::reminders::MENU,
+        crate::reminders::DISMISS,
+    );
+    let (handle, extra) = (handle.clone(), post.extra.clone().into_iter().collect());
+    crate::win_toast::show(app_id, &xml, TAP, move |action| {
+        respond(&handle, action, &extra);
+    })
+    .is_ok()
 }
 
 /// Asks for the notification permission now, once per run, instead of just
