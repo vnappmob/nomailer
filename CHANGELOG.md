@@ -4,6 +4,8 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-23
+
 ### Fixed
 
 - **Windows: the snooze times of an event notification can be read.** Its buttons were cut to "Snooze" without the time. The times are now in a menu, with the buttons Snooze and Dismiss below it.

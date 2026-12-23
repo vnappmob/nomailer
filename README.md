@@ -19,7 +19,7 @@
   <img src="docs/images/mail-light.png" alt="The mail module: folder pane, message list and reading pane" width="900">
 </p>
 
-> **Status: release 0.1.36. macOS is the supported platform; the Windows and Linux builds are previews: the Windows build has had light use on one computer, the Linux build has not been tested.** The mail MVP and most of the migration and familiar-workflow items are built, and the calendar, contacts, IMAP, POP3 and web client are well under way. The first public release was 0.1.1 (D54). See the [roadmap](docs/03-roadmap.md) for the status of each item; dates are targets and will change. Screenshots on this page show the UI with synthetic data.
+> **Status: release 0.1.37. macOS is the supported platform; the Windows and Linux builds are previews: the Windows build has had light use on one computer, the Linux build has not been tested.** The mail MVP and most of the migration and familiar-workflow items are built, and the calendar, contacts, IMAP, POP3 and web client are well under way. The first public release was 0.1.1 (D54). See the [roadmap](docs/03-roadmap.md) for the status of each item; dates are targets and will change. Screenshots on this page show the UI with synthetic data.
 
 ## 📸 Screenshots
 
