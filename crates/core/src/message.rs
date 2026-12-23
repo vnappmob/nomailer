@@ -109,9 +109,12 @@ pub fn identity(raw: &[u8]) -> (Option<String>, Option<i64>) {
 }
 
 /// The `Message-ID`s of the message this one answers or forwards, without
-/// angle brackets (card ux-134, D116): every id of `In-Reply-To`, else the
-/// last one of `References`, which is all NoMailer writes in a forward.
-/// Empty when it names none; `None` when `raw` cannot be read.
+/// angle brackets (card ux-134, D116): every id of `In-Reply-To`, else, in a
+/// forward, the last one of `References`, as NoMailer writes it. `None` when
+/// that is in doubt: no such header, an id that readers may take for
+/// another, or `References` alone in a message whose subject does not start
+/// with `Fwd:` or `Fw:`. A reply has `References` alone when its original
+/// had no id, and they are then the original's own (RFC 5322, 3.6.4).
 #[must_use]
 pub fn answered(raw: &[u8]) -> Option<Vec<String>> {
     let message = MessageParser::default().parse(raw)?;
@@ -119,14 +122,22 @@ pub fn answered(raw: &[u8]) -> Option<Vec<String>> {
         .in_reply_to()
         .map(|list| list.iter().map(str::to_owned).collect())
         .unwrap_or_default();
-    if ids.is_empty() {
-        ids.extend(
-            message
-                .references()
-                .and_then(|list| list.iter().last().map(str::to_owned)),
-        );
+    if ids.is_empty() && !message.headers().contains("In-Reply-To") {
+        let subject = message.subject().unwrap_or_default().trim_start();
+        let forward = ["fwd:", "fw:"].iter().any(|p| {
+            subject
+                .get(..p.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(p))
+        });
+        if forward {
+            ids.extend(
+                message
+                    .references()
+                    .and_then(|list| list.iter().last().map(str::to_owned)),
+            );
+        }
     }
-    Some(ids)
+    (!ids.is_empty() && ids.iter().all(|id| crate::mime::is_plain_id(id))).then_some(ids)
 }
 
 /// Like [`render`]; with `allow_images` the HTTPS images of the message are
@@ -993,6 +1004,32 @@ mod tests {
         );
         assert!(!clean.contains("Newsletter title"), "{clean}");
         assert!(clean.contains("Body text"), "{clean}");
+    }
+
+    #[test]
+    fn the_answered_message_is_named_only_without_doubt() {
+        let ids = |h: &str| answered(format!("{h}\r\nHi\r\n").as_bytes());
+        let some = |v: &[&str]| Some(v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            ids("In-Reply-To: <a@x.test>\r\nReferences: <b@x.test>\r\n"),
+            some(&["a@x.test"])
+        );
+        assert_eq!(
+            ids("Subject: Fwd: Hi\r\nReferences: <b@x.test> <c@x.test>\r\n"),
+            some(&["c@x.test"])
+        );
+        assert_eq!(
+            ids("Subject: FW: Hi\r\nReferences: <c@x.test>\r\n"),
+            some(&["c@x.test"])
+        );
+        // A reply without In-Reply-To answers a message without an id; its
+        // References are that message's own (RFC 5322, 3.6.4).
+        assert_eq!(
+            ids("Subject: Re: Fwd: Hi\r\nReferences: <c@x.test>\r\n"),
+            None
+        );
+        assert_eq!(ids("Subject: Hi\r\n"), None);
+        assert_eq!(ids("In-Reply-To: <a b@x.test>\r\n"), None);
     }
 
     #[test]

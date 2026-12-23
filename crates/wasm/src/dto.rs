@@ -660,7 +660,8 @@ impl From<Draft> for DraftDto {
             bcc: format_addresses(&d.content.bcc),
             subject: d.content.subject,
             body_html: d.content.body_html,
-            is_reply: d.quote.is_some() || !d.references.is_empty(),
+            // An original without a usable id leaves no references (D116).
+            is_reply: d.quote.is_some() || !d.references.is_empty() || d.source.is_some(),
             quote_editable: d
                 .quote
                 .as_ref()

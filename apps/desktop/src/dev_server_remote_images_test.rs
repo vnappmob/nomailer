@@ -125,7 +125,8 @@ fn dev_server_remote_images() {
                 let want = match key.as_str() {
                     "inbox" => (ImageDecision::Blocked, ImageDecision::Allowed),
                     "junk" => (ImageDecision::Junk, ImageDecision::Junk),
-                    _ => (ImageDecision::Allowed, ImageDecision::Allowed),
+                    // Names no original (D116); the trust list is not asked.
+                    _ => (ImageDecision::Blocked, ImageDecision::Blocked),
                 };
                 if (first.images, trusted.images) != want {
                     problems.push(format!("{key}: decisions {:?}", (first.images, trusted.images)));
@@ -142,11 +143,11 @@ fn dev_server_remote_images() {
                     problems.push(format!("{key}: loaded under Never load"));
                 }
                 // Show images on the Inbox message is remembered for it.
-                if key == "inbox" {
+                if key != "junk" {
                     open(&ask, true)?;
                     let again = open(&ask, false)?;
                     if again.images != ImageDecision::Allowed {
-                        problems.push("inbox: Show images was not remembered".into());
+                        problems.push(format!("{key}: Show images was not remembered"));
                     }
                 }
             }

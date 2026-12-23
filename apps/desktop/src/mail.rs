@@ -2296,12 +2296,13 @@ pub(crate) fn draft_pictures_allowed(
     )
 }
 
-/// The decision for a message in Sent or Drafts that answers or forwards
-/// another one (D116): it carries the other's remote pictures, so they are
-/// shown only where the other's are, or after Show images on this copy
-/// (`show_now`). An original in Junk, not stored or not known blocks them,
-/// under any policy. `None` for every other message, which D52 decides.
-/// `raw` is the message when the caller holds it; `seen` ends a circle.
+/// The decision for a message in Sent or Drafts (D116). It may carry the
+/// remote pictures of a message it answers or forwards, so under `ask` they
+/// load on their own only when that message is named without doubt, stored,
+/// and allowed itself; else after Show images on this copy (`show_now`).
+/// `always` holds here too, except for an original known to be in Junk.
+/// `None` for a message in another folder, which D52 decides. `raw` is the
+/// message when the caller holds it; `seen` ends a circle.
 fn own_decision(
     store: &impl Store,
     settings: &crate::config::Stored,
@@ -2315,30 +2316,26 @@ fn own_decision(
     if place.junk || !place.own {
         return Ok(None);
     }
+    // What holds while nothing is known about the original.
+    let unknown = match settings.remote_images {
+        RemoteImages::Block => return Ok(Some(ImageDecision::Blocked)),
+        _ if show_now => return Ok(Some(ImageDecision::Allowed)),
+        RemoteImages::Always => ImageDecision::Allowed,
+        RemoteImages::Ask => ImageDecision::Blocked,
+    };
     let stored = match raw {
         Some(_) => None,
         None => store.raw_body(email)?,
     };
-    // Without its headers nothing says what the message answers.
     let originals = raw
         .or(stored.as_deref())
         .and_then(nomailer_core::message::answered);
-    if originals.as_ref().is_some_and(Vec::is_empty) {
-        return Ok(None);
-    }
-    if settings.remote_images == RemoteImages::Block {
-        return Ok(Some(ImageDecision::Blocked));
-    }
-    if show_now {
-        return Ok(Some(ImageDecision::Allowed));
-    }
-    let blocked = Ok(Some(ImageDecision::Blocked));
-    let (Some(originals), true) = (originals, seen.insert(email)) else {
-        return blocked;
+    let (Some(originals), Some(locator), true) =
+        (originals, store.email_locator(email)?, seen.insert(email))
+    else {
+        return Ok(Some(unknown));
     };
-    let Some(locator) = store.email_locator(email)? else {
-        return blocked;
-    };
+    let mut decision = ImageDecision::Allowed;
     for id in originals {
         let lookup = nomailer_core::shell::persistence::ThreadingLookup {
             ids: vec![id.clone()],
@@ -2352,15 +2349,15 @@ fn own_decision(
             }
             // Anyone can repeat a `Message-ID`: every copy must allow it.
             if stored_decision(store, settings, row.email, seen)? != ImageDecision::Allowed {
-                return blocked;
+                return Ok(Some(ImageDecision::Blocked));
             }
             found = true;
         }
         if !found {
-            return blocked;
+            decision = unknown;
         }
     }
-    Ok(Some(ImageDecision::Allowed))
+    Ok(Some(decision))
 }
 
 /// The remote-image decision for a stored message, as the reading pane
@@ -2633,8 +2630,8 @@ mod tests {
 
     /// "Show images" on one message stays in effect when it is opened again,
     /// and only for that message.
-    /// D52: Junk never loads remote images, Sent and Drafts load them under
-    /// `ask`, by the roles of the mailboxes the email is in.
+    /// D52: Junk never loads remote images, by the role of the mailbox the
+    /// email is in; Sent and Drafts follow D116.
     #[test]
     fn the_folder_of_a_message_decides_its_images() {
         use crate::config::ImageDecision;
@@ -2728,9 +2725,9 @@ mod tests {
         let junk = open(&trusted, "j", true);
         assert_eq!(junk.images, ImageDecision::Junk);
         assert_eq!(junk.message.blocked_remote, 1);
-        // Sent and Drafts: loaded under ask.
-        assert_eq!(open(&ask, "s", false).images, ImageDecision::Allowed);
-        assert_eq!(open(&ask, "d", false).images, ImageDecision::Allowed);
+        // Sent and Drafts: not on their own, since these name no original (D116).
+        assert_eq!(open(&ask, "s", false).images, ImageDecision::Blocked);
+        assert_eq!(open(&ask, "d", false).images, ImageDecision::Blocked);
 
         // The composer follows the same decision for the message a draft
         // forwards, each time it is opened (card ux-134, D115).
@@ -2755,7 +2752,7 @@ mod tests {
         // An original in Sent whose headers are not stored may itself be a
         // reply that carries pictures (D116).
         assert!(!allowed(&ask, &sent));
-        store.set_raw_body(id("s"), raw, 0).unwrap();
+        store.show_images(id("s")).unwrap();
         assert!(allowed(&ask, &sent));
         let always = crate::config::Stored {
             remote_images: crate::config::RemoteImages::Always,
@@ -2813,9 +2810,14 @@ mod tests {
         store.replace_mailboxes(account, &roles).unwrap();
         // Stores a message with its body, as after it was opened once.
         let put = |id: &str, folder: &str, from: &str, headers: &str| {
+            let subject = if headers.contains("Subject:") {
+                ""
+            } else {
+                "Subject: Hi\r\n"
+            };
             let raw = format!(
                 "From: {from}\r\nTo: a@example.test\r\nMessage-ID: <{id}@example.test>\r\n{headers}\
-                 Subject: Hi\r\nContent-Type: text/html\r\n\r\n\
+                 {subject}Content-Type: text/html\r\n\r\n\
                  <p>Hi</p><img src=\"https://img.example.test/a.png\">"
             );
             let summary = EmailSummary {
@@ -2852,8 +2854,9 @@ mod tests {
                 "In-Reply-To: <{to}@example.test>\r\nReferences: <x@example.test> <{to}@example.test>\r\n"
             )
         };
-        let forward =
-            |of: &str| format!("References: <in-ok@example.test> <{of}@example.test>\r\n");
+        let forward = |of: &str| {
+            format!("Subject: Fwd: Hi\r\nReferences: <in-ok@example.test> <{of}@example.test>\r\n")
+        };
         let (blocked, _) = put("in-new", "in", "news@shop.example.test", "");
         put("in-ok", "in", "friend@known.example.test", "");
         put("in-junk", "junk", "friend@known.example.test", "");
@@ -2890,12 +2893,21 @@ mod tests {
                 assert_eq!(open(&always, &of_new, false), ImageDecision::Allowed);
                 assert_eq!(open(&ask, &of_ok, false), ImageDecision::Allowed);
                 assert_eq!(open(&never, &of_ok, false), ImageDecision::Blocked);
+                // Always is the user's choice for everything but known junk.
+                assert_eq!(open(&always, &of_junk, false), ImageDecision::Blocked);
+                assert_eq!(open(&always, &of_gone, false), ImageDecision::Allowed);
                 for m in [&of_junk, &of_gone] {
                     assert_eq!(open(&ask, m, false), ImageDecision::Blocked);
-                    assert_eq!(open(&always, m, false), ImageDecision::Blocked);
                     assert_eq!(open(&never, m, true), ImageDecision::Blocked);
                 }
             }
+            // Nothing says what this one carries.
+            let fresh = own(folder, "");
+            assert_eq!(open(&ask, &fresh, false), ImageDecision::Blocked);
+            assert_eq!(open(&always, &fresh, false), ImageDecision::Allowed);
+            assert_eq!(open(&never, &fresh, true), ImageDecision::Blocked);
+            assert_eq!(open(&ask, &fresh, true), ImageDecision::Allowed);
+            assert_eq!(open(&ask, &fresh, false), ImageDecision::Allowed);
         }
         // A reply to one's own message follows the chain to the first original.
         let second = own("sent", &reply("own1"));
@@ -2904,12 +2916,61 @@ mod tests {
         let shown = own("sent", &reply("in-junk"));
         assert_eq!(open(&ask, &shown, true), ImageDecision::Allowed);
         assert_eq!(open(&ask, &shown, false), ImageDecision::Allowed);
-        // Two copies that name each other, and one that names no original.
+        // Two copies that name each other.
         let circle = put("a", "sent", me, &reply("b"));
         put("b", "sent", me, &reply("a"));
         assert_eq!(open(&ask, &circle, false), ImageDecision::Blocked);
-        let fresh = own("sent", "");
-        assert_eq!(open(&ask, &fresh, false), ImageDecision::Allowed);
+        // A hostile original whose headers name an allowed message.
+        for folder in ["in", "junk"] {
+            for (n, headers) in [
+                "Message-ID: <e@evil.test>\r\nReferences: <e@evil.test> <in-ok@example.test>\r\n",
+                "Message-ID: <in- ok@example.test>\r\n",
+                "Message-ID: <in-\u{1}ok@example.test>\r\n",
+                "Message-ID: <>\r\nReferences: <in-ok@example.test>\r\n",
+                "In-Reply-To: <in-ok@example.test>\r\n",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (original, _) = put(&format!("e{n}-{folder}"), folder, "x@evil.test", "");
+                let raw = format!("From: x@evil.test\r\n{headers}Subject: Hi\r\n\r\nHi\r\n");
+                for mode in [ReplyMode::Reply, ReplyMode::Forward] {
+                    let draft = queue::create_reply(
+                        &store,
+                        &OsRandom,
+                        &SystemClock,
+                        original,
+                        raw.as_bytes(),
+                        mode,
+                    )
+                    .unwrap();
+                    let draft = store.draft(draft).unwrap().unwrap();
+                    let list = |ids: &[String]| {
+                        ids.iter()
+                            .map(|i| format!("<{i}>"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let mut written = format!("Subject: {}\r\n", draft.content.subject);
+                    for (name, ids) in [
+                        ("In-Reply-To", &draft.in_reply_to),
+                        ("References", &draft.references),
+                    ] {
+                        if !ids.is_empty() {
+                            written.push_str(&format!("{name}: {}\r\n", list(ids)));
+                        }
+                    }
+                    for own_folder in ["sent", "drafts"] {
+                        let copy = own(own_folder, &written);
+                        assert_eq!(
+                            open(&ask, &copy, false),
+                            ImageDecision::Blocked,
+                            "{headers:?} {mode:?} {folder} {own_folder}"
+                        );
+                    }
+                }
+            }
+        }
         // The decision is taken when the message is shown.
         let late = own("sent", &forward("in-new"));
         assert_eq!(open(&ask, &late, false), ImageDecision::Blocked);

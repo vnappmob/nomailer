@@ -1600,11 +1600,14 @@ pub fn reply_seed(raw: &[u8], mode: ReplyMode, own: &[String]) -> Option<ReplySe
             .map(|list| list.iter().map(str::to_owned).collect())
             .unwrap_or_default();
     }
-    let message_id = message.message_id().map(str::to_owned);
-    if let Some(id) = &message_id
-        && !references.contains(id)
-    {
-        references.push(id.clone());
+    // The last reference names the message this one carries (D116), whatever
+    // the original's own headers list. An original without a usable id gets
+    // no reference at all: its own would name somebody else's message.
+    let message_id = usable_message_id(&message);
+    references.retain(|id| crate::mime::is_plain_id(id) && message_id.as_ref() != Some(id));
+    match &message_id {
+        Some(id) => references.push(id.clone()),
+        None => references.clear(),
     }
 
     let own: HashSet<String> = own.iter().map(|a| a.to_ascii_lowercase()).collect();
@@ -1670,6 +1673,19 @@ pub fn reply_seed(raw: &[u8], mode: ReplyMode, own: &[String]) -> Option<ReplySe
         references,
         original,
     })
+}
+
+/// The `Message-ID` of an original when it has exactly one, written as one id
+/// in angle brackets that needs no normalizing (card ux-134, D116).
+fn usable_message_id(message: &mail_parser::Message<'_>) -> Option<String> {
+    let headers = message.headers();
+    let mut fields = headers.all("Message-ID");
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return None;
+    };
+    let value = std::str::from_utf8(field.raw_value()).ok()?.trim();
+    let id = value.strip_prefix('<')?.strip_suffix('>')?;
+    crate::mime::is_plain_id(id).then(|| id.to_owned())
 }
 
 fn is_html_part(message: &mail_parser::Message<'_>) -> bool {
@@ -1814,6 +1830,50 @@ mod tests {
         --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nLine one\r\n\r\nLine <two>\r\n\
         --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
         <p onclick=\"x()\">Line one</p><img src=\"https://t.example.net/p.gif\"><script>bad()</script>\r\n--b--\r\n";
+
+    /// A reply or forward names the message it carries, whatever that
+    /// message's own headers hold (card ux-134, D116).
+    #[test]
+    fn a_hostile_original_cannot_name_another_message() {
+        let ids = |headers: &str, mode| {
+            let raw = format!(
+                "From: x@evil.example\r\nSubject: Hi\r\n{headers}Content-Type: text/plain\r\n\r\nHi\r\n"
+            );
+            let seed = reply_seed(raw.as_bytes(), mode, &[]).unwrap();
+            (seed.in_reply_to, seed.references)
+        };
+        let mine = "References: <mine@own.example>\r\n";
+        for mode in [ReplyMode::Reply, ReplyMode::ReplyAll, ReplyMode::Forward] {
+            // Already listed: still the last one.
+            let (answers, chain) = ids(
+                "Message-ID: <e3@evil.example>\r\nReferences: <e3@evil.example> <mine@own.example>\r\n",
+                mode,
+            );
+            assert_eq!(chain, ["mine@own.example", "e3@evil.example"]);
+            let reply = mode != ReplyMode::Forward;
+            assert_eq!(answers.is_empty(), !reply);
+            // No id that can be written as it is: no reference at all.
+            for id in [
+                "",
+                "Message-ID: <>\r\n",
+                "Message-ID: <mi ne@own.example>\r\n",
+                "Message-ID: <mi\u{1}ne@own.example>\r\n",
+                "Message-ID: <mi\r\n ne@own.example>\r\n",
+                "Message-ID: <mine(x)@own.example>\r\n",
+                "Message-ID: <<mine@own.example>\r\n",
+                "Message-ID: <mine@own.example> <e@evil.example>\r\n",
+                "Message-ID: <mine@own.example>\r\nMessage-ID: <e@evil.example>\r\n",
+            ] {
+                for chain in ["", mine, "In-Reply-To: <mine@own.example>\r\n"] {
+                    assert_eq!(
+                        ids(&format!("{id}{chain}"), mode),
+                        (Vec::new(), Vec::new()),
+                        "{id:?} {chain:?} {mode:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn reply_threads_and_quotes_sanitized_original() {
