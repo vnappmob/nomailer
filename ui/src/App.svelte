@@ -4353,7 +4353,8 @@
     else if (e.type === "leave") dropOver = false;
     else if (e.type === "opened") {
       dropOver = false;
-      showEml(e.file);
+      // A message file dropped while composing is attached to the draft (card ux-92).
+      if (!composing) showEml(e.file);
     } else {
       dropOver = false;
       // A picture dropped on the composer is the composer's (card ux-30).
