@@ -694,7 +694,12 @@
 
   /** Pictures the desktop shell reports as dropped (card ux-30); see `onPictureDrop`. */
   function pictureDrop(event: PictureDropEvent) {
-    if (event.type === "leave") {
+    if (event.type === "attached") {
+      // Comes after the drop's other files, so what they reported stays.
+      if (event.attachments.length > 0) attachments = event.attachments;
+      const failed = event.failed.filter((reason) => !error?.includes(reason));
+      if (failed.length > 0) error = [error, ...failed].filter(Boolean).join(" ");
+    } else if (event.type === "leave") {
       dropping = false;
       droppingFiles = false;
     } else if (event.type === "over") {
@@ -721,7 +726,7 @@
   onMount(() => {
     if (openTemplates) void openTemplateMenu("template");
     bridge
-      .onPictureDrop(pictureDrop)
+      .onPictureDrop(pictureDrop, () => draftId)
       .then((stop) => (unmounted ? stop() : (stopPictureDrop = stop)))
       .catch(() => {});
     bridge

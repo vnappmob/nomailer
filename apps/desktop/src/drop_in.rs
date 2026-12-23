@@ -11,7 +11,8 @@
 //! or WebP picture are read, up to a size limit. Any other file dropped on a
 //! composer becomes an attachment of its draft through the same record: the
 //! shell reads it itself and the page receives only the draft's attachment
-//! list, with the same size limit as for attached files.
+//! list, with the same size limit as for attached files. So does a file named
+//! like a picture whose content is not one of these types (card ux-135).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -51,22 +52,33 @@ impl Dropped {
     /// Takes `path` out of the window's recorded drop; false when it is not
     /// there (never dropped, already taken, or the drop is older than the limit).
     pub fn take(&self, window: &str, path: &Path, now: Instant) -> bool {
-        let Ok(mut map) = self.by_window.lock() else {
-            return false;
-        };
-        let Some((at, paths)) = map.get_mut(window) else {
-            return false;
-        };
-        if now.saturating_duration_since(*at) > DROP_TTL {
+        self.take_from(window, path, now).is_some()
+    }
+
+    /// Like [`Self::take`], answering when the drop was made, for
+    /// [`Self::give_back`].
+    fn take_from(&self, window: &str, path: &Path, now: Instant) -> Option<Instant> {
+        let mut map = self.by_window.lock().ok()?;
+        let (at, paths) = map.get_mut(window)?;
+        let at = *at;
+        if now.saturating_duration_since(at) > DROP_TTL {
             map.remove(window);
-            return false;
+            return None;
         }
-        match paths.iter().position(|p| p == path) {
-            Some(i) => {
-                paths.swap_remove(i);
-                true
-            }
-            None => false,
+        let i = paths.iter().position(|p| p == path)?;
+        paths.swap_remove(i);
+        Some(at)
+    }
+
+    /// Puts back a path taken from the drop made at `at`, so that a file
+    /// refused as a picture can still be attached (card ux-135). The drop
+    /// keeps its age, and a newer drop on the window does not gain the path.
+    fn give_back(&self, window: &str, path: &Path, at: Instant) {
+        if let Ok(mut map) = self.by_window.lock()
+            && let Some((current, paths)) = map.get_mut(window)
+            && *current == at
+        {
+            paths.push(path.to_owned());
         }
     }
 }
@@ -115,18 +127,27 @@ fn read_picture(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// The bytes of a picture the user dropped on this window: only a path of the
-/// window's latest drop, once, within 30 seconds (see the module comment).
+/// window's latest drop, once, within 30 seconds (see the module comment). A
+/// file refused as a picture has given the page nothing, so its path stays in
+/// the drop for `attach_dropped_file`.
 #[tauri::command]
 pub async fn read_dropped_picture(
     window: tauri::Window,
     dropped: tauri::State<'_, Dropped>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
-    if !dropped.take(window.label(), Path::new(&path), Instant::now()) {
+    let path = PathBuf::from(path);
+    let Some(at) = dropped.take_from(window.label(), &path, Instant::now()) else {
         return Err("That file was not dropped on this window.".to_owned());
+    };
+    let picture = path.clone();
+    match blocking(move || read_picture(&picture)).await {
+        Ok(bytes) => Ok(tauri::ipc::Response::new(bytes)),
+        Err(refused) => {
+            dropped.give_back(window.label(), &path, at);
+            Err(refused)
+        }
     }
-    let bytes = blocking(move || read_picture(Path::new(&path))).await?;
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// The most a dropped file may be, whatever limit the server states.
@@ -253,6 +274,65 @@ mod tests {
         d.record("main", std::slice::from_ref(&a), t0);
         d.record("main", &[PathBuf::from("/x/c.png")], t0);
         assert!(!d.take("main", &a, t0), "replaced by the newer drop");
+    }
+
+    #[test]
+    fn every_window_with_a_composer_may_attach_files() {
+        for (window, text) in [
+            ("main", include_str!("../capabilities/main.json")),
+            ("composer", include_str!("../capabilities/composer.json")),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+            let granted = capability["permissions"].as_array().unwrap();
+            for command in [
+                "allow-attach-files",
+                "allow-attach-image",
+                "allow-attach-pasted-file",
+                "allow-attach-dropped-file",
+                "allow-read-dropped-picture",
+            ] {
+                assert!(granted.iter().any(|p| p == command), "{window}: {command}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_picture_can_be_taken_once_more_from_the_same_drop() {
+        let d = Dropped::default();
+        let t0 = Instant::now();
+        let a = PathBuf::from("/x/a.jpg");
+        d.record("composer-1", std::slice::from_ref(&a), t0);
+        let at = d.take_from("composer-1", &a, t0).unwrap();
+        d.give_back("composer-1", &a, at);
+        assert!(!d.take("composer-2", &a, t0), "another window");
+        assert!(d.take("composer-1", &a, t0 + Duration::from_secs(29)));
+        assert!(!d.take("composer-1", &a, t0), "once only");
+
+        d.give_back("composer-1", &a, at);
+        assert!(
+            !d.take("composer-1", &a, t0 + Duration::from_secs(31)),
+            "the drop keeps its age"
+        );
+
+        d.record(
+            "composer-1",
+            &[PathBuf::from("/x/b.jpg")],
+            t0 + Duration::from_secs(1),
+        );
+        d.give_back("composer-1", &a, at);
+        assert!(
+            !d.take("composer-1", &a, t0),
+            "a newer drop does not gain it"
+        );
+    }
+
+    #[test]
+    fn a_picture_of_another_type_under_a_jpg_name_is_refused_and_attached() {
+        // JPEG XL's first bytes, as in a file saved as .jpg.
+        let path = temp("photo.jpg", &[0xff, 0x0a, 0x7a, 0x1f, 0, 0]);
+        assert!(read_picture(&path).is_err());
+        let (name, bytes) = read_attachment(&path, 0, 1000).unwrap();
+        assert_eq!((name.as_str(), bytes.len()), ("photo.jpg", 6));
     }
 
     #[test]

@@ -7,6 +7,9 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Pictures stay in mail you forward or reply to.** Pictures that a message loads from the internet were missing from the copy your recipients got. They are now sent along as links, as in the original; tracking pixels are not. While you write, a picture you have not allowed shows as an "image blocked" box and nothing is loaded.
+- **A dropped picture is never ignored.** A file named like a picture but saved in another format, such as JPEG XL under the name `.jpg`, did nothing when dropped on a new message; it is now attached.
+- **Files dropped on or pasted into a message you write in the main window are attached.** It worked only in a separate message window.
+- **Windows: a dropped picture that is attached shows its file name** instead of its whole path.
 
 ## [0.1.35] - 2026-12-23
 

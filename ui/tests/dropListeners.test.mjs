@@ -118,6 +118,7 @@ test("pictures dropped on a composer arrive as File objects through read_dropped
   await pictureDrops(
     h.deps("composer-1", { scoped: true, invoke: ok(new Uint8Array([1, 2, 3]).buffer) }),
     (e) => events.push(e),
+    () => 1,
   );
   await h.emit("composer-1", "tauri://drag-drop", { paths: ["/x/p.png", "/x/a.pdf"], position: { x: 4, y: 5 } });
   assert.deepEqual(h.calls.map((c) => [c.command, c.args.path]), [["read_dropped_picture", "/x/p.png"]]);
@@ -125,4 +126,71 @@ test("pictures dropped on a composer arrive as File objects through read_dropped
   assert.equal(events[0].files[0].name, "p.png");
   assert.equal(events[0].files[0].type, "image/png");
   assert.deepEqual([events[0].x, events[0].y], [4, 5]);
+});
+
+/** A shell that reads only `/x/real.jpg` as a picture and keeps a draft's attachments. */
+function shell(tooLarge = []) {
+  const list = [];
+  return (command, { path }) => {
+    if (command === "read_dropped_picture") {
+      return path === "/x/real.jpg"
+        ? Promise.resolve(new Uint8Array([1]).buffer)
+        : Promise.reject(new Error("The file is not a PNG, JPEG, GIF or WebP picture."));
+    }
+    const name = path.slice(3);
+    if (tooLarge.includes(name)) return Promise.reject(new Error(`${name} is too large.`));
+    list.push({ id: list.length + 1, name });
+    return Promise.resolve([...list]);
+  };
+}
+
+async function dropOnComposer(paths, invoke) {
+  const h = hub();
+  const events = [];
+  const deps = h.deps("composer-1", { scoped: true, invoke });
+  await pictureDrops(deps, (e) => events.push(e), () => 42);
+  await attachmentDrops(deps, (e) => events.push(e), () => 42);
+  await h.emit("composer-1", "tauri://drag-drop", { paths, position: { x: 4, y: 5 } });
+  return { events, calls: h.calls };
+}
+
+test("a file named like a picture that is another format is attached (card ux-135)", async () => {
+  const { events, calls } = await dropOnComposer(["/x/jxl.jpg"], shell());
+  assert.deepEqual(
+    calls.map((c) => [c.command, c.args.path, c.args.draftId]),
+    [
+      ["read_dropped_picture", "/x/jxl.jpg", undefined],
+      ["attach_dropped_file", "/x/jxl.jpg", 42],
+    ],
+  );
+  assert.deepEqual(
+    events.filter((e) => e.type === "attached"),
+    [{ type: "attached", attachments: [{ id: 1, name: "jxl.jpg" }], failed: [] }],
+  );
+  assert.ok(!JSON.stringify(events).includes("/x/"), "no path reaches the page");
+});
+
+test("the reason is reported when a refused picture cannot be attached either", async () => {
+  const { events } = await dropOnComposer(["/x/jxl.jpg"], shell(["jxl.jpg"]));
+  assert.deepEqual(
+    events.filter((e) => e.type === "attached"),
+    [{ type: "attached", attachments: [], failed: ["jxl.jpg is too large."] }],
+  );
+});
+
+test("a mixed drop places the real picture and attaches the rest, the last list complete", async () => {
+  const { events } = await dropOnComposer(["/x/real.jpg", "/x/jxl.jpg", "/x/a.pdf"], shell());
+  const dropped = events.filter((e) => e.type === "dropped");
+  assert.deepEqual(dropped.map((e) => e.files.map((f) => f.name)), [["real.jpg"]]);
+  const lists = events.filter((e) => e.type === "attached").map((e) => e.attachments.length);
+  assert.equal(lists.at(-1), 2);
+});
+
+test("a picture dropped on Windows keeps its file name only", async () => {
+  const h = hub();
+  const events = [];
+  const deps = { ...h.deps("composer-1", { scoped: true, invoke: ok(new Uint8Array([1]).buffer) }), mac: () => false };
+  await pictureDrops(deps, (e) => events.push(e), () => 1);
+  await h.emit("composer-1", "tauri://drag-drop", { paths: ["C:\\Pictures\\p.png"], position: { x: 0, y: 0 } });
+  assert.equal(events[0].files[0].name, "p.png");
 });
