@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 # HTML sanitizing for mail bodies (invariant 7).
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 # MIME parsing of raw messages; full_encoding decodes legacy charsets.
 mail-parser = { version = "1.0.1", features = ["full_encoding"] }
 # Legacy encodings of imported .vcf and CSV files; already in the tree
