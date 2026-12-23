@@ -9,15 +9,65 @@
 import { NodeSelection } from "@tiptap/pm/state";
 import { dragSize, HANDLES, pictureLabel, type Handle, type PictureSize } from "./composerFormat.ts";
 import { DATA_PICTURE, Picture } from "./extensions.ts";
+import { originalAddress } from "./originalPictures.ts";
 
 /** The natural size of a loaded picture; its shown size until it has loaded. */
 export function naturalSize(img: HTMLImageElement): PictureSize {
   return img.naturalWidth > 0 ? { width: img.naturalWidth, height: img.naturalHeight } : { width: img.clientWidth, height: img.clientHeight };
 }
 
-export const ResizablePicture = Picture.extend({
+/**
+ * The box in place of a remote picture of the original that may not be loaded
+ * (card ux-134, D115): the size the picture declares, no resize handles.
+ */
+function blockedBox(attrs: Record<string, unknown>): HTMLElement {
+  const box = document.createElement("span");
+  box.className = "nm-picture-blocked";
+  const size = (key: string) => (typeof attrs[key] === "number" ? (attrs[key] as number) : null);
+  const width = size("width");
+  const height = size("height");
+  if (width !== null) box.style.width = `${width}px`;
+  if (height !== null) box.style.height = `${height}px`;
+  else if (width !== null && width < 34) box.style.height = `${width}px`;
+  // The words do not fit a box this small; its label still says them.
+  if ((width ?? 132) >= 80 && (height ?? 34) >= 16) box.textContent = "image blocked";
+  const alt = typeof attrs["alt"] === "string" ? attrs["alt"].trim() : "";
+  box.setAttribute("role", "img");
+  box.setAttribute("aria-label", alt === "" ? "Image blocked" : `Image blocked: ${alt}`);
+  if (alt !== "") box.title = alt;
+  return box;
+}
+
+export interface ResizablePictureOptions {
+  /** Load the remote pictures of the original; otherwise a box shows and nothing is requested. */
+  remotePictures: boolean;
+}
+
+export const ResizablePicture = Picture.extend<ResizablePictureOptions>({
+  addOptions() {
+    return { remotePictures: false };
+  },
   addNodeView() {
+    const remotePictures = this.options.remotePictures;
     return ({ node: initial, getPos, editor }) => {
+      if (initial.attrs["original"] && !remotePictures) {
+        let node = initial;
+        const dom = document.createElement("span");
+        dom.className = "nm-picture";
+        dom.append(blockedBox(node.attrs));
+        return {
+          dom,
+          update(next) {
+            if (next.type !== node.type || !next.attrs["original"]) return false;
+            node = next;
+            dom.replaceChildren(blockedBox(node.attrs));
+            return true;
+          },
+          selectNode: () => dom.classList.add("selected"),
+          deselectNode: () => dom.classList.remove("selected"),
+          ignoreMutation: () => true,
+        };
+      }
       let node = initial;
       const dom = document.createElement("span");
       dom.className = "nm-picture";
@@ -35,8 +85,14 @@ export const ResizablePicture = Picture.extend({
 
       function render() {
         const src = String(node.attrs["src"] ?? "");
-        // Only data: pictures enter the editor (the node's parse rule); nothing is ever fetched.
+        const original = remotePictures ? originalAddress((node.attrs["original"] as string | null) ?? null) : null;
+        // Only data: pictures and the original's own enter the editor (the
+        // node's parse rules); the latter are fetched only when allowed (D115).
         if (DATA_PICTURE.test(src)) img.src = src;
+        else if (original) {
+          img.referrerPolicy = "no-referrer";
+          if (img.getAttribute("src") !== original) img.src = original;
+        }
         else img.removeAttribute("src");
         const alt = node.attrs["alt"];
         if (typeof alt === "string") img.alt = alt;
@@ -100,7 +156,7 @@ export const ResizablePicture = Picture.extend({
       return {
         dom,
         update(next) {
-          if (next.type !== node.type) return false;
+          if (next.type !== node.type || (next.attrs["original"] && !remotePictures)) return false;
           node = next;
           render();
           if (dom.classList.contains("selected")) showLabel();

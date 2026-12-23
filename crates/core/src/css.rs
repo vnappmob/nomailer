@@ -589,14 +589,8 @@ fn upgraded(value: &str) -> String {
     if value[start..].starts_with(['"', '\'']) {
         start += 1;
     }
-    let tail = &lower[start..];
-    if tail.starts_with("http://") {
-        format!("{}https://{}", &value[..start], &value[start + 7..])
-    } else if tail.starts_with("//") {
-        format!("{}https:{}", &value[..start], &value[start..])
-    } else {
-        value.to_owned()
-    }
+    crate::trackers::upgraded(&value[start..])
+        .map_or_else(|| value.to_owned(), |a| format!("{}{a}", &value[..start]))
 }
 
 /// A declaration value without what lies between each `url(` and the next
@@ -665,6 +659,7 @@ fn allowed_image(name: &str, lower: &str) -> bool {
         .unwrap_or(address);
     address.starts_with("https://")
         && address.len() > "https://".len()
+        && !crate::trackers::has_user_information(address)
         && !address
             .chars()
             .any(|c| c.is_whitespace() || "\"'()".contains(c))

@@ -102,7 +102,7 @@ impl RemoteImages {
 pub struct Placement {
     /// In a mailbox with the role Junk: never loaded.
     pub junk: bool,
-    /// In a mailbox with the role Sent or Drafts: loaded under `ask`.
+    /// In a mailbox with the role Sent or Drafts (D116).
     pub own: bool,
 }
 
@@ -124,8 +124,9 @@ pub fn domain_of(address: &str) -> Option<String> {
 
 /// Whether a message's remote images are loaded (card ux-45, D52). In
 /// order: Junk never; `block` never; `always` always; under `ask` the
-/// reader's choice for this message (`show_now`), a trusted address or
-/// domain, or a message in Sent or Drafts. Anything unknown means blocked.
+/// reader's choice for this message (`show_now`), or a trusted address or
+/// domain. Anything unknown means blocked. A message in Sent or Drafts is
+/// decided by `mail::own_decision` first (D116).
 pub fn decide_images(
     settings: &Stored,
     sender: Option<&str>,
@@ -140,7 +141,6 @@ pub fn decide_images(
         RemoteImages::Block => false,
         RemoteImages::Ask => {
             show_now
-                || place.own
                 || sender.is_some_and(|s| {
                     let s = s.trim();
                     settings
@@ -517,7 +517,7 @@ mod tests {
         };
         let known = Some("News@Harbor.example.test");
         let other = Some("x@example.test");
-        // Ask loads for trusted addresses and domains, on request, and in Sent/Drafts.
+        // Ask loads for trusted addresses and domains, and on request.
         assert_eq!(decide_images(&ask, known, none, false), Allowed);
         assert_eq!(
             decide_images(&ask, Some("deals@SHOP.example.test"), none, false),
@@ -535,7 +535,7 @@ mod tests {
         assert_eq!(decide_images(&ask, other, none, false), Blocked);
         assert_eq!(decide_images(&ask, None, none, false), Blocked);
         assert_eq!(decide_images(&ask, other, none, true), Allowed);
-        assert_eq!(decide_images(&ask, other, own, false), Allowed);
+        assert_eq!(decide_images(&ask, other, own, false), Blocked);
         // Junk wins over everything.
         assert_eq!(decide_images(&ask, known, junk, true), Junk);
         let always = Stored {

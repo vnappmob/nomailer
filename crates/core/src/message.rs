@@ -108,6 +108,38 @@ pub fn identity(raw: &[u8]) -> (Option<String>, Option<i64>) {
         })
 }
 
+/// The `Message-ID`s of the message this one answers or forwards, without
+/// angle brackets (card ux-134, D116): every id of `In-Reply-To`, else, in a
+/// forward, the last one of `References`, as NoMailer writes it. `None` when
+/// that is in doubt: no such header, an id that readers may take for
+/// another, or `References` alone in a message whose subject does not start
+/// with `Fwd:` or `Fw:`. A reply has `References` alone when its original
+/// had no id, and they are then the original's own (RFC 5322, 3.6.4).
+#[must_use]
+pub fn answered(raw: &[u8]) -> Option<Vec<String>> {
+    let message = MessageParser::default().parse(raw)?;
+    let mut ids: Vec<String> = message
+        .in_reply_to()
+        .map(|list| list.iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if ids.is_empty() && !message.headers().contains("In-Reply-To") {
+        let subject = message.subject().unwrap_or_default().trim_start();
+        let forward = ["fwd:", "fw:"].iter().any(|p| {
+            subject
+                .get(..p.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(p))
+        });
+        if forward {
+            ids.extend(
+                message
+                    .references()
+                    .and_then(|list| list.iter().last().map(str::to_owned)),
+            );
+        }
+    }
+    (!ids.is_empty() && ids.iter().all(|id| crate::mime::is_plain_id(id))).then_some(ids)
+}
+
 /// Like [`render`]; with `allow_images` the HTTPS images of the message are
 /// kept and the document's policy lets the frame fetch them. Remote content
 /// is blocked by default: every caller that does not hold an explicit
@@ -446,14 +478,25 @@ pub fn html_document_with(body: &str, allow_images: bool) -> String {
     framed(body, csp, FRAME_STYLE)
 }
 
-/// Like [`html_document`], with [`QUOTE_FRAME_STYLE`]: the document of the
-/// composer's quote frame. Remote images are never admitted there, and its
+/// Like [`html_document_with`], with [`QUOTE_FRAME_STYLE`]: the document of
+/// the composer's quote frame. Unless `allow_images` (the reader allowed the
+/// original's, D52), its policy admits no remote image and each remote
+/// picture is replaced by a drawn box (card ux-134, D115). Its
 /// links lead nowhere: the frame cannot show the warning before a
 /// suspicious link (card ux-101), and the original is there to be read and
 /// sent, not followed. What is sent keeps the addresses.
 #[must_use]
-pub fn quote_document(body: &str) -> String {
-    framed(&crate::links::inert(body), MESSAGE_CSP, QUOTE_FRAME_STYLE)
+pub fn quote_document(body: &str, allow_images: bool) -> String {
+    let body = crate::links::inert(body);
+    if allow_images {
+        framed(&body, MESSAGE_CSP_IMAGES, QUOTE_FRAME_STYLE)
+    } else {
+        framed(
+            &crate::compose::block_remote_pictures(&body),
+            MESSAGE_CSP,
+            QUOTE_FRAME_STYLE,
+        )
+    }
 }
 
 /// The frame's document. DNS prefetching is turned off so that the host
@@ -494,9 +537,13 @@ pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
 }
 
 /// The HTML body of a parsed message sanitized for the composer (card
-/// ux-91, D89): the reading pane's rules without remote content, its
-/// `cid:` pictures as `data:` URLs within the body's limits, as
-/// [`render`] shows them. The output is a fragment.
+/// ux-91, D89): the reading pane's rules with images allowed, so trackers
+/// are removed and remote pictures keep an `https:` address to be sent
+/// (card ux-134, D115); its `cid:` pictures as `data:` URLs within the
+/// body's limits, as [`render`] shows them. The output is a fragment. It
+/// is shown only through [`quote_document`], which blocks those pictures
+/// unless the reader allowed them, or
+/// [`crate::compose::sanitize_for_editor`].
 #[must_use]
 pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> String {
     let parts = if contains_ignore_case(html, "cid:") {
@@ -504,7 +551,7 @@ pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> Stri
     } else {
         Vec::new()
     };
-    sanitize_message(html, false, parts, None).html
+    sanitize_message(html, true, parts, None).html
 }
 
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
@@ -681,16 +728,18 @@ fn sanitize_message(
                         crate::trackers::add_shared(&in_filter_trackers, value);
                         return None;
                     }
-                    if lower.starts_with("data:image/")
-                        || (allow_images && lower.starts_with("https://"))
-                    {
-                        Some(value.into())
-                    } else if allow_images && lower.starts_with("http://") {
-                        // Upgraded, never loaded over plain HTTP (D52).
-                        let address = value.trim_start();
-                        Some(format!("https://{}", &address[7..]).into())
-                    } else if allow_images && lower.starts_with("//") {
-                        Some(format!("https:{}", value.trim_start()).into())
+                    if lower.starts_with("data:image/") {
+                        return Some(value.into());
+                    }
+                    // Without the white space a browser ignores, so what
+                    // reads the address later finds its scheme.
+                    let address = value.trim();
+                    // Upgraded, never loaded over plain HTTP (D52).
+                    let address = crate::trackers::upgraded(address)
+                        .or_else(|| lower.starts_with("https://").then(|| address.to_owned()))
+                        .filter(|a| allow_images && !crate::trackers::has_user_information(a));
+                    if let Some(address) = address {
+                        Some(address.into())
                     } else {
                         counter.fetch_add(1, Ordering::Relaxed);
                         None
@@ -960,6 +1009,32 @@ mod tests {
         );
         assert!(!clean.contains("Newsletter title"), "{clean}");
         assert!(clean.contains("Body text"), "{clean}");
+    }
+
+    #[test]
+    fn the_answered_message_is_named_only_without_doubt() {
+        let ids = |h: &str| answered(format!("{h}\r\nHi\r\n").as_bytes());
+        let some = |v: &[&str]| Some(v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            ids("In-Reply-To: <a@x.test>\r\nReferences: <b@x.test>\r\n"),
+            some(&["a@x.test"])
+        );
+        assert_eq!(
+            ids("Subject: Fwd: Hi\r\nReferences: <b@x.test> <c@x.test>\r\n"),
+            some(&["c@x.test"])
+        );
+        assert_eq!(
+            ids("Subject: FW: Hi\r\nReferences: <c@x.test>\r\n"),
+            some(&["c@x.test"])
+        );
+        // A reply without In-Reply-To answers a message without an id; its
+        // References are that message's own (RFC 5322, 3.6.4).
+        assert_eq!(
+            ids("Subject: Re: Fwd: Hi\r\nReferences: <c@x.test>\r\n"),
+            None
+        );
+        assert_eq!(ids("Subject: Hi\r\n"), None);
+        assert_eq!(ids("In-Reply-To: <a b@x.test>\r\n"), None);
     }
 
     #[test]
@@ -1374,7 +1449,7 @@ mod tests {
         for html in [
             html_document("<a href=\"https://tracker.example.test/\">x</a>"),
             html_document_with("<p>x</p>", true),
-            quote_document("<p>x</p>"),
+            quote_document("<p>x</p>", false),
         ] {
             let off = html
                 .find("<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">")
@@ -1392,7 +1467,7 @@ mod tests {
         for html in [
             html_document("<p>x</p>"),
             html_document_with("<img src=\"https://images.example.com/a.png\">", true),
-            quote_document("<p>x</p>"),
+            quote_document("<p>x</p>", false),
         ] {
             let meta = html
                 .find("<meta name=\"referrer\" content=\"no-referrer\">")
@@ -1475,14 +1550,27 @@ mod tests {
             body.contains("href=\"https://login.example.net/\""),
             "{body}"
         );
-        let html = quote_document(&body);
+        let html = quote_document(&body, false);
         assert!(!html.contains("href"), "{html}");
         assert!(html.contains("billing.example.com") && html.contains("News"));
     }
 
     #[test]
+    fn quote_document_loads_remote_pictures_only_when_allowed() {
+        let body = "<p style=\"background:url(https://img.example.test/bg.png)\">x</p>\
+             <img src=\"https://img.example.test/a.png\">";
+        let blocked = quote_document(body, false);
+        assert!(blocked.contains(MESSAGE_CSP));
+        assert!(!blocked.contains("img.example.test/a.png"), "{blocked}");
+        let allowed = quote_document(body, true);
+        assert!(allowed.contains(MESSAGE_CSP_IMAGES));
+        assert!(allowed.contains("src=\"https://img.example.test/a.png\""));
+        assert!(allowed.contains("content=\"no-referrer\""));
+    }
+
+    #[test]
     fn quote_document_uses_the_quote_style_and_the_strict_policy() {
-        let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>");
+        let html = quote_document("<style>body{margin:0}</style><p>Quoted</p>", false);
         assert!(html.contains(&format!("<style>{QUOTE_FRAME_STYLE}</style>")));
         assert!(!html.contains(FRAME_STYLE));
         assert!(html.contains(MESSAGE_CSP));

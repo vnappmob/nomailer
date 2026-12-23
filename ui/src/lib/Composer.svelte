@@ -745,6 +745,7 @@
       element: editorElement,
       onLink: openLinkDialog,
       content: draft.bodyHtml,
+      remotePictures: draft.showRemotePictures === true,
       // The webview's spell checker, in the language chosen in Settings (card p4-22).
       editorProps: {
         attributes: spellLanguage ? { spellcheck: "true", lang: spellLanguage } : { spellcheck: "true" },
@@ -1664,9 +1665,9 @@
   }
 
   /** The picture bar's place: above the picture, or below it when there is no room above; never over it. */
-  function pictureBarAt(img: HTMLImageElement): { left: number; top: number } {
+  function pictureBarAt(el: HTMLElement): { left: number; top: number } {
     void scrollTick;
-    const r = img.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
     const top = editorElement?.getBoundingClientRect().top ?? 0;
     return { left: r.left, top: r.top - 40 >= top ? r.top - 40 : r.bottom + 8 };
   }
@@ -1683,9 +1684,9 @@
     setPictureAttrsOf(editor, pos, change);
   }
 
-  function sizeItems(pic: { pos: number; img: HTMLImageElement }): EditorMenuItem[] {
-    const natural = naturalSize(pic.img);
-    const shown = { width: Math.round(pic.img.clientWidth), height: Math.round(pic.img.clientHeight) };
+  function sizeItems(pos: number, img: HTMLImageElement): EditorMenuItem[] {
+    const natural = naturalSize(img);
+    const shown = { width: Math.round(img.clientWidth), height: Math.round(img.clientHeight) };
     const fit = fitWidth();
     const current = matchingPreset(shown, natural, fit);
     return PICTURE_PRESETS.map((p) => ({
@@ -1695,7 +1696,7 @@
       radio: true,
       onselect: pick(() => {
         const size = presetSize(p.id as PicturePreset, natural, fit);
-        setPictureAttrs(pic.pos, { width: size.width, height: size.height });
+        setPictureAttrs(pos, { width: size.width, height: size.height });
       }),
     }));
   }
@@ -2008,7 +2009,7 @@
 
   {#if selectedPicture() && !menu}
     {@const pic = selectedPicture()!}
-    {@const at = pictureBarAt(pic.img)}
+    {@const at = pictureBarAt(pic.el)}
     <!-- The selected picture's commands (card ux-94); the buttons keep the editor's selection. -->
     <div
       class="picture-bar"
@@ -2019,7 +2020,10 @@
       style:top="{at.top}px"
       onmousedown={(e) => e.preventDefault()}
     >
-      <button class="quiet" aria-haspopup="menu" onclick={(e) => openMenu(e.currentTarget, "Size", sizeItems(pic))}><Icon name="resize" />Size<Icon name="chevronDown" size={10} /></button>
+      {#if pic.img}
+        {@const img = pic.img}
+        <button class="quiet" aria-haspopup="menu" onclick={(e) => openMenu(e.currentTarget, "Size", sizeItems(pic.pos, img))}><Icon name="resize" />Size<Icon name="chevronDown" size={10} /></button>
+      {/if}
       <button class="quiet" onclick={() => (altDialog = { pos: pic.pos, alt: pic.alt })}><Icon name="altText" />Alt text…</button>
       <span class="bar-sep" aria-hidden="true"></span>
       <button class="quiet" onclick={() => editor?.chain().focus().deleteSelection().run()}><Icon name="trash" />Remove</button>
@@ -2477,6 +2481,22 @@
     line-height: 0;
     max-width: 100%;
   }
+  /* A remote picture of the original that may not be loaded (card ux-134). */
+  .editor :global(.nm-picture-blocked) {
+    display: inline-grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 132px;
+    height: 34px;
+    max-width: 100%;
+    overflow: hidden;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius-md);
+    color: var(--text-tertiary);
+    font: 11px/1.2 var(--font-ui);
+    cursor: default;
+  }
+  .editor :global(.nm-picture.selected .nm-picture-blocked),
   .editor :global(.nm-picture.selected img) {
     outline: 2px solid var(--accent);
     outline-offset: 1px;

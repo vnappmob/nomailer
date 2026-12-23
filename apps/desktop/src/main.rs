@@ -64,6 +64,8 @@ mod dev_server_files_test;
 #[cfg(test)]
 mod dev_server_folders_test;
 #[cfg(test)]
+mod dev_server_forward_pictures_test;
+#[cfg(test)]
 mod dev_server_gmail_labels_test;
 #[cfg(test)]
 mod dev_server_housekeeping_test;

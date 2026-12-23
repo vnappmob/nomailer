@@ -24,7 +24,7 @@ Senders can put pictures in a message that load from their own servers. Loading 
 
 - A notice above the message says how many were blocked and offers **Show images** (remembered for that message), **Always from** the sender's address, or **Always from** their domain. Public mail providers can't be trusted as a whole domain.
 - Messages in Junk never load remote pictures.
-- Your own messages in Sent and Drafts load them.
+- A reply or forward in Sent and Drafts loads them only where the message you answered or forwarded does. Your other messages there ask first, too, unless you chose **Always show**.
 - Pictures are fetched over HTTPS only and without telling the sender which page you were on.
 - Images that only report that you opened a message (trackers) stay blocked even after **Show images**, and the notice says how many were blocked.
 - Fonts, frames, scripts and other remote content in a message are always removed.

@@ -4,8 +4,13 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Changed
+
+- **Pictures from the internet in Sent and Drafts ask first.** They load on their own only in a reply or forward of a message whose pictures you allowed. Other messages there offer Show images, unless you chose Always show in Settings, Privacy.
+
 ### Fixed
 
+- **Pictures stay in mail you forward or reply to.** Pictures that a message loads from the internet were missing from the copy your recipients got. They are now sent along as links, as in the original; tracking pixels are not. While you write, a picture you have not allowed shows as an "image blocked" box and nothing is loaded.
 - **The action buttons of a message row go away with the pointer.** After a click on a message, its Delete, Archive, Flag and Mark as read buttons stayed over the row until you clicked outside the list.
 - **Large pictures fit the reading pane.** A photo wider than the pane was shown at its full size and had to be scrolled sideways; it now takes the width of the pane and follows it when you resize.
 - **A dropped picture is never ignored.** A file named like a picture but saved in another format, such as JPEG XL under the name `.jpg`, did nothing when dropped on a new message; it is now attached.

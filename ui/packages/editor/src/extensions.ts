@@ -2,14 +2,64 @@ import { Editor, Extension, Mark, Node, mergeAttributes, type JSONContent } from
 import StarterKit from "@tiptap/starter-kit";
 import { Blockquote } from "@tiptap/extension-blockquote";
 import { NmTable, NmTableCell, NmTableHeader, NmTableRow } from "./tables.ts";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { Fragment, Slice, type Node as DocNode } from "@tiptap/pm/model";
+import { KnownPictures, ORIGINAL_SRC, originalAddress } from "./originalPictures.ts";
 import { clampIndent, INDENT_STEP_PX, type Alignment } from "./composerFormat.ts";
 
 export const DATA_PICTURE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 
+const pictureKey = new PluginKey<KnownPictures>("nmPicture");
+
+/** Notes the addresses of every original picture in the document. */
+function note(known: KnownPictures, doc: DocNode) {
+  doc.descendants((node) => {
+    if (node.type.name === "image") known.add(node.attrs["original"]);
+  });
+}
+
+const isStranger = (known: KnownPictures, node: DocNode) =>
+  node.type.name === "image" && node.attrs["original"] !== null && !known.has(node.attrs["original"] as string);
+
 /**
- * A picture held as a `data:` URL (card p2-sig-01). Any other source is not
- * parsed, so a remote or relative picture never enters the editor and is
- * never fetched (invariant 7); the core's allow-list says the same.
+ * Pasted content without the original pictures this editor never held, so a
+ * page cannot put a remote picture into a message (D115). It looks at the
+ * nodes the editor inserts, not at the HTML: HTML written out and parsed
+ * again can give another tree than the one that was checked.
+ */
+function withoutStrangers(known: KnownPictures, content: Fragment): Fragment {
+  const kept: DocNode[] = [];
+  let changed = false;
+  content.forEach((node) => {
+    if (isStranger(known, node)) {
+      changed = true;
+      return;
+    }
+    const inner = withoutStrangers(known, node.content);
+    changed ||= inner !== node.content;
+    kept.push(inner === node.content ? node : node.copy(inner));
+  });
+  return changed ? Fragment.fromArray(kept) : content;
+}
+
+/** The same for content inserted by a command: removes such pictures from `from` to `to` before the editor draws them. */
+export function dropStrangers(editor: Editor, tr: Transaction, from: number, to: number): void {
+  const known = pictureKey.getState(editor.state);
+  if (!known) return;
+  note(known, editor.state.doc);
+  const found: number[] = [];
+  tr.doc.nodesBetween(from, Math.min(to, tr.doc.content.size), (node, pos) => {
+    if (isStranger(known, node)) found.push(pos);
+  });
+  for (const pos of found.reverse()) tr.delete(pos, pos + 1);
+}
+
+/**
+ * A picture held as a `data:` URL (card p2-sig-01), or a remote picture of
+ * the original of a reply or forward, held without a source (`original`, card
+ * ux-134). Any other source is not parsed, so a remote or relative picture
+ * from elsewhere never enters the editor, and what is written out never
+ * fetches (invariant 7); the core's allow-list says the same.
  */
 export const Picture = Node.create({
   name: "image",
@@ -27,7 +77,20 @@ export const Picture = Node.create({
       },
     });
     return {
-      src: { default: null },
+      src: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const src = el.getAttribute("src") ?? "";
+          return DATA_PICTURE.test(src) ? src : null;
+        },
+      },
+      original: {
+        default: null,
+        // A picture the message carries wins, as in the core.
+        parseHTML: (el: HTMLElement) =>
+          DATA_PICTURE.test(el.getAttribute("src") ?? "") ? null : originalAddress(el.getAttribute(ORIGINAL_SRC)),
+        renderHTML: (a: Record<string, unknown>) => (a["original"] ? { [ORIGINAL_SRC]: a["original"] } : {}),
+      },
       alt: { default: null },
       width: number("width"),
       height: number("height"),
@@ -39,6 +102,33 @@ export const Picture = Node.create({
         tag: "img[src]",
         getAttrs: (el) => (DATA_PICTURE.test((el as HTMLElement).getAttribute("src") ?? "") ? null : false),
       },
+      {
+        tag: `img[${ORIGINAL_SRC}]`,
+        getAttrs: (el) => (originalAddress((el as HTMLElement).getAttribute(ORIGINAL_SRC)) ? null : false),
+      },
+    ];
+  },
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    const known = new KnownPictures();
+    // What is copied, cut or dragged may be pasted after it left the document.
+    const remember = () => {
+      note(known, editor.state.doc);
+      return false;
+    };
+    return [
+      new Plugin<KnownPictures>({
+        key: pictureKey,
+        state: { init: () => known, apply: (_tr, value) => value },
+        props: {
+          handleDOMEvents: { copy: remember, cut: remember, dragstart: remember },
+          transformPasted: (slice) => {
+            note(known, editor.state.doc);
+            const content = withoutStrangers(known, slice.content);
+            return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+          },
+        },
+      }),
     ];
   },
   renderHTML({ HTMLAttributes }) {

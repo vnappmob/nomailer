@@ -2695,3 +2695,71 @@ Content-Type: text/html\r\n\r\n\
         Err(QueueError::NotFound)
     ));
 }
+
+// ---- the original's remote pictures (card ux-134, D115) ------------------------
+
+/// Forwards, saves, reopens and sends a stored original with `html` as its
+/// body; returns the draft as reopened, and the HTML of the server draft and
+/// of the sent message.
+fn forward_of(html: &str) -> (nomailer_core::model::Draft, String, String) {
+    let env = env();
+    let (original, _) = stored_original_with_attachments(&env);
+    let raw = format!(
+        "From: Shop <shop@example.org>\r\nTo: alice@example.test\r\nSubject: Offers\r\n\
+         Message-ID: <fw1@example.org>\r\nContent-Type: text/html\r\n\r\n{html}\r\n"
+    );
+    let draft = queue::create_reply(
+        &env.store,
+        &env.random,
+        &env.clock,
+        original,
+        raw.as_bytes(),
+        ReplyMode::Forward,
+    )
+    .unwrap();
+    // Saved as the composer does, stored on the server, then opened again.
+    let content = env.store.draft(draft).unwrap().unwrap().content;
+    queue::save_draft(&env.store, &env.clock, draft, content).unwrap();
+    let fake = Fake::default();
+    env.run(&fake);
+    let saved = fake.inline.borrow().last().unwrap().0.clone();
+    let reopened = env.store.draft(draft).unwrap().unwrap();
+    let mut content = reopened.content.clone();
+    content.to = bob();
+    queue::send_draft(&env.store, &env.clock, draft, content).unwrap();
+    env.run(&fake);
+    let sent = fake.inline.borrow().last().unwrap().0.clone();
+    (reopened, saved, sent)
+}
+
+#[test]
+fn a_forward_carries_remote_pictures_through_saving_reopening_and_sending() {
+    let picture =
+        "<img src=\"https://img.example.test/a.png?x=1&amp;y=2\" alt=\"Logo\" width=\"120\">";
+    let (draft, saved, sent) = forward_of(&format!("<p>Hi</p>{picture}"));
+    assert!(draft.quote.is_none());
+    assert!(!draft.content.body_html.contains(" src="));
+    assert!(
+        draft.content.body_html.contains(
+            "data-original-src=\"https://img.example.test/a.png?x=1&amp;y=2\" alt=\"Logo\""
+        ),
+        "{}",
+        draft.content.body_html
+    );
+    for html in [&saved, &sent] {
+        assert!(html.contains(picture), "{html}");
+        assert!(!html.contains("data-original-src"), "{html}");
+    }
+
+    let (draft, saved, sent) = forward_of(&format!(
+        "<table align=\"center\"><tr><td style=\"background-image:url(https://img.example.test/bg.png)\">\
+         {picture}</td></tr></table>"
+    ));
+    assert!(draft.quote.is_some());
+    for html in [&saved, &sent] {
+        assert!(
+            html.contains("a.png?x=1&amp;y=2") && html.contains("bg.png"),
+            "{html}"
+        );
+    }
+}

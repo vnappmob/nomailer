@@ -1402,6 +1402,12 @@ export interface Draft {
    * original" (card ux-91, D89); null without a quote.
    */
   quoteEditable?: string | null;
+  /**
+   * The original's remote pictures may be loaded in the composer (card
+   * ux-134, D115); missing or false shows a box in their place. They are
+   * sent either way.
+   */
+  showRemotePictures?: boolean;
   /** A reply or forward (it has a quote or `References`); missing means as `quote`. */
   isReply?: boolean;
   /** Queued for sending; the content can no longer change. */
@@ -2302,7 +2308,7 @@ export interface Message {
   remotePolicy: RemoteImagesPolicy;
   /** What was decided for this message; absent from older answers, read as blocked when references were removed. */
   images?: ImagesState;
-  /** Whether "Always from" choices may be offered (false on the web). */
+  /** Whether "Always from" choices may be offered (false on the web, and for one's own reply or forward, D116). */
   trust?: boolean;
   /** The sender's domain when "Always from @domain" may be offered (never a public mail provider). */
   trustDomain?: string | null;

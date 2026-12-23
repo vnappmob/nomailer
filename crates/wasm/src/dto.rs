@@ -610,6 +610,10 @@ pub struct DraftDto {
     /// The quoted original made ready for the editor, for "Edit original"
     /// (card ux-91, D89).
     quote_editable: Option<String>,
+    /// Always false: the web client remembers no Show images, so the
+    /// composer shows a box in place of the original's remote pictures
+    /// (card ux-134, D115). They are sent all the same.
+    show_remote_pictures: bool,
     /// A reply or forward: it has a quote or `References`.
     is_reply: bool,
     /// Queued for sending; the content can no longer change.
@@ -656,12 +660,14 @@ impl From<Draft> for DraftDto {
             bcc: format_addresses(&d.content.bcc),
             subject: d.content.subject,
             body_html: d.content.body_html,
-            is_reply: d.quote.is_some() || !d.references.is_empty(),
+            // An original without a usable id leaves no references (D116).
+            is_reply: d.quote.is_some() || !d.references.is_empty() || d.source.is_some(),
             quote_editable: d
                 .quote
                 .as_ref()
                 .map(|q| nomailer_core::compose::sanitize_for_editor(&q.html)),
-            quote: d.quote.map(|q| quote_document(&q.html)),
+            quote: d.quote.map(|q| quote_document(&q.html, false)),
+            show_remote_pictures: false,
             sending: d.status == DraftStatus::Sending,
             receipts: ReceiptsDto {
                 read: d.content.receipts.read,

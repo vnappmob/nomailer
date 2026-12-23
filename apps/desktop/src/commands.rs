@@ -1953,12 +1953,13 @@ pub fn sync_due(account_id: i64) -> bool {
 
 /// The reading pane's view of a rendered message, with the policy and the
 /// decision taken for its remote images.
-pub(crate) fn message_dto(
-    m: nomailer_core::message::RenderedMessage,
-    remote_policy: &'static str,
-    images: crate::config::ImageDecision,
-) -> MessageDto {
+pub(crate) fn message_dto(shown: mail::Shown, remote_policy: &'static str) -> MessageDto {
     use crate::config::ImageDecision;
+    let mail::Shown {
+        message: m,
+        images,
+        trust,
+    } = shown;
     let trust_domain = m
         .from
         .first()
@@ -1971,7 +1972,7 @@ pub(crate) fn message_dto(
             ImageDecision::Blocked => "blocked",
             ImageDecision::Junk => "junk",
         },
-        trust: true,
+        trust,
         trust_domain,
         subject: m.subject,
         from: addresses(m.from),
@@ -2010,7 +2011,7 @@ pub async fn load_message(
     let shown =
         blocking(move || block_on(mail::load_message_shown(&app, EmailId(email_id), show_now)))
             .await?;
-    Ok(message_dto(shown.message, remote_policy, shown.images))
+    Ok(message_dto(shown, remote_policy))
 }
 
 /// The Unsubscribe the reader confirmed (card ux-59): `kind` (`oneClick`,
@@ -2169,6 +2170,9 @@ pub struct DraftDto {
     /// The quoted original made ready for the editor, for "Edit original"
     /// (card ux-91, D89).
     quote_editable: Option<String>,
+    /// The remote pictures of the original may be loaded in the composer
+    /// (card ux-134, D115); otherwise it shows a box in their place.
+    show_remote_pictures: bool,
     /// A reply or forward: it has a quote or `References`.
     is_reply: bool,
     /// Queued for sending; the content can no longer change.
@@ -2203,8 +2207,10 @@ impl From<ReceiptsDto> for nomailer_core::model::ReceiptRequests {
     }
 }
 
-impl From<Draft> for DraftDto {
-    fn from(d: Draft) -> Self {
+impl DraftDto {
+    /// `pictures`: the original's remote pictures may be loaded
+    /// ([`mail::draft_pictures_allowed`]).
+    fn new(d: Draft, pictures: bool) -> Self {
         Self {
             on_behalf_of: d.content.on_behalf_of.clone().map(AddressDto::from),
             id: d.id.0,
@@ -2215,9 +2221,11 @@ impl From<Draft> for DraftDto {
             bcc: format_addresses(&d.content.bcc),
             subject: d.content.subject,
             body_html: d.content.body_html,
-            is_reply: d.quote.is_some() || !d.references.is_empty(),
+            // An original without a usable id leaves no references (D116).
+            is_reply: d.quote.is_some() || !d.references.is_empty() || d.source.is_some(),
             quote_editable: d.quote.as_ref().map(|q| sanitize_for_editor(&q.html)),
-            quote: d.quote.map(|q| quote_document(&q.html)),
+            quote: d.quote.map(|q| quote_document(&q.html, pictures)),
+            show_remote_pictures: pictures,
             sending: d.status == DraftStatus::Sending,
             receipts: ReceiptsDto {
                 read: d.content.receipts.read,
@@ -2374,11 +2382,14 @@ impl QuotaStateDto {
 }
 
 fn draft_dto(app: &App, id: DraftId) -> Result<DraftDto, String> {
-    app.store
+    let draft = app
+        .store
         .draft(id)
         .map_err(|e| store_error(&e))?
-        .map(DraftDto::from)
-        .ok_or_else(|| "The draft no longer exists.".into())
+        .ok_or("The draft no longer exists.")?;
+    let pictures = mail::draft_pictures_allowed(&app.store, &app.settings.get(), &draft)
+        .map_err(|e| store_error(&e))?;
+    Ok(DraftDto::new(draft, pictures))
 }
 
 #[tauri::command]

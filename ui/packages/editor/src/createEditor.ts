@@ -23,6 +23,8 @@ export interface CreateEditorOptions {
   element?: HTMLElement;
   /** HTML or a document. */
   content?: string | JSONContent;
+  /** Composer only: load the remote pictures of the original (card ux-134, D115); without it they are boxes. */
+  remotePictures?: boolean;
   /** Composer only: the editor asks the app to open its link dialog (Mod+K). */
   onLink?: () => void;
   /** Handlers for paste, drop, text input and attributes; the app owns what they do. */
@@ -36,7 +38,7 @@ export function createEditor(options: CreateEditorOptions): Editor {
   const base = editorExtensions();
   const extensions =
     options.kind === "composer"
-      ? [...base.filter((e) => e.name !== "image"), ResizablePicture, ComposerKeys.configure({ onLink: options.onLink ?? (() => {}) }), TableResize, FindReplace, PlainMode]
+      ? [...base.filter((e) => e.name !== "image"), ResizablePicture.configure({ remotePictures: options.remotePictures === true }), ComposerKeys.configure({ onLink: options.onLink ?? (() => {}) }), TableResize, FindReplace, PlainMode]
       : base;
   // TipTap merges its defaults only for keys that are absent: an undefined
   // `editorProps` replaces them and breaks the editor, so unset options are left out.

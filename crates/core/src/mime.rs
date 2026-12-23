@@ -210,6 +210,17 @@ pub(crate) fn bare_id(id: &str) -> String {
         .collect()
 }
 
+/// Whether every reader takes `id` for the same message id: printable ASCII
+/// without white space, brackets, or what starts a comment or an escape.
+/// [`bare_id`] would turn another one into the id of a different message
+/// (card ux-134, D116).
+pub(crate) fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"<>()\\\"".contains(c))
+}
+
 fn angle_list(ids: &[String]) -> String {
     ids.iter()
         .map(|id| format!("<{}>", bare_id(id)))
@@ -787,6 +798,18 @@ mod tests {
             self.0.set(n.wrapping_add(1));
             buf.fill(n);
         }
+    }
+
+    #[test]
+    fn a_remote_picture_keeps_its_address() {
+        let mut m = message();
+        let address = format!(
+            "https://img.example.test/{}.png?a=1&amp;b=2",
+            "x".repeat(200)
+        );
+        m.html = format!("<p><img src=\"{address}\" alt=\"Logo\"></p>");
+        let raw = build(&m, 0, &Counter, Copy::Delivery);
+        assert_eq!(parse(&raw).body_html(0).as_deref(), Some(m.html.as_str()));
     }
 
     #[test]

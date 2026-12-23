@@ -7,16 +7,23 @@
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { dropStrangers } from "./extensions.ts";
 import { textParagraphs, cleanPastedHtml } from "./pasteClean.ts";
 
-/** The picture the selection is on, with its element in the editor; null when another node or text is selected. */
-export function selectedPicture(editor: Editor | null): { pos: number; img: HTMLImageElement; alt: string | null } | null {
+/**
+ * The picture the selection is on, with its element in the editor; null when
+ * another node or text is selected. `img` is null for the box of a blocked
+ * picture (card ux-134), which has no size to change.
+ */
+export function selectedPicture(editor: Editor | null): { pos: number; el: HTMLElement; img: HTMLImageElement | null; alt: string | null } | null {
   const sel = editor?.state.selection;
   if (!editor || !(sel instanceof NodeSelection) || sel.node.type.name !== "image") return null;
-  const img = (editor.view.nodeDOM(sel.from) as HTMLElement | null)?.querySelector("img");
-  if (!img) return null;
+  const dom = editor.view.nodeDOM(sel.from) as HTMLElement | null;
+  const img = dom?.querySelector("img") ?? null;
+  const el = img ?? dom?.querySelector<HTMLElement>(".nm-picture-blocked");
+  if (!el) return null;
   const alt = sel.node.attrs["alt"];
-  return { pos: sel.from, img, alt: typeof alt === "string" ? alt : null };
+  return { pos: sel.from, el, img, alt: typeof alt === "string" ? alt : null };
 }
 
 /** Changes the attributes of the picture at `pos` and keeps it selected; one editor step. */
@@ -63,6 +70,7 @@ export function applyPasteChoice(editor: Editor, info: PasteRange, choice: Paste
     })
     .insertContentAt({ from: info.from, to: info.to }, content)
     .command(({ tr, state }) => {
+      dropStrangers(editor, tr, info.from, info.to + tr.doc.content.size - before);
       end = info.to + tr.doc.content.size - before;
       const textStyle = state.schema.marks["textStyle"];
       if (choice === "match" && textStyle) tr.removeMark(info.from, end, textStyle);

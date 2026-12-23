@@ -241,7 +241,7 @@ pub fn fingerprint(raw: &[u8]) -> String {
 /// A message file rendered under the remote-image settings.
 fn shown_dto(settings: &Stored, raw: &[u8], show_images: bool) -> MessageDto {
     let shown = crate::mail::render_under(settings, raw, Placement::default(), show_images);
-    message_dto(shown.message, settings.remote_images.name(), shown.images)
+    message_dto(shown, settings.remote_images.name())
 }
 
 // ---- commands ----------------------------------------------------------------------
