@@ -156,6 +156,7 @@ mod notify;
 mod oauth;
 mod oauth_sign_in;
 mod os_notify;
+// Built everywhere for its tests; shown on Windows only.
 mod outside;
 #[cfg(test)]
 mod perf_seed_account_test;
@@ -186,6 +187,8 @@ mod tray_model;
 mod unsubscribe;
 mod updates;
 mod upload;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod win_toast;
 mod window_state;
 mod windows;
 

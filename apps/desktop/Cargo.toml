@@ -106,9 +106,13 @@ xattr = "1.7.0"
 # no new crate (card ux-107).
 rfd = { version = "0.16.0", default-features = false, features = ["common-controls-v6"] }
 webview2-com = "0.39.1"
-# `ShellExecuteExW` for links (`outside.rs`, card sec-06); the features are
-# the parts of the bindings it needs.
+# `ShellExecuteExW` for links (`outside.rs`, card sec-06) and toasts with a
+# menu (`win_toast.rs`, card ux-138); the features are the parts of the
+# bindings they need.
 windows = { version = "0.62.2", default-features = false, features = [
+    "Data_Xml_Dom",
+    "Foundation_Collections",
+    "UI_Notifications",
     "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_UI_Shell",
