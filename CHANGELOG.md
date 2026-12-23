@@ -7,6 +7,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **The action buttons of a message row go away with the pointer.** After a click on a message, its Delete, Archive, Flag and Mark as read buttons stayed over the row until you clicked outside the list.
+- **Large pictures fit the reading pane.** A photo wider than the pane was shown at its full size and had to be scrolled sideways; it now takes the width of the pane and follows it when you resize.
 - **A dropped picture is never ignored.** A file named like a picture but saved in another format, such as JPEG XL under the name `.jpg`, did nothing when dropped on a new message; it is now attached.
 - **Files dropped on or pasted into a message you write in the main window are attached.** It worked only in a separate message window.
 - **Windows: a dropped picture that is attached shows its file name** instead of its whole path.

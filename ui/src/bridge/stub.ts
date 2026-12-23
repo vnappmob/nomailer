@@ -236,6 +236,7 @@ const frameStyle = (margin: string) =>
   'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;' +
   "font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}" +
   ":where(pre,blockquote){max-width:100%;box-sizing:border-box}" +
+  ':where(img:not([height],[style*="height" i],td *,th *)){max-width:100%;height:auto}' +
   "pre{white-space:pre-wrap!important}" +
   "pre{overflow-wrap:anywhere!important}" +
   "pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}" +
