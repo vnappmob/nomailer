@@ -767,9 +767,11 @@ export interface CoreBridge {
    * Only the desktop shell needs it: its drag-and-drop handler takes every
    * drag that enters the window, so the page sees no HTML5 `drop` for a file
    * (card ux-30). The web client delivers those drops to the page itself and
-   * never calls the handler.
+   * never calls the handler. A dropped file that is named like a picture but
+   * cannot be read as one is attached to the draft `draftId()` names instead
+   * (card ux-135), reported like the files of `onAttachmentDrop`.
    */
-  onPictureDrop(handler: (event: PictureDropEvent) => void): Promise<() => void>;
+  onPictureDrop(handler: (event: PictureDropEvent) => void, draftId: () => number): Promise<() => void>;
   /** The opened message again, with its remote images shown when `showImages`. */
   renderEml(token: string, showImages: boolean): Promise<Message>;
   /** Saves or opens an attachment of an opened message file; see `saveAttachment`. */
@@ -2237,7 +2239,9 @@ export type FileDropEvent =
 export type PictureDropEvent =
   | { type: "over"; x: number; y: number }
   | { type: "leave" }
-  | { type: "dropped"; x: number; y: number; files: File[] };
+  | { type: "dropped"; x: number; y: number; files: File[] }
+  /** The files refused as pictures, attached instead; as in `AttachmentDropEvent`. */
+  | { type: "attached"; attachments: DraftAttachment[]; failed: string[] };
 
 /** Files other than pictures dragged from outside the app over a composer (see `onAttachmentDrop`). */
 export type AttachmentDropEvent =

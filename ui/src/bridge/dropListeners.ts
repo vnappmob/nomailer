@@ -35,6 +35,36 @@ function stopAll(stops: Array<() => void>): () => void {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
+ * The attaching of dropped files, one group after another: a drop can hold
+ * files for both composer listeners, and each answer is the draft's whole
+ * list, so the last one shown must be the last one read.
+ */
+let attaching: Promise<void> = Promise.resolve();
+
+/** Attaches dropped files to a draft and reports the draft's list and the refusals. */
+function attachPaths(
+  deps: DropDeps,
+  draftId: number,
+  paths: string[],
+  handler: (event: Extract<AttachmentDropEvent, { type: "attached" }>) => void,
+): Promise<void> {
+  const run = async () => {
+    let attachments: DraftAttachment[] | null = null;
+    const failed: string[] = [];
+    for (const path of paths) {
+      try {
+        attachments = await deps.invoke<DraftAttachment[]>("attach_dropped_file", { draftId, path });
+      } catch (e) {
+        failed.push(message(e));
+      }
+    }
+    handler({ type: "attached", attachments: attachments ?? [], failed });
+  };
+  attaching = attaching.then(run, run);
+  return attaching;
+}
+
+/**
  * Message files dropped on the main window. A message file is opened, any
  * other file is named in an error.
  */
@@ -66,8 +96,14 @@ export async function fileDrops(deps: DropDeps, handler: (event: FileDropEvent) 
 /**
  * Pictures dropped on a composer. Paths go to `read_dropped_picture`, which
  * reads only files that start like a picture; the page receives `File` objects.
+ * A file it refuses (another format under a picture's name, or too large) is
+ * attached to the draft like any other file (card ux-135).
  */
-export async function pictureDrops(deps: DropDeps, handler: (event: PictureDropEvent) => void): Promise<() => void> {
+export async function pictureDrops(
+  deps: DropDeps,
+  handler: (event: PictureDropEvent) => void,
+  draftId: () => number,
+): Promise<() => void> {
   const point = (p: Position) => dropPoint(p, deps.mac(), deps.scale());
   // Only a drag that carries a picture is followed (the over event has no paths).
   let carrying = false;
@@ -91,16 +127,19 @@ export async function pictureDrops(deps: DropDeps, handler: (event: PictureDropE
         return;
       }
       const files: File[] = [];
+      const refused: string[] = [];
       for (const path of paths) {
         try {
           const bytes = await deps.invoke<ArrayBuffer>("read_dropped_picture", { path });
-          const name = path.slice(path.lastIndexOf("/") + 1);
+          // Windows separates folders with a backslash, which macOS allows in a name.
+          const name = path.slice(Math.max(path.lastIndexOf("/"), deps.mac() ? -1 : path.lastIndexOf("\\")) + 1);
           files.push(new File([bytes], name, { type: pictureType(path) ?? "" }));
         } catch {
-          // A file that is not a picture after all is left out.
+          refused.push(path);
         }
       }
       handler(files.length > 0 ? { type: "dropped", ...point(event.payload.position), files } : { type: "leave" });
+      if (refused.length > 0) await attachPaths(deps, draftId(), refused, handler);
     }),
   ]);
   return stopAll(stops);
@@ -129,16 +168,7 @@ export async function attachmentDrops(
         handler({ type: "leave" });
         return;
       }
-      let attachments: DraftAttachment[] = [];
-      const failed: string[] = [];
-      for (const path of paths) {
-        try {
-          attachments = await deps.invoke<DraftAttachment[]>("attach_dropped_file", { draftId: draftId(), path });
-        } catch (e) {
-          failed.push(message(e));
-        }
-      }
-      handler({ type: "attached", attachments, failed });
+      await attachPaths(deps, draftId(), paths, handler);
     }),
   ]);
   return stopAll(stops);

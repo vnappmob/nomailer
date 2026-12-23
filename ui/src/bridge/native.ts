@@ -111,7 +111,8 @@ const dropDeps = {
 };
 
 const listenForFileDrops = (handler: (event: FileDropEvent) => void) => fileDrops(dropDeps, handler);
-const listenForPictureDrops = (handler: (event: PictureDropEvent) => void) => pictureDrops(dropDeps, handler);
+const listenForPictureDrops = (handler: (event: PictureDropEvent) => void, draftId: () => number) =>
+  pictureDrops(dropDeps, handler, draftId);
 const listenForAttachmentDrops = (handler: (event: AttachmentDropEvent) => void, draftId: () => number) =>
   attachmentDrops(dropDeps, handler, draftId);
 
@@ -350,7 +351,7 @@ export const nativeBridge: CoreBridge = {
   dragAttachment: (emailId, index) => invokeChecked<void>("drag_attachment", { emailId, index }),
   openEmlFile: () => invokeChecked<EmlFile | null>("eml_pick", {}),
   onFileDrop: (handler) => listenForFileDrops(handler),
-  onPictureDrop: (handler) => listenForPictureDrops(handler),
+  onPictureDrop: (handler, draftId) => listenForPictureDrops(handler, draftId),
   renderEml: (token, showImages) => invokeChecked<Message>("eml_render", { token, showImages }),
   saveEmlAttachment: (token, index, open) =>
     invokeChecked<string | null>("eml_attachment", { token, index, open }),

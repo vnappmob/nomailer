@@ -4,6 +4,12 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **A dropped picture is never ignored.** A file named like a picture but saved in another format, such as JPEG XL under the name `.jpg`, did nothing when dropped on a new message; it is now attached.
+- **Files dropped on or pasted into a message you write in the main window are attached.** It worked only in a separate message window.
+- **Windows: a dropped picture that is attached shows its file name** instead of its whole path.
+
 ## [0.1.35] - 2026-12-23
 
 ### Changed
