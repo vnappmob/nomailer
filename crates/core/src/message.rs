@@ -380,6 +380,10 @@ pub fn html_document(body: &str) -> String {
 /// `body` or `*` selector, wins; inline styles win anyway. The fonts are local system fonts, so the
 /// policy's `font-src data:` still blocks every font fetch.
 ///
+/// A picture without a height of its own and outside tables is at most as
+/// wide as the pane (card ux-136); the UI fits the others, which this rule
+/// would squeeze or let a table shrink (`ui/src/lib/fitPictures.ts`).
+///
 /// It sets no `overscroll-behavior`: the frame is as tall as its message and
 /// does not scroll vertically, and a contained overscroll on its root would
 /// stop WebKit from passing a wheel over the frame on to the conversation
@@ -450,6 +454,7 @@ macro_rules! frame_style {
             ";font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif;\
 font-size:14px;line-height:1.55;color:#13201e;overflow-wrap:break-word}\
 :where(pre,blockquote){max-width:100%;box-sizing:border-box}\
+:where(img:not([height],[style*=\"height\" i],td *,th *)){max-width:100%;height:auto}\
 pre{white-space:pre-wrap!important}\
 pre{overflow-wrap:anywhere!important}\
 pre,code,kbd,samp,tt{text-wrap-mode:wrap!important}\

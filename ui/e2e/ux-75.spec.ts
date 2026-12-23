@@ -1,7 +1,7 @@
 /**
  * Card ux-75: code and quoted text never make a message wider than the
- * reading pane, and a message that is still wider (a fixed-width table, a
- * large picture) scrolls sideways inside its own frame. Each synthetic body
+ * reading pane, and a message that is still wider (a fixed-width
+ * table) scrolls sideways inside its own frame. Each synthetic body
  * is opened in the reading pane through the stub (`__nomailerStubBody`). The
  * frame style is the stub's copy of the core's `FRAME_STYLE`; the shell checks
  * (`apps/desktop/tests/shell.rs`) measure the core's own in WKWebView. The
@@ -61,7 +61,6 @@ const cases: Record<string, string> = {
 const stillWide: Record<string, string> = {
   "a fixed-width newsletter table": `<table width="1400"><tr><td>Newsletter column one</td><td>Column two</td></tr></table>`,
   "a nowrap table cell": `<table><tr><td style="white-space:nowrap">Total due ${"and more ".repeat(40)}</td></tr></table>`,
-  "a large picture": `<img width="1600" height="40" alt="Banner" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">`,
 };
 
 async function open(page: Page, body: string) {
