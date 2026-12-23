@@ -6,6 +6,8 @@
 // images that arrive late and reflow when the pane is resized. See
 // "Conversation view: one scroll" in docs/02-architecture.md.
 
+import { fitPictures, restorePictures, type Fitted } from "./fitPictures";
+
 /** The height before the document has loaded. */
 export const FRAME_START_HEIGHT = 120;
 
@@ -46,10 +48,18 @@ export function sidewaysBarHeight(doc: Document | null): number {
 export function autoHeight(frame: HTMLIFrameElement, onresize?: () => void) {
   let after = onresize;
   let observer: ResizeObserver | null = null;
+  const fitted: Fitted = new Map();
+  let width = 0;
   frame.style.height = `${FRAME_START_HEIGHT}px`;
 
   function measure() {
     const doc = frame.contentDocument;
+    if (doc) {
+      // Pictures follow the pane: at another width they are fitted anew.
+      if (doc.documentElement.clientWidth !== width) restorePictures(fitted);
+      width = doc.documentElement.clientWidth;
+      fitPictures(doc, fitted);
+    }
     const full = documentHeight(doc) + sidewaysBarHeight(doc);
     const h = Math.min(full, FRAME_MAX_HEIGHT);
     if (doc && full > FRAME_MAX_HEIGHT) doc.documentElement.style.overflowY = "auto";
@@ -61,11 +71,12 @@ export function autoHeight(frame: HTMLIFrameElement, onresize?: () => void) {
 
   function loaded() {
     observer?.disconnect();
+    fitted.clear();
     const doc = frame.contentDocument;
     if (!doc) return; // A frame without `allow-same-origin` keeps its start height.
     // The frame never scrolls vertically. A message still wider than the
-    // pane after the frame style's wrapping rules (a fixed-width table, a
-    // large picture) scrolls sideways inside its frame, with a scroll bar
+    // pane after the frame style's wrapping rules and the fitting of its
+    // pictures (a fixed-width table) scrolls sideways inside its frame, with a scroll bar
     // only when it is wider (ux-75). Neither sets `overscroll-behavior`, so a
     // vertical wheel over the frame still scrolls the pane.
     doc.documentElement.style.overflowY = "hidden";
