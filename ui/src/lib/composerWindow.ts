@@ -39,6 +39,15 @@ export function windowTitle(subject: string, hasQuote = false): string {
 }
 
 /** True for the image types that can be pasted or inserted. SVG is left out: it can carry script. */
+/**
+ * True for JPEG XL content, bare or in its container. Some files hold it
+ * under a `.jpg` name (card ux-139): macOS shows them, many recipients cannot.
+ */
+export function isJpegXl(bytes: Uint8Array): boolean {
+  const starts = (head: number[]) => head.every((b, i) => bytes[i] === b);
+  return starts([0xff, 0x0a]) || starts([0, 0, 0, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a]);
+}
+
 export function isSupportedImage(type: string): boolean {
   return Object.hasOwn(IMAGE_EXTENSIONS, type.toLowerCase());
 }

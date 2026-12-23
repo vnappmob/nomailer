@@ -7,6 +7,7 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 ### Fixed
 
 - **Windows: the snooze times of an event notification can be read.** Its buttons were cut to "Snooze" without the time. The times are now in a menu, with the buttons Snooze and Dismiss below it.
+- **Pictures that are not what their name says open for the recipient.** Some files named `.jpg` hold a JPEG XL picture, which your computer may show but many others cannot. NoMailer now attaches them as a real JPEG. Your own file is not changed.
 
 ## [0.1.36] - 2026-12-23
 
