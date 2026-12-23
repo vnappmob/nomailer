@@ -1953,12 +1953,13 @@ pub fn sync_due(account_id: i64) -> bool {
 
 /// The reading pane's view of a rendered message, with the policy and the
 /// decision taken for its remote images.
-pub(crate) fn message_dto(
-    m: nomailer_core::message::RenderedMessage,
-    remote_policy: &'static str,
-    images: crate::config::ImageDecision,
-) -> MessageDto {
+pub(crate) fn message_dto(shown: mail::Shown, remote_policy: &'static str) -> MessageDto {
     use crate::config::ImageDecision;
+    let mail::Shown {
+        message: m,
+        images,
+        trust,
+    } = shown;
     let trust_domain = m
         .from
         .first()
@@ -1971,7 +1972,7 @@ pub(crate) fn message_dto(
             ImageDecision::Blocked => "blocked",
             ImageDecision::Junk => "junk",
         },
-        trust: true,
+        trust,
         trust_domain,
         subject: m.subject,
         from: addresses(m.from),
@@ -2010,7 +2011,7 @@ pub async fn load_message(
     let shown =
         blocking(move || block_on(mail::load_message_shown(&app, EmailId(email_id), show_now)))
             .await?;
-    Ok(message_dto(shown.message, remote_policy, shown.images))
+    Ok(message_dto(shown, remote_policy))
 }
 
 /// The Unsubscribe the reader confirmed (card ux-59): `kind` (`oneClick`,

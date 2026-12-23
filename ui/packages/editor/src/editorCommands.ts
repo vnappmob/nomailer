@@ -7,7 +7,7 @@
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
-import { withKnownPictures } from "./extensions.ts";
+import { dropStrangers } from "./extensions.ts";
 import { textParagraphs, cleanPastedHtml } from "./pasteClean.ts";
 
 /**
@@ -58,7 +58,7 @@ export interface PasteRange {
  */
 export function applyPasteChoice(editor: Editor, info: PasteRange, choice: PasteChoice): number {
   const before = editor.state.doc.content.size;
-  const content = choice === "text" ? textParagraphs(info.text) : withKnownPictures(editor, cleanPastedHtml(info.html));
+  const content = choice === "text" ? textParagraphs(info.text) : cleanPastedHtml(info.html);
   let end = info.to;
   editor
     .chain()
@@ -70,6 +70,7 @@ export function applyPasteChoice(editor: Editor, info: PasteRange, choice: Paste
     })
     .insertContentAt({ from: info.from, to: info.to }, content)
     .command(({ tr, state }) => {
+      dropStrangers(editor, tr, info.from, info.to + tr.doc.content.size - before);
       end = info.to + tr.doc.content.size - before;
       const textStyle = state.schema.marks["textStyle"];
       if (choice === "match" && textStyle) tr.removeMark(info.from, end, textStyle);

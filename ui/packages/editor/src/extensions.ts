@@ -2,8 +2,8 @@ import { Editor, Extension, Mark, Node, mergeAttributes, type JSONContent } from
 import StarterKit from "@tiptap/starter-kit";
 import { Blockquote } from "@tiptap/extension-blockquote";
 import { NmTable, NmTableCell, NmTableHeader, NmTableRow } from "./tables.ts";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
-import type { Node as DocNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { Fragment, Slice, type Node as DocNode } from "@tiptap/pm/model";
 import { KnownPictures, ORIGINAL_SRC, originalAddress } from "./originalPictures.ts";
 import { clampIndent, INDENT_STEP_PX, type Alignment } from "./composerFormat.ts";
 
@@ -18,20 +18,40 @@ function note(known: KnownPictures, doc: DocNode) {
   });
 }
 
+const isStranger = (known: KnownPictures, node: DocNode) =>
+  node.type.name === "image" && node.attrs["original"] !== null && !known.has(node.attrs["original"] as string);
+
 /**
- * Pasted HTML without the original-picture marks this editor never held, so
- * a page cannot put a remote picture into a message (D115). Read in a
- * document that loads nothing.
+ * Pasted content without the original pictures this editor never held, so a
+ * page cannot put a remote picture into a message (D115). It looks at the
+ * nodes the editor inserts, not at the HTML: HTML written out and parsed
+ * again can give another tree than the one that was checked.
  */
-export function withKnownPictures(editor: Editor, html: string): string {
+function withoutStrangers(known: KnownPictures, content: Fragment): Fragment {
+  const kept: DocNode[] = [];
+  let changed = false;
+  content.forEach((node) => {
+    if (isStranger(known, node)) {
+      changed = true;
+      return;
+    }
+    const inner = withoutStrangers(known, node.content);
+    changed ||= inner !== node.content;
+    kept.push(inner === node.content ? node : node.copy(inner));
+  });
+  return changed ? Fragment.fromArray(kept) : content;
+}
+
+/** The same for content inserted by a command: removes such pictures from `from` to `to` before the editor draws them. */
+export function dropStrangers(editor: Editor, tr: Transaction, from: number, to: number): void {
   const known = pictureKey.getState(editor.state);
-  if (!known || !html.toLowerCase().includes(ORIGINAL_SRC)) return html;
+  if (!known) return;
   note(known, editor.state.doc);
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  for (const el of doc.querySelectorAll(`[${ORIGINAL_SRC}]`)) {
-    if (!known.has(el.getAttribute(ORIGINAL_SRC))) el.removeAttribute(ORIGINAL_SRC);
-  }
-  return doc.body.innerHTML;
+  const found: number[] = [];
+  tr.doc.nodesBetween(from, Math.min(to, tr.doc.content.size), (node, pos) => {
+    if (isStranger(known, node)) found.push(pos);
+  });
+  for (const pos of found.reverse()) tr.delete(pos, pos + 1);
 }
 
 /**
@@ -102,7 +122,11 @@ export const Picture = Node.create({
         state: { init: () => known, apply: (_tr, value) => value },
         props: {
           handleDOMEvents: { copy: remember, cut: remember, dragstart: remember },
-          transformPastedHTML: (html) => withKnownPictures(editor, html),
+          transformPasted: (slice) => {
+            note(known, editor.state.doc);
+            const content = withoutStrangers(known, slice.content);
+            return content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
+          },
         },
       }),
     ];

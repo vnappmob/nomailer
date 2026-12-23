@@ -126,6 +126,36 @@ pub fn is_remote(value: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
 }
 
+/// Whether a remote address holds a user name or password
+/// (`https://user:pw@host/`). No picture of a mail needs one, and the
+/// address would hand it to whoever receives a forward (card ux-134, D115).
+#[must_use]
+pub fn has_user_information(address: &str) -> bool {
+    ammonia::url::Url::parse(address.trim())
+        .is_ok_and(|u| !u.username().is_empty() || u.password().is_some())
+}
+
+/// An `http://` or protocol-relative address over `https://` (D52); an
+/// explicit port 80 goes with the scheme it belongs to. `address` may be
+/// followed by the rest of a CSS value.
+#[must_use]
+pub fn upgraded(address: &str) -> Option<String> {
+    let lower = address.get(..7).unwrap_or(address).to_ascii_lowercase();
+    if lower.starts_with("//") {
+        return Some(format!("https:{address}"));
+    }
+    if lower != "http://" {
+        return None;
+    }
+    let rest = &address[7..];
+    let end = rest
+        .find(|c: char| "/?#\\\"')".contains(c) || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let authority = authority.strip_suffix(":80").unwrap_or(authority);
+    Some(format!("https://{authority}{tail}"))
+}
+
 /// The host and path of a remote address, both lower case and normalized
 /// as a browser would read them; `None` for anything else or an unreadable
 /// host. Tabs and line breaks are removed, the host is percent-decoded and

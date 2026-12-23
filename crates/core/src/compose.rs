@@ -112,13 +112,14 @@ enum Remote {
 }
 
 /// A remote picture address that may be carried: `https:` with a host, and
-/// not a known tracker (D64). Returned as written, without the white space
-/// around it.
+/// neither a known tracker (D64) nor one with a user name or password.
+/// Returned as written, without the white space around it.
 fn remote_picture(value: &str) -> Option<&str> {
     let value = value.trim();
     let url = ammonia::url::Url::parse(value).ok()?;
     (is_https(value)
         && url.host_str().is_some_and(|h| !h.is_empty())
+        && !crate::trackers::has_user_information(value)
         && !crate::trackers::is_known_tracker(value))
     .then_some(value)
 }
@@ -174,6 +175,10 @@ fn composer_builder(
 ) -> ammonia::Builder<'static> {
     let total = Arc::new(AtomicUsize::new(0));
     let mut builder = ammonia::Builder::empty();
+    if remote == Remote::Original {
+        // Read for the picture's size and removed by `finish_images`.
+        builder.add_tag_attributes("img", ["style"]);
+    }
     builder
         .tags(COMPOSER_TAGS.iter().chain(extra).copied().collect())
         .add_tag_attributes("a", ["href"])
@@ -210,6 +215,9 @@ fn composer_builder(
                     let (_, data) = data_image_within(value, max_picture)?;
                     let used = total.fetch_add(data.len(), Ordering::Relaxed) + data.len();
                     (used <= MAX_BODY_PICTURES_TOTAL).then(|| value.into())
+                }
+                ("img", "width" | "height" | "style") if remote == Remote::Original => {
+                    Some(value.into())
                 }
                 ("img", "width" | "height") => bounded_number(value, 1, 2000).map(Into::into),
                 ("table", "border" | "cellpadding" | "cellspacing") => {
@@ -423,6 +431,7 @@ fn is_plain_size(value: &str) -> bool {
 /// Removes `img` elements whose source the sanitizer dropped, so a refused
 /// picture leaves nothing behind, and moves a remote `src` (which only the
 /// original on its way into the editor can still have) to [`ORIGINAL_SRC`].
+/// Such an original's picture gets the size it is shown in as attributes.
 /// The input is the sanitizer's output, in which `<` in text is escaped and
 /// attribute values are double-quoted.
 fn finish_images(html: &str) -> String {
@@ -438,7 +447,7 @@ fn finish_images(html: &str) -> String {
         let tag = &after[..end];
         rest = &after[end + 1..];
         let tag = if tag_name(tag) == "img" {
-            match (image_source(tag), value_of(tag, ORIGINAL_SRC)) {
+            let tag = match (image_source(tag), value_of(tag, ORIGINAL_SRC)) {
                 (Some((start, len)), _) if is_https(&tag[start..start + len]) => {
                     let name = start - "src=\"".len();
                     format!("{}{ORIGINAL_SRC}{}", &tag[..name], &tag[name + 3..])
@@ -450,7 +459,8 @@ fn finish_images(html: &str) -> String {
                 }
                 (None, None) => continue,
                 _ => tag.to_owned(),
-            }
+            };
+            with_plain_size(tag)
         } else {
             tag.to_owned()
         };
@@ -460,6 +470,76 @@ fn finish_images(html: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// An `img` tag with the size of [`picture_size`] in its `width` and
+/// `height`, and without `style`; unchanged when it already is that.
+fn with_plain_size(mut tag: String) -> String {
+    let (width, height) = picture_size(&tag);
+    let sizes = [("width", width), ("height", height)].map(|(n, v)| (n, v.map(|v| v.to_string())));
+    let plain = value_of(&tag, "style").is_none()
+        && sizes.iter().all(|(name, value)| {
+            value_of(&tag, name).map(|(start, len)| &tag[start..start + len]) == value.as_deref()
+        });
+    if plain {
+        return tag;
+    }
+    for name in ["style", "width", "height"] {
+        if let Some((start, len)) = value_of(&tag, name) {
+            tag.replace_range(start - name.len() - " =\"".len()..=start + len, "");
+        }
+    }
+    for (name, value) in sizes {
+        if let Some(value) = value {
+            tag.push_str(&format!(" {name}=\"{value}\""));
+        }
+    }
+    tag
+}
+
+/// The size in pixels a sanitized `img` tag declares: its `style` before its
+/// attributes, limited by a `max-width` in pixels with the height scaled
+/// along. A percentage in `style` leaves the attribute's size.
+fn picture_size(tag: &str) -> (Option<u32>, Option<u32>) {
+    let value = |name: &str| {
+        value_of(tag, name).map_or_else(String::new, |(start, len)| {
+            decode_entities(&tag[start..start + len])
+        })
+    };
+    let style = value("style").to_ascii_lowercase();
+    let declared = |name: &str| {
+        let found = style
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .rfind(|(n, _)| n.trim() == name)?;
+        Some(found.1.trim().trim_end_matches("!important").trim())
+    };
+    let size = |name: &str| match declared(name) {
+        Some("auto") => None,
+        own => own.and_then(pixels).or_else(|| pixels(&value(name))),
+    };
+    let (width, height) = (size("width"), size("height"));
+    match (width, declared("max-width").and_then(pixels)) {
+        (Some(w), Some(max)) if w > max => {
+            let scaled = height.map(|h| ((h * max + w / 2) / w).max(1));
+            (Some(max), scaled)
+        }
+        _ => (width, height),
+    }
+}
+
+/// A length of 1 to 2000 pixels, with or without `px`, rounded.
+fn pixels(value: &str) -> Option<u32> {
+    let value = value.trim().to_ascii_lowercase();
+    let number = value.strip_suffix("px").unwrap_or(&value).trim_end();
+    if !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let rounded = number.parse::<f64>().ok()?.round();
+    (1.0..=2000.0)
+        .contains(&rounded)
+        .then(|| format!("{rounded}").parse().ok())
+        .flatten()
 }
 
 /// A quote for a frame that may load nothing (card ux-134, D115): each
@@ -493,18 +573,7 @@ pub fn block_remote_pictures(html: &str) -> String {
 /// The box drawn for a blocked picture (design system, "The original in the
 /// body"), without its text when it does not fit.
 fn blocked_box(tag: &str) -> String {
-    let style = attribute(tag, "style").unwrap_or_default();
-    let declared = |name: &str| {
-        let own = style
-            .split(';')
-            .filter_map(|d| d.split_once(':'))
-            .find(|(n, _)| n.trim().eq_ignore_ascii_case(name))
-            .and_then(|(_, v)| v.trim().strip_suffix("px").map(str::to_owned));
-        own.or_else(|| attribute(tag, name))
-            .and_then(|v| bounded_number(&v, 1, 2000))
-            .and_then(|v| v.parse::<u32>().ok())
-    };
-    let (width, height) = match (declared("width"), declared("height")) {
+    let (width, height) = match picture_size(tag) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, w.min(70)),
         (None, h) => (132, h.unwrap_or(34)),
@@ -2044,6 +2113,108 @@ mod tests {
                 assert!(!sent.contains(gone), "{gone}: {sent}");
             }
         }
+    }
+
+    #[test]
+    fn a_simple_originals_picture_keeps_the_size_it_is_shown_in() {
+        for (attributes, width, height) in [
+            ("style=\"width:200px;height:50px\"", Some(200), Some(50)),
+            ("width=\"200px\" height=\"50.5\"", Some(200), Some(51)),
+            // The style wins, as in a browser.
+            (
+                "width=\"600\" height=\"300\" style=\"width:200PX;height:auto\"",
+                Some(200),
+                None,
+            ),
+            (
+                "width=\"600\" height=\"200\" style=\"max-width:300px\"",
+                Some(300),
+                Some(100),
+            ),
+            (
+                "width=\"600\" style=\"max-width: 300px !important\"",
+                Some(300),
+                None,
+            ),
+            ("width=\"200\" style=\"max-width:300px\"", Some(200), None),
+            // A percentage says nothing here; the attribute stays.
+            (
+                "width=\"600\" style=\"width:100%;max-width:300px\"",
+                Some(300),
+                None,
+            ),
+            ("width=\"100%\"", None, None),
+            ("width=\"1e2\" height=\"-5\"", None, None),
+            ("width=\"0.2\" height=\"99999\"", None, None),
+        ] {
+            let (original, sent) = forwarded(&format!(
+                "<p>Hi</p><img src=\"https://img.example.test/a.png\" {attributes}>"
+            ));
+            assert!(!original.complex, "{attributes}");
+            let tag = &sent[sent.find("<img").unwrap()..];
+            let tag = &tag[..tag.find('>').unwrap()];
+            for (name, value) in [("width", width), ("height", height)] {
+                assert_eq!(
+                    attribute(tag, name),
+                    value.map(|v: u32| v.to_string()),
+                    "{attributes}: {tag}"
+                );
+            }
+            assert!(!tag.contains("style"), "{tag}");
+        }
+    }
+
+    #[test]
+    fn white_space_around_a_pictures_address_is_removed() {
+        let picture = "<img src=\" \thttps://img.example.test/a.png\n\" alt=\"A\">";
+        for html in [
+            picture.to_owned(),
+            format!("<table align=\"center\"><tr><td>{picture}</td></tr></table>"),
+        ] {
+            let (original, sent) = forwarded(&html);
+            assert!(
+                sent.contains("src=\"https://img.example.test/a.png\""),
+                "{sent}"
+            );
+            if original.complex {
+                let blocked = block_remote_pictures(&original.body_html);
+                assert!(!blocked.contains("img.example.test"), "{blocked}");
+            }
+        }
+    }
+
+    #[test]
+    fn addresses_with_a_password_are_left_out_and_port_80_is_dropped() {
+        let html = "<img src=\"https://user:pw@img.example.test/a.png\">\
+             <img src=\"http://user@img.example.test/b.png\">\
+             <img src=\"//user:pw@img.example.test/c.png\">\
+             <img src=\"http://img.example.test:80/d.png?t=1:80\">\
+             <img src=\"http://img.example.test:8080/e.png\">\
+             <img src=\"https://img.example.test/f@2x.png\">\
+             <p style=\"background-image:url(https://user:pw@img.example.test/g.png)\">x</p>\
+             <p style=\"background-image:url(http://img.example.test:80/h.png)\">x</p>";
+        for html in [
+            html.to_owned(),
+            format!("<table align=\"center\"><tr><td>{html}</td></tr></table>"),
+        ] {
+            let (original, sent) = forwarded(&html);
+            assert!(!sent.contains("user"), "{sent}");
+            for kept in [
+                "https://img.example.test/d.png?t=1:80",
+                "https://img.example.test:8080/e.png",
+                "https://img.example.test/f@2x.png",
+            ] {
+                assert!(sent.contains(kept), "{kept}: {sent}");
+            }
+            if original.complex {
+                assert!(
+                    sent.contains("url(https://img.example.test/h.png)"),
+                    "{sent}"
+                );
+            }
+        }
+        let marked = "<img data-original-src=\"https://user:pw@img.example.test/a.png\">";
+        assert_eq!(sanitize_composed(marked), "");
     }
 
     #[test]

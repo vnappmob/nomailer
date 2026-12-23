@@ -108,6 +108,27 @@ pub fn identity(raw: &[u8]) -> (Option<String>, Option<i64>) {
         })
 }
 
+/// The `Message-ID`s of the message this one answers or forwards, without
+/// angle brackets (card ux-134, D116): every id of `In-Reply-To`, else the
+/// last one of `References`, which is all NoMailer writes in a forward.
+/// Empty when it names none; `None` when `raw` cannot be read.
+#[must_use]
+pub fn answered(raw: &[u8]) -> Option<Vec<String>> {
+    let message = MessageParser::default().parse(raw)?;
+    let mut ids: Vec<String> = message
+        .in_reply_to()
+        .map(|list| list.iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        ids.extend(
+            message
+                .references()
+                .and_then(|list| list.iter().last().map(str::to_owned)),
+        );
+    }
+    Some(ids)
+}
+
 /// Like [`render`]; with `allow_images` the HTTPS images of the message are
 /// kept and the document's policy lets the frame fetch them. Remote content
 /// is blocked by default: every caller that does not hold an explicit
@@ -691,16 +712,18 @@ fn sanitize_message(
                         crate::trackers::add_shared(&in_filter_trackers, value);
                         return None;
                     }
-                    if lower.starts_with("data:image/")
-                        || (allow_images && lower.starts_with("https://"))
-                    {
-                        Some(value.into())
-                    } else if allow_images && lower.starts_with("http://") {
-                        // Upgraded, never loaded over plain HTTP (D52).
-                        let address = value.trim_start();
-                        Some(format!("https://{}", &address[7..]).into())
-                    } else if allow_images && lower.starts_with("//") {
-                        Some(format!("https:{}", value.trim_start()).into())
+                    if lower.starts_with("data:image/") {
+                        return Some(value.into());
+                    }
+                    // Without the white space a browser ignores, so what
+                    // reads the address later finds its scheme.
+                    let address = value.trim();
+                    // Upgraded, never loaded over plain HTTP (D52).
+                    let address = crate::trackers::upgraded(address)
+                        .or_else(|| lower.starts_with("https://").then(|| address.to_owned()))
+                        .filter(|a| allow_images && !crate::trackers::has_user_information(a));
+                    if let Some(address) = address {
+                        Some(address.into())
                     } else {
                         counter.fetch_add(1, Ordering::Relaxed);
                         None

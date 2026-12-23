@@ -16,6 +16,7 @@ use nomailer_core::sync::{raw_message, sync_account};
 use nomailer_store_sqlite::SqliteStore;
 use serde_json::json;
 
+use crate::config::{ImageDecision, Stored};
 use crate::dev_server_send_test::setup;
 use crate::platform::{OsRandom, SystemClock};
 
@@ -134,6 +135,35 @@ fn dev_server_forward_pictures() {
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
+                // The copy in Sent takes the original's decision (D116).
+                let sent = env
+                    .store
+                    .mailboxes(env.account)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|m| m.role == Some(MailboxRole::Sent))
+                    .ok_or("no Sent folder")?;
+                let copy = env
+                    .store
+                    .emails_in_mailbox(sent.id, ListSort::default(), 0, 50)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|e| e.subject.as_deref() == Some(subject.as_str()))
+                    .ok_or(format!("{key}: no copy in Sent"))?;
+                let copy_raw = raw_message(&mut env.backend, &env.store, copy.id, 0)
+                    .await
+                    .map_err(|e| format!("{e:?}"))?;
+                let decide = |settings: &Stored| {
+                    crate::mail::render_remembered(&env.store, settings, copy.id, &copy_raw, false)
+                        .map(|s| s.images)
+                };
+                let trusted = Stored {
+                    allowed_domains: vec!["shop.example.test".into()],
+                    ..Stored::default()
+                };
+                let follows = decide(&Stored::default())? == ImageDecision::Blocked
+                    && decide(&trusted)? == ImageDecision::Allowed;
+
                 let received = received.ok_or(format!("{key}: the forward was not delivered"))?;
                 let raw = raw_message(&mut env.backend, &env.store, received.id, 0)
                     .await
@@ -153,11 +183,12 @@ fn dev_server_forward_pictures() {
                 let readable = shown.contains(ADDRESS);
                 println!(
                     "{key}: framed {framed}, picture {address}, background {background}, \
-                     no tracker {no_tracker}, no marker {no_marker}, shown when allowed {readable}"
+                     no tracker {no_tracker}, no marker {no_marker}, shown when allowed {readable}, \
+                     Sent copy follows the original {follows}"
                 );
                 if framed != (key == "complex")
                     || background != framed
-                    || !(address && no_tracker && no_marker && readable)
+                    || !(address && no_tracker && no_marker && readable && follows)
                 {
                     problems.push(key);
                 }

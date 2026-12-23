@@ -2139,6 +2139,9 @@ pub async fn load_message(
 pub struct Shown {
     pub message: RenderedMessage,
     pub images: crate::config::ImageDecision,
+    /// Whether trusting the sender or its domain would change the decision's
+    /// ground: not for the user's own reply or forward (D116).
+    pub trust: bool,
 }
 
 /// Like [`load_message`], with the remote-image decision.
@@ -2219,7 +2222,23 @@ pub(crate) fn render_remembered(
     }
     let shown = show_now || store.images_shown(email).map_err(|e| store_error(&e))?;
     let place = placement(store, email).map_err(|e| store_error(&e))?;
-    let mut shown = render_under(settings, raw, place, shown);
+    let own = own_decision(
+        store,
+        settings,
+        email,
+        Some(raw),
+        place,
+        shown,
+        &mut HashSet::new(),
+    )
+    .map_err(|e| store_error(&e))?;
+    let mut shown = match own {
+        Some(images) => render_decided(raw, place, |_| images),
+        None => render_under(settings, raw, place, shown),
+    };
+    // The copy's sender is the user: trusting that address would change
+    // nothing here, so only Show images is offered.
+    shown.trust = own.is_none();
     if shown.message.unsubscribe.is_some() && !may_unsubscribe(store, email)? {
         shown.message.unsubscribe = None;
     }
@@ -2271,16 +2290,101 @@ pub(crate) fn draft_pictures_allowed(
     let Some(email) = store.email_by_remote(draft.account, &source.email)? else {
         return Ok(false);
     };
-    let Some(original) = store.email(email)? else {
-        return Ok(false);
+    Ok(
+        stored_decision(store, settings, email, &mut HashSet::new())?
+            == crate::config::ImageDecision::Allowed,
+    )
+}
+
+/// The decision for a message in Sent or Drafts that answers or forwards
+/// another one (D116): it carries the other's remote pictures, so they are
+/// shown only where the other's are, or after Show images on this copy
+/// (`show_now`). An original in Junk, not stored or not known blocks them,
+/// under any policy. `None` for every other message, which D52 decides.
+/// `raw` is the message when the caller holds it; `seen` ends a circle.
+fn own_decision(
+    store: &impl Store,
+    settings: &crate::config::Stored,
+    email: EmailId,
+    raw: Option<&[u8]>,
+    place: crate::config::Placement,
+    show_now: bool,
+    seen: &mut HashSet<EmailId>,
+) -> Result<Option<crate::config::ImageDecision>, nomailer_core::shell::persistence::StoreError> {
+    use crate::config::{ImageDecision, RemoteImages};
+    if place.junk || !place.own {
+        return Ok(None);
+    }
+    let stored = match raw {
+        Some(_) => None,
+        None => store.raw_body(email)?,
     };
-    let decision = crate::config::decide_images(
+    // Without its headers nothing says what the message answers.
+    let originals = raw
+        .or(stored.as_deref())
+        .and_then(nomailer_core::message::answered);
+    if originals.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(None);
+    }
+    if settings.remote_images == RemoteImages::Block {
+        return Ok(Some(ImageDecision::Blocked));
+    }
+    if show_now {
+        return Ok(Some(ImageDecision::Allowed));
+    }
+    let blocked = Ok(Some(ImageDecision::Blocked));
+    let (Some(originals), true) = (originals, seen.insert(email)) else {
+        return blocked;
+    };
+    let Some(locator) = store.email_locator(email)? else {
+        return blocked;
+    };
+    for id in originals {
+        let lookup = nomailer_core::shell::persistence::ThreadingLookup {
+            ids: vec![id.clone()],
+            ..Default::default()
+        };
+        let mut found = false;
+        for row in store.threading_rows(locator.account, &lookup)? {
+            // The rows also hold the messages that refer to this one.
+            if row.message_id.as_ref() != Some(&id) {
+                continue;
+            }
+            // Anyone can repeat a `Message-ID`: every copy must allow it.
+            if stored_decision(store, settings, row.email, seen)? != ImageDecision::Allowed {
+                return blocked;
+            }
+            found = true;
+        }
+        if !found {
+            return blocked;
+        }
+    }
+    Ok(Some(ImageDecision::Allowed))
+}
+
+/// The remote-image decision for a stored message, as the reading pane
+/// would take it now. Blocked when it is not stored.
+fn stored_decision(
+    store: &impl Store,
+    settings: &crate::config::Stored,
+    email: EmailId,
+    seen: &mut HashSet<EmailId>,
+) -> Result<crate::config::ImageDecision, nomailer_core::shell::persistence::StoreError> {
+    let Some(message) = store.email(email)? else {
+        return Ok(crate::config::ImageDecision::Blocked);
+    };
+    let place = placement(store, email)?;
+    let shown = store.images_shown(email)?;
+    if let Some(own) = own_decision(store, settings, email, None, place, shown, seen)? {
+        return Ok(own);
+    }
+    Ok(crate::config::decide_images(
         settings,
-        original.from.first().map(|a| a.email.as_str()),
-        placement(store, email)?,
-        store.images_shown(email)?,
-    );
-    Ok(decision == crate::config::ImageDecision::Allowed)
+        message.from.first().map(|a| a.email.as_str()),
+        place,
+        shown,
+    ))
 }
 
 /// Renders `raw` under the settings for a message at `place`.
@@ -2290,6 +2394,18 @@ pub(crate) fn render_under(
     place: crate::config::Placement,
     show_now: bool,
 ) -> Shown {
+    render_decided(raw, place, |sender| {
+        crate::config::decide_images(settings, sender, place, show_now)
+    })
+}
+
+/// Renders `raw`, with its images when `decide`, given the sender, allows
+/// them.
+fn render_decided(
+    raw: &[u8],
+    place: crate::config::Placement,
+    decide: impl FnOnce(Option<&str>) -> crate::config::ImageDecision,
+) -> Shown {
     use crate::config::ImageDecision;
     // Links ask first in Junk, and a differing link text does not in Sent
     // or Drafts (card ux-101, D97).
@@ -2298,15 +2414,18 @@ pub(crate) fn render_under(
         own: place.own,
     };
     let blocked = render_in(raw, false, links);
-    let sender = blocked.from.first().map(|a| a.email.clone());
-    let images = crate::config::decide_images(settings, sender.as_deref(), place, show_now);
+    let images = decide(blocked.from.first().map(|a| a.email.as_str()));
     // A message without remote references needs no second pass.
     let message = if images == ImageDecision::Allowed && blocked.blocked_remote > 0 {
         render_in(raw, true, links)
     } else {
         blocked
     };
-    Shown { message, images }
+    Shown {
+        message,
+        images,
+        trust: true,
+    }
 }
 
 /// The raw message of a stored email, fetched on first use.
@@ -2633,6 +2752,10 @@ mod tests {
         let (inbox, junk, sent) = (forward("i"), forward("j"), forward("s"));
         assert!(!allowed(&ask, &inbox));
         assert!(allowed(&trusted, &inbox));
+        // An original in Sent whose headers are not stored may itself be a
+        // reply that carries pictures (D116).
+        assert!(!allowed(&ask, &sent));
+        store.set_raw_body(id("s"), raw, 0).unwrap();
         assert!(allowed(&ask, &sent));
         let always = crate::config::Stored {
             remote_images: crate::config::RemoteImages::Always,
@@ -2658,6 +2781,141 @@ mod tests {
             source.email = nomailer_core::backend::mail::RemoteEmailId("gone".into());
         }
         assert!(!allowed(&always, &gone));
+    }
+
+    /// D116: a reply or forward in Sent or Drafts carries the original's
+    /// remote pictures, so it takes the original's decision when it is
+    /// shown. The headers are those NoMailer writes.
+    #[test]
+    fn a_sent_copy_follows_the_message_it_answers_or_forwards() {
+        use crate::config::{ImageDecision, RemoteImages, Stored};
+        use nomailer_core::backend::mail::{
+            EmailAddress, EmailSummary, RemoteEmailId, RemoteMailbox, RemoteMailboxId,
+        };
+        let store = SqliteStore::open_in_memory().unwrap();
+        let (account, _) = two_accounts(&store);
+        let mailbox = |id: &str, role| RemoteMailbox {
+            id: RemoteMailboxId(id.into()),
+            name: id.into(),
+            parent: None,
+            role: Some(role),
+            can_hold_emails: true,
+            total_emails: None,
+            unread_emails: None,
+            access: None,
+        };
+        let roles = [
+            mailbox("in", MailboxRole::Inbox),
+            mailbox("junk", MailboxRole::Junk),
+            mailbox("sent", MailboxRole::Sent),
+            mailbox("drafts", MailboxRole::Drafts),
+        ];
+        store.replace_mailboxes(account, &roles).unwrap();
+        // Stores a message with its body, as after it was opened once.
+        let put = |id: &str, folder: &str, from: &str, headers: &str| {
+            let raw = format!(
+                "From: {from}\r\nTo: a@example.test\r\nMessage-ID: <{id}@example.test>\r\n{headers}\
+                 Subject: Hi\r\nContent-Type: text/html\r\n\r\n\
+                 <p>Hi</p><img src=\"https://img.example.test/a.png\">"
+            );
+            let summary = EmailSummary {
+                importance: Default::default(),
+                cc: Vec::new(),
+                id: RemoteEmailId(id.into()),
+                mailboxes: vec![RemoteMailboxId(folder.into())],
+                message_id: Some(format!("{id}@example.test")),
+                thread_id: None,
+                references: Vec::new(),
+                subject: None,
+                from: vec![EmailAddress {
+                    name: None,
+                    email: from.into(),
+                }],
+                to: Vec::new(),
+                received_at: Some(1),
+                keywords: Default::default(),
+                size: 1,
+                preview: None,
+                has_attachment: false,
+            };
+            store.upsert_emails(account, &[summary]).unwrap();
+            let email = store
+                .email_by_remote(account, &RemoteEmailId(id.into()))
+                .unwrap()
+                .unwrap();
+            store.set_raw_body(email, raw.as_bytes(), 0).unwrap();
+            (email, raw)
+        };
+        let me = "me@own.example.test";
+        let reply = |to: &str| {
+            format!(
+                "In-Reply-To: <{to}@example.test>\r\nReferences: <x@example.test> <{to}@example.test>\r\n"
+            )
+        };
+        let forward =
+            |of: &str| format!("References: <in-ok@example.test> <{of}@example.test>\r\n");
+        let (blocked, _) = put("in-new", "in", "news@shop.example.test", "");
+        put("in-ok", "in", "friend@known.example.test", "");
+        put("in-junk", "junk", "friend@known.example.test", "");
+        let ask = Stored {
+            // The user's own domain is trusted, which must not count here.
+            allowed_domains: vec!["known.example.test".into(), "own.example.test".into()],
+            ..Stored::default()
+        };
+        let with = |remote_images| Stored {
+            remote_images,
+            ..ask.clone()
+        };
+        let (always, never) = (with(RemoteImages::Always), with(RemoteImages::Block));
+        let open = |s: &Stored, m: &(EmailId, String), show| {
+            let shown = render_remembered(&store, s, m.0, m.1.as_bytes(), show).unwrap();
+            assert_eq!(
+                shown.message.html.unwrap().contains("img.example.test"),
+                shown.images == ImageDecision::Allowed
+            );
+            shown.images
+        };
+        let mut n = 0;
+        let mut own = |folder: &str, headers: &str| {
+            n += 1;
+            put(&format!("own{n}"), folder, me, headers)
+        };
+        for folder in ["sent", "drafts"] {
+            for headers in [reply, forward as fn(&str) -> String] {
+                let of_new = own(folder, &headers("in-new"));
+                let of_ok = own(folder, &headers("in-ok"));
+                let of_junk = own(folder, &headers("in-junk"));
+                let of_gone = own(folder, &headers("in-gone"));
+                assert_eq!(open(&ask, &of_new, false), ImageDecision::Blocked);
+                assert_eq!(open(&always, &of_new, false), ImageDecision::Allowed);
+                assert_eq!(open(&ask, &of_ok, false), ImageDecision::Allowed);
+                assert_eq!(open(&never, &of_ok, false), ImageDecision::Blocked);
+                for m in [&of_junk, &of_gone] {
+                    assert_eq!(open(&ask, m, false), ImageDecision::Blocked);
+                    assert_eq!(open(&always, m, false), ImageDecision::Blocked);
+                    assert_eq!(open(&never, m, true), ImageDecision::Blocked);
+                }
+            }
+        }
+        // A reply to one's own message follows the chain to the first original.
+        let second = own("sent", &reply("own1"));
+        assert_eq!(open(&ask, &second, false), ImageDecision::Blocked);
+        // Show images works on the copy itself, and is remembered.
+        let shown = own("sent", &reply("in-junk"));
+        assert_eq!(open(&ask, &shown, true), ImageDecision::Allowed);
+        assert_eq!(open(&ask, &shown, false), ImageDecision::Allowed);
+        // Two copies that name each other, and one that names no original.
+        let circle = put("a", "sent", me, &reply("b"));
+        put("b", "sent", me, &reply("a"));
+        assert_eq!(open(&ask, &circle, false), ImageDecision::Blocked);
+        let fresh = own("sent", "");
+        assert_eq!(open(&ask, &fresh, false), ImageDecision::Allowed);
+        // The decision is taken when the message is shown.
+        let late = own("sent", &forward("in-new"));
+        assert_eq!(open(&ask, &late, false), ImageDecision::Blocked);
+        store.show_images(blocked).unwrap();
+        assert_eq!(open(&ask, &late, false), ImageDecision::Allowed);
+        assert_eq!(open(&ask, &second, false), ImageDecision::Allowed);
     }
 
     #[test]

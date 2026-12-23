@@ -173,6 +173,45 @@ test("pasted HTML brings no remote picture, marked or not, also when pictures ar
   expect(asked.filter((a) => a.url.includes("evil"))).toEqual([]);
 });
 
+// Markup whose tree changes when it is written out and parsed again (QA of ux-134).
+const MUTATING = `<p>PASTED</p><form><math><mtext></form><form><mglyph><style></math><img data-original-src="${HOST}/evil.png" width="100" height="40">`;
+
+for (const how of ["paste", "drop"] as const) {
+  test(`HTML that changes when parsed twice brings no remote picture (${how})`, async ({ page }) => {
+    const asked = await watchHost(page);
+    await forward(page, simple(true));
+    await expect.poll(() => asked.length).toBe(2);
+    await page.locator(".ProseMirror > p").first().click();
+    if (how === "paste") {
+      await clipboard(page, "paste", MUTATING);
+    } else {
+      await page.locator(".ProseMirror > p").first().evaluate((el, html) => {
+        const transfer = new DataTransfer();
+        transfer.setData("text/html", html);
+        const r = el.getBoundingClientRect();
+        const event = new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5 });
+        Object.defineProperty(event, "dataTransfer", { value: transfer });
+        el.dispatchEvent(event);
+      }, MUTATING);
+    }
+    await expect(page.locator(".ProseMirror").getByText("PASTED")).toBeVisible();
+    let body = await savedBody(page);
+    expect(body).not.toContain("evil");
+    if (how === "paste") {
+      // The paste options insert the clipboard again.
+      await page.getByRole("button", { name: "Paste options" }).click();
+      await page.getByRole("menuitemradio", { name: "Match destination formatting" }).click();
+      await page.keyboard.type("z");
+      body = await savedBody(page);
+      expect(body).toContain("PASTED");
+      expect(body).not.toContain("evil");
+    }
+    expect(asked.filter((a) => a.url.includes("evil"))).toEqual([]);
+    // The message's own pictures are untouched.
+    expect(body).toContain("logo.png");
+  });
+}
+
 test("allowed pictures load without a Referer and are saved without a source", async ({ page }) => {
   const asked = await watchHost(page);
   await forward(page, simple(true));

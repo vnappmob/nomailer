@@ -2308,7 +2308,7 @@ export interface Message {
   remotePolicy: RemoteImagesPolicy;
   /** What was decided for this message; absent from older answers, read as blocked when references were removed. */
   images?: ImagesState;
-  /** Whether "Always from" choices may be offered (false on the web). */
+  /** Whether "Always from" choices may be offered (false on the web, and for one's own reply or forward, D116). */
   trust?: boolean;
   /** The sender's domain when "Always from @domain" may be offered (never a public mail provider). */
   trustDomain?: string | null;
