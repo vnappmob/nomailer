@@ -8,6 +8,7 @@
     finishPending,
     imageFiles,
     imageName,
+    isJpegXl,
     isSupportedImage,
     replyHeading,
     startPending,
@@ -536,7 +537,14 @@
         continue;
       }
       try {
-        const src = dataUrl(file.type, new Uint8Array(await file.arrayBuffer()));
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (isJpegXl(bytes)) {
+          // The core converts it as it is attached.
+          await addImageAttachment(file);
+          status = `${file.name || "The picture"} is in a format many mail programs cannot open, so it was attached instead.`;
+          continue;
+        }
+        const src = dataUrl(file.type, bytes);
         if (!editor) return;
         const node = { type: "image", attrs: { src, alt: null } };
         const chain = editor.chain().focus();

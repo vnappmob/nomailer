@@ -205,6 +205,14 @@ pub fn store_files<S: super::PimStore>(
     now: i64,
 ) -> Result<StoredFiles, String> {
     use crate::attachment::{guess_content_type, safe_file_name};
+    let mut input = input;
+    for f in &mut input.add {
+        if let Some((name, data)) = crate::picture::as_named(&f.name, &f.data) {
+            f.name = name;
+            f.data = data;
+            f.content_type = String::new();
+        }
+    }
     for f in &input.add {
         let name = safe_file_name(&f.name);
         if f.data.is_empty() {

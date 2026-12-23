@@ -34,6 +34,7 @@ pub mod model;
 pub mod mute;
 pub mod oauth;
 pub mod pending;
+mod picture;
 pub mod pim;
 pub mod pin;
 pub mod prefetch;

@@ -34,6 +34,12 @@ psl = "2.1.273"
 # Shows punycode hosts as people read them (card ux-101); already in the
 # tree through `url`. Pure Rust, builds for wasm32.
 idna = "1.1.0"
+# Reads JPEG XL pictures named .jpg, which few mail programs open, to attach
+# them as JPEG (card ux-139, D117). Pure Rust, builds for wasm32; without its
+# default thread pool (invariant 3).
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["moxcms"] }
+# Writes that JPEG; already in the tree through Tauri.
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 
 [lints]
 workspace = true

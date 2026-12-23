@@ -632,7 +632,9 @@ pub fn add_attachment<S: Store, C: Clock>(
 }
 
 /// Attaches a file to an editable draft and queues a save. `name` is made
-/// safe here; the content type is guessed from its extension. `limit` is the
+/// safe here; the content type is guessed from its extension, and a picture
+/// whose content few programs open under that name is converted
+/// (`picture::as_named`). `limit` is the
 /// most attachment bytes the draft may carry (the server's, see
 /// `MailSubmission::attachment_limit`).
 ///
@@ -656,6 +658,12 @@ pub fn add_attachment_within<S: Store, C: Clock>(
     if data.is_empty() {
         return Err(QueueError::Invalid("the file is empty".into()));
     }
+    // A picture named .jpg that is JPEG XL goes out as a JPEG (card ux-139).
+    let converted = crate::picture::as_named(name, data);
+    let (name, data) = match &converted {
+        Some((name, data)) => (name.as_str(), data.as_slice()),
+        None => (name, data),
+    };
     let used: usize = store.draft_attachments(draft)?.iter().map(|a| a.size).sum();
     let would_be = used.saturating_add(data.len());
     if would_be > limit {

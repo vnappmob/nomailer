@@ -1030,6 +1030,26 @@ fn a_draft_discarded_during_its_first_save_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_jpeg_xl_picture_named_jpg_is_attached_as_a_jpeg() {
+    let env = env();
+    let draft = env.draft();
+    let picture = include_bytes!("../../core/tests/pictures/colours.jxl");
+    let kept = queue::add_attachment(&env.store, &env.clock, draft, "a.jxl", picture).unwrap();
+    let made = queue::add_attachment(&env.store, &env.clock, draft, "b.png", picture).unwrap();
+    let listed = queue::attachments(&env.store, draft).unwrap();
+    assert_eq!(
+        listed.iter().map(|a| a.id).collect::<Vec<_>>(),
+        [kept, made]
+    );
+    assert_eq!(listed[0].size, picture.len());
+    assert_eq!(
+        (listed[1].name.as_str(), listed[1].content_type.as_str()),
+        ("b.jpg", "image/jpeg")
+    );
+    assert_ne!(listed[1].size, picture.len());
+}
+
+#[test]
 fn attachments_queue_a_save_and_go_with_the_save_and_the_send() {
     let env = env();
     let draft = env.draft();

@@ -128,6 +128,22 @@ test("composer: a picture over the body's limit is attached instead", async ({ p
   await expect(page.getByText(/too large to place in the message, so it was attached instead/)).toBeVisible();
 });
 
+test("composer: a JPEG XL picture named .jpg is attached, not placed in the body (ux-139)", async ({ page }) => {
+  await page.goto("/?window=composer&draft=100");
+  const editor = page.locator(".ProseMirror");
+  await editor.click();
+  await editor.evaluate((el) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([0xff, 0x0a, 0x78, 0x00])], "photo.jpg", { type: "image/jpeg" }));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: data });
+    el.dispatchEvent(paste);
+  });
+  await expect.poll(async () => (await argsOf(page, "attachImage")).length).toBe(1);
+  await expect(editor.locator("img[src]")).toHaveCount(0);
+  await expect(page.getByText(/photo\.jpg is in a format many mail programs cannot open, so it was attached instead/)).toBeVisible();
+});
+
 test("composer: font, size, colours, alignment and indent reach the saved body", async ({ page }) => {
   await page.goto("/?window=composer&draft=100");
   const toolbar = page.getByRole("toolbar", { name: "Formatting" });
