@@ -5,6 +5,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { pinClock, noAutoOpen } from "./helpers";
 import { calls } from "./helpers";
+import { expectMessageSandbox } from "./sandbox";
 
 test.beforeEach(async ({ page }) => {
   await noAutoOpen(page);
@@ -251,7 +252,7 @@ test("reader: one message scrolls with its header; the frame does not scroll ins
   await openInbox(page);
   await page.locator("button.row").first().click();
   const frame = page.locator("article.reader iframe.body");
-  await expect(frame).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectMessageSandbox(frame);
   await expect(page.frameLocator("article.reader iframe.body").locator("p").first()).toBeVisible();
   // The frame grows to its document.
   await expect.poll(() => frame.evaluate((f) => f.clientHeight)).toBeGreaterThan(2000);

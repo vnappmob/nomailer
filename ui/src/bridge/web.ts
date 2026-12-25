@@ -730,6 +730,7 @@ export const bridge: CoreBridge = {
     },
   },
   hasComposerWindow: false,
+  framesOpenMailAddresses: false,
   openComposer: notYet("The composer window"),
   closeComposer: notYet("The composer window"),
   onComposerCloseRequested: () => Promise.resolve(() => {}),

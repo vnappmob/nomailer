@@ -1,4 +1,5 @@
-//! Filters the context menu WKWebView builds, on macOS.
+//! Filters the context menu WKWebView builds, on macOS, and notes what
+//! started a navigation (below, "What started a navigation").
 //!
 //! WKWebView has no setting for its context menu. AppKit calls
 //! `-[NSView willOpenMenu:withEvent:]` on the view just before a context menu
@@ -15,6 +16,7 @@
 //! `conditions.rs` (card ux-35) and in `quit_guard.rs` (card ux-107).
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
@@ -39,6 +41,7 @@ pub fn install(webview: *mut c_void) {
     // SAFETY: Tauri passes the live `WKWebView` of a webview it has just
     // created, on the main thread, for the duration of this call.
     let object: &AnyObject = unsafe { &*webview.cast::<AnyObject>() };
+    note_navigations(object);
     // The instance's class at run time can be a subclass that key-value
     // observing created (`NSKVONotifying_…`), not wry's class itself; the
     // method goes on the class directly below `WKWebView`.
@@ -165,4 +168,100 @@ fn filter(menu: &AnyObject) {
             let _: () = msg_send![menu, removeItemAtIndex: index];
         }
     }
+}
+
+// ---- what started a navigation ---------------------------------------------
+
+/// `webView:decidePolicyForNavigationAction:decisionHandler:`.
+type DecidePolicy = unsafe extern "C-unwind" fn(
+    *mut AnyObject,
+    Sel,
+    *mut AnyObject,
+    *mut AnyObject,
+    *mut AnyObject,
+);
+
+/// wry's own method, which [`decide_policy`] calls; `None` when it could not
+/// be replaced.
+static DECIDE_POLICY: OnceLock<Option<DecidePolicy>> = OnceLock::new();
+
+thread_local! {
+    /// Set while wry decides a navigation the app's page started or the user
+    /// clicked. WebKit calls the delegate on the main thread only.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the navigation being decided was started by the app's own page or
+/// by a click on a link. wry hands the policy only the address. False when it
+/// is not known, so a frame then starts nothing.
+pub fn asked() -> bool {
+    ASKED.get()
+}
+
+/// Puts [`decide_policy`] in front of the method of wry's navigation
+/// delegate, once for the class.
+fn note_navigations(webview: &AnyObject) {
+    let mut failed = false;
+    DECIDE_POLICY.get_or_init(|| {
+        // SAFETY: `navigationDelegate` is public WebKit API returning an
+        // object or nil, on the main thread.
+        let delegate: Option<Retained<AnyObject>> =
+            unsafe { msg_send![webview, navigationDelegate] };
+        let original = delegate.and_then(|delegate| {
+            let selector = sel!(webView:decidePolicyForNavigationAction:decisionHandler:);
+            let method = delegate.class().instance_method(selector)?;
+            let replacement: DecidePolicy = decide_policy;
+            // SAFETY: both functions have the C signature of the delegate
+            // method (void; self, _cmd, three object pointers, the last one
+            // a block). The replacement calls the original with the same
+            // arguments.
+            unsafe {
+                let replacement: Imp = std::mem::transmute::<DecidePolicy, Imp>(replacement);
+                let original = method.set_implementation(replacement);
+                Some(std::mem::transmute::<Imp, DecidePolicy>(original))
+            }
+        });
+        failed = original.is_none();
+        original
+    });
+    if failed {
+        logging::warn(
+            "app",
+            "the navigation delegate is unknown; email addresses in HTML messages do not open",
+        );
+    }
+}
+
+/// Notes what started the navigation, then lets wry decide.
+unsafe extern "C-unwind" fn decide_policy(
+    this: *mut AnyObject,
+    cmd: Sel,
+    webview: *mut AnyObject,
+    action: *mut AnyObject,
+    handler: *mut AnyObject,
+) {
+    /// `WKNavigationTypeLinkActivated`.
+    const LINK_ACTIVATED: isize = 0;
+    // SAFETY: WebKit passes a live `WKNavigationAction`; `navigationType`
+    // (an `NSInteger`), `sourceFrame` and `isMainFrame` are public API. The
+    // source frame is read as nullable, whatever the header says.
+    let asked = unsafe {
+        action.as_ref().is_some_and(|action| {
+            let kind: isize = msg_send![action, navigationType];
+            let source: *mut AnyObject = msg_send![action, sourceFrame];
+            let page = source.as_ref().is_some_and(|frame| {
+                let main: bool = msg_send![frame, isMainFrame];
+                main
+            });
+            page || kind == LINK_ACTIVATED
+        })
+    };
+    ASKED.set(asked);
+    // Always set: this function is installed only with the original at hand,
+    // on the thread that also runs it.
+    if let Some(Some(original)) = DECIDE_POLICY.get() {
+        // SAFETY: the original method with the arguments it was called with.
+        unsafe { original(this, cmd, webview, action, handler) };
+    }
+    ASKED.set(false);
 }

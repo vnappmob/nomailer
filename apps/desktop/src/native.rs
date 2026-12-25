@@ -9,7 +9,8 @@
 //!   frame, which has no scripts (invariant 7) and therefore cannot be
 //!   observed from the page.
 //! - The platform webview: on macOS the context menu WebKit builds is
-//!   filtered before it opens (`platform_mac`); on Windows the default
+//!   filtered before it opens, and what started a navigation is noted
+//!   (`platform_mac`); on Windows the default
 //!   context menu is filtered and WebView2's browser keys, swipe navigation
 //!   and pinch zoom are switched off (`platform_win`).
 //! - The UI (`ui/src/lib/nativeFeel.ts`) suppresses the context menu on
@@ -117,9 +118,24 @@ pub fn frame_navigation(url: &Url, user_initiated: bool) -> Navigation {
     }
 }
 
+/// Refuses a `mailto:` navigation a frame started without a click (card
+/// ux-141, D119): the sandbox of the message frames lets one through on
+/// macOS, and only the user may start a message. `asked` is whether the
+/// app's own page started the navigation or the user clicked a link.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn write_only_when_asked(decision: Navigation, asked: bool) -> Navigation {
+    match decision {
+        Navigation::Write if !asked => Navigation::Block,
+        decision => decision,
+    }
+}
+
 /// Applies [`navigation`]: true lets the webview navigate.
 fn on_navigation<R: Runtime>(webview: &Webview<R>, url: &Url) -> bool {
-    apply(webview, url, navigation(url, cfg!(debug_assertions)))
+    let decision = navigation(url, cfg!(debug_assertions));
+    #[cfg(target_os = "macos")]
+    let decision = write_only_when_asked(decision, platform_mac::asked());
+    apply(webview, url, decision)
 }
 
 /// Applies [`frame_navigation`] to the address as the webview reports it, or
@@ -604,6 +620,23 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn a_frame_writes_only_after_a_click() {
+        assert_eq!(
+            write_only_when_asked(Navigation::Write, false),
+            Navigation::Block
+        );
+        assert_eq!(
+            write_only_when_asked(Navigation::Write, true),
+            Navigation::Write
+        );
+        // The other decisions stay as they were.
+        assert_eq!(
+            write_only_when_asked(Navigation::OpenOutside, false),
+            Navigation::OpenOutside
+        );
     }
 
     #[test]

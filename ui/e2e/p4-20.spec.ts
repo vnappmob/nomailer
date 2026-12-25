@@ -7,6 +7,7 @@
  * cover what they write.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { expectMessageSandbox } from "./sandbox";
 
 async function start(page: Page, setup?: () => void) {
   if (setup) await page.addInitScript(setup);
@@ -56,7 +57,7 @@ test("printing a message puts a sandboxed memo document in the print frame and o
   const height = await frame.evaluate((f) => (f as HTMLIFrameElement).getBoundingClientRect().height);
   expect(height).toBeGreaterThan(100);
   // The message frame itself was not touched: still sandboxed without scripts.
-  await expect(page.locator("iframe.body").first()).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectMessageSandbox(page.locator("iframe.body").first());
 });
 
 test("the print frame is out of sight on screen", async ({ page }) => {

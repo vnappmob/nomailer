@@ -5,6 +5,7 @@
  * text, paragraphs and tables. All data is synthetic.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { expectMessageSandbox } from "./sandbox";
 
 interface Recorded {
   method: string;
@@ -65,7 +66,7 @@ test("reader: pictures shown in the body are listed only when asked for", async 
 
   // The style block applies inside the frame, which still runs no script.
   const frame = page.locator("article.reader iframe.body");
-  await expect(frame).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectMessageSandbox(frame);
   const body = page.frameLocator("article.reader iframe.body");
   await expect(body.locator("p.note")).toHaveCSS("color", "rgb(0, 51, 102)");
   await expect(body.locator("img")).toHaveJSProperty("naturalWidth", 1);

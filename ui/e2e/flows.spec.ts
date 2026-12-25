@@ -2,6 +2,7 @@
 import { expect, test } from "@playwright/test";
 import { pinClock } from "./helpers";
 import { calls } from "./helpers";
+import { expectMessageSandbox } from "./sandbox";
 
 test.beforeEach(async ({ page }) => {
   await pinClock(page);
@@ -13,7 +14,7 @@ test("read a message", async ({ page }) => {
   await expect(page.getByText("Quarterly planning notes").last()).toBeVisible();
   await expect.poll(() => calls(page)).toContain("loadMessage");
   // Same origin for its height (D36, ux-06), never scripts.
-  await expect(page.locator('iframe.body[sandbox="allow-same-origin"]').first()).toBeAttached();
+  await expectMessageSandbox(page.locator("iframe.body").first());
 });
 
 test("compose and send", async ({ page }) => {

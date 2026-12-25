@@ -861,6 +861,8 @@ const properties: Record<string, unknown> = {
   offersDav: true,
   // Files in and out (card p4-20): a message window, no native drag.
   hasMessageWindow: true,
+  // The platform's own value, so that the checks see the app's sandbox (D119).
+  framesOpenMailAddresses: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform),
   canDragOut: false,
   backfillOnScroll: false,
   unifiedViews: true,

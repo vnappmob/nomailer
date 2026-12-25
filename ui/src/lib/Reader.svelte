@@ -23,6 +23,7 @@
   import TextParts from "./TextParts.svelte";
   import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
+  import { messageSandbox } from "./messageSandbox";
   import { showMessage } from "./mailAddress";
 
   let {
@@ -332,7 +333,7 @@
           <iframe
             class="body"
             title="Message body"
-            sandbox="allow-same-origin"
+            sandbox={messageSandbox(bridge)}
             referrerpolicy="no-referrer"
             srcdoc={withZoom(message.html, zoom)}
             use:autoHeight

@@ -117,3 +117,22 @@ test("a client without composer windows opens the message in the page", async ({
   await expect(page.locator(".ProseMirror").first()).toContainText("Hello Ann");
   await expect(page.getByLabel("Subject").first()).toHaveValue("Plan");
 });
+
+for (const [where, framesOpenMailAddresses, sandbox] of [
+  ["the desktop app on macOS", true, "allow-same-origin allow-top-navigation-to-custom-protocols"],
+  ["Windows, Linux and the web client", false, "allow-same-origin"],
+] as const) {
+  test(`the sandbox of the message frames: ${where}`, async ({ page }) => {
+    const html = "<!doctype html><p>Hello</p>";
+    await open(
+      page,
+      { loadMessage: { subject: "Hi", from: [], to: [], cc: [], date: 1_700_000_000, text: null, html, blockedRemote: 0, remotePolicy: "ask", attachments: [], links: [] } },
+      { framesOpenMailAddresses },
+    );
+    await page.locator("button.row").first().click();
+    await expect(page.locator("article.reader iframe.body").first()).toHaveAttribute("sandbox", sandbox);
+    await page.locator("button.row").nth(1).click({ modifiers: ["ControlOrMeta"] });
+    await expect(page.locator("iframe.body")).toHaveCount(1);
+    await expect(page.locator("iframe.body")).toHaveAttribute("sandbox", sandbox);
+  });
+}

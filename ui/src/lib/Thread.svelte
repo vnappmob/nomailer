@@ -14,6 +14,7 @@
   import TextParts from "./TextParts.svelte";
   import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
+  import { messageSandbox } from "./messageSandbox";
   import MessageHeader from "./MessageHeader.svelte";
   import { IS_MAC, shortcutFor, shortcutLabel } from "./shortcuts";
   import { CLICK_SLOP, conversationKey, expandedSet, headClickToggles, openingMessage, recall, remember, setAll } from "./threadView";
@@ -353,7 +354,7 @@
             <iframe
               class="body"
               title="Message body"
-              sandbox="allow-same-origin"
+              sandbox={messageSandbox(bridge)}
               referrerpolicy="no-referrer"
               srcdoc={withZoom(m.html, zoom)}
               use:autoHeight={align}

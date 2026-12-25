@@ -846,6 +846,12 @@ export interface CoreBridge {
   /** Whether the shell can open the composer in a window of its own. */
   readonly hasComposerWindow: boolean;
   /**
+   * A click on an email address in a message frame is a navigation the shell
+   * decides, so the frame's sandbox must let it start (card ux-141, D119):
+   * the desktop app on macOS. Elsewhere the page takes the click itself.
+   */
+  readonly framesOpenMailAddresses: boolean;
+  /**
    * Opens the draft in a composer window, or brings its window forward. The
    * caller saves the draft first and stops editing it. `open: "template"`
    * opens the Insert template picker with the new window (card ux-120).
