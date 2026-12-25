@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addressClicks, showMessage, shownMessage } from "../src/lib/mailAddress.ts";
 
-test("the message shown is the one written from; an opened file has none", () => {
+test("the message shown is the one written from; an opened file and no message are told apart", () => {
   assert.equal(shownMessage(), null);
   const first = showMessage(7);
   assert.equal(shownMessage(), 7);
@@ -12,12 +12,15 @@ test("the message shown is the one written from; an opened file has none", () =>
   // The pane below the viewer may register again (a refresh of its row).
   first();
   const second = showMessage(8);
-  assert.equal(shownMessage(), null);
+  assert.equal(shownMessage(), "file");
   file();
   assert.equal(shownMessage(), 8);
   second();
   showMessage(null)();
-  assert.equal(shownMessage(), null);
+  // The pane moved on before the click's event arrived: still that message.
+  assert.equal(shownMessage(), 8);
+  showMessage(0)();
+  assert.equal(shownMessage(), "file");
 });
 
 test("a double click opens one message, and a later click another", async () => {

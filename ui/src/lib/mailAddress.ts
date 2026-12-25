@@ -9,23 +9,36 @@
 
 /** Messages the panes of this window show now, by local id; 0 for an opened message file. */
 const shown = new Map<symbol, number>();
+/** The message a pane showed last, for a click whose event arrives after the pane has moved on. */
+let gone: number | null = null;
 
-/** Notes that a pane shows this message; the returned function takes it back. */
+/**
+ * Notes that a pane shows this message; the returned function takes it back.
+ * A conversation is registered by the reader around it, with the row that
+ * stands for it.
+ */
 export function showMessage(emailId: number | null | undefined): () => void {
   if (emailId === null || emailId === undefined) return () => {};
   const key = Symbol();
   shown.set(key, emailId);
-  return () => void shown.delete(key);
+  return () => {
+    shown.delete(key);
+    gone = emailId;
+  };
 }
 
 /**
- * The stored message a click in this window was in, or null for an opened
- * file, whose viewer covers the pane below it, and when nothing is shown. The
- * messages of a conversation share an account, so any of them will do.
+ * What a click in this window was in: a stored message, or an opened file,
+ * whose viewer covers the pane below it. When no pane shows a message any
+ * more, it is the one shown last, since a click can only have been in a
+ * message that was on screen. Null only while the window has shown none, so
+ * never for a click in one. The messages of a conversation share an account,
+ * so any of them will do.
  */
-export function shownMessage(): number | null {
+export function shownMessage(): number | "file" | null {
   const ids = [...shown.values()];
-  return ids.includes(0) ? null : (ids[ids.length - 1] ?? null);
+  const id = ids.includes(0) ? 0 : (ids[ids.length - 1] ?? gone);
+  return id === 0 ? "file" : id;
 }
 
 /** A second click on the same address within this time is the first one's double click. */

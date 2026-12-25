@@ -136,3 +136,95 @@ for (const [where, framesOpenMailAddresses, sandbox] of [
     await expect(page.locator("iframe.body")).toHaveAttribute("sandbox", sandbox);
   });
 }
+
+/**
+ * Two accounts; the second, which is not the default one, holds a
+ * conversation of three text messages (ids 201 to 203) in its Inbox.
+ */
+async function conversationOfTheSecondAccount(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem("groupByConversation", "true");
+    const now = Math.floor(Date.now() / 1000);
+    const from = [{ name: "Ann Example", email: "ann@example.test" }];
+    const row = (id: number, subject: string, accountId: number) => ({
+      id, subject, from, accountId, receivedAt: now - (300 - id) * 60, unread: false, flagged: false, preview: "Write to me.",
+    });
+    const talk = [row(201, "Picnic", 2), row(202, "Picnic", 2), row(203, "Picnic", 2)];
+    const work = { ...row(101, "Budget", 1), count: 1, unreadCount: 0 };
+    const picnic = { ...talk[2], count: 3, unreadCount: 0 };
+    const message = (id: number) => ({
+      subject: id === 101 ? "Budget" : "Picnic", from, to: [], cc: [], date: now, text: "Write to bob@example.test", html: null,
+      textSegments: [{ text: "Write to " }, { text: "bob@example.test", href: "mailto:bob@example.test" }],
+      blockedRemote: 0, remotePolicy: "ask", attachments: [], links: [],
+    });
+    const folder = (id: number, name: string, role: string | null) => ({ id, name, role, parentId: null, total: 1, unread: 0, listComplete: true });
+    window.__nomailerStubOverrides = {
+      listAccounts: [
+        { id: 1, name: "Work", username: "pilot@example.test", isDefault: true, calendar: true, contacts: true },
+        { id: 2, name: "Home", username: "pilot@home.example.test", isDefault: false, calendar: false, contacts: false },
+      ],
+      listMailboxes: (accountId: unknown) =>
+        accountId === 1 ? [folder(1, "Inbox", "inbox")] : [folder(21, "Inbox", "inbox"), folder(24, "Receipts", null)],
+      listConversations: (id: unknown, offset: unknown) => (offset !== 0 ? [] : id === 1 ? [work] : id === 21 ? [picnic] : []),
+      listViewConversations: (_ids: unknown, offset: unknown) => (offset === 0 ? [picnic, work] : []),
+      listConversation: (id: unknown) => (id === 101 ? [work] : talk),
+      loadMessage: (id: unknown) => message(id as number),
+      openEmlFile: { token: "eml-1", name: "filed.eml", size: 10, message: message(0) },
+      // The shell's part: a clicked address comes back as an event.
+      followFrameLink: (href: unknown) => window.__nomailerStub!.emit("onMailAddress", href),
+    };
+  });
+  await page.goto("/");
+}
+
+const folders = (page: Page) => page.getByRole("navigation", { name: "Mailboxes" });
+const homeFolder = (page: Page, name: RegExp) => folders(page).getByRole("list", { name: "Home" }).getByRole("button", { name });
+
+async function openTalk(page: Page, where: "Inbox" | "All Inboxes") {
+  if (where === "Inbox") await homeFolder(page, /Inbox/).click();
+  else await folders(page).getByRole("list", { name: "All accounts" }).getByRole("button", { name: /All Inboxes/ }).click();
+  await page.locator("#row-203").click();
+  await expect(page.locator(".thread .card")).toHaveCount(3);
+}
+
+for (const where of ["Inbox", "All Inboxes"] as const) {
+  test(`a conversation of another account writes from that account: ${where}`, async ({ page }) => {
+    await conversationOfTheSecondAccount(page);
+    await openTalk(page, where);
+    // A click in a text message of the conversation, through the shell.
+    await page.locator(".thread pre.body").last().getByRole("link", { name: "bob@example.test" }).click();
+    await expect.poll(() => args(page, "createAddressDraft")).toEqual([["mailto:bob@example.test", 203, null]]);
+    // The event of a click in a frame.
+    await emit(page, ADDRESS);
+    await expect.poll(() => args(page, "createAddressDraft")).toEqual([["mailto:bob@example.test", 203, null], [ADDRESS, 203, null]]);
+  });
+}
+
+test("a file opened over a conversation writes from the default account, and the conversation from its own again", async ({ page }) => {
+  await conversationOfTheSecondAccount(page);
+  await openTalk(page, "Inbox");
+  await page.keyboard.press("ControlOrMeta+o");
+  const viewer = page.getByRole("dialog", { name: "Message file filed.eml" });
+  await expect(viewer).toBeVisible();
+  await emit(page, "mailto:file@example.test");
+  await expect.poll(() => args(page, "createAddressDraft")).toEqual([["mailto:file@example.test", null, 1]]);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await emit(page, "mailto:talk@example.test");
+  await expect.poll(async () => (await args(page, "createAddressDraft"))[1]).toEqual(["mailto:talk@example.test", 203, null]);
+});
+
+test("a click whose message is gone when the event arrives still writes from its account", async ({ page }) => {
+  await conversationOfTheSecondAccount(page);
+  await openTalk(page, "Inbox");
+  await homeFolder(page, /Receipts/).click();
+  await expect(page.locator("article.reader")).toHaveCount(0);
+  await emit(page, "mailto:late@example.test");
+  await expect.poll(() => args(page, "createAddressDraft")).toEqual([["mailto:late@example.test", 203, null]]);
+  // A message of the other account, then: its own.
+  await folders(page).getByRole("list", { name: "Work" }).getByRole("button", { name: /Inbox/ }).click();
+  await page.locator("#row-101").click();
+  await expect(page.locator("article.reader")).toBeVisible();
+  await emit(page, "mailto:work@example.test");
+  await expect.poll(async () => (await args(page, "createAddressDraft"))[1]).toEqual(["mailto:work@example.test", 101, null]);
+});

@@ -2392,7 +2392,10 @@
     if (!b) return;
     const from = accounts.find((a) => a.isDefault) ?? accounts[0];
     if (!from) return act(() => b.openMailAddress(address));
-    const emailId = shownMessage();
+    const clicked = shownMessage();
+    // No message was ever shown, so none was clicked: no account to guess.
+    if (clicked === null) return;
+    const emailId = clicked === "file" ? null : clicked;
     // A composer in the page would open below the viewer of the file.
     if (!b.hasComposerWindow) eml = null;
     await composeInWindow(() => b.createAddressDraft(address, emailId, emailId === null ? from.id : null), from, "address");
