@@ -21,6 +21,7 @@
     folders,
     folderId,
     accountName,
+    epoch = 0,
     onclose,
     onnotice,
     onimported,
@@ -32,6 +33,8 @@
     /** The folder the import offers first. */
     folderId: number | null;
     accountName: string;
+    /** Changes when a setting of the rendering changes: the message is rendered again. */
+    epoch?: number;
     onclose: () => void;
     /** A short result to show after the viewer's own work (saved, imported). */
     onnotice: (text: string) => void;
@@ -79,11 +82,22 @@
       const sender = message.from[0]?.email;
       if (choice === "sender" && sender) await bridge.allowImagesFrom(sender);
       if (choice === "domain" && message.trustDomain) await bridge.allowImagesFromDomain(message.trustDomain);
-      message = await bridge.renderEml(file.token, choice === "message");
+      imagesShown = choice === "message";
+      message = await bridge.renderEml(file.token, imagesShown);
     } catch (e) {
       fail(e);
     }
   }
+
+  /** "Show images" was chosen for this file; kept when it is rendered again. */
+  let imagesShown = false;
+  // svelte-ignore state_referenced_locally
+  let seenEpoch = epoch;
+  $effect(() => {
+    if (epoch === seenEpoch) return;
+    seenEpoch = epoch;
+    bridge.renderEml(file.token, imagesShown).then((next) => (message = next), fail);
+  });
 
   async function saveCopy() {
     error = null;

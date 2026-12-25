@@ -7,6 +7,7 @@
  * Paths go only to the shell's commands; the page receives messages, `File`
  * objects or the draft's attachments, never a path (invariant 4).
  */
+import { textLinksOn } from "../lib/prefs.ts";
 import { dropPoint, pictureType } from "../lib/pictureDrop.ts";
 import type { AttachmentDropEvent, DraftAttachment, EmlFile, FileDropEvent, PictureDropEvent } from "./types";
 
@@ -84,7 +85,7 @@ export async function fileDrops(deps: DropDeps, handler: (event: FileDropEvent) 
         return;
       }
       try {
-        handler({ type: "opened", file: await deps.invokeChecked<EmlFile>("eml_open_path", { path }) });
+        handler({ type: "opened", file: await deps.invokeChecked<EmlFile>("eml_open_path", { path, textLinks: textLinksOn() }) });
       } catch (e) {
         handler({ type: "error", message: message(e) });
       }

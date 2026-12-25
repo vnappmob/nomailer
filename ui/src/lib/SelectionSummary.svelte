@@ -11,6 +11,8 @@
   import { withZoom } from "./textZoom";
   import LinkChip from "./LinkChip.svelte";
   import { linkHover, type HoveredLink } from "./linkHover";
+  import TextParts from "./TextParts.svelte";
+  import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
 
   /**
@@ -191,7 +193,7 @@
             use:linkHover={(h) => (hovered = h)}
           ></iframe>
         {:else}
-          <pre class="body text selectable">{message.text ?? ""}</pre>
+          <pre class="body text selectable" use:textLinks={(h) => (hovered = h)}><TextParts message={message} /></pre>
         {/if}
       </section>
       {#if stack.cards.length > 0}

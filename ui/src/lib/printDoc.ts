@@ -25,7 +25,11 @@ export function escapeHtml(text: string): string {
 /** The policy of a print document we build ourselves: no scripts, no fetches, pictures only inline. */
 export const PRINT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'";
 
-/** The style of the memo header and the calendar pages: black on white, whatever the theme. */
+/**
+ * The style of the memo header and the calendar pages: black on white, whatever
+ * the theme. A link the core put around an address in the text (card ux-140) is
+ * for the screen only and prints as the text it was.
+ */
 export const PRINT_STYLE = `
 .nm-memo{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:#000;background:#fff;margin:0 0 16px;padding:0 0 12px;border-bottom:1px solid #999}
 .nm-memo h1{font-size:20px;font-weight:600;margin:0 0 10px;overflow-wrap:break-word}
@@ -46,6 +50,7 @@ export const PRINT_STYLE = `
 .nm-cal h2{font-size:14px;font-weight:600;margin:14px 0 4px;break-after:avoid}
 .nm-cal tr{break-inside:avoid}
 pre.nm-text{white-space:pre-wrap;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#000;overflow-wrap:anywhere}
+a[data-nomailer-address]{color:inherit!important;text-decoration:none!important}
 @page{margin:16mm}
 `;
 

@@ -58,6 +58,10 @@ pub struct RenderedMessage {
     pub date: Option<i64>,
     /// Plain-text body. Converted from HTML when the message has only HTML.
     pub text: Option<String>,
+    /// [`Self::text`] in parts, its addresses as links (card ux-140), when
+    /// they were asked for, the text is what the reading pane shows (there
+    /// is no HTML) and it has an address.
+    pub text_segments: Option<Vec<crate::autolink::TextSegment>>,
     /// A complete, sanitized HTML document for a sandboxed frame, or `None`
     /// when the message has no HTML part.
     pub html: Option<String>,
@@ -77,8 +81,9 @@ pub struct RenderedMessage {
     /// The sensitivity the sender marked the message with (card ux-97,
     /// D96); a label only, nothing is enforced.
     pub sensitivity: crate::sensitivity::Sensitivity,
-    /// The web links of the HTML body, each once (card ux-101, D97); the
-    /// `href` of a suspicious one is a stand-in address in [`Self::html`].
+    /// The web links of the body shown, each once (card ux-101, D97); the
+    /// `href` of a suspicious one is a stand-in address in [`Self::html`]
+    /// and [`Self::text_segments`].
     pub links: Vec<crate::links::MessageLink>,
 }
 
@@ -158,6 +163,37 @@ pub fn render_in(
     allow_images: bool,
     place: crate::links::Placement,
 ) -> RenderedMessage {
+    render_as(
+        raw,
+        RenderOptions {
+            allow_images,
+            place,
+            text_links: false,
+        },
+    )
+}
+
+/// How [`render_as`] shows a message.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderOptions {
+    /// As for [`render_with`].
+    pub allow_images: bool,
+    /// As for [`render_in`].
+    pub place: crate::links::Placement,
+    /// Web and email addresses written as plain text become links (card
+    /// ux-140, D118). For display only: never set it for a copy that is
+    /// sent, quoted or exported.
+    pub text_links: bool,
+}
+
+/// Renders a message with every option.
+#[must_use]
+pub fn render_as(raw: &[u8], options: RenderOptions) -> RenderedMessage {
+    let RenderOptions {
+        allow_images,
+        place,
+        text_links,
+    } = options;
     let Some(message) = MessageParser::default().parse(raw) else {
         return RenderedMessage {
             subject: None,
@@ -166,6 +202,7 @@ pub fn render_in(
             cc: Vec::new(),
             date: None,
             text: None,
+            text_segments: None,
             html: None,
             blocked_remote: 0,
             trackers: crate::trackers::TrackerReport::default(),
@@ -191,7 +228,7 @@ pub fn render_in(
                 } else {
                     Vec::new()
                 };
-                let clean = sanitize_message(&html, allow_images, parts, Some(place));
+                let clean = sanitize_message(&html, allow_images, parts, Some(place), text_links);
                 shown = clean.shown_parts;
                 trackers = clean.trackers;
                 links = clean.links;
@@ -205,6 +242,17 @@ pub fn render_in(
     } else {
         (None, 0)
     };
+    let text = crate::charset::text_body(&message).map(|t| t.into_owned());
+    let mut text_segments = None;
+    if text_links && html.is_none() {
+        let found = text
+            .as_deref()
+            .and_then(|t| crate::autolink::segments(t, place));
+        if let Some((segments, listed)) = found {
+            text_segments = Some(segments);
+            links = listed;
+        }
+    }
     let mut attachments = crate::attachment::list(raw);
     for attachment in &mut attachments {
         attachment.shown_in_body = shown.contains(&attachment.index);
@@ -215,7 +263,8 @@ pub fn render_in(
         to: addresses(message.to()),
         cc: addresses(message.cc()),
         date: message.date().map(|d| d.to_timestamp()),
-        text: crate::charset::text_body(&message).map(|t| t.into_owned()),
+        text,
+        text_segments,
         html,
         blocked_remote,
         trackers,
@@ -532,7 +581,7 @@ pub fn sanitize_html(html: &str) -> (String, usize) {
 /// pictures are removed: only [`render_with`] knows the message's parts.
 #[must_use]
 pub fn sanitize_html_with(html: &str, allow_images: bool) -> (String, usize) {
-    let clean = sanitize_message(html, allow_images, Vec::new(), None);
+    let clean = sanitize_message(html, allow_images, Vec::new(), None, false);
     (clean.html, clean.blocked)
 }
 
@@ -551,7 +600,7 @@ pub fn sanitize_original(message: &mail_parser::Message<'_>, html: &str) -> Stri
     } else {
         Vec::new()
     };
-    sanitize_message(html, true, parts, None).html
+    sanitize_message(html, true, parts, None, false).html
 }
 
 /// Like [`sanitize_html_with`], also returning the trackers removed (card
@@ -561,7 +610,7 @@ pub fn sanitize_html_reporting(
     html: &str,
     allow_images: bool,
 ) -> (String, usize, crate::trackers::TrackerReport) {
-    let clean = sanitize_message(html, allow_images, Vec::new(), None);
+    let clean = sanitize_message(html, allow_images, Vec::new(), None, false);
     (clean.html, clean.blocked, clean.trackers)
 }
 
@@ -647,12 +696,14 @@ struct Resolved {
 /// Sanitizes a body. With `links`, its web links are classified for a
 /// message at that place and suspicious ones get a stand-in address (card
 /// ux-101); without, as for the composer's copy of an original, the
-/// addresses stay real.
+/// addresses stay real. With `text_links`, addresses in the text become
+/// links first (card ux-140), so they are classified too.
 fn sanitize_message(
     html: &str,
     allow_images: bool,
     parts: Vec<InlinePart>,
     links: Option<crate::links::Placement>,
+    text_links: bool,
 ) -> Sanitized {
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&blocked);
@@ -771,7 +822,10 @@ fn sanitize_message(
                 _ => Some(value.into()),
             },
         );
-    let body = builder.clean(&input).to_string();
+    let mut body = builder.clean(&input).to_string();
+    if text_links {
+        body = crate::autolink::wrap(&body);
+    }
     let (body, links) = match links {
         Some(place) if contains_ignore_case(&body, "href") => crate::links::rewrite(&body, place),
         _ => (body, Vec::new()),
@@ -1928,7 +1982,7 @@ mod tests {
         // Every reference counts: the output holds a copy each time, so a
         // repeated picture uses up the total too (qa review of p4-18).
         let html = format!("{html}<img src=\"cid:p0@example.test\">");
-        let clean = sanitize_message(&html, false, parts, None);
+        let clean = sanitize_message(&html, false, parts, None, false);
         assert_eq!(clean.shown_parts, vec![0, 1, 2, 3]);
         assert_eq!(clean.html.matches("data:image/png").count(), 4);
     }
@@ -1943,7 +1997,7 @@ mod tests {
             size,
         }];
         let html = "<img src=\"cid:x@example.test\">".repeat(200);
-        let clean = sanitize_message(&html, false, parts, None);
+        let clean = sanitize_message(&html, false, parts, None, false);
         let shown = clean.html.matches("data:image/png").count();
         assert_eq!(shown, MAX_BODY_PICTURES_TOTAL / size);
         assert!(clean.html.len() < MAX_BODY_PICTURES_TOTAL / 3 * 4 + 64 * 1024);

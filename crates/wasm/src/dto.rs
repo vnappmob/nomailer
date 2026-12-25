@@ -337,6 +337,10 @@ pub struct MessageDto {
     cc: Vec<AddressDto>,
     date: Option<i64>,
     text: Option<String>,
+    /// The text in parts with its addresses as links (card ux-140), when
+    /// asked for and there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_segments: Option<Vec<TextSegmentDto>>,
     /// A sanitized document for a sandboxed frame.
     html: Option<String>,
     blocked_remote: usize,
@@ -366,6 +370,24 @@ pub struct MessageDto {
     sensitivity: Option<&'static str>,
     /// The web links of the body (card ux-101, D97).
     links: Vec<LinkDto>,
+}
+
+/// A part of a plain-text body (card ux-140); `href` makes it a link.
+#[derive(Serialize)]
+pub struct TextSegmentDto {
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    href: Option<String>,
+}
+
+fn segments(
+    parts: Option<Vec<nomailer_core::autolink::TextSegment>>,
+) -> Option<Vec<TextSegmentDto>> {
+    let dto = |p: nomailer_core::autolink::TextSegment| TextSegmentDto {
+        text: p.text,
+        href: p.href,
+    };
+    parts.map(|parts| parts.into_iter().map(dto).collect())
 }
 
 /// A web link of a message body (card ux-101, D97): what the hover chip
@@ -467,6 +489,7 @@ impl From<RenderedMessage> for MessageDto {
             cc: addresses(m.cc),
             date: m.date,
             text: m.text,
+            text_segments: segments(m.text_segments),
             html: m.html,
             blocked_remote: m.blocked_remote,
             trackers_blocked: m.trackers.count,

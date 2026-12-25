@@ -14,6 +14,7 @@
 pub mod account_change;
 pub mod attachment;
 pub mod autoconfig;
+pub mod autolink;
 pub mod backend;
 pub mod category;
 pub mod charset;

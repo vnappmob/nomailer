@@ -15,6 +15,8 @@ function memory(initial = {}) {
 test("an empty store gives the defaults: system theme, compact, ribbon, sender images on", () => {
   assert.deepEqual(loadPrefs(() => memory()), DEFAULTS);
   assert.equal(DEFAULTS.senderImages, true);
+  // Also for an installation from before the setting (card ux-140).
+  assert.equal(loadPrefs(() => memory({ theme: "dark" })).textLinks, true);
 });
 
 test("stored values are read back, unknown values fall back", () => {
@@ -23,12 +25,14 @@ test("stored values are read back, unknown values fall back", () => {
   savePref(() => s, "density", "comfortable");
   savePref(() => s, "commandBar", "simplified");
   savePref(() => s, "senderImages", false);
+  savePref(() => s, "textLinks", false);
   savePref(() => s, "conversations", false);
   assert.deepEqual(loadPrefs(() => s), {
     theme: "dark",
     density: "comfortable",
     commandBar: "simplified",
     senderImages: false,
+    textLinks: false,
     conversations: false,
     readingPane: "right",
     whenFolderOpens: "newest",

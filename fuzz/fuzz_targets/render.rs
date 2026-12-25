@@ -1,5 +1,6 @@
-//! `render_with` on raw message bytes, the whole path from MIME parsing to
-//! the framed document. The first byte picks the image mode.
+//! `render_as` on raw message bytes, the whole path from MIME parsing to
+//! the framed document. The first byte picks the image mode and
+//! whether addresses in the text become links (card ux-140).
 #![no_main]
 
 #[path = "../../crates/core/tests/support/invariants.rs"]
@@ -12,7 +13,14 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let allow_images = mode & 1 == 1;
-    let rendered = nomailer_core::message::render_with(raw, allow_images);
+    let rendered = nomailer_core::message::render_as(
+        raw,
+        nomailer_core::message::RenderOptions {
+            allow_images,
+            text_links: mode & 2 == 2,
+            ..Default::default()
+        },
+    );
     if let Some(doc) = rendered.html {
         if let Err(violation) = invariants::check_document(&doc, allow_images) {
             panic!("{violation}");

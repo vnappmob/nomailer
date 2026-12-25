@@ -479,6 +479,9 @@ const BLOCKS: &[&str] = &[
 struct Open {
     /// Where its `href` value starts and ends in the output.
     href: Option<(usize, usize, String)>,
+    /// Added around an address in the text ([`crate::autolink`]): the text
+    /// is the address, so there is nothing to compare.
+    added: bool,
     /// Its text with breaks between blocks, and its text as the DOM's
     /// `textContent` reads it. Both are checked: CSS can show blocks inline
     /// or break inline elements.
@@ -526,6 +529,7 @@ pub(crate) fn rewrite(body: &str, place: Placement) -> (String, Vec<MessageLink>
                     .map(|(s, e)| (start + s, start + e, decode(&raw[s..e])));
                 stack.push(Open {
                     href,
+                    added: tag.added,
                     spaced: String::new(),
                     joined: String::new(),
                 });
@@ -545,7 +549,9 @@ pub(crate) fn rewrite(body: &str, place: Placement) -> (String, Vec<MessageLink>
                         outer.joined.push_str(&open.joined);
                     }
                     if let Some(href) = open.href {
-                        found.finish(&mut out, href, &[&open.spaced, &open.joined], place);
+                        let text = [open.spaced.as_str(), open.joined.as_str()];
+                        let text = if open.added { &[][..] } else { &text[..] };
+                        found.finish(&mut out, href, text, place);
                     }
                 }
                 out.push_str(raw);
@@ -599,7 +605,7 @@ pub fn inert(body: &str) -> String {
 
 /// The links found so far in a body.
 #[derive(Default)]
-struct Found {
+pub(crate) struct Found {
     links: Vec<MessageLink>,
     hrefs: HashSet<String>,
     listed_plain: usize,
@@ -622,6 +628,11 @@ impl Found {
         if link.suspicious() {
             out.replace_range(start..end, &link.href);
         }
+        self.add(link);
+    }
+
+    /// Lists a link once, within [`MAX_LISTED`].
+    pub(crate) fn add(&mut self, link: MessageLink) {
         if self.hrefs.contains(&link.href) {
             return;
         }
@@ -633,6 +644,10 @@ impl Found {
         }
         self.hrefs.insert(link.href.clone());
         self.links.push(link);
+    }
+
+    pub(crate) fn into_links(self) -> Vec<MessageLink> {
+        self.links
     }
 }
 
@@ -648,17 +663,19 @@ fn push_text(out: &mut String, stack: &mut [Open], text: &str) {
 }
 
 /// A tag of the serialization.
-struct Tag {
-    name: String,
-    end: bool,
+pub(crate) struct Tag {
+    pub(crate) name: String,
+    pub(crate) end: bool,
     /// Length of the whole tag, `<` to `>`.
-    len: usize,
+    pub(crate) len: usize,
     /// Where the `href` value lies within the tag.
     href: Option<(usize, usize)>,
     alt: Option<String>,
+    /// Has [`crate::autolink::MARKER`].
+    added: bool,
 }
 
-fn read_tag(s: &str) -> Option<Tag> {
+pub(crate) fn read_tag(s: &str) -> Option<Tag> {
     let bytes = s.as_bytes();
     let mut i = 1;
     let end = bytes.get(i) == Some(&b'/');
@@ -675,6 +692,7 @@ fn read_tag(s: &str) -> Option<Tag> {
     let name = s[name_start..i].to_ascii_lowercase();
     let mut href = None;
     let mut alt = None;
+    let mut added = false;
     loop {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
@@ -688,6 +706,7 @@ fn read_tag(s: &str) -> Option<Tag> {
                     len: i + 1,
                     href,
                     alt,
+                    added,
                 });
             }
             Some(_) => {}
@@ -713,6 +732,7 @@ fn read_tag(s: &str) -> Option<Tag> {
         match attr.as_str() {
             "href" => href = Some((value_start, close)),
             "alt" => alt = Some(s[value_start..close].to_owned()),
+            crate::autolink::MARKER => added = true,
             _ => {}
         }
         i = close + 1;
@@ -720,7 +740,7 @@ fn read_tag(s: &str) -> Option<Tag> {
 }
 
 /// Decodes the character references html5ever's serializer writes.
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }

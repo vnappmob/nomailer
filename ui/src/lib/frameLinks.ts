@@ -20,6 +20,11 @@ export function setLinkFollower(next: Follow | null): void {
   follow = next;
 }
 
+/** Hands a clicked address of a text message to the window's follower (card ux-140); without one nothing opens. */
+export function followLink(href: string): void {
+  follow?.(href);
+}
+
 function clicked(event: Event): void {
   const mouse = event as MouseEvent;
   // Of the other buttons only the middle one opens a link.

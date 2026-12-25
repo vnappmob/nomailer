@@ -61,3 +61,12 @@ test("the words people use for the default font find Compose (card ux-93)", () =
   }
   assert.equal(searchSettings("compose")[0].page, "compose");
 });
+
+test("the words people use for links find Turn addresses into links (card ux-140)", () => {
+  for (const q of ["link", "links", "address", "URL"]) {
+    assert.ok(
+      searchSettings(q).some((h) => h.page === "appearance" && h.title === "Turn addresses into links"),
+      q,
+    );
+  }
+});

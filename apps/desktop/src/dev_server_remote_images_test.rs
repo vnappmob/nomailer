@@ -104,7 +104,7 @@ fn dev_server_remote_images() {
                     .await
                     .map_err(|e| format!("{e:?}"))?;
                 let open = |s: &Stored, show: bool| {
-                    crate::mail::render_remembered(&env.store, s, email, &raw, show)
+                    crate::mail::render_remembered(&env.store, s, email, &raw, show, false)
                 };
                 let first = open(&ask, false)?;
                 let trusted = open(&domain, false)?;

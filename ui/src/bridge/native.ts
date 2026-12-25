@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { attachmentDrops, fileDrops, pictureDrops, type WindowListen } from "./dropListeners";
 import { nativeCalendar } from "./native-calendar";
 import { toBridgeError } from "./errors";
+import { textLinksOn } from "../lib/prefs";
 import type {
   AccountSettingsForm,
   OAuthFinish,
@@ -203,7 +204,7 @@ export const nativeBridge: CoreBridge = {
   syncAccount: (accountId, options) =>
     invokeChecked<SyncReport>("sync_account", { accountId, all: options?.all ?? true }),
   syncDue: (accountId) => invoke<boolean>("sync_due", { accountId }),
-  loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages }),
+  loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages, textLinks: textLinksOn() }),
   listIdentities: (accountId) => invoke<Identity[]>("list_identities", { accountId }),
   createDraft: (accountId) => invoke<Draft>("create_draft", { accountId }),
   createReply: (emailId, mode) => invoke<Draft>("create_reply", { emailId, mode }),
@@ -349,10 +350,10 @@ export const nativeBridge: CoreBridge = {
   backfillOnScroll: false,
   dragMessages: (emailIds) => invokeChecked<void>("drag_messages", { emailIds }),
   dragAttachment: (emailId, index) => invokeChecked<void>("drag_attachment", { emailId, index }),
-  openEmlFile: () => invokeChecked<EmlFile | null>("eml_pick", {}),
+  openEmlFile: () => invokeChecked<EmlFile | null>("eml_pick", { textLinks: textLinksOn() }),
   onFileDrop: (handler) => listenForFileDrops(handler),
   onPictureDrop: (handler, draftId) => listenForPictureDrops(handler, draftId),
-  renderEml: (token, showImages) => invokeChecked<Message>("eml_render", { token, showImages }),
+  renderEml: (token, showImages) => invokeChecked<Message>("eml_render", { token, showImages, textLinks: textLinksOn() }),
   saveEmlAttachment: (token, index, open) =>
     invokeChecked<string | null>("eml_attachment", { token, index, open }),
   saveEmlCopy: (token) => invokeChecked<string | null>("eml_save_copy", { token }),

@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Addresses in a message open with a click.** Web and email addresses written as plain text are now links, in plain-text and formatted messages, with the same warning for suspicious ones. Copied text, replies and forwards stay as they were. To switch it off, use Turn addresses into links in Settings, Appearance.
+
 ## [0.1.37] - 2026-12-23
 
 ### Fixed

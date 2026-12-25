@@ -6,7 +6,7 @@
 use nomailer_core::backend::import::{ImportRequest, ImportResult, MailImport};
 use nomailer_core::backend::mail::Keyword;
 use nomailer_core::export::{self, eml_file_name, export_file_name, mbox_entry};
-use nomailer_core::message::{identity, render};
+use nomailer_core::message::{RenderOptions, identity, render, render_as};
 use nomailer_core::model::{AccountId, EmailId, MailboxId};
 use nomailer_core::pim::{CollectionId, ObjectId, PimStore};
 use nomailer_core::shell::Store;
@@ -42,13 +42,16 @@ pub async fn fetch_raw(email_id: f64) -> Result<JsValue, JsValue> {
 /// a message: remote content blocked unless the reader asked for this file's
 /// images (`show_images`, not remembered; D52).
 #[wasm_bindgen(js_name = renderRaw)]
-pub fn render_raw(data: Vec<u8>, show_images: Option<bool>) -> Answer {
+pub fn render_raw(data: Vec<u8>, show_images: Option<bool>, text_links: Option<bool>) -> Answer {
     let show = show_images.unwrap_or(false);
-    let message = if show {
-        nomailer_core::message::render_with(&data, true)
-    } else {
-        render(&data)
-    };
+    let message = render_as(
+        &data,
+        RenderOptions {
+            allow_images: show,
+            text_links: text_links.unwrap_or(false),
+            ..RenderOptions::default()
+        },
+    );
     json(&MessageDto::shown(message, show, false))
 }
 

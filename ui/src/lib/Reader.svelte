@@ -20,6 +20,8 @@
   import { longDate } from "./format";
   import LinkChip from "./LinkChip.svelte";
   import { linkHover, type HoveredLink } from "./linkHover";
+  import TextParts from "./TextParts.svelte";
+  import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
 
   let {
@@ -336,7 +338,7 @@
             use:linkHover={(h) => (hovered = h)}
           ></iframe>
         {:else}
-          <pre class="body text selectable">{message.text ?? ""}</pre>
+          <pre class="body text selectable" use:textLinks={(h) => (hovered = h)}><TextParts message={message} /></pre>
         {/if}
       {/if}
     </section>
