@@ -1016,24 +1016,6 @@ impl From<ListSortDto> for nomailer_core::model::ListSort<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_filters_read_the_desktop_shape() {
-        let f: SearchFiltersDto = serde_json::from_str(
-            r#"{"mailboxId":4,"from":"pilot@example.test","hasAttachment":true,"after":10}"#,
-        )
-        .unwrap();
-        let f: nomailer_core::model::SearchFilters = f.into();
-        assert_eq!(f.mailbox, Some(nomailer_core::model::MailboxId(4)));
-        assert_eq!(f.from.as_deref(), Some("pilot@example.test"));
-        assert!(f.has_attachment && !f.unread);
-        assert_eq!((f.after, f.before), (Some(10), None));
-    }
-}
-
 // ---- receipts and follow-up flags (cards p4-14, p4-23) ------------------------
 
 /// One line of a report summary; the desktop's `ReportLineDto`.
@@ -1130,5 +1112,23 @@ impl From<DateContextDto> for nomailer_core::followup::DateContext {
             offset_minutes: c.offset_minutes,
             reminders: c.reminders,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_filters_read_the_desktop_shape() {
+        let f: SearchFiltersDto = serde_json::from_str(
+            r#"{"mailboxId":4,"from":"pilot@example.test","hasAttachment":true,"after":10}"#,
+        )
+        .unwrap();
+        let f: nomailer_core::model::SearchFilters = f.into();
+        assert_eq!(f.mailbox, Some(nomailer_core::model::MailboxId(4)));
+        assert_eq!(f.from.as_deref(), Some("pilot@example.test"));
+        assert!(f.has_attachment && !f.unread);
+        assert_eq!((f.after, f.before), (Some(10), None));
     }
 }
