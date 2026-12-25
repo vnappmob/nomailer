@@ -73,6 +73,7 @@
   import EmlViewer from "./lib/EmlViewer.svelte";
   import PrintView from "./lib/PrintView.svelte";
   import { printDocument } from "./lib/print";
+  import { shownMessage } from "./lib/mailAddress";
   import { messagePrintDocument } from "./lib/printDoc";
   import { listedAttachments } from "./lib/attachmentList";
   import { exportProgressText } from "./lib/filesInOut";
@@ -133,7 +134,7 @@
   import Toast from "./lib/Toast.svelte";
   import ReportProblem from "./lib/ReportProblem.svelte";
   import { notSentChoice, sentText, serverErrorChoice, signInChoice } from "./lib/reportProblem";
-  import type { ProblemChoice } from "./bridge";
+  import type { ComposerOpen, ProblemChoice } from "./bridge";
   import SkeletonRows from "./lib/SkeletonRows.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
   import { loadPlacement, type SignaturePlacement } from "./lib/signature";
@@ -399,7 +400,7 @@
   let composing = $state<Draft | null>(null);
   // The web client composes in floating panels (card p3-04); the desktop keeps the inline composer and its windows.
   let dock = $state<dockState.Dock>(dockState.emptyDock);
-  let docked = $state<Record<number, { draft: Draft; from: FromGroup[]; openTemplates?: boolean }>>({});
+  let docked = $state<Record<number, { draft: Draft; from: FromGroup[]; openWith?: ComposerOpen }>>({});
   let windowWidth = $state(1400);
   let fromGroups = $state<FromGroup[]>([]);
   /** The Outbox and refused changes of every account (D50). */
@@ -2213,7 +2214,7 @@
     }
   }
 
-  async function compose(make: () => Promise<Draft>, from: Account | null = account, knownDraft: number | null = null, template = false) {
+  async function compose(make: () => Promise<Draft>, from: Account | null = account, knownDraft: number | null = null, openWith?: ComposerOpen) {
     if (!bridge || !from) return;
     const b = bridge;
     const a = from;
@@ -2239,7 +2240,7 @@
       }
       const result = dockState.open(dock, { draftId: made.id, accountId: made.accountId, subject: made.subject }, windowWidth);
       if (result.refused !== null) throw new Error(result.refused);
-      docked[made.id] = { draft: made, from: ids, ...(template ? { openTemplates: true } : {}) };
+      docked[made.id] = { draft: made, from: ids, ...(openWith ? { openWith } : {}) };
       dock = result.dock;
     });
   }
@@ -2255,10 +2256,10 @@
    * Makes a draft and opens it in a composer window of its own (card p2-21);
    * the shell without windows (the web client) composes inline instead.
    */
-  async function composeInWindow(make: () => Promise<Draft>, from: Account | null = account, template = false) {
+  async function composeInWindow(make: () => Promise<Draft>, from: Account | null = account, openWith?: ComposerOpen) {
     if (!bridge || !from) return;
     const b = bridge;
-    if (!b.hasComposerWindow) return compose(make, from, null, template);
+    if (!b.hasComposerWindow) return compose(make, from, null, openWith);
     await act(async () => {
       const made = await make();
       // `make` may prefill fields (To); the window reads the saved draft.
@@ -2270,7 +2271,7 @@
         subject: made.subject,
         bodyHtml: made.bodyHtml,
       });
-      await b.openComposer(made.id, template ? "template" : undefined);
+      await b.openComposer(made.id, openWith);
     });
   }
 
@@ -2293,7 +2294,7 @@
     if (!bridge || !from) return;
     // A unified view stays: the message starts on the default account (D50).
     if (view === null && account?.id !== from.id) await openAccount(from);
-    void composeInWindow(() => bridge!.createDraft(from.id), from, template);
+    void composeInWindow(() => bridge!.createDraft(from.id), from, template ? "template" : undefined);
   }
 
   // ---- the New menu of the command bar (card ux-120) ----------------------------
@@ -2378,6 +2379,23 @@
     if (target && account?.id !== accountId) await openAccount(target);
     module = "mail";
     void composeInWindow(async () => ({ ...(await b.createDraft(accountId)), to }));
+  }
+
+  /**
+   * An email address clicked in a message (card ux-141): a new message from
+   * the account of that message, or from the default account for an opened
+   * file. The mail shown stays. Without an account the system's mail program
+   * takes the address.
+   */
+  async function writeToAddress(address: string) {
+    const b = bridge;
+    if (!b) return;
+    const from = accounts.find((a) => a.isDefault) ?? accounts[0];
+    if (!from) return act(() => b.openMailAddress(address));
+    const emailId = shownMessage();
+    // A composer in the page would open below the viewer of the file.
+    if (!b.hasComposerWindow) eml = null;
+    await composeInWindow(() => b.createAddressDraft(address, emailId, emailId === null ? from.id : null), from, "address");
   }
 
   function showContact(accountId: number, contactId: number) {
@@ -6276,7 +6294,7 @@
 
 {#if bridge}
   <!-- Asks before a suspicious link of a message opens (card ux-101). -->
-  <LinkWarningHost {bridge} />
+  <LinkWarningHost {bridge} onaddress={writeToAddress} />
 {/if}
 {#if reportProblem && bridge}
   <ReportProblem

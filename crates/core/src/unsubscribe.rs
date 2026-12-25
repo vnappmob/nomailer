@@ -574,7 +574,7 @@ fn mailto(rest: &str) -> Option<UnsubscribeMail> {
 /// subject or body shown in the confirmation read differently from what is
 /// sent: bidirectional controls, zero-width characters, the byte-order
 /// mark, soft hyphen and other format characters of the common blocks.
-fn is_format_char(c: char) -> bool {
+pub(crate) fn is_format_char(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'

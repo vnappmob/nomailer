@@ -329,6 +329,12 @@ export interface CoreBridge {
   listIdentities(accountId: number): Promise<Identity[]>;
   /** A new, empty draft; it reaches the server on its first save. */
   createDraft(accountId: number): Promise<Draft>;
+  /**
+   * A new draft from the `mailto:` address of a clicked link (card ux-141):
+   * its To, Cc, subject and text as the core reads them. From the account of
+   * the message `emailId`, or `accountId` for an opened message file.
+   */
+  createAddressDraft(address: string, emailId: number | null, accountId: number | null): Promise<Draft>;
   /** A reply or forward of a stored message, with the original quoted. */
   createReply(emailId: number, mode: ReplyMode): Promise<Draft>;
   loadDraft(draftId: number): Promise<Draft>;
@@ -844,7 +850,7 @@ export interface CoreBridge {
    * caller saves the draft first and stops editing it. `open: "template"`
    * opens the Insert template picker with the new window (card ux-120).
    */
-  openComposer(draftId: number, open?: "template"): Promise<void>;
+  openComposer(draftId: number, open?: ComposerOpen): Promise<void>;
   /** Closes the composer window this is called from, after the draft was saved, sent or discarded. */
   closeComposer(): Promise<void>;
   /** Calls `handler` when the user asks to close this composer window (the draft is then saved and the window closed). */
@@ -929,6 +935,13 @@ export interface CoreBridge {
    * there it is called only for clicks given to `followFrameLink`.
    */
   onMailLink?(handler: (id: string) => void): Promise<() => void>;
+  /**
+   * An email address was clicked in a message of this window (card ux-141):
+   * the handler gets the `mailto:` address and opens New message.
+   */
+  onMailAddress?(handler: (address: string) => void): Promise<() => void>;
+  /** Hands a `mailto:` address to the system's mail program (card ux-141). */
+  openMailAddress(address: string): Promise<void>;
   /**
    * Writes one line about an uncaught error of this window to the shell's
    * log, from where it reaches the problem report (card p2-41). The shell
@@ -1185,6 +1198,9 @@ export interface NotifyFolder {
 }
 
 /** A tray menu command for the main window (card ux-107). */
+/** What a composer opens with: the Insert template picker (card ux-120), or the fields of a clicked email address (card ux-141). */
+export type ComposerOpen = "template" | "address";
+
 export type TrayCommand = "allInboxes" | "newMessage" | "newEvent" | "sync" | "reportProblem";
 
 /** A problem the app shows, as chosen in About of Report a problem (card ux-127). */

@@ -1,3 +1,5 @@
+import type { ComposerOpen } from "../bridge";
+
 /**
  * Small pure helpers of the composer window and of images added to a draft
  * (card p2-21); see "Composer window" in docs/06-design-system.md.
@@ -19,9 +21,10 @@ export function draftIdFromSearch(search: string): number | null {
   return id > 0 ? id : null;
 }
 
-/** What the composer window opens with (card ux-120): `template` is the Insert template picker. */
-export function openFromSearch(search: string): "template" | null {
-  return new URLSearchParams(search).get("open") === "template" ? "template" : null;
+/** What the composer window opens with (cards ux-120 and ux-141). */
+export function openFromSearch(search: string): ComposerOpen | undefined {
+  const open = new URLSearchParams(search).get("open");
+  return open === "template" || open === "address" ? open : undefined;
 }
 
 /**

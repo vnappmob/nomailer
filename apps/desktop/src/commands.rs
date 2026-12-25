@@ -1005,6 +1005,20 @@ pub async fn open_mail_link(url: String) -> Result<(), String> {
     open_in_browser(url).await
 }
 
+/// Hands an email address to the system's mail program (card ux-141): the
+/// app's own `mailto:` links, and an address clicked while there is no
+/// account to write from.
+#[tauri::command]
+pub async fn open_mail_address(address: String) -> Result<(), String> {
+    let url =
+        crate::native::mail_address(&address).ok_or("Only an email address can be opened.")?;
+    blocking(move || {
+        crate::native::open_outside(&url)
+            .map_err(|_| "The mail program could not be opened.".to_owned())
+    })
+    .await
+}
+
 /// `url` when it is an `https:` address with a host.
 fn https_link(url: &str) -> Option<tauri::Url> {
     let url = tauri::Url::parse(url.trim()).ok()?;
@@ -2489,6 +2503,28 @@ pub fn dismiss_signature_failure(app: AppState<'_>, account_id: i64) -> Result<(
 #[tauri::command]
 pub fn create_draft(app: AppState<'_>, account_id: i64) -> Result<DraftDto, String> {
     let id = queue::create_draft(&app.store, &OsRandom, &SystemClock, AccountId(account_id))
+        .map_err(|e| queue_error(&e))?;
+    draft_dto(&app, id)
+}
+
+/// A new message from the `mailto:` address of a clicked link (card ux-141,
+/// D119), from the account of the message `email_id`, or from `account_id`
+/// for an opened file. A message window can name only its own message.
+#[tauri::command]
+pub fn create_address_draft(
+    webview: tauri::Webview,
+    app: AppState<'_>,
+    address: String,
+    email_id: Option<i64>,
+    account_id: Option<i64>,
+) -> Result<DraftDto, String> {
+    crate::windows::own_message(webview.label(), email_id.unwrap_or_default())?;
+    let place = match (email_id, account_id) {
+        (Some(email), _) => queue::AddressIn::Email(EmailId(email)),
+        (None, Some(account)) => queue::AddressIn::File(AccountId(account)),
+        (None, None) => return Err("There is no account to write from.".into()),
+    };
+    let id = queue::create_address_draft(&app.store, &OsRandom, &SystemClock, place, &address)
         .map_err(|e| queue_error(&e))?;
     draft_dto(&app, id)
 }

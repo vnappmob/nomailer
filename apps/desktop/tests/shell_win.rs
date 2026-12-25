@@ -474,6 +474,8 @@ mod win {
     enum Outcome {
         Opens(&'static str),
         Warns,
+        /// The window is told to write to this address (card ux-141).
+        Writes(&'static str),
         Nothing,
     }
 
@@ -491,6 +493,7 @@ mod win {
         handle: &'a AppHandle,
         window: WebviewWindow,
         warnings: Arc<Mutex<Vec<String>>>,
+        addresses: Arc<Mutex<Vec<String>>>,
     }
 
     impl Check<'_> {
@@ -517,13 +520,17 @@ mod win {
             std::thread::sleep(Duration::from_millis(1500));
             let opened: Vec<String> = outside::OPENED.lock().unwrap().drain(..).collect();
             let warned: Vec<String> = self.warnings.lock().unwrap().drain(..).collect();
+            let written: Vec<String> = self.addresses.lock().unwrap().drain(..).collect();
             let intact = self.intact(frame);
             let location = eval(&self.window, "location.href");
             let windows = self.handle.webview_windows().len();
             let right = match expected {
-                Outcome::Opens(url) => opened == [*url] && warned.is_empty(),
-                Outcome::Warns => opened.is_empty() && warned.len() == 1,
-                Outcome::Nothing => opened.is_empty() && warned.is_empty(),
+                Outcome::Opens(url) => opened == [*url] && warned.is_empty() && written.is_empty(),
+                Outcome::Warns => opened.is_empty() && warned.len() == 1 && written.is_empty(),
+                Outcome::Writes(address) => {
+                    opened.is_empty() && warned.is_empty() && written == [format!("\"{address}\"")]
+                }
+                Outcome::Nothing => opened.is_empty() && warned.is_empty() && written.is_empty(),
             };
             let stayed = intact
                 && windows == 1
@@ -532,7 +539,7 @@ mod win {
                 });
             verify(name, right && stayed, || {
                 format!(
-                    "expected {expected:?}; opened {opened:?}, warned {warned:?}, \
+                    "expected {expected:?}; opened {opened:?}, warned {warned:?}, written {written:?}, \
                      frame intact {intact}, page {location}, windows {windows}"
                 )
             });
@@ -548,6 +555,7 @@ mod win {
                 std::thread::sleep(Duration::from_millis(500));
                 outside::OPENED.lock().unwrap().clear();
                 self.warnings.lock().unwrap().clear();
+                self.addresses.lock().unwrap().clear();
             }
         }
     }
@@ -594,10 +602,16 @@ mod win {
         handle.listen_any(native::MAIL_LINK_EVENT, move |event| {
             seen.lock().unwrap().push(event.payload().to_owned());
         });
+        let addresses = Arc::new(Mutex::new(Vec::new()));
+        let seen = addresses.clone();
+        handle.listen_any(native::MAIL_ADDRESS_EVENT, move |event| {
+            seen.lock().unwrap().push(event.payload().to_owned());
+        });
         let check = Check {
             handle,
             window,
             warnings,
+            addresses,
         };
 
         // Input reaches the page.
@@ -643,7 +657,7 @@ mod win {
             ("www.example.com", Outcome::Warns),
             (
                 "mail link",
-                Outcome::Opens("mailto:someone@example.test?subject=Hi"),
+                Outcome::Writes("mailto:someone@example.test?subject=Hi"),
             ),
             ("blank target", Outcome::Opens("https://example.test/blank")),
             ("file link", Outcome::Nothing),

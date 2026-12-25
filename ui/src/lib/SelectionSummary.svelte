@@ -14,6 +14,7 @@
   import TextParts from "./TextParts.svelte";
   import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
+  import { showMessage } from "./mailAddress";
 
   /**
    * The reading pane while several messages are selected (ux-50, "Selection
@@ -137,6 +138,7 @@
   let summary = $state<HTMLElement | null>(null);
   let hovered = $state<HoveredLink | null>(null);
   $effect(() => showLinks(message?.links));
+  $effect(() => showMessage(rowId));
 </script>
 
 <div class="summary" bind:this={summary}>

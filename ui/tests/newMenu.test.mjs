@@ -104,6 +104,7 @@ test("The arrow is dimmed only when every item is", () => {
 
 test("The composer window opens the template picker only for open=template", () => {
   assert.equal(openFromSearch("?window=composer&draft=4&open=template"), "template");
-  assert.equal(openFromSearch("?window=composer&draft=4"), null);
-  assert.equal(openFromSearch("?window=composer&draft=4&open=other"), null);
+  assert.equal(openFromSearch("?window=composer&draft=4&open=address"), "address");
+  assert.equal(openFromSearch("?window=composer&draft=4"), undefined);
+  assert.equal(openFromSearch("?window=composer&draft=4&open=other"), undefined);
 });

@@ -20,6 +20,41 @@
 
 #![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used)]
 
+// The navigation policy, for a link clicked in a plain-text message (cards
+// ux-140, ux-141); what it would open is recorded, so no browser starts.
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod logging {
+    pub fn info(_: &str, message: &str) {
+        println!("  log   {message}");
+    }
+    pub fn warn(_: &str, message: &str) {
+        println!("  warn  {message}");
+    }
+}
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+mod outside {
+    use std::sync::Mutex;
+
+    pub static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The waiting launch: a click in a message must never come here.
+    pub fn launch(address: &str) -> std::io::Result<()> {
+        OPENED.lock().unwrap().push(format!("waited for {address}"));
+        Ok(())
+    }
+
+    pub fn launch_detached(address: &str) -> std::io::Result<()> {
+        OPENED.lock().unwrap().push(address.to_owned());
+        Ok(())
+    }
+}
+#[cfg(target_os = "macos")]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/native.rs"]
+mod native;
+
 #[cfg(not(target_os = "macos"))]
 fn main() {
     println!("shell UI checks: skipped (macOS only)");
@@ -43,6 +78,8 @@ mod mac {
     use serde_json::{Value, json};
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
     use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+
+    use crate::{native, outside};
 
     // The memory soak of card perf-11, a file of its own.
     mod soak {
@@ -125,6 +162,7 @@ mod mac {
         let mut app = tauri::Builder::<Wry>::default()
             .enable_macos_default_menu(false)
             .activate_ignoring_other_apps(false)
+            .invoke_handler(tauri::generate_handler![native::follow_frame_link])
             .setup(move |app| {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -509,6 +547,7 @@ mod mac {
             ),
             include_str!("shell_ui/reader.js"),
         );
+        text_links(handle);
         let wide = loaded(&wide_message(), false, "block");
         check(
             handle,
@@ -765,6 +804,53 @@ mod mac {
             },
         );
         let _ = handle.webview_windows();
+    }
+
+    /// Links of a plain-text message (cards ux-140 and ux-141), as the UI
+    /// shows them in this webview: a click reaches the shell's command.
+    fn text_links(handle: &AppHandle) {
+        let raw = b"From: a@example.test\r\nContent-Type: text/plain\r\n\r\n\
+            See https://docs.example.test/plan or write to ann@example.test.\r\n";
+        let options = nomailer_core::message::RenderOptions {
+            text_links: true,
+            ..Default::default()
+        };
+        let rendered = nomailer_core::message::render_as(raw, options);
+        let segments: Vec<Value> = rendered
+            .text_segments
+            .iter()
+            .flatten()
+            .map(|s| json!({ "text": s.text, "href": s.href }))
+            .collect();
+        let mut message = loaded(raw, false, "ask");
+        message["textSegments"] = json!(segments);
+        let name =
+            "plain text: a click on a web address reaches the shell, which opens it (ux-140)";
+        outside::OPENED.lock().unwrap().clear();
+        let ran = check(
+            handle,
+            name,
+            "index.html",
+            &format!(
+                "window.__nomailerStubOverrides = {{ loadMessage: () => ({message}), \
+                 followFrameLink: (url) => window.__TAURI_INTERNALS__.invoke('follow_frame_link', {{ url }}) }};"
+            ),
+            include_str!("shell_ui/text-links.js"),
+        );
+        let opened = std::mem::take(&mut *outside::OPENED.lock().unwrap());
+        // The windows of these checks are not labelled as windows that show
+        // mail, so the email address goes outside too; `shell.rs` checks the
+        // event a mail window gets.
+        record(
+            "plain text: the shell got both addresses of the message",
+            if ran.is_some()
+                && opened == ["https://docs.example.test/plan", "mailto:ann@example.test"]
+            {
+                Ok(())
+            } else {
+                Err(format!("opened {opened:?}"))
+            },
+        );
     }
 
     /// Show images (ux-11, D48): a message frame is a `srcdoc` document,

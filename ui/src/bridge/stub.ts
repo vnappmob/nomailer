@@ -644,6 +644,16 @@ const answers: Record<string, Answer> = {
   loadMessage: (emailId: unknown) => message(Number(emailId)),
   listIdentities: identities,
   createDraft: () => newDraft(),
+  // Only the recipient and a plain body: the core's reading is tested there.
+  createAddressDraft: (address: unknown) => {
+    const url = new URL(String(address));
+    const body = url.searchParams.get("body") ?? "";
+    return newDraft({
+      to: decodeURIComponent(url.pathname),
+      subject: url.searchParams.get("subject") ?? "",
+      bodyHtml: body === "" ? "" : `<p>${body.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`,
+    });
+  },
   createReply: (emailId: unknown, mode: unknown) => {
     const row = inbox.find((r) => r.id === emailId);
     const sender = row?.from[0];

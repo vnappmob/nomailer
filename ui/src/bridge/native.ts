@@ -207,6 +207,7 @@ export const nativeBridge: CoreBridge = {
   loadMessage: (emailId, showImages) => invoke<Message>("load_message", { emailId, showImages, textLinks: textLinksOn() }),
   listIdentities: (accountId) => invoke<Identity[]>("list_identities", { accountId }),
   createDraft: (accountId) => invoke<Draft>("create_draft", { accountId }),
+  createAddressDraft: (address, emailId, accountId) => invoke<Draft>("create_address_draft", { address, emailId, accountId }),
   createReply: (emailId, mode) => invoke<Draft>("create_reply", { emailId, mode }),
   loadDraft: (draftId) => invoke<Draft>("load_draft", { draftId }),
   saveDraft: (draftId, fields) => invoke<void>("save_draft", { draftId, fields }),
@@ -431,6 +432,8 @@ export const nativeBridge: CoreBridge = {
   followFrameLink: (href) => invoke<void>("follow_frame_link", { url: href }),
   // This window only: another window showing the same message must not ask too.
   onMailLink: (handler) => windowListen<string>("mail-link", (e) => handler(e.payload)),
+  onMailAddress: (handler) => windowListen<string>("mail-address", (e) => handler(e.payload)),
+  openMailAddress: (address) => invokeChecked<void>("open_mail_address", { address }),
   logUiError: (line) => invoke<void>("log_ui_error", { line }),
   openDevtools: () => invoke<void>("open_devtools"),
   showCharacterPalette: () => invoke<boolean>("show_character_palette"),

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { safeImageSrc } from "./safeImage";
   import { onDestroy, onMount, tick } from "svelte";
-  import type { Address, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Sensitivity, AttachmentDropEvent, Suggestion, Template } from "../bridge";
+  import type { Address, ComposerOpen, CoreBridge, Draft, DraftAttachment, DraftFields, Importance, PictureDropEvent, Sensitivity, AttachmentDropEvent, Suggestion, Template } from "../bridge";
   import { fileSize } from "./format";
   import {
     failPending,
@@ -142,7 +142,7 @@
     zoom,
     escapeCloses = false,
     oncontact,
-    openTemplates = false,
+    openWith,
   }: {
     /** Text zoom of the quoted original, in percent (card p4-22); read from the preferences when absent. */
     zoom?: number;
@@ -171,8 +171,12 @@
     escapeCloses?: boolean;
     /** Add to contacts or Open contact from a recipient's menu (card ux-95); left out in a window that cannot open Contacts. */
     oncontact?: (accountId: number, name: string | null, email: string, contactId: number | null) => void;
-    /** Message from template… (card ux-120): the Insert template picker opens with the composer. */
-    openTemplates?: boolean;
+    /**
+     * `template`: Message from template… (card ux-120), the Insert template
+     * picker opens with the composer. `address`: a clicked email address
+     * (card ux-141), the draft's body is new text and gets the signature below it.
+     */
+    openWith?: ComposerOpen;
   } = $props();
 
   $effect(() => onsubject?.(subject));
@@ -732,7 +736,7 @@
   let unmounted = false;
 
   onMount(() => {
-    if (openTemplates) void openTemplateMenu("template");
+    if (openWith === "template") void openTemplateMenu("template");
     bridge
       .onPictureDrop(pictureDrop, () => draftId)
       .then((stop) => (unmounted ? stop() : (stopPictureDrop = stop)))
@@ -789,7 +793,8 @@
     });
     if (plainText) setPlainMode(editor, true, (p) => void attachPictures(p));
     freshDraft = draft.bodyHtml === "" || startsWithOriginal(draft.bodyHtml);
-    placeSignature(freshDraft);
+    if (openWith === "address" && !freshDraft) signBelow();
+    else placeSignature(freshDraft);
     opened = snapshot();
     openedSignature = inserted;
     editor.view.dispatch(editor.state.tr);
@@ -971,6 +976,14 @@
     } else if (findRun(editor.getJSON().content ?? [], nodes) >= 0) {
       inserted = nodes;
     }
+  }
+
+  /** The text of a clicked email address (card ux-141) with the signature of a new message below it. */
+  function signBelow() {
+    const nodes = signatureOf(identityId);
+    if (!editor || nodes.length === 0) return;
+    setNodes([...(editor.getJSON().content ?? []), ...freshNodes(nodes, [])]);
+    inserted = nodes;
   }
 
   /**

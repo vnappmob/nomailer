@@ -5,14 +5,17 @@
   import Toast from "./Toast.svelte";
   import { LINK_COPIED, linkById } from "./mailLinks";
   import { setLinkFollower } from "./frameLinks";
+  import { addressClicks } from "./mailAddress";
 
   /**
    * Asks before a suspicious link of a message opens (card ux-101, D97).
    * One per window: the shell names the clicked link by its id, and only a
    * link a message of this window lists is asked about; any other id does
    * nothing, so a forged address cannot show a warning of its own making.
+   * An email address clicked in a message of this window goes to `onaddress`,
+   * which opens New message (card ux-141).
    */
-  let { bridge }: { bridge: CoreBridge } = $props();
+  let { bridge, onaddress }: { bridge: CoreBridge; onaddress: (address: string) => Promise<void> } = $props();
 
   let asking = $state<MessageLink | null>(null);
   let copied = $state(false);
@@ -30,15 +33,17 @@
     // Where the webview does not ask the shell about a frame's link, the
     // click is cancelled in the frame and handed over (card ux-102).
     if (bridge.followFrameLink) setLinkFollower((href) => void bridge.followFrameLink?.(href));
-    let stop: (() => void) | null = null;
+    const stops: (() => void)[] = [];
     let gone = false;
-    void bridge.onMailLink?.((id) => void ask(id)).then((unlisten) => {
+    const listening = (unlisten: () => void) => {
       if (gone) unlisten();
-      else stop = unlisten;
-    });
+      else stops.push(unlisten);
+    };
+    void bridge.onMailLink?.((id) => void ask(id)).then(listening);
+    void bridge.onMailAddress?.(addressClicks((address) => onaddress(address))).then(listening);
     return () => {
       gone = true;
-      stop?.();
+      for (const stop of stops) stop();
     };
   });
 

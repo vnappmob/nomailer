@@ -197,6 +197,13 @@
     }
   }
 
+  /** The app's own address goes to the system's mail program, not to New message (card ux-141): the account to write from is being added. */
+  function emailAdmin(e: MouseEvent) {
+    e.preventDefault();
+    // Copy link beside it still works when no program takes the address.
+    void bridge.openMailAddress(adminMail(consentUrl)).catch(() => {});
+  }
+
   function primary() {
     if (!error) return;
     if (error.primary === "retry") void begin();
@@ -295,7 +302,7 @@
       {:else}
         <button type="button" class="primary" data-oauth-focus onclick={() => void copyLink()}>Copy link for your admin</button>
       {/if}
-      <a class="button" href={adminMail(consentUrl)} data-oauth-mail>Email your admin…</a>
+      <a class="button" href={adminMail(consentUrl)} data-oauth-mail onclick={emailAdmin}>Email your admin…</a>
     </div>
     {#snippet why()}
       <p>Your organization lets only approved apps read mail. An admin approves NoMailer once for everyone in the organization.</p>

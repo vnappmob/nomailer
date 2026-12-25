@@ -8,6 +8,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 - **Addresses in a message open with a click.** Web and email addresses written as plain text are now links, in plain-text and formatted messages, with the same warning for suspicious ones. Copied text, replies and forwards stay as they were. To switch it off, use Turn addresses into links in Settings, Appearance.
 
+### Changed
+
+- **An email address in a message opens a new message in NoMailer.** The recipient, and a subject or text the link carries, are filled in, from the account the message belongs to. Nothing is sent until you press Send. Before, the address went to the computer's default mail program, and on a Mac a link in a formatted message did nothing.
+
 ## [0.1.37] - 2026-12-23
 
 ### Fixed

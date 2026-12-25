@@ -55,6 +55,7 @@ async function call<T>(f: () => string | Promise<string>): Promise<T> {
 
 /** Windows of the page asking about a suspicious link (one: the page itself). */
 const mailLinkHandlers = new Set<(id: string) => void>();
+const mailAddressHandlers = new Set<(address: string) => void>();
 
 const notYet = (what: string) => () =>
   Promise.reject(new Error(`${what} is not available in the web client yet.`));
@@ -284,6 +285,7 @@ export const bridge: CoreBridge = {
   loadMessage: (emailId, showImages) => call(() => core.loadMessage(emailId, showImages, textLinksOn())),
   listIdentities: (accountId) => call(() => core.listIdentities(accountId)),
   createDraft: (accountId) => call(() => core.createDraft(accountId)),
+  createAddressDraft: (address, emailId, accountId) => call(() => core.createAddressDraft(address, emailId ?? undefined, accountId ?? undefined)),
   createReply: (emailId, mode) => call(() => core.createReply(emailId, mode)),
   loadDraft: (draftId) => call(() => core.loadDraft(draftId)),
   saveDraft: (draftId, fields) => call(() => core.saveDraft(draftId, JSON.stringify(fields))),
@@ -776,12 +778,21 @@ export const bridge: CoreBridge = {
     const id = warningId(href);
     if (id !== null) for (const ask of mailLinkHandlers) ask(id);
     else if (/^https?:\/\//i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
-    else if (/^mailto:/i.test(href)) window.location.href = href;
+    else if (/^mailto:/i.test(href)) for (const write of mailAddressHandlers) write(href);
     return Promise.resolve();
   },
   onMailLink: (handler) => {
     mailLinkHandlers.add(handler);
     return Promise.resolve(() => void mailLinkHandlers.delete(handler));
+  },
+  onMailAddress: (handler) => {
+    mailAddressHandlers.add(handler);
+    return Promise.resolve(() => void mailAddressHandlers.delete(handler));
+  },
+  openMailAddress: (address) => {
+    if (!/^mailto:/i.test(address)) return Promise.reject(new Error("Only an email address can be opened."));
+    window.location.href = address;
+    return Promise.resolve();
   },
   openMailLink: (url) => {
     if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error("Only web addresses can be opened."));

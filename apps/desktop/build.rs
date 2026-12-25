@@ -41,6 +41,8 @@ fn main() {
             "open_link",
             "open_mail_link",
             "follow_frame_link",
+            "open_mail_address",
+            "create_address_draft",
             "add_account",
             "add_imap_account",
             "start_oauth_sign_in",

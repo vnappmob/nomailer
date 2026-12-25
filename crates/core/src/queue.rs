@@ -174,6 +174,16 @@ pub fn create_draft<S: Store, R: Random, C: Clock>(
     clock: &C,
     account: AccountId,
 ) -> Result<DraftId, QueueError> {
+    create_draft_with(store, random, clock, account, DraftContent::default())
+}
+
+fn create_draft_with<S: Store, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    account: AccountId,
+    content: DraftContent,
+) -> Result<DraftId, QueueError> {
     let (account, on_behalf_of) = sending_account(store, account)?;
     let identity = store.identities(account)?.into_iter().next();
     let sender = default_sender(store, account)?;
@@ -183,7 +193,7 @@ pub fn create_draft<S: Store, R: Random, C: Clock>(
         content: DraftContent {
             identity: identity.map(|i| i.id),
             on_behalf_of,
-            ..DraftContent::default()
+            ..content
         },
         quote: None,
         in_reply_to: Vec::new(),
@@ -191,6 +201,56 @@ pub fn create_draft<S: Store, R: Random, C: Clock>(
         source: None,
         now: clock.now_unix_millis(),
     })?)
+}
+
+/// Which account answers a clicked email address (card ux-141).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressIn {
+    /// The address is in this stored message: its account.
+    Email(EmailId),
+    /// It is in an opened file, which belongs to no account.
+    File(AccountId),
+}
+
+/// Creates a draft from the `mailto:` address of a link in a message (card
+/// ux-141, D119), with the fields [`crate::mailto::parse`] accepts. The body
+/// is text; nothing is sent.
+///
+/// # Errors
+///
+/// Fails if `address` is not a `mailto:` address, the email is gone, or as
+/// [`create_draft`].
+pub fn create_address_draft<S: Store, R: Random, C: Clock>(
+    store: &S,
+    random: &R,
+    clock: &C,
+    place: AddressIn,
+    address: &str,
+) -> Result<DraftId, QueueError> {
+    let fields = crate::mailto::parse(address)
+        .ok_or_else(|| QueueError::Invalid("this is not an email address".into()))?;
+    let account = match place {
+        AddressIn::Email(email) => {
+            store
+                .email_locator(email)?
+                .ok_or(QueueError::NotFound)?
+                .account
+        }
+        AddressIn::File(account) => account,
+    };
+    let addresses = |list: Vec<String>| {
+        list.into_iter()
+            .map(|email| EmailAddress { name: None, email })
+            .collect()
+    };
+    let content = DraftContent {
+        to: addresses(fields.to),
+        cc: addresses(fields.cc),
+        subject: fields.subject,
+        body_html: crate::compose::text_to_html(&fields.body),
+        ..DraftContent::default()
+    };
+    create_draft_with(store, random, clock, account, sanitized(content))
 }
 
 /// Creates a reply or forward of a stored email from its raw message. The

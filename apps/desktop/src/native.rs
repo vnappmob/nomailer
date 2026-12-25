@@ -3,9 +3,9 @@
 //!
 //! Three layers, each enough on its own for what it covers:
 //!
-//! - Navigation: no webview may leave the app. Links to web and mail
-//!   addresses open in the system's browser or mail program; everything else
-//!   is refused. This also covers links clicked inside the sandboxed message
+//! - Navigation: no webview may leave the app. Links to web addresses open
+//!   in the system's browser, an email address in a message opens a new
+//!   message (card ux-141), and everything else is refused. This also covers links clicked inside the sandboxed message
 //!   frame, which has no scripts (invariant 7) and therefore cannot be
 //!   observed from the page.
 //! - The platform webview: on macOS the context menu WebKit builds is
@@ -38,8 +38,12 @@ mod platform_win;
 pub enum Navigation {
     /// The app's own pages and the message frame's `about:srcdoc`.
     Allow,
-    /// A web or mail address: opened with the system's handler, not here.
+    /// A web address: opened with the system's handler, not here.
     OpenOutside,
+    /// An email address: a window that shows mail is told to write a message
+    /// (card ux-141, D119); from any other window the system's mail program
+    /// opens.
+    Write,
     /// Anything else (files, other schemes): refused.
     Block,
     /// A suspicious link of a message body (card ux-101, D97): the window
@@ -77,7 +81,7 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
                 Navigation::OpenOutside
             }
         }
-        "mailto" => Navigation::OpenOutside,
+        "mailto" => Navigation::Write,
         _ => Navigation::Block,
     }
 }
@@ -85,6 +89,16 @@ pub fn navigation(url: &Url, dev_server: bool) -> Navigation {
 /// The event that tells a window to ask about a suspicious link; its
 /// payload is the link's id.
 pub const MAIL_LINK_EVENT: &str = "mail-link";
+
+/// The event that tells a window to write to the address of a clicked
+/// `mailto:` link; its payload is the address with [`MAILTO_FIELDS`] only.
+pub const MAIL_ADDRESS_EVENT: &str = "mail-address";
+
+/// Whether the window with this label shows messages and can open a composer.
+/// A `mailto:` link anywhere else belongs to the app, not to a message.
+fn shows_messages(label: &str) -> bool {
+    label == "main" || label.starts_with("message-")
+}
 
 /// Decides a navigation of a frame, or a request for a new window from one
 /// (card ux-102, Windows, where the webview reports them apart). The frames
@@ -96,7 +110,9 @@ pub fn frame_navigation(url: &Url, user_initiated: bool) -> Navigation {
     match navigation(url, false) {
         Navigation::Allow if url.scheme() == "about" => Navigation::Allow,
         Navigation::Allow => Navigation::Block,
-        Navigation::OpenOutside | Navigation::Warn(_) if !user_initiated => Navigation::Block,
+        Navigation::OpenOutside | Navigation::Write | Navigation::Warn(_) if !user_initiated => {
+            Navigation::Block
+        }
         decision => decision,
     }
 }
@@ -130,7 +146,18 @@ fn apply<R: Runtime>(webview: &Webview<R>, url: &Url, decision: Navigation) -> b
             }
             false
         }
-        Navigation::OpenOutside => {
+        Navigation::Write if shows_messages(webview.label()) => {
+            use tauri::Emitter;
+            // To this window only, as above.
+            let address = outside_url(url);
+            if let Err(error) =
+                webview.emit_to(webview.label(), MAIL_ADDRESS_EVENT, address.as_str())
+            {
+                logging::warn("app", &format!("cannot write to an address: {error}"));
+            }
+            false
+        }
+        Navigation::OpenOutside | Navigation::Write => {
             // The address is not logged: it may hold personal data.
             if let Err(error) = open_outside_detached(url) {
                 logging::warn(
@@ -150,13 +177,13 @@ fn apply<R: Runtime>(webview: &Webview<R>, url: &Url, decision: Navigation) -> b
     }
 }
 
-/// The fields of a `mailto:` address passed on to the system's mail handler
-/// (RFC 6068). Others are dropped: some handlers honour `attach` or
+/// The fields of a `mailto:` address passed on to the composer or to the
+/// system's mail handler (RFC 6068). Others are dropped: some handlers honour `attach` or
 /// `attachment` and would attach a local file, and `bcc` or `from` would
 /// hide who the message goes to or claim to be from.
 const MAILTO_FIELDS: [&str; 4] = ["to", "cc", "subject", "body"];
 
-/// The address handed to the system: a `mailto:` address keeps only
+/// The address handed on: a `mailto:` address keeps only
 /// [`MAILTO_FIELDS`]; web addresses are unchanged.
 fn outside_url(url: &Url) -> Url {
     if url.scheme() != "mailto" {
@@ -215,6 +242,14 @@ pub fn mail_link(address: &str) -> Option<Url> {
     (matches!(url.scheme(), "http" | "https")
         && navigation(&url, cfg!(debug_assertions)) == Navigation::OpenOutside)
         .then_some(url)
+}
+
+/// An email address for the system's mail program: the app's own `mailto:`
+/// links, and an address in a message while there is no account.
+#[must_use]
+pub fn mail_address(address: &str) -> Option<Url> {
+    let url = Url::parse(address.trim()).ok()?;
+    (url.scheme() == "mailto").then_some(url)
 }
 
 /// Opens a web or mail address with the system's handler, and waits a
@@ -617,7 +652,6 @@ mod tests {
         for s in [
             "https://www.example.org/more",
             "http://example.net/",
-            "mailto:someone@example.test",
             "https://tauri.localhost/", // only plain http is the bundled UI
         ] {
             assert_eq!(navigation(&url(s), false), Navigation::OpenOutside, "{s}");
@@ -642,6 +676,28 @@ mod tests {
             "https://NOMAILER-LINK.INVALID./0123456789abcdef",
         ] {
             assert_eq!(navigation(&url(s), false), Navigation::Block, "{s}");
+        }
+    }
+
+    #[test]
+    fn an_email_address_is_written_to_only_from_a_window_that_shows_mail() {
+        let address = url("mailto:someone@example.test?subject=Hi");
+        assert_eq!(navigation(&address, false), Navigation::Write);
+        assert_eq!(frame_navigation(&address, true), Navigation::Write);
+        assert_eq!(frame_navigation(&address, false), Navigation::Block);
+        for label in ["main", "message-7"] {
+            assert!(shows_messages(label), "{label}");
+        }
+        for label in ["settings", "reminders", "composer-7", "mainly"] {
+            assert!(!shows_messages(label), "{label}");
+        }
+        assert!(mail_address(" mailto:?subject=x ").is_some());
+        for other in [
+            "https://example.test/",
+            "file:///etc/hosts",
+            "a@example.test",
+        ] {
+            assert!(mail_address(other).is_none(), "{other}");
         }
     }
 

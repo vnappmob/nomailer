@@ -23,6 +23,7 @@
   import TextParts from "./TextParts.svelte";
   import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
+  import { showMessage } from "./mailAddress";
 
   let {
     bridge,
@@ -213,6 +214,7 @@
   let article = $state<HTMLElement | null>(null);
   let hovered = $state<HoveredLink | null>(null);
   $effect(() => showLinks(message?.links));
+  $effect(() => showMessage(row.id));
 </script>
 
 <!-- One message scrolls as one pane, header included (ux-06); a conversation keeps its own scroll under the subject.
