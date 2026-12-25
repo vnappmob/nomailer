@@ -229,10 +229,13 @@ fn composer_label(draft_id: i64) -> String {
 
 /// The address of a composer window: the draft, and `open=template` when the
 /// window opens with the Insert template picker (Message from template…, card
-/// ux-120). Any other `open` value is ignored.
+/// ux-120), or `open=address` when the draft comes from an email address in a
+/// message, so its body is new text (card ux-141). Any other `open` value is ignored.
 fn composer_url(draft_id: i64, open: Option<&str>) -> String {
     match open {
-        Some("template") => format!("index.html?window=composer&draft={draft_id}&open=template"),
+        Some(open @ ("template" | "address")) => {
+            format!("index.html?window=composer&draft={draft_id}&open={open}")
+        }
         _ => format!("index.html?window=composer&draft={draft_id}"),
     }
 }

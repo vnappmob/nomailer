@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command, tray-command, mail-link), opening a suspicious link of a message after the user confirmed it (`open_mail_link`), following a link clicked in a message frame (`follow_frame_link`), enabling the mail commands of the macOS menu bar (`set_menu_state`), telling the tray whether the app is offline and how the system writes the time (`set_tray_status`), saying that its first view is drawn so the window is shown (`window_ready`), templates and quick text for the inline composer, attaching to its draft (picked, pasted and inserted files; a dropped file through `attach_dropped_file`, which reads only a path of this window's own drop), files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), the version and updates in the title bar (reading the update state, checking for and installing an update), and dragging the window by its title bar. Nothing else is granted. Writing one line per uncaught error of its page to the log (`log_ui_error`, card p2-41). Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
+  "description": "Commands the main window may invoke, listening to events the shell emits (mail-changed, pim-changed, sync-error, import-progress, settings-changed, composer-closed, menu-command, tray-command, mail-link, mail-address), opening a suspicious link of a message after the user confirmed it (`open_mail_link`), following a link clicked in a message frame (`follow_frame_link`), starting a message to a clicked email address (`create_address_draft`) or handing it to the system's mail program when there is no account (`open_mail_address`), enabling the mail commands of the macOS menu bar (`set_menu_state`), telling the tray whether the app is offline and how the system writes the time (`set_tray_status`), saying that its first view is drawn so the window is shown (`window_ready`), templates and quick text for the inline composer, attaching to its draft (picked, pasted and inserted files; a dropped file through `attach_dropped_file`, which reads only a path of this window's own drop), files in and out (printing, `.eml` files, exports, dragging messages and attachments out, opening a message window), the version and updates in the title bar (reading the update state, checking for and installing an update), and dragging the window by its title bar. Nothing else is granted. Writing one line per uncaught error of its page to the log (`log_ui_error`, card p2-41). Opening the developer tools (`open_devtools`), which only works in debug builds and fails in release builds.",
   "windows": [
     "main"
   ],
@@ -22,6 +22,8 @@
     "allow-open-link",
     "allow-open-mail-link",
     "allow-follow-frame-link",
+    "allow-open-mail-address",
+    "allow-create-address-draft",
     "allow-add-account",
     "allow-add-imap-account",
     "allow-start-oauth-sign-in",

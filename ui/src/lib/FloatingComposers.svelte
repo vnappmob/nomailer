@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CoreBridge, Draft } from "../bridge";
+  import type { ComposerOpen, CoreBridge, Draft } from "../bridge";
   import type { FromGroup } from "./fromAccounts";
   import Composer from "./Composer.svelte";
   import Icon from "./Icon.svelte";
@@ -29,8 +29,8 @@
     bridge: CoreBridge;
     panels: Panel[];
     /** The draft and the sending addresses of each open panel, by draft id. */
-    /** `openTemplates`: Message from template… (card ux-120). */
-    drafts: Record<number, { draft: Draft; from: FromGroup[]; openTemplates?: boolean }>;
+    /** `openWith`: what the composer opens with (cards ux-120, ux-141). */
+    drafts: Record<number, { draft: Draft; from: FromGroup[]; openWith?: ComposerOpen }>;
     /** The window width in pixels. */
     width: number;
     signaturePlacement: SignaturePlacement;
@@ -133,7 +133,7 @@
             {bridge}
             draft={entry.draft}
             from={entry.from}
-            openTemplates={entry.openTemplates}
+            openWith={entry.openWith}
             {signaturePlacement}
             idPrefix="compose-{panel.draftId}"
             onsubject={(s) => onsubject(panel.draftId, s)}

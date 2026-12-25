@@ -753,6 +753,42 @@ const BOTH: [Net; 2] = [Net::Down, Net::LoseResponses(1)];
 // ---- email changes ----
 
 #[test]
+fn an_address_in_a_message_starts_a_draft_of_its_account() {
+    let mut server = Server::new();
+    let env = memory(&mut server);
+    let email = env.email("e1");
+    let make = |address: &str| {
+        queue::create_address_draft(
+            &env.store,
+            &env.random,
+            &env.clock,
+            queue::AddressIn::Email(email),
+            address,
+        )
+    };
+    let id = make(
+        "mailto:ann@example.test?cc=bob@example.test&bcc=eve@example.test&attach=/etc/hosts\
+         &subject=Hi%0D%0ABcc:%20eve@example.test&body=%3Cimg%20src=x%3E%0A%0ATwo",
+    )
+    .unwrap();
+    let draft = env.store.draft(id).unwrap().unwrap();
+    assert_eq!(draft.account, env.account);
+    let content = draft.content;
+    assert!(content.identity.is_some());
+    assert_eq!(content.to.len(), 1);
+    assert_eq!(content.to[0].email, "ann@example.test");
+    assert_eq!(content.cc[0].email, "bob@example.test");
+    assert!(content.bcc.is_empty());
+    assert_eq!(content.subject, "Hi  Bcc: eve@example.test");
+    assert_eq!(content.body_html, "<p>&lt;img src=x&gt;</p><p>Two</p>");
+    // Nothing goes to the server until the composer saves or sends it.
+    assert_eq!(env.pending(), 0);
+    // An address without anything valid still starts a message.
+    assert!(make("mailto:nobody").is_ok());
+    assert!(make("https://example.test/").is_err());
+}
+
+#[test]
 fn read_state_and_flags_survive_a_failing_network() {
     for net in BOTH {
         let mut server = Server::new();

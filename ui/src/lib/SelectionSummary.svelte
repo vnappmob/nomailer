@@ -14,6 +14,8 @@
   import TextParts from "./TextParts.svelte";
   import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
+  import { messageSandbox } from "./messageSandbox";
+  import { showMessage } from "./mailAddress";
 
   /**
    * The reading pane while several messages are selected (ux-50, "Selection
@@ -137,6 +139,7 @@
   let summary = $state<HTMLElement | null>(null);
   let hovered = $state<HoveredLink | null>(null);
   $effect(() => showLinks(message?.links));
+  $effect(() => showMessage(rowId));
 </script>
 
 <div class="summary" bind:this={summary}>
@@ -185,7 +188,7 @@
           <iframe
             class="body"
             title="Message body"
-            sandbox="allow-same-origin"
+            sandbox={messageSandbox(bridge)}
             referrerpolicy="no-referrer"
             srcdoc={withZoom(message.html, zoom)}
             use:autoHeight

@@ -1366,7 +1366,7 @@ pub fn escape_html(text: &str) -> String {
 
 /// Plain text as escaped paragraphs: one at each blank line, `<br>` at
 /// each line end.
-fn text_to_html(text: &str) -> String {
+pub(crate) fn text_to_html(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let mut out = String::new();
     for paragraph in text.trim_end().split("\n\n") {

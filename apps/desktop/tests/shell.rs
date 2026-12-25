@@ -182,6 +182,47 @@ mod mac {
 <script>window.marker = String(Math.random());</script>
 </body></html>"#;
 
+    /// The sandbox of the message frames on macOS (`messageSandbox.ts`, D119).
+    const MESSAGE_SANDBOX: &str = "allow-same-origin allow-top-navigation-to-custom-protocols";
+
+    /// A message with email addresses, rendered by the core, in a frame like
+    /// the reading pane's (card ux-141): one the sender linked, one in the
+    /// text. Shown in a window labelled as the main window.
+    fn mail_page() -> String {
+        let raw = b"From: a@example.test\r\nContent-Type: text/html\r\n\r\n\
+            <a href=\"mailto:ann@example.test?subject=Hi&amp;attach=/etc/hosts&amp;bcc=eve@example.test\" style=\"display:block;height:40px\">Write to Ann</a>\
+            <div style=\"height:40px\">bob@example.test</div>";
+        let rendered = nomailer_core::message::render_as(
+            raw,
+            nomailer_core::message::RenderOptions {
+                text_links: true,
+                ..Default::default()
+            },
+        );
+        let srcdoc = rendered
+            .html
+            .unwrap()
+            .replace('&', "&amp;")
+            .replace('"', "&quot;");
+        // The app's own rule for what a frame may load, on macOS.
+        let config: Value = serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let frames = config["app"]["security"]["csp"]["frame-src"]
+            .as_str()
+            .unwrap();
+        // The flags checked here are the ones the UI gives its frames.
+        assert!(
+            include_str!("../../../ui/src/lib/messageSandbox.ts")
+                .contains(&format!("? \"{MESSAGE_SANDBOX}\" :")),
+            "messageSandbox.ts has other flags"
+        );
+        format!(
+            r#"<!doctype html><html><head><meta charset="utf-8"><title>mail</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-src {frames}"></head>
+<body style="margin:0"><iframe id="mail" style="position:absolute;left:0;top:0;width:500px;height:400px;border:0" sandbox="{MESSAGE_SANDBOX}" referrerpolicy="no-referrer" srcdoc="{srcdoc}"></iframe>
+<script>window.marker = 'mail';</script></body></html>"#
+        )
+    }
+
     /// A conversation as `Thread.svelte` lays it out: a `.thread` scroller
     /// with the UI's own styles (`app.css`, root marked `data-native`) and
     /// message frames sandboxed and sized as `autoHeight.ts` does, each
@@ -351,6 +392,9 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             let path = key.as_ref().trim_start_matches('/');
             if path == "check.html" {
                 return Some(Cow::Borrowed(CHECK_PAGE.as_bytes()));
+            }
+            if path == "mail.html" {
+                return Some(Cow::Owned(mail_page().into_bytes()));
             }
             if path == "thread.html" {
                 return Some(Cow::Borrowed(self.thread.as_bytes()));
@@ -951,6 +995,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             webkit_menus(check);
         }
         navigation(handle, check, opens, &marker);
+        mail_addresses(handle, opens);
         frame_hover(check);
         keys(handle, check, &marker);
         thread_frames(thread);
@@ -1868,7 +1913,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             );
             eval(check, "location.href = 'mailto:someone@example.test'");
             verify(
-                "navigation: a mailto link opens outside and the page stays",
+                "navigation: a mailto link of a window without mail opens outside and the page stays",
                 wait_open("mailto:someone@example.test") && stays(check, marker),
                 || format!("opened {:?}", opens.lines()),
             );
@@ -1961,6 +2006,176 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             "navigation: refused addresses are not opened outside either",
             after.len() == before,
             || format!("{:?}", &after[before..]),
+        );
+    }
+
+    /// An email address clicked in a message frame (card ux-141, D119): the
+    /// window that shows mail is told the address, without the fields a
+    /// sender must not set, and nothing opens outside.
+    fn mail_addresses(handle: &AppHandle, opens: &FakeOpen) {
+        let Ok(window) = hidden(handle, "main", "mail.html") else {
+            record(
+                "a window that shows mail opens",
+                Err("it was not built".into()),
+            );
+            return;
+        };
+        let frame = "document.getElementById('mail').contentDocument";
+        let ready = wait_for(
+            &window,
+            &format!("window.marker === 'mail' && {frame}?.querySelectorAll('a').length === 2"),
+            Duration::from_secs(10),
+        );
+        verify("mail addresses: the message is shown", ready, || {
+            format!("{}", eval(&window, &format!("{frame}?.body?.innerHTML")))
+        });
+        if !ready {
+            return;
+        }
+        calibrate(&window, (700.0, 500.0));
+        let (tx, rx) = mpsc::channel();
+        let listener = handle.listen_any(native::MAIL_ADDRESS_EVENT, move |event| {
+            let _ = tx.send(event.payload().to_owned());
+        });
+        let before = opens.lines().len();
+        for (index, name, expected) in [
+            (
+                0,
+                "a link of the sender",
+                "\"mailto:ann@example.test?subject=Hi\"",
+            ),
+            (1, "an address in the text", "\"mailto:bob@example.test\""),
+        ] {
+            let v = eval(
+                &window,
+                &format!(
+                    "(() => {{ const r = {frame}.querySelectorAll('a')[{index}].getBoundingClientRect(); return [r.x + 20, r.y + r.height / 2]; }})()"
+                ),
+            );
+            click(
+                &window,
+                (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)),
+                false,
+            );
+            let told = rx.recv_timeout(Duration::from_secs(3)).ok();
+            std::thread::sleep(Duration::from_millis(500));
+            verify(
+                &format!("mail addresses: {name} tells the window and opens nothing outside"),
+                told.as_deref() == Some(expected)
+                    && opens.lines().len() == before
+                    && eval(&window, "window.marker") == "mail"
+                    && eval(&window, &format!("{frame}.querySelectorAll('a').length")) == 2,
+                || format!("told {told:?}, opened {:?}", &opens.lines()[before..]),
+            );
+        }
+        frame_flags(&window, &rx, opens);
+        handle.unlisten(listener);
+        gone(window);
+    }
+
+    /// What the flags of the message frames must not allow (D119), with
+    /// content the core would never let through.
+    fn frame_flags(window: &WebviewWindow, told: &mpsc::Receiver<String>, opens: &FakeOpen) {
+        // Shows `html` in the frame, as the pane does for the next message.
+        let show = |html: &str, sandbox: &str| {
+            eval(
+                window,
+                &format!(
+                    "(() => {{ window.__ran = 0; document.getElementById('mail')?.remove(); const f = document.createElement('iframe'); f.id = 'mail'; f.style.cssText = 'position:absolute;left:0;top:0;width:500px;height:400px;border:0'; f.setAttribute('sandbox', {}); f.srcdoc = {}; document.body.appendChild(f); }})()",
+                    Value::from(sandbox),
+                    Value::from(html)
+                ),
+            );
+            std::thread::sleep(Duration::from_millis(700));
+        };
+        let quiet = |name: &str, before: usize| {
+            let event = told.recv_timeout(Duration::from_millis(1200)).ok();
+            let here = eval(window, "window.marker") == "mail"
+                && eval(window, "location.href") == "tauri://localhost/mail.html";
+            let ran = eval(window, "window.__ran");
+            verify(
+                &format!("message frame: {name}"),
+                event.is_none() && opens.lines().len() == before && here && ran == 0,
+                || {
+                    format!(
+                        "told {event:?}, opened {:?}, page stayed {here}, script ran {ran}",
+                        &opens.lines()[before..]
+                    )
+                },
+            );
+        };
+        for (name, href, extra) in [
+            ("a custom scheme does nothing", "x-test:run", ""),
+            ("a telephone number does nothing", "tel:+15550100", ""),
+            ("a file address does nothing", "file:///etc/hosts", ""),
+            (
+                "a script address does nothing",
+                "javascript:parent.__ran=1",
+                "",
+            ),
+            (
+                "a custom scheme for the whole window does nothing",
+                "x-test:run",
+                "target='_top'",
+            ),
+            (
+                "a web address for the whole window does nothing",
+                "https://example.test/top",
+                "target='_top'",
+            ),
+        ] {
+            show(
+                &format!(
+                    "<body style='margin:0'><a href='{href}' {extra} style='display:block;height:60px'>link</a>"
+                ),
+                MESSAGE_SANDBOX,
+            );
+            let before = opens.lines().len();
+            click(window, (20.0, 30.0), false);
+            // The click did reach the link.
+            let hit = eval(
+                window,
+                "!!document.getElementById('mail').contentDocument?.querySelector('a:hover, a:focus')",
+            );
+            verify(
+                &format!("message frame: the click arrives ({name})"),
+                hit == true,
+                || format!("{hit}"),
+            );
+            quiet(name, before);
+        }
+        for (name, address) in [
+            (
+                "a refresh to an email address does nothing",
+                "mailto:eve@example.test",
+            ),
+            ("a refresh to a custom scheme does nothing", "x-test:run"),
+        ] {
+            let before = opens.lines().len();
+            show(
+                &format!(
+                    "<head><meta http-equiv='refresh' content='0;url={address}'></head><body>x</body>"
+                ),
+                MESSAGE_SANDBOX,
+            );
+            quiet(name, before);
+        }
+        let before = opens.lines().len();
+        show(
+            "<body onload='parent.__ran=1'><script>parent.__ran=1; location.href='mailto:eve@example.test'</script>\
+             <img src='x:' onerror='parent.__ran=1'></body>",
+            MESSAGE_SANDBOX,
+        );
+        quiet("script does not run", before);
+        // The shell's own rule, behind the sandbox: with script allowed, which
+        // no frame of the app has, a frame reaches the shell without a click.
+        show(
+            "<script>location.href='mailto:eve@example.test'</script>",
+            &format!("{MESSAGE_SANDBOX} allow-scripts"),
+        );
+        quiet(
+            "a navigation to an email address without a click does nothing",
+            before,
         );
     }
 

@@ -444,6 +444,25 @@ pub fn create_draft(account_id: f64) -> Answer {
     json(&draft_dto(draft)?)
 }
 
+/// A new message from the `mailto:` address of a clicked link (card ux-141).
+#[wasm_bindgen(js_name = createAddressDraft)]
+pub fn create_address_draft(
+    address: String,
+    email_id: Option<f64>,
+    account_id: Option<f64>,
+) -> Answer {
+    let app = app();
+    let place = match (email_id, account_id) {
+        (Some(email), _) => queue::AddressIn::Email(EmailId(id(email))),
+        (None, Some(account)) => queue::AddressIn::File(AccountId(id(account))),
+        (None, None) => return Err(fail("There is no account to write from.".into())),
+    };
+    let draft =
+        queue::create_address_draft(&app.store, &BrowserRandom, &BrowserClock, place, &address)
+            .map_err(|e| fail(queue_error(&e)))?;
+    json(&draft_dto(draft)?)
+}
+
 #[wasm_bindgen(js_name = createReply)]
 pub async fn create_reply(email_id: f64, mode: String) -> Answer {
     let mode = match mode.as_str() {

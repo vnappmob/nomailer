@@ -5,6 +5,7 @@
  * body is read, and it is not marked as read.
  */
 import { expect, test, type Page } from "@playwright/test";
+import { expectMessageSandbox } from "./sandbox";
 
 type Recorded = { method: string; args: unknown[] };
 
@@ -64,7 +65,7 @@ test("the message added last is shown in full, the others are stacked above it",
   const shown = pane.getByRole("region", { name: "Selected message: Synthetic subject 1" });
   await expect(shown).toBeVisible();
   await expect(shown.frameLocator("iframe.body").getByText("Body of message 101")).toBeVisible();
-  await expect(shown.locator("iframe.body")).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectMessageSandbox(shown.locator("iframe.body"));
   const stack = pane.getByRole("list", { name: "Other selected messages" });
   await expect(stack.getByRole("button")).toHaveCount(2);
   await expect(stack.getByRole("button").nth(0)).toHaveAccessibleName(/^Show Sender 0, Synthetic subject 0, /);

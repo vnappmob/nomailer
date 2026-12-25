@@ -159,6 +159,14 @@
     });
   }
 
+  /** An email address clicked in this message (card ux-141): a new message from its account. */
+  function writeToAddress(address: string): Promise<void> {
+    return act(async () => {
+      const draft = await bridge!.createAddressDraft(address, emailId, null);
+      await bridge!.openComposer(draft.id, "address");
+    });
+  }
+
   async function attachment(_id: number, index: number, open: boolean): Promise<string | null> {
     if (!bridge) return null;
     try {
@@ -320,7 +328,7 @@
 <PrintView />
 {#if bridge}
   <!-- Asks before a suspicious link of this message opens (card ux-101). -->
-  <LinkWarningHost {bridge} />
+  <LinkWarningHost {bridge} onaddress={writeToAddress} />
 {/if}
 
 <style>

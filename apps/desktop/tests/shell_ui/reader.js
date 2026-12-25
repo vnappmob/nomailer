@@ -6,7 +6,8 @@
 (await qa.wait(() => qa.q("button.row"), "a message row")).click();
 const doc = await qa.frame("article.reader iframe.body", "the message frame");
 const frame = qa.q("article.reader iframe.body");
-qa.expect(frame.getAttribute("sandbox") === "allow-same-origin", `sandbox ${frame.getAttribute("sandbox")}`);
+// The flags of the desktop app on macOS (D119), exactly.
+qa.expect(frame.getAttribute("sandbox") === "allow-same-origin allow-top-navigation-to-custom-protocols", `sandbox ${frame.getAttribute("sandbox")}`);
 const note = await qa.wait(() => doc.querySelector(".note"), "the styled paragraph");
 const logo = doc.querySelector("img[alt=Logo]");
 await qa.wait(() => logo && logo.complete, "the cid: picture to load");

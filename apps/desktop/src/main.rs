@@ -427,6 +427,8 @@ fn main() {
             commands::open_link,
             commands::open_mail_link,
             native::follow_frame_link,
+            commands::open_mail_address,
+            commands::create_address_draft,
             commands::add_account,
             subscription::preview_subscription,
             subscription::add_subscription,

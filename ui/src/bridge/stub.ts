@@ -644,6 +644,16 @@ const answers: Record<string, Answer> = {
   loadMessage: (emailId: unknown) => message(Number(emailId)),
   listIdentities: identities,
   createDraft: () => newDraft(),
+  // Only the recipient and a plain body: the core's reading is tested there.
+  createAddressDraft: (address: unknown) => {
+    const url = new URL(String(address));
+    const body = url.searchParams.get("body") ?? "";
+    return newDraft({
+      to: decodeURIComponent(url.pathname),
+      subject: url.searchParams.get("subject") ?? "",
+      bodyHtml: body === "" ? "" : `<p>${body.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</p>`,
+    });
+  },
   createReply: (emailId: unknown, mode: unknown) => {
     const row = inbox.find((r) => r.id === emailId);
     const sender = row?.from[0];
@@ -851,6 +861,8 @@ const properties: Record<string, unknown> = {
   offersDav: true,
   // Files in and out (card p4-20): a message window, no native drag.
   hasMessageWindow: true,
+  // The platform's own value, so that the checks see the app's sandbox (D119).
+  framesOpenMailAddresses: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform),
   canDragOut: false,
   backfillOnScroll: false,
   unifiedViews: true,

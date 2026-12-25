@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-mail-address"
+description = "Enables the open_mail_address command without any pre-configured scope."
+commands.allow = ["open_mail_address"]
+
+[[permission]]
+identifier = "deny-open-mail-address"
+description = "Denies the open_mail_address command without any pre-configured scope."
+commands.deny = ["open_mail_address"]

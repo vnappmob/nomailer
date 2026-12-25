@@ -87,7 +87,7 @@
         {zoom}
         windowed
         escapeCloses
-        openTemplates={openFromSearch(window.location.search) === "template"}
+        openWith={openFromSearch(window.location.search)}
         onsubject={(s) => (subject = s)}
         onclose={() => void finished()}
       />

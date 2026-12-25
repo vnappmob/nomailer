@@ -5,6 +5,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { calls } from "./helpers";
+import { expectMessageSandbox } from "./sandbox";
 
 async function openConversation(page: Page, size: number, unread: number[] = []) {
   await page.addInitScript(([n, u]) => {
@@ -85,7 +86,7 @@ test("T1: the frame stays sandboxed: same origin for its height, never scripts",
   });
   await openConversation(page, 2);
   const frame = page.locator(".thread iframe.body").first();
-  await expect(frame).toHaveAttribute("sandbox", "allow-same-origin");
+  await expectMessageSandbox(frame);
   await expect(page.frameLocator(".thread iframe.body").first().locator("p")).toHaveText("Hello");
   await page.waitForTimeout(200);
   expect(await page.evaluate(() => (window as unknown as { __ran?: string }).__ran ?? null)).toBeNull();
