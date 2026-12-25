@@ -44,6 +44,8 @@ export interface Prefs {
   commandBar: CommandBar;
   /** Sender initials in the message list; on by default (D28). */
   senderImages: boolean;
+  /** Web and email addresses written as plain text in a message are links; on by default (card ux-140). */
+  textLinks: boolean;
   /** One row per conversation instead of one per message. */
   conversations: boolean;
   readingPane: ReadingPane;
@@ -91,6 +93,7 @@ export const KEYS: Readonly<Record<keyof Prefs, string>> = {
   density: "density",
   commandBar: "commandBar",
   senderImages: "senderImages",
+  textLinks: "textLinks",
   conversations: "groupByConversation",
   readingPane: "readingPane",
   whenFolderOpens: "whenFolderOpens",
@@ -114,6 +117,7 @@ export const DEFAULTS: Readonly<Prefs> = {
   density: "compact",
   commandBar: "ribbon",
   senderImages: true,
+  textLinks: true,
   conversations: true,
   readingPane: "right",
   whenFolderOpens: DEFAULT_WHEN_OPENS,
@@ -180,6 +184,7 @@ export function loadPrefs(storage: () => StorageLike): Prefs {
     density: read(storage, KEYS.density) === "comfortable" ? "comfortable" : "compact",
     commandBar: read(storage, KEYS.commandBar) === "simplified" ? "simplified" : "ribbon",
     senderImages: read(storage, KEYS.senderImages) !== "false",
+    textLinks: read(storage, KEYS.textLinks) !== "false",
     conversations: read(storage, KEYS.conversations) !== "false",
     readingPane: pane === "bottom" || pane === "off" ? pane : "right",
     whenFolderOpens: parseWhenOpens(read(storage, KEYS.whenFolderOpens)),
@@ -199,6 +204,11 @@ export function loadPrefs(storage: () => StorageLike): Prefs {
     commentName: (read(storage, KEYS.commentName) ?? "").slice(0, 80),
     commentColour: parseCommentColour(read(storage, KEYS.commentColour)),
   };
+}
+
+/** The setting "Turn addresses into links" now: the bridge sends it with every message it asks for (card ux-140). */
+export function textLinksOn(): boolean {
+  return loadPrefs(() => localStorage).textLinks;
 }
 
 /** Stores one preference. */

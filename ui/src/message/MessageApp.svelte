@@ -20,6 +20,9 @@
   /** Text zoom of the message (card p4-22), shared with the main window through the preferences. */
   let zoom = $state(loadPrefs(() => localStorage).textZoom);
 
+  /** The setting "Turn addresses into links" the message was rendered under. */
+  let shownTextLinks = loadPrefs(() => localStorage).textLinks;
+
   const COMPACT = 640;
 
   /**
@@ -81,7 +84,11 @@
       });
       // A privacy change renders the message again under it (card ux-45).
       stopSettings = await b.onSettingsChanged((topic) => {
-        if (topic === "privacy") void act(async () => (message = await b.loadMessage(id)));
+        // "Turn addresses into links" is part of the rendering too (card ux-140).
+        const { textLinks } = loadPrefs(() => localStorage);
+        const linksChanged = topic === "appearance" && textLinks !== shownTextLinks;
+        shownTextLinks = textLinks;
+        if (topic === "privacy" || linksChanged) void act(async () => (message = await b.loadMessage(id)));
       });
       // A queue run or a sync changed the calendar: read the invitation and the refused answers again (card ux-90).
       stopPim = await b.onPimChanged(() => {

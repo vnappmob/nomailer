@@ -21,7 +21,7 @@ declare module "nomailer-wasm" {
   export function listConversations(mailboxId: number, offset: number, limit: number, read: string | undefined, sort: string | undefined): Json;
   export function listConversation(emailId: number): Json;
   export function syncAccount(accountId: number): Promise<Json>;
-  export function loadMessage(emailId: number, showImages?: boolean): Promise<Json>;
+  export function loadMessage(emailId: number, showImages?: boolean, textLinks?: boolean): Promise<Json>;
   export function listIdentities(accountId: number): Json;
   export function suggestRecipients(accountId: number, query: string): Json;
   export function dismissSuggestion(accountId: number, email: string): Json;
@@ -51,7 +51,7 @@ declare module "nomailer-wasm" {
   export function addAttachment(draftId: number, name: string, data: Uint8Array): Json;
   export function attachmentRoom(draftId: number): number;
   export function fetchRaw(emailId: number): Promise<{ name: string; data: Uint8Array }>;
-  export function renderRaw(data: Uint8Array, showImages?: boolean): Json;
+  export function renderRaw(data: Uint8Array, showImages?: boolean, textLinks?: boolean): Json;
   export function rawAttachment(
     data: Uint8Array,
     index: number,

@@ -154,7 +154,7 @@ fn dev_server_forward_pictures() {
                     .await
                     .map_err(|e| format!("{e:?}"))?;
                 let decide = |settings: &Stored| {
-                    crate::mail::render_remembered(&env.store, settings, copy.id, &copy_raw, false)
+                    crate::mail::render_remembered(&env.store, settings, copy.id, &copy_raw, false, false)
                         .map(|s| s.images)
                 };
                 let trusted = Stored {

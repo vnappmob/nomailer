@@ -6,7 +6,11 @@
 //! sanitizer" in `docs/02-architecture.md`).
 
 // A test, not the portable core: it reads the clock and the environment.
-#![allow(clippy::disallowed_types, clippy::disallowed_methods)]
+#![allow(
+    clippy::expect_used,
+    clippy::disallowed_types,
+    clippy::disallowed_methods
+)]
 
 mod support;
 
@@ -14,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use nomailer_core::css::sanitize_style_sheet_reporting;
 use nomailer_core::links;
-use nomailer_core::message::{html_document_with, quote_document, render_with, sanitize_html_with};
+use nomailer_core::message::{
+    RenderOptions, html_document_with, quote_document, render_as, render_with, sanitize_html_with,
+};
 use support::invariants::{check_document, check_fragment, check_sanitize};
 
 /// xorshift64*; no dependency, same sequence everywhere.
@@ -612,6 +618,54 @@ fn render_keeps_the_invariants() {
             },
         );
     }
+}
+
+/// `html` without the links added around addresses in the text.
+fn without_added_links(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(" data-nomailer-address=\"\">") {
+        let start = rest[..at].rfind("<a href=\"").expect("an added link");
+        out.push_str(&rest[..start]);
+        rest = &rest[at + " data-nomailer-address=\"\">".len()..];
+        let end = rest.find("</a>").expect("the end of an added link");
+        // Only text is inside.
+        assert!(!rest[..end].contains('<'), "{:?}", &rest[..end]);
+        out.push_str(&rest[..end]);
+        rest = &rest[end + "</a>".len()..];
+    }
+    out + rest
+}
+
+/// Addresses in the text as links (card ux-140): the same invariants, and
+/// nothing but the added links differs from the document without them.
+#[test]
+fn addresses_as_links_keep_the_invariants() {
+    run("render/text-links", 0x6001, cases() / 2, &|s| {
+        let seeded = s
+            .replacen(' ', " https://example.test/?a=1&amp;b=(2) ", 2)
+            .replacen('>', ">www.example.test/a, ann@example.test", 3);
+        for html in [s, seeded.as_str()] {
+            let raw = wrap(html, 0);
+            let options = RenderOptions {
+                text_links: true,
+                ..RenderOptions::default()
+            };
+            let on = render_as(&raw, options).html.unwrap_or_default();
+            let off = render_with(&raw, false).html.unwrap_or_default();
+            check_document(&on, false)?;
+            if without_added_links(&on) != off {
+                return Err("more than the added links changed".into());
+            }
+            let text = String::from_utf8_lossy(&raw);
+            if let Some((parts, _)) = nomailer_core::autolink::segments(&text, options.place)
+                && parts.iter().map(|p| p.text.as_str()).collect::<String>() != text
+            {
+                return Err("the parts are not the text".into());
+            }
+        }
+        Ok(())
+    });
 }
 
 #[test]

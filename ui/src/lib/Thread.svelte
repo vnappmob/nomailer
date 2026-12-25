@@ -11,6 +11,8 @@
   import Icon from "./Icon.svelte";
   import LinkChip from "./LinkChip.svelte";
   import { linkHover, type HoveredLink } from "./linkHover";
+  import TextParts from "./TextParts.svelte";
+  import { textLinks } from "./textLinks";
   import { showLinks } from "./mailLinks";
   import MessageHeader from "./MessageHeader.svelte";
   import { IS_MAC, shortcutFor, shortcutLabel } from "./shortcuts";
@@ -359,7 +361,7 @@
               use:linkHover={(h) => hover(row.id, h)}
             ></iframe>
           {:else}
-            <pre class="body text selectable">{m.text ?? ""}</pre>
+            <pre class="body text selectable" use:textLinks={(h) => hover(row.id, h)}><TextParts message={m} /></pre>
           {/if}
         {:else}
           <p class="muted pending" style:min-height="{FRAME_START_HEIGHT}px">{m ?? "Loading the message…"}</p>

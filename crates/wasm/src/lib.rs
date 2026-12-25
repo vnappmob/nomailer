@@ -279,11 +279,20 @@ pub async fn sync_account(account_id: f64) -> Answer {
 }
 
 #[wasm_bindgen(js_name = loadMessage)]
-pub async fn load_message(email_id: f64, show_images: Option<bool>) -> Answer {
+pub async fn load_message(
+    email_id: f64,
+    show_images: Option<bool>,
+    text_links: Option<bool>,
+) -> Answer {
     let show = show_images.unwrap_or(false);
-    let (message, junk) = app::load_message(&app(), EmailId(id(email_id)), show)
-        .await
-        .map_err(fail)?;
+    let (message, junk) = app::load_message(
+        &app(),
+        EmailId(id(email_id)),
+        show,
+        text_links.unwrap_or(false),
+    )
+    .await
+    .map_err(fail)?;
     json(&MessageDto::shown(message, show, junk))
 }
 

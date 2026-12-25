@@ -2926,6 +2926,13 @@
             </div>
             <Switch label="Show sender images in the message list" checked={prefs.senderImages} onchange={(on) => setPref("senderImages", on)} />
           </div>
+          <div class="row">
+            <div class="text">
+              <span class="label">Turn addresses into links</span>
+              <span class="desc">Web and email addresses written as plain text in a message open with a click.</span>
+            </div>
+            <Switch label="Turn addresses into links" checked={prefs.textLinks} onchange={(on) => setPref("textLinks", on)} />
+          </div>
         </section>
       {:else if page === "shortcuts"}
         <h1>Keyboard shortcuts</h1>

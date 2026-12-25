@@ -916,16 +916,17 @@ export interface CoreBridge {
    */
   openMailLink(url: string): Promise<void>;
   /**
-   * A link of a message frame was clicked and cancelled in the frame (card
-   * ux-102): the address as the document has it, for the shell to decide as
-   * it decides a navigation (open outside, warn or nothing). Desktop only.
+   * A link of a message was clicked and cancelled in its frame (card ux-102)
+   * or in a text message (card ux-140): the address as the document has it,
+   * for the shell to decide as it decides a navigation (open outside, warn or
+   * nothing).
    */
   followFrameLink?(href: string): Promise<void>;
   /**
-   * A suspicious link was clicked in a message frame of this window (card
+   * A suspicious link was clicked in a message of this window (card
    * ux-101): the handler gets the link's id, from the `href` of its
-   * stand-in address. Desktop only; the web client's frames have no
-   * navigation policy.
+   * stand-in address. The web client's frames have no navigation policy, so
+   * there it is called only for clicks given to `followFrameLink`.
    */
   onMailLink?(handler: (id: string) => void): Promise<() => void>;
   /**
@@ -2292,6 +2293,11 @@ export interface Message {
   date: number | null;
   text: string | null;
   /**
+   * `text` in parts with its addresses as links (card ux-140); only for a
+   * message without HTML whose text has an address, while the setting is on.
+   */
+  textSegments?: TextSegment[];
+  /**
    * A complete, sanitized HTML document with its own Content Security
    * Policy, to be shown only in a sandboxed frame.
    */
@@ -2319,8 +2325,15 @@ export interface Message {
   importance?: "high" | "low";
   /** The sensitivity its sender marked (card ux-97, D96); missing means normal. */
   sensitivity?: Exclude<Sensitivity, "normal">;
-  /** The web links of the HTML body (card ux-101, D97); absent from older answers. */
+  /** The web links of the body shown (card ux-101, D97); absent from older answers. */
   links?: MessageLink[];
+}
+
+/** A part of a plain-text body (card ux-140). */
+export interface TextSegment {
+  text: string;
+  /** Makes the part a link: a web or `mailto:` address, or the stand-in of a suspicious link. */
+  href?: string;
 }
 
 /** Why a link of a message asks before it opens (card ux-101), in the order the warning lists them. */

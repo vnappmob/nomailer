@@ -141,7 +141,12 @@ impl EmlFiles {
 
     /// Opens the file at `path` in a viewer, under the remote-image
     /// settings (D52: the policy and the trust list; a file is in no folder).
-    pub fn open_path(&self, path: &Path, settings: &Stored) -> Result<OpenedDto, String> {
+    pub fn open_path(
+        &self,
+        path: &Path,
+        settings: &Stored,
+        text_links: bool,
+    ) -> Result<OpenedDto, String> {
         let raw = read_eml(path)?;
         let size = raw.len() as u64;
         let (token, raw) = self.insert(path, raw)?;
@@ -150,19 +155,19 @@ impl EmlFiles {
             token,
             name: file_name(path),
             size,
-            message: shown_dto(settings, &raw, false),
+            message: shown_dto(settings, &raw, false, text_links),
         })
     }
 
     /// Lets the user pick a file and opens it; `None` when the user cancels.
-    pub fn pick(&self, settings: &Stored) -> Result<Option<OpenedDto>, String> {
+    pub fn pick(&self, settings: &Stored, text_links: bool) -> Result<Option<OpenedDto>, String> {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Message", &["eml"])
             .pick_file()
         else {
             return Ok(None);
         };
-        self.open_path(&path, settings).map(Some)
+        self.open_path(&path, settings, text_links).map(Some)
     }
 
     /// The message again, with its remote images shown when asked and the
@@ -172,9 +177,10 @@ impl EmlFiles {
         token: &str,
         show_images: bool,
         settings: &Stored,
+        text_links: bool,
     ) -> Result<MessageDto, String> {
         let (_, _, raw) = self.get(token)?;
-        Ok(shown_dto(settings, &raw, show_images))
+        Ok(shown_dto(settings, &raw, show_images, text_links))
     }
 
     /// Saves or opens an attachment of the open message.
@@ -238,9 +244,11 @@ pub fn fingerprint(raw: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-/// A message file rendered under the remote-image settings.
-fn shown_dto(settings: &Stored, raw: &[u8], show_images: bool) -> MessageDto {
-    let shown = crate::mail::render_under(settings, raw, Placement::default(), show_images);
+/// A message file rendered under the remote-image settings; with
+/// `text_links`, addresses in its text become links (card ux-140).
+fn shown_dto(settings: &Stored, raw: &[u8], show_images: bool, text_links: bool) -> MessageDto {
+    let shown =
+        crate::mail::render_under(settings, raw, Placement::default(), show_images, text_links);
     message_dto(shown, settings.remote_images.name())
 }
 
@@ -253,10 +261,14 @@ type Files<'a> = State<'a, Arc<EmlFiles>>;
 /// Lets the user pick a message file and opens it in a viewer. `None` when
 /// the user cancels.
 #[tauri::command]
-pub async fn eml_pick(files: Files<'_>, app: AppState<'_>) -> Result<Option<OpenedDto>, String> {
+pub async fn eml_pick(
+    files: Files<'_>,
+    app: AppState<'_>,
+    text_links: Option<bool>,
+) -> Result<Option<OpenedDto>, String> {
     let files = Arc::clone(&files);
     let settings = app.settings.get();
-    blocking(move || files.pick(&settings)).await
+    blocking(move || files.pick(&settings, text_links.unwrap_or(false))).await
 }
 
 /// Opens a message file the user dropped on the window. The path comes from
@@ -266,10 +278,12 @@ pub async fn eml_open_path(
     files: Files<'_>,
     app: AppState<'_>,
     path: String,
+    text_links: Option<bool>,
 ) -> Result<OpenedDto, String> {
     let files = Arc::clone(&files);
     let settings = app.settings.get();
-    blocking(move || files.open_path(Path::new(&path), &settings)).await
+    blocking(move || files.open_path(Path::new(&path), &settings, text_links.unwrap_or(false)))
+        .await
 }
 
 #[tauri::command]
@@ -278,10 +292,12 @@ pub async fn eml_render(
     app: AppState<'_>,
     token: String,
     show_images: bool,
+    text_links: Option<bool>,
 ) -> Result<MessageDto, String> {
     let files = Arc::clone(&files);
     let settings = app.settings.get();
-    blocking(move || files.render(&token, show_images, &settings)).await
+    blocking(move || files.render(&token, show_images, &settings, text_links.unwrap_or(false)))
+        .await
 }
 
 #[tauri::command]
@@ -360,19 +376,19 @@ mod tests {
     fn a_message_file_opens_under_a_token_and_closes() {
         let files = EmlFiles::default();
         let path = temp("hello.eml", MESSAGE);
-        let opened = files.open_path(&path, &Stored::default()).unwrap();
+        let opened = files.open_path(&path, &Stored::default(), false).unwrap();
         assert_eq!(opened.name, "hello.eml");
         assert_eq!(opened.size, MESSAGE.len() as u64);
         assert!(opened.token.starts_with("eml-"));
         assert!(
             files
-                .render(&opened.token, true, &Stored::default())
+                .render(&opened.token, true, &Stored::default(), false)
                 .is_ok()
         );
         files.close(&opened.token);
         assert!(
             files
-                .render(&opened.token, false, &Stored::default())
+                .render(&opened.token, false, &Stored::default(), false)
                 .is_err()
         );
     }
@@ -382,22 +398,26 @@ mod tests {
         let files = EmlFiles::default();
         assert!(
             files
-                .open_path(&temp("a.txt", MESSAGE), &Stored::default())
+                .open_path(&temp("a.txt", MESSAGE), &Stored::default(), false)
                 .is_err()
         );
         assert!(
             files
-                .open_path(&temp("junk.eml", b"\x00\x01 binary"), &Stored::default())
+                .open_path(
+                    &temp("junk.eml", b"\x00\x01 binary"),
+                    &Stored::default(),
+                    false
+                )
                 .is_err()
         );
         assert!(
             files
-                .open_path(&temp("empty.eml", b""), &Stored::default())
+                .open_path(&temp("empty.eml", b""), &Stored::default(), false)
                 .is_err()
         );
         assert!(
             files
-                .open_path(Path::new("/nonexistent/x.eml"), &Stored::default())
+                .open_path(Path::new("/nonexistent/x.eml"), &Stored::default(), false)
                 .is_err()
         );
     }
@@ -407,11 +427,28 @@ mod tests {
         let files = EmlFiles::default();
         let path = temp("many.eml", MESSAGE);
         let tokens: Vec<String> = (0..10)
-            .map(|_| files.open_path(&path, &Stored::default()).unwrap().token)
+            .map(|_| {
+                files
+                    .open_path(&path, &Stored::default(), false)
+                    .unwrap()
+                    .token
+            })
             .collect();
-        assert!(files.render(&tokens[0], false, &Stored::default()).is_err());
-        assert!(files.render(&tokens[1], false, &Stored::default()).is_err());
-        assert!(files.render(&tokens[9], false, &Stored::default()).is_ok());
+        assert!(
+            files
+                .render(&tokens[0], false, &Stored::default(), false)
+                .is_err()
+        );
+        assert!(
+            files
+                .render(&tokens[1], false, &Stored::default(), false)
+                .is_err()
+        );
+        assert!(
+            files
+                .render(&tokens[9], false, &Stored::default(), false)
+                .is_ok()
+        );
     }
 
     #[test]

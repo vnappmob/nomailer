@@ -14,6 +14,8 @@ import type {
 } from "./types";
 import { toBridgeError } from "./errors";
 import { categoryStorage } from "../lib/categories";
+import { warningId } from "../lib/mailLinks";
+import { textLinksOn } from "../lib/prefs";
 import { isSupportAddress, readSupportContact, SUPPORT_ADDRESS_HINT, writeSupportContact } from "../lib/reportProblem";
 import { followVisibility, parseSyncError } from "./webPush";
 
@@ -50,6 +52,9 @@ async function call<T>(f: () => string | Promise<string>): Promise<T> {
   }
   return JSON.parse(text) as T;
 }
+
+/** Windows of the page asking about a suspicious link (one: the page itself). */
+const mailLinkHandlers = new Set<(id: string) => void>();
 
 const notYet = (what: string) => () =>
   Promise.reject(new Error(`${what} is not available in the web client yet.`));
@@ -131,7 +136,7 @@ async function openEmlBytes(name: string, data: Uint8Array): Promise<EmlFile> {
   if (data.length > MAX_EML_BYTES) {
     throw new Error("This file is larger than 50 MB, which is more than NoMailer opens as a message.");
   }
-  const message = await call<Message>(() => core.renderRaw(data));
+  const message = await call<Message>(() => core.renderRaw(data, false, textLinksOn()));
   // A file with no header block is not a message (the desktop checks the same).
   if (message.from.length === 0 && message.to.length === 0 && message.subject === null && message.date === null) {
     throw new Error("This file does not look like an email message.");
@@ -276,7 +281,7 @@ export const bridge: CoreBridge = {
   listViewConversations: () => Promise.reject(new Error("All Inboxes is available in the desktop app.")),
   listConversation: (emailId) => call(() => core.listConversation(emailId)),
   syncAccount: (accountId) => call(() => core.syncAccount(accountId)),
-  loadMessage: (emailId, showImages) => call(() => core.loadMessage(emailId, showImages)),
+  loadMessage: (emailId, showImages) => call(() => core.loadMessage(emailId, showImages, textLinksOn())),
   listIdentities: (accountId) => call(() => core.listIdentities(accountId)),
   createDraft: (accountId) => call(() => core.createDraft(accountId)),
   createReply: (emailId, mode) => call(() => core.createReply(emailId, mode)),
@@ -571,7 +576,7 @@ export const bridge: CoreBridge = {
   onAttachmentDrop: () => Promise.resolve(() => undefined),
   renderEml: async (token, showImages) => {
     const file = openedEml(token);
-    return call<Message>(() => core.renderRaw(file.data, showImages));
+    return call<Message>(() => core.renderRaw(file.data, showImages, textLinksOn()));
   },
   saveEmlAttachment: async (token, index) => {
     const file = openedEml(token);
@@ -764,9 +769,20 @@ export const bridge: CoreBridge = {
     window.open(url, "_blank", "noopener,noreferrer");
     return Promise.resolve();
   },
-  // Suspicious links open nothing in the web client (no navigation policy
-  // for its frames, card ux-101), so nothing calls this; kept to the same
-  // rule as a link the user opens on purpose.
+  // The page has no navigation policy for its frames, so only a click it can
+  // cancel itself comes here: in a text message (card ux-140), and in a frame
+  // where the browser runs the page's listeners (Chromium, card ux-102).
+  followFrameLink: (href) => {
+    const id = warningId(href);
+    if (id !== null) for (const ask of mailLinkHandlers) ask(id);
+    else if (/^https?:\/\//i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+    else if (/^mailto:/i.test(href)) window.location.href = href;
+    return Promise.resolve();
+  },
+  onMailLink: (handler) => {
+    mailLinkHandlers.add(handler);
+    return Promise.resolve(() => void mailLinkHandlers.delete(handler));
+  },
   openMailLink: (url) => {
     if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error("Only web addresses can be opened."));
     window.open(url, "_blank", "noopener,noreferrer");

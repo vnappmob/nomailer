@@ -82,6 +82,8 @@
   --text-disabled: #8a9896;
 
   /* Colour: brand and state */
+  /* Links in the text of a plain-text message (card ux-140). */
+  --link: #0b5cad;
   --accent: #0f766e;
   --accent-hover: #115e59;
   --accent-text: #ffffff;
@@ -188,6 +190,7 @@
   --text-tertiary: #8fa19d;
   --text-disabled: #61716e;
 
+  --link: #8ab9f1;
   --accent: #2dd4bf;
   --accent-hover: #5eead4;
   --accent-text: #04201c;

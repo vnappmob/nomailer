@@ -67,7 +67,8 @@ test("a message file dropped on the main window is opened there", async () => {
   );
   await h.emit("main", "tauri://drag-drop", { paths: ["/x/m.EML"], position: { x: 1, y: 1 } });
   assert.deepEqual(seen, ["leave", "opened"]);
-  assert.deepEqual(h.calls.map((c) => [c.command, c.args.path]), [["eml_open_path", "/x/m.EML"]]);
+  // With the setting "Turn addresses into links", on by default (card ux-140).
+  assert.deepEqual(h.calls.map((c) => [c.command, c.args]), [["eml_open_path", { path: "/x/m.EML", textLinks: true }]]);
 });
 
 test("every non-picture file dropped on a composer is attached to its draft, and no path reaches the handler", async () => {

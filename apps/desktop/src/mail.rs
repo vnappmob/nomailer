@@ -18,7 +18,7 @@ use nomailer_core::backend::mail::MailboxRole;
 use nomailer_core::backend::mail::{ErrorKind, MailError};
 use nomailer_core::backend::submit::MailSubmission as _;
 use nomailer_core::compose::ReplyMode;
-use nomailer_core::message::{RenderedMessage, render_in};
+use nomailer_core::message::{RenderOptions, RenderedMessage, render_as};
 use nomailer_core::model::{Account, AccountId, DraftId, EmailId, NewAccount, secret_key};
 use nomailer_core::model::{EmailListItem, MailboxId, SearchFilters};
 use nomailer_core::queue::{self, QueueError};
@@ -2132,7 +2132,9 @@ pub async fn load_message(
     email: EmailId,
     show_now: bool,
 ) -> Result<RenderedMessage, String> {
-    Ok(load_message_shown(app, email, show_now).await?.message)
+    Ok(load_message_shown(app, email, show_now, false)
+        .await?
+        .message)
 }
 
 /// A rendered message with the decision taken for its remote images.
@@ -2144,15 +2146,17 @@ pub struct Shown {
     pub trust: bool,
 }
 
-/// Like [`load_message`], with the remote-image decision.
+/// Like [`load_message`], with the remote-image decision. With `text_links`,
+/// addresses written as plain text become links (card ux-140).
 pub async fn load_message_shown(
     app: &App,
     email: EmailId,
     show_now: bool,
+    text_links: bool,
 ) -> Result<Shown, String> {
     if let Some(raw) = app.store.raw_body(email).map_err(|e| store_error(&e))? {
         opened(app, email);
-        return render_for(app, email, &raw, show_now);
+        return render_for(app, email, &raw, show_now, text_links);
     }
     let locator = app
         .store
@@ -2179,7 +2183,7 @@ pub async fn load_message_shown(
         ),
     );
     opened(app, email);
-    render_for(app, email, &raw, show_now)
+    render_for(app, email, &raw, show_now, text_links)
 }
 
 /// Records that the reader opened a message, for the eviction order of the
@@ -2206,8 +2210,21 @@ pub async fn close_idle_connections(app: &App) {
 /// and never load in Junk. The reader's choice ("Show images", `show_now`)
 /// is remembered in the store, so the message opens with its images from
 /// then on.
-fn render_for(app: &App, email: EmailId, raw: &[u8], show_now: bool) -> Result<Shown, String> {
-    render_remembered(&app.store, &app.settings.get(), email, raw, show_now)
+fn render_for(
+    app: &App,
+    email: EmailId,
+    raw: &[u8],
+    show_now: bool,
+    text_links: bool,
+) -> Result<Shown, String> {
+    render_remembered(
+        &app.store,
+        &app.settings.get(),
+        email,
+        raw,
+        show_now,
+        text_links,
+    )
 }
 
 pub(crate) fn render_remembered(
@@ -2216,6 +2233,7 @@ pub(crate) fn render_remembered(
     email: EmailId,
     raw: &[u8],
     show_now: bool,
+    text_links: bool,
 ) -> Result<Shown, String> {
     if show_now {
         store.show_images(email).map_err(|e| store_error(&e))?;
@@ -2233,8 +2251,8 @@ pub(crate) fn render_remembered(
     )
     .map_err(|e| store_error(&e))?;
     let mut shown = match own {
-        Some(images) => render_decided(raw, place, |_| images),
-        None => render_under(settings, raw, place, shown),
+        Some(images) => render_decided(raw, place, text_links, |_| images),
+        None => render_under(settings, raw, place, shown, text_links),
     };
     // The copy's sender is the user: trusting that address would change
     // nothing here, so only Show images is offered.
@@ -2390,17 +2408,19 @@ pub(crate) fn render_under(
     raw: &[u8],
     place: crate::config::Placement,
     show_now: bool,
+    text_links: bool,
 ) -> Shown {
-    render_decided(raw, place, |sender| {
+    render_decided(raw, place, text_links, |sender| {
         crate::config::decide_images(settings, sender, place, show_now)
     })
 }
 
 /// Renders `raw`, with its images when `decide`, given the sender, allows
-/// them.
+/// them, and with addresses in its text as links when `text_links` is set.
 fn render_decided(
     raw: &[u8],
     place: crate::config::Placement,
+    text_links: bool,
     decide: impl FnOnce(Option<&str>) -> crate::config::ImageDecision,
 ) -> Shown {
     use crate::config::ImageDecision;
@@ -2410,11 +2430,21 @@ fn render_decided(
         junk: place.junk,
         own: place.own,
     };
-    let blocked = render_in(raw, false, links);
+    let render = |allow_images| {
+        render_as(
+            raw,
+            RenderOptions {
+                allow_images,
+                place: links,
+                text_links,
+            },
+        )
+    };
+    let blocked = render(false);
     let images = decide(blocked.from.first().map(|a| a.email.as_str()));
     // A message without remote references needs no second pass.
     let message = if images == ImageDecision::Allowed && blocked.blocked_remote > 0 {
-        render_in(raw, true, links)
+        render(true)
     } else {
         blocked
     };
@@ -2708,7 +2738,7 @@ mod tests {
         };
         let ask = crate::config::Stored::default();
         let open = |settings: &crate::config::Stored, r: &str, show| {
-            render_remembered(&store, settings, id(r), raw, show).unwrap()
+            render_remembered(&store, settings, id(r), raw, show, false).unwrap()
         };
         // Inbox: blocked until trusted; the http: image is upgraded once allowed.
         assert_eq!(open(&ask, "i", false).images, ImageDecision::Blocked);
@@ -2871,7 +2901,7 @@ mod tests {
         };
         let (always, never) = (with(RemoteImages::Always), with(RemoteImages::Block));
         let open = |s: &Stored, m: &(EmailId, String), show| {
-            let shown = render_remembered(&store, s, m.0, m.1.as_bytes(), show).unwrap();
+            let shown = render_remembered(&store, s, m.0, m.1.as_bytes(), show, false).unwrap();
             assert_eq!(
                 shown.message.html.unwrap().contains("img.example.test"),
                 shown.images == ImageDecision::Allowed
@@ -3049,7 +3079,7 @@ mod tests {
         let raw = b"From: news@example.test\r\nList-Unsubscribe: <mailto:leave@example.test>\r\n\r\nHi\r\n";
         let ask = crate::config::Stored::default();
         let offered = |r: &str| {
-            render_remembered(&store, &ask, id(r), raw, false)
+            render_remembered(&store, &ask, id(r), raw, false, false)
                 .unwrap()
                 .message
                 .unsubscribe
@@ -3102,7 +3132,7 @@ mod tests {
             ..Default::default()
         };
         let open = |email, show| {
-            render_remembered(&store, &ask, email, raw, show)
+            render_remembered(&store, &ask, email, raw, show, false)
                 .unwrap()
                 .message
         };
@@ -3116,7 +3146,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            render_remembered(&store, &block, first, raw, false)
+            render_remembered(&store, &block, first, raw, false, false)
                 .unwrap()
                 .message
                 .blocked_remote,

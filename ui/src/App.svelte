@@ -1672,8 +1672,10 @@
   /** Another window changed something this one shows. */
   async function settingsChanged(topic: SettingsTopic) {
     if (topic === "appearance") {
-      const before = prefs.conversations;
+      const { conversations: before, textLinks } = prefs;
       prefs = refreshAppearance();
+      // The core puts the links in, so what is open is rendered again (card ux-140).
+      if (prefs.textLinks !== textLinks) void privacyChanged();
       if (prefs.conversations !== before && searched === null) {
         if (view !== null) void selectView(view, false, viewOnly);
         else if (mailboxId !== null) void selectMailbox(mailboxId);
@@ -1696,7 +1698,8 @@
   /**
    * The remote-image policy or the allowed senders changed (Settings, or
    * "Always from this sender"): the open message and conversation are
-   * rendered again under the new settings (card ux-45).
+   * rendered again under the new settings (card ux-45). Also when "Turn
+   * addresses into links" changed (card ux-140).
    */
   async function privacyChanged() {
     imagesEpoch += 1;
@@ -6261,6 +6264,7 @@
       folders={tree.map((n) => ({ id: n.mailbox.id, name: n.mailbox.name, depth: n.depth }))}
       folderId={mailboxId}
       accountName={account?.name ?? ""}
+      epoch={imagesEpoch}
       onclose={() => (eml = null)}
       onnotice={(text) => (toast = { text })}
       onimported={(id) => {

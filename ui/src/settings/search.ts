@@ -84,6 +84,7 @@ export const INDEX: readonly SearchEntry[] = [
   setting("appearance", "Toolbar", "ribbon simplified classic command bar toolbar buttons"),
   setting("appearance", "Show messages as conversations", "threads group replies"),
   setting("appearance", "Show sender images in the message list", "avatar initials"),
+  setting("appearance", "Turn addresses into links", "link url web email address plain text click hyperlink"),
   page("compose", "new message reply forward font size colour default stationery text style"),
   setting("compose", "Message font", "font family size colour color system font default stationery calibri arial new messages replies forwards"),
   page("signatures", "signature sign-off picture logo replies forwards import outlook"),

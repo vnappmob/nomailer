@@ -420,6 +420,10 @@ pub(crate) struct MessageDto {
     cc: Vec<AddressDto>,
     date: Option<i64>,
     text: Option<String>,
+    /// The text in parts with its addresses as links (card ux-140), when
+    /// asked for and there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_segments: Option<Vec<TextSegmentDto>>,
     /// A sanitized document for a sandboxed frame.
     html: Option<String>,
     blocked_remote: usize,
@@ -451,6 +455,24 @@ pub(crate) struct MessageDto {
     sensitivity: Option<&'static str>,
     /// The web links of the body (card ux-101, D97).
     links: Vec<LinkDto>,
+}
+
+/// A part of a plain-text body (card ux-140); `href` makes it a link.
+#[derive(Serialize)]
+pub struct TextSegmentDto {
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    href: Option<String>,
+}
+
+fn segments(
+    parts: Option<Vec<nomailer_core::autolink::TextSegment>>,
+) -> Option<Vec<TextSegmentDto>> {
+    let dto = |p: nomailer_core::autolink::TextSegment| TextSegmentDto {
+        text: p.text,
+        href: p.href,
+    };
+    parts.map(|parts| parts.into_iter().map(dto).collect())
 }
 
 /// A web link of a message body (card ux-101, D97): what the hover chip
@@ -1980,6 +2002,7 @@ pub(crate) fn message_dto(shown: mail::Shown, remote_policy: &'static str) -> Me
         cc: addresses(m.cc),
         date: m.date,
         text: m.text,
+        text_segments: segments(m.text_segments),
         html: m.html,
         blocked_remote: m.blocked_remote,
         trackers_blocked: m.trackers.count,
@@ -2003,14 +2026,22 @@ pub async fn load_message(
     app: AppState<'_>,
     email_id: i64,
     show_images: Option<bool>,
+    text_links: Option<bool>,
 ) -> Result<MessageDto, String> {
     crate::windows::own_message(webview.label(), email_id)?;
     let app = Arc::clone(&app);
     let show_now = show_images.unwrap_or(false);
     let remote_policy = app.settings.get().remote_images.name();
-    let shown =
-        blocking(move || block_on(mail::load_message_shown(&app, EmailId(email_id), show_now)))
-            .await?;
+    let text_links = text_links.unwrap_or(false);
+    let shown = blocking(move || {
+        block_on(mail::load_message_shown(
+            &app,
+            EmailId(email_id),
+            show_now,
+            text_links,
+        ))
+    })
+    .await?;
     Ok(message_dto(shown, remote_policy))
 }
 
