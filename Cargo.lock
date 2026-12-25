@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-backend-dav"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "base64 0.23.1",
  "nomailer-core",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-backend-ics"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "nomailer-core",
  "nomailer-store-mem",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-backend-imap"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "async-imap",
  "futures-util",
@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-backend-jmap"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "base64 0.23.1",
  "nomailer-core",
@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-backend-pop3"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "mail-parser",
  "nomailer-backend-imap",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-core"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "ammonia",
  "encoding_rs",
@@ -3235,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-desktop"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "block2",
  "drag",
@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-import-pst"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "codepage",
  "compressed-rtf",
@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-store-mem"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "nomailer-core",
  "nomailer-store-tests",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-store-sqlite"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "nomailer-core",
  "nomailer-store-tests",
@@ -3309,7 +3309,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-store-tests"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "nomailer-core",
  "serde_json",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "nomailer-wasm"
-version = "0.1.37"
+version = "0.1.38"
 dependencies = [
  "js-sys",
  "nomailer-backend-jmap",
