@@ -8,7 +8,7 @@
  * `&head=<rows>` answers a sheet with its first rows and says a moment later that the rest was read,
  * which with `&cut` is more than is shown. `&bare` puts a link on the empty cell B19,
  * `&over=<x>` a drawing on the rows 19 and 20 so many pixels from the left (a slide of the synthetic
- * deck). What the page asked for is in `window.__office`.
+ * deck), `&late=<ms>` answers the question for the drawings of a sheet so much later. What the page asked for is in `window.__office`.
  */
 import type { OfficeLink, OfficeShell, Opened, SheetRead } from "./types";
 
@@ -66,6 +66,7 @@ async function answer(method: string, args?: Record<string, unknown>): Promise<u
     if (params.has("cut") && (method === "deckLayout" || method === "wordLayout")) Object.assign(json as object, { truncated: true });
     if (params.has("head") && method === "layout") return head(json as never, String(args?.sheet));
     if (params.has("bare") && method === "links") (json as unknown[]).push({ row: 18, col: 1, lastRow: 18, lastCol: 3, url: "https://harbor.example/other", location: null });
+    if (params.has("late") && method === "charts") await new Promise((done) => setTimeout(done, Number(params.get("late"))));
     if (params.has("over") && method === "charts") {
       const deck = (await recorded["../../e2e/office/q4-vendor-review.pptx.json"]()).default;
       const ambd = Object.values(deck).find((a) => a.bytes)?.bytes;

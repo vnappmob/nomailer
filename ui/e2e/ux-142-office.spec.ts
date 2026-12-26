@@ -141,6 +141,71 @@ test("a link under a drawing asks before it opens, and one beside it does not", 
   await expect(warning).toHaveCount(0);
 });
 
+test("a link asks before it opens for as long as the drawings of its sheet are not known", async ({ page }) => {
+  await open(page, SHEET, { late: "3000" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await page.waitForTimeout(200);
+  await press(page, 19, 0);
+  await expect(page.getByRole("alertdialog")).toContainText("https://harbor.example/quote-2027");
+  await page.getByRole("button", { name: "Don't open" }).click();
+  expect(await asked(page)).toEqual([]);
+
+  await page.waitForTimeout(3200);
+  await press(page, 19, 0);
+  await expect.poll(() => asked(page)).toEqual(["link https://harbor.example/quote-2027"]);
+});
+
+test("a drawing that takes too much is ended, and the window says that the file is too large", async ({ page }) => {
+  for (const file of [SHEET, DOC, DECK]) {
+    await open(page, file);
+    await expect(page.locator(".foot")).toBeVisible();
+    // Any text of the page that is drawn; what a file has to hold for that is not the point here.
+    const thrown = await page.evaluate(() => {
+      const canvas = document.createElement("canvas").getContext("2d")!;
+      const text = "word ".repeat(200);
+      try {
+        for (let n = 0; n < 1_000_000; n++) canvas.measureText(text);
+        return "";
+      } catch (e) {
+        return String(e);
+      }
+    });
+    expect(thrown).toContain("too much to draw");
+    await expect(page.getByRole("alert")).toContainText("This file is too large to show here");
+    await expect(page.locator("main canvas")).toHaveCount(0);
+    // What was still waiting to be drawn ends the same way.
+    expect(said.filter((e) => !e.includes("too much to draw"))).toEqual([]);
+    said.length = 0;
+  }
+});
+
+test("a link on a cell too large to look at asks before it opens, and a picture counts before it is there", async ({ page }) => {
+  // Of the grid alone: no drawing is near the cell in the first, and the picture of the second never comes.
+  await open(page, SHEET);
+  const answers = await page.evaluate(async () => {
+    const { covered } = await import(/* @vite-ignore */ `${"/office"}/covered.ts`);
+    const geo = (merge: object | null, width: number) => ({
+      headerW: 40, headerH: 20, mergeAt: () => merge,
+      cols: { offset: (n: number) => n * width }, rows: { offset: (n: number) => n * 20 },
+    });
+    const list = (items: object[], images: object[] = []) => ({ width: 100, height: 20, fonts: [], images, items });
+    const at = (col: number, items: object[], images?: object[]) => [{ from: { col, row: 0, dx: 0, dy: 0 }, width: 100, height: 20, list: list(items, images) }];
+    const rect = { x: 0, y: 0, w: 100, h: 20 };
+    const fill = [{ kind: "fillRect", rect, color: 0x000000ff }];
+    const picture = [{ kind: "image", image: 0, dest: rect, crop: null }];
+    const wide = { firstRow: 0, lastRow: 0, firstCol: 0, lastCol: 16_383 };
+    return {
+      wide: covered(geo(wide, 80), at(1, fill), 0, 0),
+      wideWithout: covered(geo(wide, 80), [], 0, 0),
+      over: covered(geo(null, 100), at(1, fill), 0, 1),
+      beside: covered(geo(null, 100), at(1, fill), 0, 2),
+      picture: covered(geo(null, 100), at(1, picture, [{}]), 0, 1),
+      pictureBeside: covered(geo(null, 100), at(1, picture, [{}]), 0, 2),
+    };
+  });
+  expect(answers).toEqual({ wide: true, wideWithout: false, over: true, beside: false, picture: true, pictureBeside: false });
+});
+
 test("a large sheet shows its first rows, then the rest as far as there is not too much of it", async ({ page }) => {
   const notice = page.getByText("Only the first part of this file is shown.");
   await open(page, SHEET, { head: "12" });

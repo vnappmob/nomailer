@@ -54,6 +54,10 @@ const edit = readsOnly<SheetEditTransport>(
   ["writeCells", "revertOwnerEdit", "paste", "fill", "previewFill", "putCells", "sheetTabs", "changeSheets", "previewSheetDelete"],
 );
 
+/** The sheet whose drawings were answered last; none while an answer is awaited, and what lies over a cell is then not known. */
+let drawingsOf: string | null | undefined;
+let drawingsAsked = 0;
+
 const shownSheet = shallowRef<() => string | undefined>(() => undefined);
 const frozen = useSheetFrozenView(() => shownSheet.value());
 const shell = useSheetShell<SheetTab>({
@@ -70,7 +74,11 @@ const shell = useSheetShell<SheetTab>({
                 return cells;
               },
               async drawings(sheet, locale) {
-                const { charts } = await readable(read<{ charts: Chart[] }>("charts", { sheet, locale }));
+                const mine = ++drawingsAsked;
+                drawingsOf = undefined;
+                const { charts } = await readable(read<{ charts: Chart[] }>("charts", { sheet, locale })).finally(() => {
+                  if (mine === drawingsAsked) drawingsOf = sheet;
+                });
                 return { drawings: charts.map(({ list, ...c }) => ({ ...c, kind: c.kind ?? "chart", ambd: list })) } as never;
               },
             }
@@ -195,7 +203,7 @@ function follow(row: number, col: number) {
   if (!link) return;
   if (link.url) {
     const geo = grid.geometry.value;
-    return emit("link", link.url, cellText(row, col), !geo || covered(geo, grid.charts.value, row, col));
+    return emit("link", link.url, cellText(row, col), !geo || drawingsOf !== (shownSheet.value() ?? null) || covered(geo, grid.charts.value, row, col));
   }
   const to = link.location ? placeInFile(link.location) : null;
   if (to) void jumps.jumpTo(to.sheet, to.row, to.col);
