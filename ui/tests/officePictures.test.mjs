@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { pictureSize } from "../office/pictureSize.ts";
+import { decodedAt, pictureSize } from "../office/pictureSize.ts";
 
 const u16 = (n, little) => (little ? [n & 255, n >> 8] : [n >> 8, n & 255]);
 const u32 = (n, little) => (little ? [n & 255, (n >> 8) & 255, (n >> 16) & 255, n >>> 24] : [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255]);
@@ -87,6 +87,17 @@ test("what does not say its size, or says it twice, is not drawn", () => {
   none(webp(canvas(100, 100), moving(10, 10)));
   none(webp(vp8(640, 480)).slice(0, 45));
   for (const [head, packed] of [[16, 0], [40, 4], [40, 5]]) none(bytes(text("BM"), new Array(12).fill(0), u32(head, true), u32(70, true), u32(60, true), u32(0), u32(packed, true)));
+});
+
+test("a picture much larger than what is kept is decoded smaller", () => {
+  assert.equal(decodedAt({ width: 4000, height: 2900 }, 6e6), undefined);
+  for (const [width, height] of [[8000, 6000], [6000, 8000]]) {
+    const at = decodedAt({ width, height }, 6e6).resizeWidth;
+    // Also when the photo is stored on its side.
+    for (const ratio of [height / width, width / height]) assert.ok(at * at * ratio <= 12e6, `${at}`);
+    assert.ok(Math.abs(at * at * (height / width) - 6e6) < 1e4);
+  }
+  assert.equal(decodedAt({ width: 20000, height: 2000 }, 6e6), undefined);
 });
 
 // `ui/office/pictures.ts` takes the place of this global function. An update of the package that

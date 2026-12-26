@@ -167,3 +167,14 @@ export function pictureSize(bytes: Uint8Array): Size | null {
   else if (begins(0x42, 0x4d)) size = bmp(v);
   return size && size.width > 0 && size.height > 0 ? size : null;
 }
+
+/**
+ * How a picture of this size is decoded of which `kept` pixels stay: one much larger gets smaller
+ * at once, so that its full size is held only once. A photo may be stored on its side, and then the
+ * size is too; one that is long and narrow would come out larger than it is, and stays as it is.
+ */
+export function decodedAt({ width, height }: Size, kept: number): ImageBitmapOptions | undefined {
+  const px = width * height;
+  if (px < kept * 2 || width > height * 2 || height > width * 2) return undefined;
+  return { resizeWidth: Math.round(width * Math.sqrt(kept / px)), resizeQuality: "high" };
+}

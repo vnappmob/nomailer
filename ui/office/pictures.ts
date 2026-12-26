@@ -8,7 +8,7 @@
  * When all of them pass the budget, those not drawn for the longest time shrink, and one that is
  * drawn again is decoded again.
  */
-import { pictureSize } from "./pictureSize";
+import { decodedAt, pictureSize, type Size } from "./pictureSize";
 
 const MP = 1_000_000;
 /** Larger ones are not decoded at all: about the largest photo a phone takes in its usual mode. */
@@ -28,6 +28,7 @@ type Canvas = HTMLCanvasElement & { close?: () => void };
 interface Picture {
   canvas: WeakRef<Canvas>;
   data: Blob;
+  says: Size;
   full: number;
   px: number;
   drawn: number;
@@ -95,21 +96,35 @@ function shrink(p: Picture, px: number): void {
   resize(copy, 0, 0);
 }
 
-/** One at a time: each takes the memory of the whole picture for a moment. */
+/** Milliseconds between two pictures for each million pixels of the first. */
+const PAUSE_MS = 3;
+
+/**
+ * One at a time: each takes the memory of the whole picture for a moment, and the web view gives it
+ * back a moment after that, so the next one waits for as long.
+ */
 let last: Promise<unknown> = Promise.resolve();
+let decoded = 0;
 function inTurn<T>(work: () => Promise<T>): Promise<T> {
   const done = last.then(work);
-  last = done.catch(() => {});
+  last = done
+    .catch(() => {})
+    .then(() => {
+      const pause = (decoded / MP) * PAUSE_MS;
+      decoded = 0;
+      return pause < 10 ? undefined : new Promise((next) => setTimeout(next, pause));
+    });
   return done;
 }
 
 /** Puts `decode` behind the budget. `repaint` draws what is on the screen again. */
-export function boundedDecoder(decode: (data: Blob) => Promise<ImageBitmap>, repaint: () => void): (data: Blob) => Promise<Canvas> {
+export function boundedDecoder(decode: (data: Blob, options?: ImageBitmapOptions) => Promise<ImageBitmap>, repaint: () => void): (data: Blob) => Promise<Canvas> {
   async function fill(p: Picture): Promise<void> {
-    const bitmap = await decode(p.data);
+    const bitmap = await decode(p.data, decodedAt(p.says, KEPT));
     try {
       // The decoder has the last word on the size.
       const px = bitmap.width * bitmap.height;
+      decoded = p.full;
       if (!px || px > MAX_PICTURE) throw new Error("the picture is too large");
       draw(p, bitmap, room(Math.min(px, KEPT), p));
     } finally {
@@ -136,7 +151,7 @@ export function boundedDecoder(decode: (data: Blob) => Promise<ImageBitmap>, rep
     if (!says || says.width * says.height > MAX_PICTURE) throw new Error("the picture is not drawn");
     return inTurn(async () => {
       const canvas: Canvas = document.createElement("canvas");
-      const p: Picture = { canvas: new WeakRef(canvas), data, full: says.width * says.height, px: 0, drawn: performance.now(), waking: false };
+      const p: Picture = { canvas: new WeakRef(canvas), data, says, full: says.width * says.height, px: 0, drawn: performance.now(), waking: false };
       await fill(p);
       pictures.add(p);
       // The painter reads the width each time it draws the picture.
@@ -158,5 +173,5 @@ export function boundedDecoder(decode: (data: Blob) => Promise<ImageBitmap>, rep
 
 export function installPictures(repaint: () => void): void {
   const decode = globalThis.createImageBitmap.bind(globalThis);
-  globalThis.createImageBitmap = boundedDecoder((data) => decode(data), repaint) as unknown as typeof createImageBitmap;
+  globalThis.createImageBitmap = boundedDecoder((data, options) => decode(data, options), repaint) as unknown as typeof createImageBitmap;
 }
