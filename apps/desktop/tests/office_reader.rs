@@ -181,6 +181,41 @@ fn an_answer_that_is_too_long_is_not_sent() {
     asked(&reader, "wordLayout", layout()).unwrap();
 }
 
+/// macOS only: the other systems have no sandbox for the reader yet. The question exists in debug
+/// builds only.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[test]
+fn a_reader_reaches_nothing_but_its_file() {
+    let dir = Dir::new("sandbox");
+    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    let other = dir.file("other.txt", b"private");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let reach = json!({
+        "file": other,
+        "address": server.local_addr().unwrap(),
+        "program": "/usr/bin/true",
+    });
+    let can = |reader: &Reader| asked(reader, "reach", reach.clone()).unwrap();
+    asked(&reader, "open", Value::Null).unwrap();
+    assert_eq!(can(&reader), json!(["read its file"]));
+    asked(&reader, "wordLayout", layout()).unwrap();
+    assert_eq!(can(&reader), json!(["read its file"]));
+    assert_eq!(std::fs::read(&other).unwrap(), b"private");
+    assert!(!dir.0.join("other.made").exists());
+}
+
+/// A path that no rule of the sandbox can name.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_reader_that_cannot_be_shut_in_reads_nothing() {
+    let dir = Dir::new("no-sandbox");
+    let reader = start(&dir.file("a\nb.docx", &document(20_000)), LIMIT);
+    assert_eq!(
+        asked(&reader, "open", Value::Null).unwrap_err(),
+        "reader_stopped"
+    );
+}
+
 #[test]
 fn a_reader_that_ends_on_its_own_is_noticed() {
     let dir = Dir::new("ended");

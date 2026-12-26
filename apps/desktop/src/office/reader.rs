@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::check::{MAX_FILE_BYTES, check};
 use super::failure::Failure;
 use super::host::ARGUMENT;
+use super::sandbox;
 use super::tile_text::fitted;
 use super::wire::{self, Kind};
 
@@ -57,6 +58,13 @@ enum Ask {
     #[cfg(debug_assertions)]
     Long {
         bytes: usize,
+    },
+    /// Debug builds only, for the test of the sandbox: which of these the process can do.
+    #[cfg(debug_assertions)]
+    Reach {
+        file: PathBuf,
+        address: std::net::SocketAddr,
+        program: PathBuf,
     },
     /// Checks the file and says what it is. Asked first; nothing else is answered before.
     Open,
@@ -514,6 +522,12 @@ impl Reader {
             }
             #[cfg(debug_assertions)]
             Ask::Long { bytes } => Ok(Answer::Bytes(vec![7; bytes])),
+            #[cfg(debug_assertions)]
+            Ask::Reach {
+                file,
+                address,
+                program,
+            } => json(&reach(&t.path, &file, address, &program)),
             Ask::Open => {
                 let checked = check(&t.path)?;
                 let _ = self.open.set(());
@@ -766,6 +780,36 @@ impl Reader {
     }
 }
 
+/// What of all this works: reading the own file, reading and writing another, making one, writing
+/// the own, listing a folder, a connection and a program.
+#[cfg(debug_assertions)]
+fn reach(
+    own: &std::path::Path,
+    other: &std::path::Path,
+    address: std::net::SocketAddr,
+    program: &std::path::Path,
+) -> Vec<&'static str> {
+    let write = |file: &std::path::Path| std::fs::OpenOptions::new().append(true).open(file);
+    let made = other.with_extension("made");
+    let folder = other.parent().unwrap_or(other);
+    let mut can = Vec::new();
+    for (what, works) in [
+        ("read its file", std::fs::read(own).is_ok()),
+        ("read another", std::fs::read(other).is_ok()),
+        ("write another", write(other).is_ok()),
+        ("make one", std::fs::write(made, "x").is_ok()),
+        ("write its file", write(own).is_ok()),
+        ("list a folder", std::fs::read_dir(folder).is_ok()),
+        ("connect", std::net::TcpStream::connect(address).is_ok()),
+        ("run", std::process::Command::new(program).status().is_ok()),
+    ] {
+        if works {
+            can.push(what);
+        }
+    }
+    can
+}
+
 /// A place is of one layout: a version alone does not say of which.
 fn seen_layout(seen: &str, markup: Option<bool>) -> Result<ShownLayout, Failure> {
     let held = ShownLayout::new(seen, markup.unwrap_or_default());
@@ -862,8 +906,10 @@ pub fn run_if_asked() -> bool {
     if args.next().is_none_or(|a| a != ARGUMENT) {
         return false;
     }
-    if let Some(path) = args.next() {
-        serve(path.into());
+    // Without the sandbox the file is not read; the shell sees that the reader has gone.
+    let file = args.next().map(PathBuf::from);
+    if let Some(Ok(file)) = file.map(|file| sandbox::enter(&file)) {
+        serve(file);
     }
     // Not a return: a thread may still read.
     std::process::exit(0);

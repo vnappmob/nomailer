@@ -14,6 +14,7 @@ mod failure;
 mod host;
 mod memory;
 pub mod reader;
+mod sandbox;
 mod tile_text;
 mod wire;
 
