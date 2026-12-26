@@ -59,13 +59,16 @@ jobs:
             os: macos-latest
             args: --target universal-apple-darwin
             dmg: target/universal-apple-darwin/release/bundle/dmg
+            binary: target/universal-apple-darwin/release
           # Preview builds (D54): Windows unsigned, Linux AppImage, deb and rpm.
           - name: Windows
             os: windows-latest
             args: ""
+            binary: target/release
           - name: Linux
             os: ubuntu-22.04
             args: ""
+            binary: target/release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -130,6 +133,11 @@ jobs:
           args: --config apps/desktop/tauri.release.conf.json ${{ matrix.args }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+
+      # The release is still a draft: a failure here keeps it one.
+      - name: Check that this is no measuring build
+        shell: bash
+        run: scripts/check-release-binary.sh "${{ matrix.binary }}"
 
       # tauri-action notarizes the app but only signs the disk image. Notarize and
       # staple the image too (Apple's guidance: notarize the outermost container),
