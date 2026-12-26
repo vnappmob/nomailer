@@ -11,6 +11,8 @@
 //  - MPL-2.0 is not on the general list. The packages in MPL_BUILD_ONLY are
 //    reviewed exceptions, accepted only while the lockfile marks them as
 //    development-only, that is, outside the application's runtime dependencies.
+//  - BSD-2-Clause is not on the general list either; BY_NAME holds the packages
+//    accepted with it, each for a reason recorded in the decision log.
 //
 // Caveat: the lockfile's `dev` flag means "not needed at runtime of the package",
 // not "absent from the built bundle" (svelte is a dev dependency and is bundled).
@@ -30,6 +32,11 @@ const ALLOWED = new Set([
 ]);
 
 const MPL_BUILD_ONLY = /^lightningcss(-.+)?$/;
+
+// `entities` decodes the HTML entities of Vue's templates while the page of an
+// Office file is built (card ux-142, D120); it is not in the built page. Its
+// licence is permissive and asks for its notice only.
+const BY_NAME = new Map([["entities", "BSD-2-Clause"]]);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LOCKS = [
@@ -68,6 +75,7 @@ for (const [project, lockPath] of LOCKS) {
     }
     seen.set(licence, (seen.get(licence) ?? 0) + 1);
     if (acceptable(licence)) continue;
+    if (BY_NAME.get(name) === licence) continue;
     if (licence === "MPL-2.0" && MPL_BUILD_ONLY.test(name.replace(/^@[^/]+\//, "")) && pkg.dev) continue;
     failures.push(`${where}: licence "${licence}" is not on the allow-list`);
   }
@@ -78,7 +86,7 @@ if (failures.length > 0) {
   for (const line of failures) console.error(`  ${line}`);
   console.error(
     "Review the licence for compatibility with Apache-2.0 distribution (AGENTS.md, dependencies)." +
-      " To accept it, update ALLOWED or MPL_BUILD_ONLY in scripts/check-npm-licences.mjs after a decision-log entry.",
+      " To accept it, update ALLOWED, MPL_BUILD_ONLY or BY_NAME in scripts/check-npm-licences.mjs after a decision-log entry.",
   );
   process.exit(1);
 }

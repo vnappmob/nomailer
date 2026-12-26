@@ -81,6 +81,17 @@ function readTexts(dir) {
   return licenceFiles(dir).map((f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n").trim());
 }
 
+// Fonts compiled into a crate have licences of their own, which ask to be shipped with them: the
+// texts beside the fonts in the crate (amba-office: fonts/Carlito-OFL.txt and others, card ux-142).
+const FONT_CRATES = new Set(["amba-office"]);
+function fontTexts(name, dir) {
+  if (!FONT_CRATES.has(name)) return [];
+  const fonts = join(dir, "fonts");
+  const texts = readdirSync(fonts).sort().filter((n) => /-(OFL|Apache-2\.0)\.txt$/.test(n));
+  if (texts.length === 0) throw new Error(`${fonts}: no licence text for the bundled fonts`);
+  return texts.map((n) => `Bundled fonts (${n.replace(/\.txt$/, "")})\n\n${readFileSync(join(fonts, n), "utf8").replace(/\r\n/g, "\n").trim()}`);
+}
+
 // Standard text for a package that ships no licence file. The copyright line
 // names no holder; the package list names the authors from the package manifest.
 function fallbackText(expression) {
@@ -132,7 +143,7 @@ function rustPackages() {
       homepage: p.repository ?? p.homepage ?? "",
       vendored: p.source === null,
       authors: authorList(p.authors),
-      texts: readTexts(dir),
+      texts: [...readTexts(dir), ...fontTexts(p.name, dir)],
     });
   }
   return result;

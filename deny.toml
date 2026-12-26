@@ -44,6 +44,10 @@ exceptions = [
   # `libappindicator` for the tray icon (card ux-107, D102); reviewed for this
   # crate alone, so another ISC dependency still fails until reviewed.
   { allow = ["ISC"], crate = "libloading" },
+  # BSD-2-Clause is permissive and asks for its notice, which the third-party
+  # notices carry. `arrayref` comes in through the reader of Office files (card
+  # ux-142, D120); accepted for this crate alone.
+  { allow = ["BSD-2-Clause"], crate = "arrayref" },
 ]
 
 [licenses.private]
@@ -75,4 +79,11 @@ ignore = [
   # moving it off chrono is a separate card.
   { id = "RUSTSEC-2026-0441", reason = "pin-utils: archived upstream, no vulnerability, tiny pin macros; only via async-imap" },
   { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no vulnerability; only via async-imap, which uses it for IMAP date parsing" },
+  # Both come in through the reader of Office files (card ux-142, D120, D105)
+  # and shape and measure text. It runs in a process of its own with a memory
+  # limit, no write commands and no network, and reads only the fonts bundled
+  # with the engine and those installed on the computer, not fonts embedded in
+  # a file. They go when the engine moves to maintained crates.
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, no vulnerability; only via amba-office, in the reader process of Office files" },
+  { id = "RUSTSEC-2026-0206", reason = "rustybuzz: unmaintained, no vulnerability; only via amba-office, in the reader process of Office files" },
 ]
