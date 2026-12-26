@@ -120,6 +120,27 @@ test("a link on a cell without text asks before it opens", async ({ page }) => {
   await expect.poll(() => asked(page)).toEqual(["link https://harbor.example/other"]);
 });
 
+test("a link under a drawing asks before it opens, and one beside it does not", async ({ page }) => {
+  await open(page, SHEET, { over: "120" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await page.waitForTimeout(200);
+  await press(page, 19, 0);
+  const warning = page.getByRole("alertdialog");
+  await expect(warning).toContainText("https://harbor.example/quote-2027");
+  await page.getByRole("button", { name: "Don't open" }).click();
+  // With the keyboard too.
+  await page.keyboard.press("Enter");
+  await expect(warning).toBeVisible();
+  expect(await asked(page)).toEqual([]);
+
+  await open(page, SHEET, { over: "202" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await page.waitForTimeout(200);
+  await press(page, 19, 0);
+  await expect.poll(() => asked(page)).toEqual(["link https://harbor.example/quote-2027"]);
+  await expect(warning).toHaveCount(0);
+});
+
 test("a large sheet shows its first rows, then the rest as far as there is not too much of it", async ({ page }) => {
   const notice = page.getByText("Only the first part of this file is shown.");
   await open(page, SHEET, { head: "12" });

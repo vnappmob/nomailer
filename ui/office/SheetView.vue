@@ -8,13 +8,14 @@ import {
 } from "amba-office-vue/sheet";
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { placeInFile, type CellLink } from "./cellLinks";
+import { covered } from "./covered";
 import { onFontsLoaded, preloadFonts, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, shell as host, type Failure } from "./host";
 import { LOCALE, MAC, ownText, viewItems } from "./parts";
 import { clampZoom, type FindState, type Stat, type View } from "./view";
 
 const props = defineProps<{ name: string }>();
-const emit = defineEmits<{ failed: [why: Failure]; link: [url: string, text: string]; hover: [url: string | null, text: string] }>();
+const emit = defineEmits<{ failed: [why: Failure]; link: [url: string, text: string, covered: boolean]; hover: [url: string | null, text: string] }>();
 installDocumentFonts({ request: requestFonts, onLoaded: onFontsLoaded });
 
 // The package takes no colours from its host: the headers of the selection in our accent, the current match orange as in messages.
@@ -155,7 +156,7 @@ const jumps = useSheetLinks({
   ready: () => laidOut(),
   select: (row, col) => sel.select(row, col, false, false),
   reveal: (row, col) => grid.scrollTo(row, col),
-  openUrl: (url) => emit("link", url, ""),
+  openUrl: (url) => emit("link", url, "", true),
   pointAt: shell.pointAt,
   linkAt: () => null,
   linkedAt: () => null,
@@ -192,7 +193,10 @@ let pressed: { row: number; col: number } | null = null;
 function follow(row: number, col: number) {
   const link = linkAt(row, col);
   if (!link) return;
-  if (link.url) return emit("link", link.url, cellText(row, col));
+  if (link.url) {
+    const geo = grid.geometry.value;
+    return emit("link", link.url, cellText(row, col), !geo || covered(geo, grid.charts.value, row, col));
+  }
   const to = link.location ? placeInFile(link.location) : null;
   if (to) void jumps.jumpTo(to.sheet, to.row, to.col);
 }

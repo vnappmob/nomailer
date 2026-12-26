@@ -138,12 +138,13 @@ async function onHover(url: string | null, text: string) {
   forget = showLinks(link ? [link] : []);
   hovered.value = { link: link?.href ?? url, at: new DOMRect(pointer.x, pointer.y, 1, 1) };
 }
-async function onLink(url: string, text: string) {
+async function onLink(url: string, text: string, covered: boolean) {
   const link = await about(url, text);
   // Only web addresses open from here; the chip shows any other.
   if (!link) return;
-  // Without a text of its own a cell can show that of its neighbour, which may name another site.
-  if (link.reasons.length || link.blank) warning.value = link;
+  // Without a text of its own a cell can show that of its neighbour, and under a drawing that of
+  // the drawing, which may name another site.
+  if (link.reasons.length || link.blank || covered) warning.value = link;
   else await openLink(link.url);
 }
 async function openLink(url: string) {
