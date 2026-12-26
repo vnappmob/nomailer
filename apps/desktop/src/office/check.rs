@@ -1,5 +1,6 @@
 //! What is refused before a file is parsed.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 use amba_office::preview::{self, Format};
 use amba_office::text::FontLibrary;
+use amba_office::verifier::xml;
 use amba_office::zip_limits;
 use serde::Serialize;
 
@@ -118,74 +120,144 @@ const FILMS: [&str; 9] = [
     ".mp4", ".mov", ".wmv", ".avi", ".m4v", ".mp3", ".wav", ".m4a", ".wma",
 ];
 
-/// Workbook parts that are read as a stream or not at all, by their root element.
-const STREAMED: [&[u8]; 6] = [
-    b"worksheet",
-    b"sst",
-    b"calcChain",
-    b"pivotCacheRecords",
-    b"pivotCacheDefinition",
-    b"externalLink",
+/// The relationships by which a workbook names what is read as a stream or not at all.
+const STREAMED: [&str; 6] = [
+    "worksheet",
+    "sharedStrings",
+    "calcChain",
+    "pivotCacheRecords",
+    "pivotCacheDefinition",
+    "externalLink",
 ];
 
-/// Refuses a package with an XML part of more than `one` bytes, or too much XML in all.
+/// Refuses a package with a part of more than `one` bytes of XML, or too much XML in all.
 ///
-/// Every entry is inflated and counted, up to the limit, whatever the package declares. What is
-/// XML is told by its first byte: the main part of a document may have any name, and a
-/// relationship may point to any entry, so names prove nothing.
+/// Every entry is inflated and counted, up to the limit, whatever the package declares. Neither
+/// its name nor how it begins says what the engine makes of an entry, since a relationship may
+/// point to any of them; [`Xml`] counts what could be read as XML in each.
 fn check_trees(bytes: &[u8], workbook: bool, one: u64) -> Result<(), Failure> {
     let corrupt = |e: String| Failure::failed("corrupt", e);
     let mut zip =
         zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(|e| corrupt(e.to_string()))?;
+    let streamed = if workbook {
+        streamed(&mut zip, one)
+    } else {
+        HashSet::new()
+    };
     let mut all = 0;
     for i in 0..zip.len() {
         let mut part = zip.by_index(i).map_err(|e| corrupt(e.to_string()))?;
-        // An entry that turns out to be damaged counts for what came out of it.
-        let mut head = Vec::new();
-        let _ = part.by_ref().take(4096).read_to_end(&mut head);
-        let Some(xml) = xml_of(&head) else { continue };
-        if workbook && root_of(xml).is_some_and(|root| STREAMED.contains(&root)) {
+        if part
+            .name()
+            .is_ok_and(|n| streamed.contains(&n.to_ascii_lowercase()))
+        {
             continue;
         }
         let left = one.min(MAX_TREES_BYTES - all);
-        let rest = (left + 1).saturating_sub(head.len() as u64);
-        let mut more = 0;
-        let mut rest = part.take(rest);
+        let mut xml = Xml::default();
         let mut block = [0; 16 << 10];
-        while let Ok(n @ 1..) = rest.read(&mut block) {
-            more += n as u64;
+        // An entry that turns out to be damaged counts for what came out of it.
+        while let Ok(n @ 1..) = part.read(&mut block) {
+            let goes_on = xml.add(block.get(..n).unwrap_or_default());
+            if xml.bytes > left {
+                let why = "a part of the file inflates to more than is shown";
+                return Err(Failure::failed("too_large", why));
+            }
+            if !goes_on {
+                break;
+            }
         }
-        let size = head.len() as u64 + more;
-        if size > left {
-            let why = "a part of the file inflates to more than is shown";
-            return Err(Failure::failed("too_large", why));
-        }
-        all += size;
+        all += xml.bytes;
     }
     Ok(())
 }
 
-/// `head` from its first tag on, when it begins as XML does (in UTF-8 or UTF-16).
-fn xml_of(head: &[u8]) -> Option<&[u8]> {
-    let skipped =
-        |b: &u8| matches!(b, 0 | 0xef | 0xbb | 0xbf | 0xfe | 0xff) || b.is_ascii_whitespace();
-    let at = head.iter().position(|b| !skipped(b))?;
-    head.get(at..).filter(|rest| rest.starts_with(b"<"))
+/// How much of a part could be XML: from its first tag on, whatever comes before it, up to the
+/// first byte that is not UTF-8, where the engine stops as well. That is next to nothing of a
+/// picture, a font or a film.
+#[derive(Default)]
+struct Xml {
+    bytes: u64,
+    /// The beginning of a character whose other bytes are in the next block.
+    cut: Vec<u8>,
 }
 
-/// The name of the first element without its prefix; `None` when `xml` does not get that far.
-fn root_of(mut xml: &[u8]) -> Option<&[u8]> {
-    loop {
-        let open = xml.iter().position(|b| *b == b'<')?;
-        xml = xml.get(open + 1..)?;
-        if !xml.starts_with(b"?") && !xml.starts_with(b"!") {
-            break;
+impl Xml {
+    /// Counts the next block. `false` when the rest of the part is not XML.
+    fn add(&mut self, block: &[u8]) -> bool {
+        let mut text = std::mem::take(&mut self.cut);
+        text.extend_from_slice(block);
+        let (whole, goes_on) = match std::str::from_utf8(&text) {
+            Ok(_) => (text.len(), true),
+            Err(e) => (e.valid_up_to(), e.error_len().is_none()),
+        };
+        if goes_on {
+            self.cut = text.split_off(whole);
+        }
+        text.truncate(whole);
+        let from = if self.bytes > 0 {
+            Some(0)
+        } else {
+            text.iter().position(|b| *b == b'<')
+        };
+        self.bytes += from.map_or(0, |from| (whole - from) as u64);
+        goes_on
+    }
+}
+
+type Zip<'a> = zip::ZipArchive<io::Cursor<&'a [u8]>>;
+
+/// The parts of a workbook, in lower case, that every relationship to them names as streamed. A
+/// part that something else in the package points to as well is not among them.
+fn streamed(zip: &mut Zip<'_>, one: u64) -> HashSet<String> {
+    let mut named: HashMap<String, bool> = HashMap::new();
+    // What is read when nothing names the main part.
+    named.insert("xl/workbook.xml".to_owned(), false);
+    for i in 0..zip.len() {
+        let Ok(part) = zip.by_index(i) else { continue };
+        let Ok(name) = part.name().map(|n| n.to_ascii_lowercase()) else {
+            continue;
+        };
+        let Some((folder, _)) = name
+            .split_once("_rels/")
+            .filter(|_| name.ends_with(".rels"))
+        else {
+            continue;
+        };
+        let mut xml = Vec::new();
+        // A longer one is refused when the parts are counted.
+        let _ = part.take(one).read_to_end(&mut xml);
+        let Ok(rels) = xml::parse(&xml) else {
+            // What it names is not known.
+            return HashSet::new();
+        };
+        let mut open = vec![&rels.root];
+        while let Some(rel) = open.pop() {
+            open.extend(rel.els());
+            let (Some(kind), Some(target)) = (rel.get("Type"), rel.get("Target")) else {
+                continue;
+            };
+            let kind = kind.rsplit('/').next().unwrap_or_default();
+            *named.entry(resolved(folder, target)).or_insert(true) &= STREAMED.contains(&kind);
         }
     }
-    let end = xml
-        .iter()
-        .position(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))?;
-    xml.get(..end)?.rsplit(|b| *b == b':').next()
+    named.retain(|_, streamed| *streamed);
+    named.into_keys().collect()
+}
+
+/// The name of the part that a relationship of a part in `folder` points to, in lower case.
+fn resolved(folder: &str, target: &str) -> String {
+    let target = target.replace('\\', "/").to_ascii_lowercase();
+    let from = if target.starts_with('/') { "" } else { folder };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in from.split('/').chain(target.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 #[cfg(test)]
@@ -284,15 +356,84 @@ mod tests {
         assert!(!refused(&file, false, MAX_SLIDE_BYTES));
     }
 
+    /// A workbook whose own relationships are these: type and target.
+    fn workbook(rels: &[(&str, &str)], parts: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut xml = String::from("<Relationships>");
+        for (kind, target) in rels {
+            xml.push_str(&format!(
+                r#"<Relationship Id="r" Type="http://x/{kind}" Target="{target}"/>"#
+            ));
+        }
+        xml.push_str("</Relationships>");
+        let mut all = vec![("xl/_rels/workbook.xml.rels", xml.as_bytes())];
+        all.extend(parts);
+        package("xl/workbook.xml", &all)
+    }
+
     #[test]
-    fn only_a_workbook_has_parts_that_are_streamed() {
-        let sheet = swollen("worksheet", 20 << 20);
-        let file = package("xl/workbook.xml", &[("xl/worksheets/sheet1.xml", &sheet)]);
-        assert!(!refused(&file, true, MAX_TREE_BYTES));
-        assert!(refused(&file, false, MAX_TREE_BYTES));
-        let styles = swollen("styleSheet", 9 << 20);
-        let file = package("xl/workbook.xml", &[("xl/styles.xml", &styles)]);
-        assert!(refused(&file, true, MAX_TREE_BYTES));
+    fn a_workbook_streams_what_it_names_as_a_sheet_and_nothing_else() {
+        let large = swollen("worksheet", 20 << 20);
+        let sheet = ("xl/worksheets/sheet1.xml", &large[..]);
+        let rel = ("worksheet", "worksheets/sheet1.xml");
+        assert!(!refused(&workbook(&[rel], &[sheet]), true, MAX_TREE_BYTES));
+        assert!(!refused(
+            &workbook(&[("worksheet", "/XL/x/../worksheets/Sheet1.xml")], &[sheet]),
+            true,
+            MAX_TREE_BYTES
+        ));
+        // A document streams nothing, and what nothing names is counted.
+        assert!(refused(&workbook(&[rel], &[sheet]), false, MAX_TREE_BYTES));
+        assert!(refused(&workbook(&[], &[sheet]), true, MAX_TREE_BYTES));
+        // The root does not say what a part is used for.
+        let styles = ("xl/styles.xml", &large[..]);
+        let as_styles = ("styles", "styles.xml");
+        assert!(refused(
+            &workbook(&[as_styles], &[styles]),
+            true,
+            MAX_TREE_BYTES
+        ));
+        assert!(refused(
+            &workbook(&[("worksheet", "styles.xml"), as_styles], &[styles]),
+            true,
+            MAX_TREE_BYTES
+        ));
+        // Nor is the workbook itself a sheet.
+        assert!(refused(
+            &workbook(
+                &[("worksheet", "workbook.xml")],
+                &[("xl/workbook.xml", &large)]
+            ),
+            true,
+            MAX_TREE_BYTES
+        ));
+    }
+
+    #[test]
+    fn what_comes_before_the_first_tag_hides_nothing() {
+        let large = swollen("document", 9 << 20);
+        for before in [&b"GIF89a"[..], &[b' '; 40_000], &[0; 5000]] {
+            let part = [before, &large].concat();
+            let file = package("word/document.xml", &[("word/document.xml", &part)]);
+            assert!(refused(&file, false, MAX_TREE_BYTES));
+        }
+        // The engine reads no further than a byte that is not UTF-8, so this is no XML part.
+        let part = [&[0x89], &large[..]].concat();
+        assert!(xml::parse(&part).is_err());
+        let file = package("word/document.xml", &[("word/document.xml", &part)]);
+        assert!(!refused(&file, false, MAX_TREE_BYTES));
+    }
+
+    #[test]
+    fn characters_between_two_blocks_are_whole() {
+        let text = "<a>\u{1ec7}\u{1f600}</a>".as_bytes();
+        for at in 0..=text.len() {
+            let mut xml = Xml::default();
+            assert!(xml.add(&text[..at]) && xml.add(&text[at..]));
+            assert_eq!((xml.bytes, xml.cut.len()), (text.len() as u64, 0), "{at}");
+        }
+        let mut xml = Xml::default();
+        assert!(xml.add(b"no tag") && !xml.add(b"<a>\xff<b>"));
+        assert_eq!(xml.bytes, 3);
     }
 
     #[test]
