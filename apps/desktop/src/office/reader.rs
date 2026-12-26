@@ -34,7 +34,7 @@ use super::check::{MAX_FILE_BYTES, check};
 use super::failure::Failure;
 use super::host::ARGUMENT;
 use super::sandbox;
-use super::tile_text::fitted;
+use super::tile_text::{Sheet, fitted};
 use super::wire::{self, Kind};
 
 /// Questions answered at the same time.
@@ -494,9 +494,8 @@ struct Reader {
     session: Session,
     /// The file passed [`check`].
     open: OnceLock<()>,
-    /// The zoom that sheets open at, in percent, from their layouts. To ask the workbook would
-    /// wait for the whole sheet.
-    zooms: Mutex<HashMap<String, u32>>,
+    /// What the layouts said of the sheets. To ask the workbook would wait for the whole sheet.
+    sheets: Mutex<HashMap<String, Arc<Sheet>>>,
 }
 
 impl Reader {
@@ -511,7 +510,7 @@ impl Reader {
             file: Target::without_revisions(path),
             session: Session::new(ports, limits),
             open: OnceLock::new(),
-            zooms: Mutex::default(),
+            sheets: Mutex::default(),
         }
     }
 
@@ -550,10 +549,8 @@ impl Reader {
             Ask::Tabs => json(&self.tabs()?),
             Ask::Layout { sheet } => {
                 let info = s.layout(t, sheet.as_deref().into())?;
-                if let (Some(sheet), Some(zoom), Ok(mut zooms)) =
-                    (sheet, info.layout.zoom, self.zooms.lock())
-                {
-                    zooms.insert(sheet, zoom);
+                if let (Some(sheet), Ok(mut sheets)) = (sheet, self.sheets.lock()) {
+                    sheets.insert(sheet, Arc::new(Sheet::from(&info.layout)));
                 }
                 json(&info)
             }
@@ -752,12 +749,10 @@ impl Reader {
             }
             read => read?,
         };
-        let opens_at = || self.zooms.lock().ok()?.get(sheet?).copied();
-        fitted(tile, || {
-            opens_at().map_or(1.0, |zoom| f64::from(zoom) / 100.0)
-        })
-        .map(Answer::Bytes)
-        .ok_or_else(|| Failure::failed("internal", "not a tile"))
+        let known = sheet.and_then(|sheet| self.sheets.lock().ok()?.get(sheet).cloned());
+        fitted(tile, &known.unwrap_or_default())
+            .map(Answer::Bytes)
+            .ok_or_else(|| Failure::failed("internal", "not a tile"))
     }
 
     /// The filled cells around a cell: what "select all" takes first.
