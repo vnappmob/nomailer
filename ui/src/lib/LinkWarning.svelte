@@ -43,7 +43,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="backdrop" onkeydown={keys} onmousedown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="dialog dlg-s link-warning" role="alertdialog" aria-modal="true" aria-labelledby="lk-title" aria-describedby="lk-why">
+  <div class="dialog dlg-s link-warning" role="alertdialog" aria-modal="true" aria-labelledby="lk-title" aria-describedby={lines.length ? "lk-why" : "lk-hint"}>
     <div class="head">
       <span class="ic"><Icon name="warning" size={18} /></span>
       <h2 id="lk-title">{WARNING_TITLE}</h2>
@@ -60,10 +60,12 @@
       </div>
       <div class="url selectable">{link.url}</div>
     </div>
-    <ul class="why" id="lk-why">
-      {#each lines as line, i (i)}<li><span>{line}</span></li>{/each}
-    </ul>
-    <p class="hint">{WARNING_HINT}</p>
+    {#if lines.length}
+      <ul class="why" id="lk-why">
+        {#each lines as line, i (i)}<li><span>{line}</span></li>{/each}
+      </ul>
+    {/if}
+    <p class="hint" id="lk-hint">{WARNING_HINT}</p>
     <div class="buttons">
       <button type="button" class="quiet copy" onclick={oncopy}>Copy link</button>
       <button type="button" onclick={onopen}>Open anyway</button>

@@ -142,7 +142,8 @@ async function onLink(url: string, text: string) {
   const link = await about(url, text);
   // Only web addresses open from here; the chip shows any other.
   if (!link) return;
-  if (link.reasons.length) warning.value = link;
+  // Without a text of its own a cell can show that of its neighbour, which may name another site.
+  if (link.reasons.length || !text.trim()) warning.value = link;
   else await openLink(link.url);
 }
 async function openLink(url: string) {
