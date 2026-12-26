@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- On top of the policy of the app (tauri.conf.json): nothing this page shows comes from the network. -->
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:" />
     <title>NoMailer</title>
     <!-- The canvas colours of app.css, so the window never flashes white. -->
     <style>

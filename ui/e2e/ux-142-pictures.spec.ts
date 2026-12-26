@@ -90,3 +90,20 @@ test("many photos stay within the budget, and one comes back when it is drawn ag
   expect(seen.back.first).toBeGreaterThan(5_900_000);
   expect(seen.closed).toBe(0);
 });
+
+test("the page loads no picture from the network", async ({ page }) => {
+  await page.route("https://harbor.example/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg'/>" }));
+  const loads = (src: string) =>
+    page.evaluate(
+      (address) =>
+        new Promise<boolean>((done) => {
+          const img = new Image();
+          img.onload = () => done(true);
+          img.onerror = () => done(false);
+          img.src = address;
+        }),
+      src,
+    );
+  expect(await loads("https://harbor.example/a.svg")).toBe(false);
+  expect(await loads("/favicon.svg")).toBe(true);
+});
