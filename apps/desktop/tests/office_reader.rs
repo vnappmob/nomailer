@@ -137,26 +137,30 @@ fn a_document_is_read_within_the_limit_and_the_reader_goes_with_its_window() {
     }
 }
 
-/// A small limit stands in for a file that would need more than the real one.
+/// The reader takes the memory itself, so that this holds whatever the engine makes of a file. The
+/// question exists in debug builds only.
+#[cfg(debug_assertions)]
 #[test]
 fn a_reader_above_its_limit_is_ended_and_says_why() {
     let dir = Dir::new("memory");
-    let file = dir.file("file.docx", &document(3 << 19));
-    let limit = 40 << 20;
+    let file = dir.file("file.docx", &document(20_000));
+    let hold = |megabytes: u64| json!({ "megabytes": megabytes });
 
-    let reader = start(&file, limit);
+    let reader = start(&file, LIMIT);
+    asked(&reader, "open", Value::Null).unwrap();
+    // Well below the limit nothing happens, and the memory is given back.
+    let below = (LIMIT >> 20) / 2;
+    assert_eq!(asked(&reader, "hold", hold(below)).unwrap(), json!(below));
+    asked(&reader, "wordLayout", layout()).unwrap();
+
     let begun = Instant::now();
-    let opened = asked(&reader, "open", Value::Null);
-    let why = match opened {
-        Ok(_) => asked(&reader, "wordLayout", layout()).unwrap_err(),
-        Err(why) => why,
-    };
-    assert_eq!(why, "memory");
+    let above = (LIMIT >> 20) * 4;
+    assert_eq!(asked(&reader, "hold", hold(above)).unwrap_err(), "memory");
     assert!(begun.elapsed() < Duration::from_secs(15));
     // And keeps saying it.
     assert_eq!(asked(&reader, "open", Value::Null).unwrap_err(), "memory");
 
-    // The same file is read under the real limit.
+    // The same file is read by the next reader.
     let reader = start(&file, LIMIT);
     asked(&reader, "open", Value::Null).unwrap();
     asked(&reader, "wordLayout", layout()).unwrap();

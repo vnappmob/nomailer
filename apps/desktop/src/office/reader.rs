@@ -46,6 +46,12 @@ const WORKERS: usize = 4;
     rename_all_fields = "camelCase"
 )]
 enum Ask {
+    /// Debug builds only, for the test of the memory limit: uses this much memory, whatever the
+    /// engine does with a file.
+    #[cfg(debug_assertions)]
+    Hold {
+        megabytes: usize,
+    },
     /// Checks the file and says what it is. Asked first; nothing else is answered before.
     Open,
     FontFaces,
@@ -488,6 +494,13 @@ impl Reader {
     fn answer(&self, ask: Ask) -> Result<Answer, Failure> {
         let (t, s) = (&self.file, &self.session);
         match ask {
+            #[cfg(debug_assertions)]
+            Ask::Hold { megabytes } => {
+                // Written to, or the system would not count it; in pieces, as a file takes it.
+                let held: Vec<Vec<u8>> =
+                    (0..megabytes).map(|n| vec![n as u8 | 1; 1 << 20]).collect();
+                json(&std::hint::black_box(&held).len())
+            }
             Ask::Open => {
                 let checked = check(&t.path)?;
                 let _ = self.open.set(());
