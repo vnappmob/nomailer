@@ -109,8 +109,8 @@ function webp(v: DataView, from: number, to: number, inFrame = false): Size | nu
       size = around(inner, { width: u24(data + 6) + 1, height: u24(data + 9) + 1 });
     }
     if (size) found = found ? around(found, size) : size;
-    // A picture has nothing before it but what says how it is written.
-    else if (!found) return null;
+    // A picture has nothing before it but what says how it is written, or how clear a frame is.
+    else if (!found && !(inFrame && kind === "ALPH")) return null;
     at = data + length + (length & 1);
   }
   return found;

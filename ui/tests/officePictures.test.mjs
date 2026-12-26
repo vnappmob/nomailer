@@ -85,6 +85,11 @@ test("what does not say its size, or says it twice, is not drawn", () => {
   none(webp(canvas(100, 100), canvas(900, 900), vp8(9, 9)));
   none(webp(chunk("EXIF", tail), vp8(9, 9)));
   none(webp(canvas(100, 100), moving(10, 10)));
+  // What says how clear a frame is holds no size, and does not stand for the frame.
+  const clear = chunk("ALPH", tail);
+  says(webp(canvas(100, 100), chunk("ANIM", tail), moving(10, 10, vp8(10, 10)), moving(20, 20, clear, vp8(300, 20))), 300, 100);
+  none(webp(canvas(100, 100), moving(10, 10, clear)));
+  none(webp(clear, vp8(10, 10)));
   none(webp(vp8(640, 480)).slice(0, 45));
   for (const [head, packed] of [[16, 0], [40, 4], [40, 5]]) none(bytes(text("BM"), new Array(12).fill(0), u32(head, true), u32(70, true), u32(60, true), u32(0), u32(packed, true)));
 });
