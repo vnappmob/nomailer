@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Fixed
+
+- **Closing the last window asks before quitting.** With the menu bar icon off, closing the main window first and a message, composer or Settings window after it quit NoMailer without asking, although mail was still waiting to be sent. It now asks, and Cancel opens the main window again.
+
 ## [0.1.38] - 2026-12-25
 
 ### Added
