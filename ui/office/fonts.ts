@@ -32,10 +32,15 @@ async function loadWhere(wanted: (f: Face) => boolean): Promise<void> {
     if (!fresh.length) return;
     for (const f of fresh) loading.set(f.face, load(f));
     await Promise.all(fresh.map((f) => loading.get(f.face)));
-    for (const cb of [...listeners]) cb();
+    repaint();
   } catch {
     // The system's own font stays.
   }
+}
+
+/** Draws what is on the screen again. */
+export function repaint(): void {
+  for (const cb of [...listeners]) cb();
 }
 
 export function onFontsLoaded(cb: () => void): () => void {

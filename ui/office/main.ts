@@ -5,9 +5,11 @@ import "../src/app.css";
 import "amba-office-vue/dist/amba-office-vue.css";
 import "./office.css";
 import { watchAppearance } from "../src/lib/prefs";
-import { requestFonts } from "./fonts";
+import { repaint, requestFonts } from "./fonts";
 import Office from "./Office.vue";
+import { installPictures } from "./pictures";
 
 watchAppearance();
 setFontRequester(requestFonts);
+installPictures(repaint);
 createApp(Office).mount("#office");
