@@ -378,6 +378,17 @@ A sender's mark is shown in three places and never for Normal mail.
 
 A bordered card (`--surface`, `--line`, `--radius-md`, `--shadow-1`) with a 32 px type badge (PDF, XLS, DOC, PPT, IMG, ZIP or the extension, tinted with a calendar `-soft` / `-text` pair), the file name and size. Clicking the chip opens the file; the arrow beside it opens a menu with Open and Save. In the composer the chip previews the file instead; see "Discard, Signature menu and attachment chips in the composer".
 
+### Office file window (card ux-142, D120)
+
+Designs: the `office-*` screens of the Design Reference. Not built yet.
+
+- **Frame.** Title bar with the file name; a command row with Open in default app, Save… and, at the end, Find; the content; a foot bar. NoMailer draws the frame, the row and the foot; the content comes from the `amba-office-vue` package, coloured from the tokens. No second toolbar, formula bar or editing command is shown.
+- **Foot.** Excel: the sheets as tabs. Word and PowerPoint: "Page 1 of 4" or "Slide 1 of 4" and the line "Page breaks may differ from Word." or "Layout may differ from PowerPoint." All: −, the zoom, +. A PowerPoint file has a column of small slides.
+- **Keys.** Cmd+F Find, Return and Shift+Return next and previous; Cmd+C, Cmd+A; Cmd+S Save…; Cmd+plus, Cmd+minus and Cmd+0 zoom the file (10 to 400 %), not the text size of messages; Cmd+W closes; Esc closes Find only. Ctrl+PageUp and Ctrl+PageDown change the sheet; the arrows move between cells, scroll a document or change the slide. Ctrl replaces Cmd on Windows and Linux.
+- **States.** Loading, damaged, too large, protected with a password, and stopped (time or memory), each with Open in default app and Save…; a line when parts of the file are shown simplified or it holds macros.
+- **Screen readers.** The window is named after the file; the text of a page or slide is available beside its canvas; the selected cell is read as "B5, 45,500"; sheets are a tab list and small slides a list box.
+- **Setting.** Settings, General, "Open Office files in": NoMailer ("Opens in a window of its own. View only.") or System default app ("The app this computer uses for them.").
+
 ### Switch and segmented control
 
 `ui/src/lib/Switch.svelte` is the toggle switch under Settings controls. `ui/src/lib/Segmented.svelte` is a row of exclusive choices (density, ribbon form) on `--surface-sunken`; the chosen one is raised on `--surface` with `--shadow-1`; arrow keys move the choice.

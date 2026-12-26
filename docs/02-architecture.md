@@ -17,6 +17,7 @@
 | IMAP | `async-imap` | 0.12.0 with the `runtime-tokio` feature, so native only; read-write since the early start of P5 (D33, see [P5: IMAP account](#p5-imap-account-early-d33)); its `trace` logging records credentials (see [Security](#security)). See [P0 findings](#p0-findings) |
 | SMTP | Own submission client in `backend-imap` | `mail-send` was named here before; it needs `rustls` and a crypto provider outside the licence allow-list. See [P5: IMAP account](#p5-imap-account-early-d33) |
 | POP3 (post-1.0) | `async-pop` | |
+| Viewing Office files | `amba-office`, `amba-office-session` (Rust) and `amba-office-vue` (Vue 3), pinned to exact versions | D120. Desktop only, in a window and a process of their own; see [Office files](#office-files-card-ux-142-d120) |
 | PST import | `outlook-pst` and `compressed-rtf` (MIT), vendored under `vendor/` with upstream fixes applied | D24, D25. Native only, in `import-pst`; `libpff` (LGPL-3.0) in a separate helper process is the fallback; see [P2: PST library spike](#p2-pst-library-spike) |
 
 ## Component overview
@@ -561,6 +562,33 @@ Attachments are part of P1 item 6 in `docs/03-roadmap.md`. They cover reading an
 ### Checked
 
 Checked on 2026-11-21 against the reference server (Stalwart, test account, synthetic files, mail only to the account itself): `uploadUrl` accepts a blob and answers `accountId`, `blobId`, `type` and `size`; a draft with two attachments (a 300,000-byte binary file and a text file with a non-ASCII name) is accepted and reports `hasAttachment`; sending it, syncing and listing the delivered message shows both attachments with their names, and the decoded bytes are identical to what was attached. The responses are recorded as fixtures. Not checked: a blob that has expired, a file near the 50 MB limit, other servers.
+
+### Office files (card ux-142, D120)
+
+Status: designed on 2026-12-26 after a trial; not built yet. Word, Excel and PowerPoint attachments open for reading in a window of their own. Editing is card ux-143. The web client keeps its present behaviour: the engine has no `wasm32` build.
+
+**Opening.** A click, Enter or Open on the chip of a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm` or `.pptm` file, in the reading pane, a message window, an opened `.eml` file, a calendar event or the composer, opens it as "Open Office files in" says: in NoMailer (default) or in the system's default application. The chip's menu offers the other way. The older formats always go to the system's application, which must still refuse the file types it refuses today. When the system has no application for a file, a dialog says so and offers NoMailer where it can read the file, and Save. How each platform tells that no application exists is unverified.
+
+**Window.** One window per attachment; opening it again brings its window forward. The title is the file name; the row under it holds Open in default app, Save… and Find; the foot holds sheets or page numbers and the zoom. The window remembers its size, not its position. Esc closes Find, never the window. It stays open when the message or the main window closes. It has a capability of its own (`office.json`) with only the commands it needs: it can read its own file, and no message, account or other file.
+
+**Reader process.** The shell starts itself again with a private argument as a child process and gives it one file. The process:
+
+- answers a fixed list of questions about that file, all of them reads; a write is refused in the interface, in the bridge and in the process;
+- has no command that reaches the network, the store or the secret store;
+- ends when its window closes, when a file is not ready within 20 seconds, or when it uses more memory than its limit. The limit is enforced from outside it, by a means of each platform (a job object on Windows; the shell watching the child's footprint on macOS), because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file. The limit is above what the largest accepted normal file needs (191 MB for 1,500 pages of text in the trial) and is set and tested when built;
+- is not yet confined by an operating-system sandbox. Whether that is practical on each platform is an open question for the security review.
+
+A reader that ends for any of these reasons leaves the window with an explanation, Open in default app and Save…; the rest of the app is not affected.
+
+**Limits before parsing.** Files above 50 MB are refused. Every part of the package is inflated and counted up to a limit, whatever sizes it declares, and what is XML is told by its content, not its name: at most 8 MB for one XML part (4 MB for a presentation) and 16 MB together, without the parts of a workbook that the engine reads as a stream (sheets and shared strings), which have a limit of their own. Macros, embedded objects and media never run, and linked pictures or data are never fetched.
+
+**Temporary files.** The attachment is written to a private folder for the reader and removed when the window closes; copies left by a crash are removed at the next start.
+
+**Webview.** The page is part of the built UI and runs under the app's content security policy, unchanged. Only the interface of the file's own type is loaded. Colours come from the design tokens through the packages' `--ao-*` variables; sheets and pages stay light in the dark theme, since the colours in a file are chosen for a white background.
+
+**Fonts.** Carlito and Caladea (metric replacements for Calibri and Cambria) are bundled; every other font comes from the computer, so line breaks can differ where a font is missing. Version 0.10 of the engine cannot leave out its other fonts through `amba-office-session`; a version that can is a condition of the release (D120).
+
+**Checked in the trial (2026-12-26, macOS, synthetic files, release build).** The figures in D120; 60 frames a second while scrolling; processor use at rest about 0.2 % of one core with a window open; damaged, mislabelled, password-protected and oversized files reported within 0.2 s; no violation of the content security policy. A deck of 4,000 slides takes 3.5 s. **Not checked:** Windows, Linux, real documents, VoiceOver, a computer with little memory.
 
 ## P1: conversation view
 
