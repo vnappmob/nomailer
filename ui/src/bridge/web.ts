@@ -496,6 +496,9 @@ export const bridge: CoreBridge = {
     }
     return download(name, data);
   },
+  showsOfficeFiles: false,
+  openOfficeFile: () => Promise.reject(new Error("The web client does not show this kind of file.")),
+  saveDraftAttachment: () => Promise.reject(new Error("The web client does not save files of a draft.")),
   muteConversation: (emailId, muted) => call(() => core.muteConversation(emailId, muted)),
   snoozeEmail: (emailId, mailboxId, until, conversation) =>
     call(() => core.snoozeEmail(emailId, mailboxId ?? undefined, until, conversation)),

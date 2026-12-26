@@ -21,6 +21,13 @@ export interface OpenTarget {
   emailId: number | null;
 }
 
+/** An attachment to show in a window of its own, by where it is attached (card ux-142). */
+export type OfficeFile =
+  | { kind: "message"; emailId: number; index: number }
+  | { kind: "eml"; token: string; index: number }
+  | { kind: "event"; eventId: number; key: string }
+  | { kind: "draft"; draftId: number; attachmentId: number };
+
 export interface CoreBridge {
   /** Version of the core the UI is talking to. */
   coreVersion(): Promise<string>;
@@ -672,6 +679,15 @@ export interface CoreBridge {
    * the web client downloads it. Resolves to the file name, or null if cancelled.
    */
   saveEventAttachment(eventId: number, key: string, name: string, open: boolean): Promise<string | null>;
+  /** Whether the shell shows Word, Excel and PowerPoint files in a window of their own (card ux-142; desktop only). */
+  readonly showsOfficeFiles: boolean;
+  /**
+   * Opens an attached Word, Excel or PowerPoint file in a window that shows
+   * it, or brings that window to the front. `name` is the name on its chip.
+   */
+  openOfficeFile(file: OfficeFile, name: string): Promise<void>;
+  /** Saves or opens a file attached to a draft; see `saveAttachment` (Office files, card ux-142). */
+  saveDraftAttachment(draftId: number, attachmentId: number, open: boolean): Promise<string | null>;
   /** Mutes or unmutes the conversation of an email (`$muted`, card p4-22). */
   muteConversation(emailId: number, muted: boolean): Promise<void>;
   /**

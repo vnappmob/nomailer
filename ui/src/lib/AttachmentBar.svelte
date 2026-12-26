@@ -1,11 +1,13 @@
 <script lang="ts">
-  import type { Attachment, CoreBridge, SaveAllResult } from "../bridge";
+  import type { Attachment, CoreBridge, OfficeFile, SaveAllResult } from "../bridge";
   import AttachmentPreview from "./AttachmentPreview.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import { grouped } from "./contextMenus";
   import Icon from "./Icon.svelte";
   import { bodyPictureCount, bodyPictureToggle, canSaveAll, listedAttachments, saveAllNotice, savingAllText } from "./attachmentList";
   import { fileKind, fileSize } from "./format";
+  import OfficeNoApp from "./OfficeNoApp.svelte";
+  import { needsNoAppDialog, officeSupport, officeWays, openOffice } from "./officeFiles";
   import { neighbour, previewKind } from "./preview";
 
   /**
@@ -23,6 +25,7 @@
     onattachment,
     onsaveall,
     ondrag,
+    officeFile = (index) => ({ kind: "message", emailId, index }),
   }: {
     bridge: CoreBridge;
     /** The message the files belong to, for the preview's bytes. */
@@ -36,6 +39,8 @@
     onsaveall?: (indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
     ondrag?: (index: number) => void;
+    /** How the shell names a file for a window that shows it (card ux-142); a stored message's unless given. */
+    officeFile?: (index: number) => OfficeFile;
   } = $props();
 
   let status = $state<string | null>(null);
@@ -44,6 +49,8 @@
   let fileMenu = $state<{ index: number; x: number; y: number } | null>(null);
   /** The attachment shown in the preview (card p4-22). */
   let previewing = $state<number | null>(null);
+  /** The file no app of the computer can open (card ux-142). */
+  let noApp = $state<Attachment | null>(null);
   /** Pictures the body shows are listed only when asked for (p4-18). */
   let showBodyPictures = $state(false);
 
@@ -55,10 +62,13 @@
 
   /** The items of an attachment's menu; `index` is captured, since the menu closes before an item runs. */
   function fileItems(index: number) {
+    const name = files.find((f) => f.index === index)?.name ?? "";
+    const ways = officeWays(bridge, name);
     return grouped(
       [
         !readOnly && previewable.includes(index) && { label: "Preview", onselect: () => { fileMenu = null; previewing = index; } },
-        { label: "Open", onselect: () => { fileMenu = null; void handle(index, true); } },
+        { label: "Open", onselect: () => { fileMenu = null; void openFile(index); } },
+        ways !== null && { label: ways.other, onselect: () => { fileMenu = null; void (ways.here ? handle(index, true) : showFile(index)); } },
       ],
       [
         { label: "Save…", onselect: () => { fileMenu = null; void handle(index, false); } },
@@ -71,7 +81,22 @@
     busy = true;
     status = await onattachment(index, open);
     busy = false;
+    const file = attachments.find((f) => f.index === index);
+    if (open && file && needsNoAppDialog(file.name, status)) {
+      status = null;
+      noApp = file;
+    }
   }
+
+  /** Shows an Office file in its own window. */
+  async function showFile(index: number) {
+    const name = attachments.find((f) => f.index === index)?.name ?? "";
+    status = await openOffice(bridge, officeFile(index), name);
+  }
+
+  /** A click on a chip, and Open: an Office file the way Settings says, any other with the system's app. */
+  const openFile = (index: number) =>
+    officeWays(bridge, attachments.find((f) => f.index === index)?.name ?? "")?.here ? showFile(index) : handle(index, true);
 
   /** Saves every chip shown into one folder (card ux-26). */
   async function saveAll() {
@@ -107,7 +132,7 @@
           class="open"
           disabled={busy}
           title="Open {file.name}"
-          onclick={() => void handle(file.index, true)}
+          onclick={() => void openFile(file.index)}
         >
           <span class="kind tint-{kind.tint}" aria-hidden="true">{kind.label}</span>
           <span class="file">
@@ -149,6 +174,16 @@
 
 {#if fileMenu}
   <ContextMenu x={fileMenu.x} y={fileMenu.y} label="Attachment" items={fileItems(fileMenu.index)} onclose={() => (fileMenu = null)} />
+{/if}
+
+{#if noApp}
+  {@const file = noApp}
+  <OfficeNoApp
+    name={file.name}
+    onopenhere={bridge.showsOfficeFiles && officeSupport(file.name) === "shown" ? () => { void showFile(file.index); noApp = null; } : undefined}
+    onsave={() => { void handle(file.index, false); noApp = null; }}
+    onclose={() => (noApp = null)}
+  />
 {/if}
 
 {#if previewFile}

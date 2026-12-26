@@ -1,6 +1,6 @@
 <script lang="ts">
   import { refusedPim } from "./refusedStore.svelte";
-  import type { CategoryDef, CoreBridge, EmailRow, Invitation, Message, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
+  import type { CategoryDef, CoreBridge, EmailRow, Invitation, Message, OfficeFile, ReplyMode, ReportSummary, SaveAllResult } from "../bridge";
   import { NOT_DOWNLOADED } from "./offlineMail";
   import { shownAll } from "./categories";
   import { loadPrefs } from "./prefs";
@@ -56,6 +56,7 @@
     oninvitation,
     compactInvitation = false,
     ondragattachment,
+    officeFile,
     onsaveall,
     onprint,
     zoom = 100,
@@ -121,6 +122,8 @@
     onsaveall?: (emailId: number, indexes: number[]) => Promise<SaveAllResult | null>;
     /** Starts dragging an attachment out of the window as a file (desktop only). */
     ondragattachment?: (emailId: number, index: number) => void;
+    /** How the shell names an attachment of what is shown, where it is no stored message (card ux-142). */
+    officeFile?: (index: number) => OfficeFile;
     /** Prints the message; a button shows beside the reply buttons when given. */
     onprint?: () => void;
   } = $props();
@@ -283,6 +286,7 @@
               {readOnly}
               onattachment={(index, open) => onattachment(row.id, index, open)}
               onsaveall={onsaveall && ((indexes) => onsaveall(row.id, indexes))}
+              {officeFile}
               ondrag={ondragattachment && ((index) => ondragattachment(row.id, index))}
             />
           {/key}

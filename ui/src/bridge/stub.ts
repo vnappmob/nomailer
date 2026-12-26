@@ -863,6 +863,7 @@ const properties: Record<string, unknown> = {
   hasMessageWindow: true,
   // The platform's own value, so that the checks see the app's sandbox (D119).
   framesOpenMailAddresses: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform),
+  showsOfficeFiles: true,
   canDragOut: false,
   backfillOnScroll: false,
   unifiedViews: true,

@@ -78,6 +78,7 @@ export const INDEX: readonly SearchEntry[] = [
   page("shortcuts", "keys hotkeys keyboard shortcuts keybindings cmd ctrl outlook"),
   setting("general", "Undo send", "take back send delay hold message outbox"),
   setting("general", "Spell-check language", "spelling spellcheck dictionary language vietnamese english"),
+  setting("general", "Open Office files in", "office word excel powerpoint attachment default app open"),
   setting("appearance", "Theme", "light dark system colour"),
   setting("appearance", "Text size", "zoom font bigger smaller larger reading composer"),
   setting("appearance", "Density", "compact comfortable preview line"),

@@ -38,6 +38,9 @@ export const UNDO_SEND_CHOICES: readonly UndoSend[] = [0, 5, 10, 30];
 /** Settings, Mail, "Read receipts" (card p4-14): show the bar, never send, or send where allowed. */
 export type ReadReceipts = "ask" | "never" | "always";
 
+/** Settings, General, "Open Office files in" (card ux-142, D120). */
+export type OfficeFilesIn = "nomailer" | "system";
+
 export interface Prefs {
   theme: Theme;
   density: Density;
@@ -46,6 +49,8 @@ export interface Prefs {
   senderImages: boolean;
   /** Web and email addresses written as plain text in a message are links; on by default (card ux-140). */
   textLinks: boolean;
+  /** What a click on an attached Word, Excel or PowerPoint file opens it in (card ux-142). */
+  officeFiles: OfficeFilesIn;
   /** One row per conversation instead of one per message. */
   conversations: boolean;
   readingPane: ReadingPane;
@@ -94,6 +99,7 @@ export const KEYS: Readonly<Record<keyof Prefs, string>> = {
   commandBar: "commandBar",
   senderImages: "senderImages",
   textLinks: "textLinks",
+  officeFiles: "officeFiles",
   conversations: "groupByConversation",
   readingPane: "readingPane",
   whenFolderOpens: "whenFolderOpens",
@@ -118,6 +124,7 @@ export const DEFAULTS: Readonly<Prefs> = {
   commandBar: "ribbon",
   senderImages: true,
   textLinks: true,
+  officeFiles: "nomailer",
   conversations: true,
   readingPane: "right",
   whenFolderOpens: DEFAULT_WHEN_OPENS,
@@ -185,6 +192,7 @@ export function loadPrefs(storage: () => StorageLike): Prefs {
     commandBar: read(storage, KEYS.commandBar) === "simplified" ? "simplified" : "ribbon",
     senderImages: read(storage, KEYS.senderImages) !== "false",
     textLinks: read(storage, KEYS.textLinks) !== "false",
+    officeFiles: read(storage, KEYS.officeFiles) === "system" ? "system" : "nomailer",
     conversations: read(storage, KEYS.conversations) !== "false",
     readingPane: pane === "bottom" || pane === "off" ? pane : "right",
     whenFolderOpens: parseWhenOpens(read(storage, KEYS.whenFolderOpens)),
