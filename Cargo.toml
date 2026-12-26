@@ -54,3 +54,13 @@ debug = false
 
 [profile.release]
 lto = true
+
+# The readers of Office files (D120) are built for size: opening and scrolling
+# a file measured the same as with the default level.
+[profile.release.package.amba-office]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.amba-office-session]
+opt-level = "s"
+codegen-units = 1

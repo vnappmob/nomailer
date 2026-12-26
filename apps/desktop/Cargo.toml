@@ -20,6 +20,14 @@ nomailer-backend-ics.workspace = true
 # CalDAV and CardDAV accounts without mail (card p5-15, D83).
 nomailer-backend-dav.workspace = true
 nomailer-store-sqlite.workspace = true
+# Reads Word, Excel and PowerPoint files for the viewer windows, in a process
+# of its own per file (`src/office`, card ux-142, D120). Exact versions: the
+# API is 0.x.
+amba-office = "=0.10.1"
+amba-office-session = "=0.1.1"
+# Counts what the parts of such a file inflate to before one is parsed;
+# already built for amba-office (MIT).
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 # PST import (native only; D24).
 nomailer-import-pst = { path = "../../crates/import-pst" }
 # The shell's HttpClient. Tauri already runs tokio, which reqwest needs. TLS
@@ -98,6 +106,11 @@ block2 = "0.6.2"
 # already in the tree through the updater's `tar` (MIT OR Apache-2.0).
 xattr = "1.7.0"
 
+# The memory of an Office reader (`office/memory.rs`, card ux-142); already in
+# the tree (MIT OR Apache-2.0).
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2.191"
+
 # WebView2 settings and the context menu filter (`native/platform_win.rs`);
 # the same versions wry uses, already in the tree (MIT, and MIT OR Apache-2.0).
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -113,8 +126,11 @@ windows = { version = "0.62.2", default-features = false, features = [
     "Data_Xml_Dom",
     "Foundation_Collections",
     "UI_Notifications",
+    "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_JobObjects",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -142,6 +158,9 @@ mail-parser = { version = "1.0.1", features = ["full_encoding"] }
 # Serves the built UI from the app bundle instead of the dev server.
 # Release builds must enable it: `cargo build -p nomailer-desktop --release --features custom-protocol`.
 custom-protocol = ["tauri/custom-protocol"]
+# Drives the viewer windows of Office files from a named pipe, for measuring
+# only (`src/office/control.rs`); never part of a release.
+office-measure = []
 
 [lints]
 workspace = true

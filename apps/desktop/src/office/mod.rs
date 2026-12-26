@@ -1,0 +1,482 @@
+//! Word, Excel and PowerPoint attachments in a window of their own, to read and never to change
+//! (card ux-142, D120; "Office files" in `docs/02-architecture.md`).
+//!
+//! The page (`ui/office.html`) is a page of its own, so the rest of the app never loads the
+//! packages it is made of. The file is read by a process of its own per window ([`reader`]),
+//! which answers reads only and ends with the window, after a time limit or above a memory
+//! limit ([`host`], [`memory`]).
+
+mod check;
+#[cfg(feature = "office-measure")]
+pub mod control;
+mod copy;
+mod failure;
+mod host;
+mod memory;
+pub mod reader;
+mod wire;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use nomailer_core::attachment::safe_file_name;
+use serde::{Deserialize, Serialize};
+use tauri::ipc::{InvokeResponseBody, Response};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+use crate::commands::blocking;
+use crate::mail::App;
+use crate::window_state::{Scope, restore, track};
+use check::MAX_FILE_BYTES;
+use copy::Copy;
+use failure::Failure;
+use host::Reader;
+
+pub use copy::sweep;
+
+const PREFIX: &str = "office-";
+/// Sent to a window when the rest of a large sheet was read.
+const SHEET_COMPLETE: &str = "office-sheet-complete";
+const MIN: (f64, f64) = (480.0, 400.0);
+
+/// An attachment, as the page that shows its chip names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Attachment {
+    /// Of a stored message.
+    Message { email_id: i64, index: usize },
+    /// Of a message file opened under a token.
+    Eml { token: String, index: usize },
+    /// Of a calendar event.
+    Event { event_id: i64, key: String },
+    /// Of a draft.
+    Draft { draft_id: i64, attachment_id: i64 },
+}
+
+impl Attachment {
+    /// A message window reaches the files of its message, a composer window those of its draft,
+    /// and only the main window any.
+    fn may_open(&self, caller: &str) -> bool {
+        match self {
+            _ if caller == "main" => true,
+            Attachment::Message { email_id, .. } => caller == format!("message-{email_id}"),
+            Attachment::Draft { draft_id, .. } => caller == format!("composer-{draft_id}"),
+            Attachment::Eml { .. } | Attachment::Event { .. } => false,
+        }
+    }
+
+    /// Its name and content; a message that is not stored yet is fetched. Blocks.
+    fn load(&self, handle: &AppHandle) -> Result<(String, Vec<u8>), String> {
+        let app = handle.state::<Arc<App>>();
+        match self {
+            Attachment::Message { email_id, index } => {
+                let id = nomailer_core::model::EmailId(*email_id);
+                let raw = tauri::async_runtime::block_on(crate::mail::raw(&app, id))?;
+                of_message(&raw, *index)
+            }
+            Attachment::Eml { token, index } => {
+                let files = handle.state::<Arc<crate::eml::EmlFiles>>();
+                of_message(&files.source(token)?.1, *index)
+            }
+            Attachment::Event { event_id, key } => {
+                crate::calendar::attachment_of(&app, *event_id, key)
+            }
+            Attachment::Draft {
+                draft_id,
+                attachment_id,
+            } => crate::commands::attachment_of_draft(&app, *draft_id, *attachment_id),
+        }
+    }
+}
+
+fn of_message(raw: &[u8], index: usize) -> Result<(String, Vec<u8>), String> {
+    let (info, bytes) =
+        nomailer_core::attachment::extract(raw, index).ok_or("The attachment no longer exists.")?;
+    Ok((info.name, bytes))
+}
+
+/// Where a file comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    Mail(Attachment),
+    /// Only from the measuring build, never from a page.
+    #[cfg_attr(not(feature = "office-measure"), allow(dead_code))]
+    Local(PathBuf),
+}
+
+/// An open window.
+struct Shown {
+    /// As the page that asked for the window named it, until the file was read.
+    name: String,
+    source: Source,
+    /// Kept while the window is open, so that Save works when the message is gone.
+    copy: Option<Arc<Copy>>,
+    reader: Option<Arc<Reader>>,
+}
+
+/// The open windows, by label.
+#[derive(Default)]
+pub struct Offices {
+    shown: Mutex<HashMap<String, Shown>>,
+    next: AtomicU64,
+}
+
+impl Offices {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Shown>> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends every reader and deletes every copy. Called when the app ends, which does not close
+    /// its windows one by one.
+    pub fn close_all(&self) {
+        let shown = std::mem::take(&mut *self.lock());
+        drop(shown);
+    }
+
+    #[cfg(feature = "office-measure")]
+    fn readers(&self) -> Vec<(String, u32)> {
+        let shown = self.lock();
+        let pids = shown.iter().filter_map(|(label, s)| {
+            let reader = s.reader.as_ref()?;
+            Some((label.clone(), reader.pid()))
+        });
+        pids.collect()
+    }
+}
+
+/// One of the three kinds of file that are shown.
+struct Kind {
+    /// The ending of the format without macros, which the copy of a file gets.
+    format: &'static str,
+    /// Where the size of its windows is remembered.
+    key: &'static str,
+    /// The size of its first window.
+    size: (f64, f64),
+}
+
+const KINDS: [Kind; 3] = [
+    Kind {
+        format: "xlsx",
+        key: "office-xlsx",
+        size: (1100.0, 720.0),
+    },
+    Kind {
+        format: "docx",
+        key: "office-docx",
+        size: (900.0, 800.0),
+    },
+    Kind {
+        format: "pptx",
+        key: "office-pptx",
+        size: (1100.0, 720.0),
+    },
+];
+
+/// The kind of a file by the ending of its name, `None` when it is not shown.
+fn kind_of(name: &str) -> Option<&'static Kind> {
+    let ending = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let format = match ending.as_str() {
+        "xlsm" => "xlsx",
+        "docm" => "docx",
+        "pptm" => "pptx",
+        other => other,
+    };
+    KINDS.iter().find(|k| k.format == format)
+}
+
+/// Opens the window of a file, or brings the one it is already in to the front.
+fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<String, String> {
+    let kind = kind_of(&name).ok_or("NoMailer cannot show this kind of file.")?;
+    let offices = handle.state::<Offices>();
+    let label = {
+        let mut shown = offices.lock();
+        let open = shown.iter().find(|(_, s)| s.source == source);
+        if let Some((label, _)) = open {
+            let label = label.clone();
+            drop(shown);
+            if let Some(window) = handle.get_webview_window(&label) {
+                let _ = window.unminimize();
+                window.show().map_err(|e| e.to_string())?;
+                window.set_focus().map_err(|e| e.to_string())?;
+            }
+            return Ok(label);
+        }
+        let label = format!("{PREFIX}{}", offices.next.fetch_add(1, Ordering::Relaxed));
+        // Before the window: its page asks for the file as soon as it runs.
+        shown.insert(
+            label.clone(),
+            Shown {
+                name: name.clone(),
+                source,
+                copy: None,
+                reader: None,
+            },
+        );
+        label
+    };
+    let builder = WebviewWindowBuilder::new(handle, &label, WebviewUrl::App("office.html".into()))
+        .title(&name)
+        .inner_size(kind.size.0, kind.size.1)
+        .min_inner_size(MIN.0, MIN.1)
+        .on_download(crate::native::on_download);
+    #[cfg(feature = "office-measure")]
+    let builder = builder.focused(!control::running());
+    let builder = restore(handle, builder, kind.key, MIN, Scope::SizeOnly);
+    let builder = crate::windows::cascaded(handle, builder, PREFIX, kind.key, MIN, kind.size);
+    let window = match crate::chrome::overlay(builder).build() {
+        Ok(window) => window,
+        Err(e) => {
+            offices.lock().remove(&label);
+            return Err(e.to_string());
+        }
+    };
+    crate::windows::remember_opened(handle, &label);
+    track(&window, kind.key, Scope::SizeOnly);
+    let (app, closed) = (handle.clone(), label.clone());
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            // Stops the reader, whatever it is doing, and deletes the copy of the file. On a
+            // thread of its own: waiting for a process has no place on the main one.
+            let gone = app.state::<Offices>().lock().remove(&closed);
+            std::thread::spawn(move || drop(gone));
+        }
+    });
+    Ok(label)
+}
+
+/// Opens an attachment in a window that shows it. `name` is the name on its chip; it chooses the
+/// size of the window and is its title until the file was read.
+///
+/// Async because creating a window from a synchronous command deadlocks on Windows.
+#[tauri::command]
+pub async fn open_office_file(
+    webview: tauri::Webview,
+    handle: AppHandle,
+    file: Attachment,
+    name: String,
+) -> Result<(), String> {
+    if !file.may_open(webview.label()) {
+        return Err("This window cannot open that file.".into());
+    }
+    open_window(&handle, safe_file_name(&name), Source::Mail(file)).map(|_| ())
+}
+
+/// What a page is told about its file.
+#[derive(Serialize)]
+pub struct Opened {
+    name: String,
+    #[serde(flatten)]
+    checked: serde_json::Value,
+}
+
+/// The source and, once it was read, the copy of the calling window's file.
+fn own(offices: &Offices, label: &str) -> Result<(Source, Option<Arc<Copy>>, String), String> {
+    let shown = offices.lock();
+    let own = shown.get(label).ok_or("This window has no file.")?;
+    Ok((own.source.clone(), own.copy.clone(), own.name.clone()))
+}
+
+/// The name of the calling window's file, before anything of it was read.
+#[tauri::command]
+pub fn office_name(window: WebviewWindow, offices: State<'_, Offices>) -> Result<String, String> {
+    own(&offices, window.label()).map(|(_, _, name)| name)
+}
+
+/// The copy of the calling window's file, made now when there is none.
+fn copy_of(handle: &AppHandle, label: &str) -> Result<(Arc<Copy>, String), Failure> {
+    let failed = |code: &str, e: String| Failure::failed(code, e);
+    let offices = handle.state::<Offices>();
+    let (source, copy, name) = own(&offices, label).map_err(|e| failed("closed", e))?;
+    if let Some(copy) = copy {
+        return Ok((copy, name));
+    }
+    let (name, bytes) = match source {
+        Source::Mail(file) => file.load(handle).map_err(|e| failed("not_loaded", e))?,
+        Source::Local(path) => {
+            let bytes = std::fs::read(&path).map_err(|e| failed("not_loaded", e.to_string()))?;
+            (name, bytes)
+        }
+    };
+    let name = safe_file_name(&name);
+    let kind = kind_of(&name).ok_or_else(|| failed("unsupported", "not a shown file".into()))?;
+    let copy = Copy::new(kind.format, &bytes).map_err(|e| failed("internal", e.to_string()))?;
+    let copy = Arc::new(copy);
+    // Closed meanwhile: the copy goes as it is dropped here.
+    let mut shown = offices.lock();
+    let own = shown
+        .get_mut(label)
+        .ok_or_else(|| failed("closed", "the window has closed".into()))?;
+    own.name.clone_from(&name);
+    own.copy = Some(Arc::clone(&copy));
+    Ok((copy, name))
+}
+
+/// Reads and checks the file of the calling window; also asked by Try again. Errors are a
+/// [`Failure`] as JSON.
+#[tauri::command]
+pub async fn office_open(
+    window: WebviewWindow,
+    offices: State<'_, Offices>,
+) -> Result<Opened, String> {
+    let label = window.label().to_owned();
+    let internal = |e: String| Failure::failed("internal", e).text();
+    let to = window.clone();
+    let start = move || -> Result<(Reader, String), Failure> {
+        let (copy, name) = copy_of(to.app_handle(), to.label())?;
+        let size = std::fs::metadata(&copy.file).map_or(0, |m| m.len());
+        if size > MAX_FILE_BYTES {
+            return Err(Failure::failed("too_large", "the file is too large"));
+        }
+        let program =
+            std::env::current_exe().map_err(|e| Failure::failed("internal", e.to_string()))?;
+        let tell = move |event: String| {
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&event) {
+                let _ = to.emit_to(to.label(), SHEET_COMPLETE, event);
+            }
+        };
+        let reader = Reader::start(&program, &copy.file, memory::LIMIT, tell);
+        let reader = reader.map_err(|e| Failure::failed("internal", e.to_string()))?;
+        Ok((reader, name))
+    };
+    let started = tauri::async_runtime::spawn_blocking(start).await;
+    let (reader, name) = started
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(|e| e.text())?;
+    let reader = Arc::new(reader);
+    match offices.lock().get_mut(&label) {
+        Some(shown) => shown.reader = Some(Arc::clone(&reader)),
+        // Closed meanwhile: the reader stops as it is dropped here.
+        None => return Err(Failure::failed("closed", "the window has closed").text()),
+    }
+    let _ = window.set_title(&name);
+    let checked = reader.ask("open", serde_json::Value::Null).await;
+    if checked.is_err() {
+        // Nothing more is asked of a refused file, so its process goes at once. The copy stays
+        // for Save.
+        if let Some(shown) = offices.lock().get_mut(&label) {
+            shown.reader = None;
+        }
+    }
+    let checked = match checked? {
+        InvokeResponseBody::Json(text) => {
+            serde_json::from_str(&text).map_err(|e| internal(e.to_string()))?
+        }
+        InvokeResponseBody::Raw(_) => return Err(internal("not an answer".into())),
+    };
+    Ok(Opened { name, checked })
+}
+
+/// Asks the reader of the calling window. It knows reads only (`reader::Ask`).
+#[tauri::command]
+pub async fn office_read(
+    window: WebviewWindow,
+    offices: State<'_, Offices>,
+    method: String,
+    args: Option<serde_json::Value>,
+) -> Result<Response, String> {
+    let reader = offices
+        .lock()
+        .get(window.label())
+        .and_then(|s| s.reader.clone());
+    let Some(reader) = reader else {
+        return Err(Failure::invalid("not_open", "the window has no open file").text());
+    };
+    let answer = reader.ask(&method, args.unwrap_or_default()).await;
+    answer.map(Response::new)
+}
+
+/// Saves the file of the calling window where the user chooses, or with `open` opens it in the
+/// system's default application, as `save_attachment` does. Also for a file that could not be
+/// shown.
+#[tauri::command]
+pub async fn office_save(window: WebviewWindow, open: bool) -> Result<Option<String>, String> {
+    blocking(move || {
+        let (copy, name) = copy_of(window.app_handle(), window.label()).map_err(|e| e.message)?;
+        let bytes = std::fs::read(&copy.file).map_err(|e| format!("Cannot read the file: {e}"))?;
+        crate::files::save_or_open_bytes(&name, &bytes, open, window.label())
+    })
+    .await
+}
+
+/// Opens a link of the file in the browser; the page asked first when it looks suspicious.
+#[tauri::command]
+pub async fn office_open_link(url: String) -> Result<(), String> {
+    crate::commands::open_mail_link(url).await
+}
+
+/// Closes the calling window (Ctrl+W, where no menu bar does it).
+#[tauri::command]
+pub fn office_close(window: WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "office-measure")]
+fn open_local(handle: &AppHandle, path: PathBuf) -> Result<String, String> {
+    let name = path.file_name().unwrap_or_default();
+    let name = name.to_string_lossy().into_owned();
+    open_window(handle, name, Source::Local(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_three_formats_are_taken() {
+        let format = |name: &str| kind_of(name).map(|k| k.format);
+        assert_eq!(format("Plan.XLSX"), Some("xlsx"));
+        assert_eq!(format("a.b.docx"), Some("docx"));
+        assert_eq!(format("deck.pptx"), Some("pptx"));
+        assert_eq!(format("count.xlsm"), Some("xlsx"));
+        assert_eq!(format("form.DOCM"), Some("docx"));
+        assert_eq!(format("show.pptm"), Some("pptx"));
+        for name in [
+            "old.xls",
+            "a.doc",
+            "a.ppt",
+            "a.xlsb",
+            "a.ods",
+            "docx",
+            "x.docx.exe",
+            "",
+        ] {
+            assert_eq!(format(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_window_opens_only_what_it_shows() {
+        let file: Attachment =
+            serde_json::from_str(r#"{"kind":"message","emailId":7,"index":0}"#).unwrap();
+        assert!(file.may_open("main") && file.may_open("message-7"));
+        for other in [
+            "message-77",
+            "message-8",
+            "composer-7",
+            "settings",
+            "office-7",
+        ] {
+            assert!(!file.may_open(other), "{other}");
+        }
+        let file: Attachment =
+            serde_json::from_str(r#"{"kind":"draft","draftId":7,"attachmentId":1}"#).unwrap();
+        assert!(file.may_open("main") && file.may_open("composer-7"));
+        assert!(!file.may_open("composer-8") && !file.may_open("message-7"));
+        for text in [
+            r#"{"kind":"event","eventId":1,"key":"a"}"#,
+            r#"{"kind":"eml","token":"t","index":0}"#,
+        ] {
+            let file: Attachment = serde_json::from_str(text).unwrap();
+            assert!(file.may_open("main"));
+            assert!(!file.may_open("message-1") && !file.may_open("composer-1"));
+        }
+        // No page can name a file of the computer.
+        assert!(serde_json::from_str::<Attachment>(r#"{"kind":"local","path":"/a"}"#).is_err());
+    }
+}
