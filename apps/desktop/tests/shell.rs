@@ -68,11 +68,19 @@ mod quit {
     pub fn request(_: &tauri::AppHandle) {
         REQUESTS.fetch_add(1, Ordering::SeqCst);
     }
+    /// Times the last window closing reached the app.
+    pub static LAST_CLOSED: AtomicUsize = AtomicUsize::new(0);
+    pub fn last_window_closed(_: &tauri::AppHandle) {
+        LAST_CLOSED.fetch_add(1, Ordering::SeqCst);
+    }
 }
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 #[path = "../src/chrome.rs"]
 mod chrome;
+#[cfg(target_os = "macos")]
+#[path = "../src/last_window.rs"]
+mod last_window;
 #[cfg(target_os = "macos")]
 #[allow(dead_code)]
 #[path = "../src/menu.rs"]
@@ -130,9 +138,13 @@ mod mac {
     use objc2_foundation::NSString;
     use serde_json::Value;
     use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
-    use tauri::{AppHandle, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+    use tauri::{
+        AppHandle, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
+    };
 
-    use crate::{chrome, menu, native, quit, quit_guard, tray_menu, tray_model, window_state};
+    use crate::{
+        chrome, last_window, menu, native, quit, quit_guard, tray_menu, tray_model, window_state,
+    };
 
     /// Warnings the shell logged.
     pub static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -458,7 +470,57 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
             .build(context)
             .expect("the check app starts");
         app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
-        app.run(|_, _| {});
+        app.run(|handle, event| {
+            last_window::on_run_event(handle, &event);
+            // Whatever the shell did, the checks go on: an exit here would
+            // end the process as if they had passed.
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = &event
+            {
+                api.prevent_exit();
+            }
+        });
+    }
+
+    /// Closing the last window, whichever it is, is handed to the app, which
+    /// asks before quitting while mail waits (card ux-144, D103). Windows are
+    /// destroyed, as `close_composer` and `close_message` do, which sends no
+    /// close request. Runs last: it leaves no window.
+    fn last_window_asks_first(handle: &AppHandle) {
+        use std::sync::atomic::Ordering;
+        let asked = || quit::LAST_CLOSED.load(Ordering::SeqCst);
+        let open = || handle.webview_windows().len();
+        let mut early = false;
+        // The first window made goes first, so another one is the last.
+        let mut labels: Vec<String> = handle.webview_windows().into_keys().collect();
+        labels.sort_by_key(|label| label != "check");
+        for (i, label) in labels.iter().enumerate() {
+            early |= asked() != 0;
+            if let Some(window) = handle.get_webview_window(label) {
+                let _ = window.destroy();
+            }
+            let left = labels.len() - i - 1;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while open() > left && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while asked() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        verify(
+            "quit: closing the last window, not the main one, asks the app",
+            !early && open() == 0 && asked() == 1,
+            || {
+                format!(
+                    "asked {} times, {} windows left, early: {early}",
+                    asked(),
+                    open()
+                )
+            },
+        );
     }
 
     /// A window that is never shown and never focused.
@@ -1033,6 +1095,7 @@ body {{ margin: 0; height: 100vh; display: flex; flex-direction: column; }}
         verify("the shell logged no warnings", warnings.is_empty(), || {
             format!("{warnings:?}")
         });
+        last_window_asks_first(handle);
     }
 
     /// The menu bar: the items of `menu.rs`, no Reload, no Cmd+R.
