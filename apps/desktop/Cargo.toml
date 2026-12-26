@@ -31,6 +31,9 @@ amba-office-session = "=0.1.1"
 # Counts what the parts of such a file inflate to before one is parsed;
 # already built for amba-office (MIT).
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
+# The relationships of such a file as the engine reads them; already built for
+# it (MIT).
+quick-xml = { version = "0.42.0", default-features = false }
 # PST import (native only; D24).
 nomailer-import-pst = { path = "../../crates/import-pst" }
 # The shell's HttpClient. Tauri already runs tokio, which reqwest needs. TLS

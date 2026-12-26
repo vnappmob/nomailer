@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use amba_office::preview::{self, Format};
 use amba_office::text::FontLibrary;
-use amba_office::verifier::xml;
 use amba_office::zip_limits;
+use quick_xml::events::Event;
 use serde::Serialize;
 
 use super::failure::Failure;
@@ -147,14 +147,15 @@ fn check_trees(bytes: &[u8], workbook: bool, one: u64) -> Result<(), Failure> {
     let mut all = 0;
     for i in 0..zip.len() {
         let mut part = zip.by_index(i).map_err(|e| corrupt(e.to_string()))?;
-        if part
-            .name()
-            .is_ok_and(|n| streamed.contains(&n.to_ascii_lowercase()))
-        {
-            continue;
+        let mut xml = Xml::default();
+        if part.name().is_ok_and(|n| streamed.contains(&in_lower(&n))) {
+            // Only a longer one can hold a filter that is too large.
+            if part.size() <= one {
+                continue;
+            }
+            xml.from = Counted::Filter;
         }
         let left = one.min(MAX_TREES_BYTES - all);
-        let mut xml = Xml::default();
         let mut block = [0; 16 << 10];
         // An entry that turns out to be damaged counts for what came out of it.
         while let Ok(n @ 1..) = part.read(&mut block) {
@@ -172,6 +173,19 @@ fn check_trees(bytes: &[u8], workbook: bool, one: u64) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Where the part of a sheet begins that the reader keeps as a tree: its filter. What comes after
+/// the first one counts as well, since only a parser could tell where a filter ends; in a sheet as
+/// Excel writes it that is little next to the cells.
+const FILTER: &[u8] = b"autoFilter";
+
+/// What of a part is counted.
+#[derive(Default, PartialEq, Eq)]
+enum Counted {
+    #[default]
+    Tag,
+    Filter,
+}
+
 /// How much of a part could be XML: from its first tag on, whatever comes before it, up to the
 /// first byte that is not UTF-8, where the engine stops as well. That is next to nothing of a
 /// picture, a font or a film.
@@ -180,6 +194,7 @@ struct Xml {
     bytes: u64,
     /// The beginning of a character whose other bytes are in the next block.
     cut: Vec<u8>,
+    from: Counted,
 }
 
 impl Xml {
@@ -197,12 +212,42 @@ impl Xml {
         text.truncate(whole);
         let from = if self.bytes > 0 {
             Some(0)
-        } else {
+        } else if self.from == Counted::Tag {
             text.iter().position(|b| *b == b'<')
+        } else {
+            let found = filter(&text);
+            if found.is_none() && goes_on {
+                // The name may go on in the next block, which begins with a whole character.
+                let mut kept = text.len().saturating_sub(FILTER.len());
+                while text.get(kept).is_some_and(|b| b & 0xc0 == 0x80) {
+                    kept -= 1;
+                }
+                let rest = std::mem::replace(&mut self.cut, text.split_off(kept));
+                self.cut.extend_from_slice(&rest);
+            }
+            found
         };
         self.bytes += from.map_or(0, |from| (whole - from) as u64);
         goes_on
     }
+}
+
+/// Where the tag of a filter is in `text`, with or without a prefix.
+fn filter(text: &[u8]) -> Option<usize> {
+    // Most blocks of numbers are told apart by the one letter.
+    if !text.contains(&b'l') {
+        return None;
+    }
+    let named = text.windows(FILTER.len() + 1);
+    let mut named = named.enumerate();
+    let (at, _) =
+        named.find(|(_, t)| matches!(t.first(), Some(b'<' | b':')) && t.ends_with(FILTER))?;
+    Some(at)
+}
+
+/// The name of a part as the engine compares it.
+fn in_lower(name: &str) -> String {
+    name.replace('\\', "/").to_ascii_lowercase()
 }
 
 type Zip<'a> = zip::ZipArchive<io::Cursor<&'a [u8]>>;
@@ -215,7 +260,7 @@ fn streamed(zip: &mut Zip<'_>, one: u64) -> HashSet<String> {
     named.insert("xl/workbook.xml".to_owned(), false);
     for i in 0..zip.len() {
         let Ok(part) = zip.by_index(i) else { continue };
-        let Ok(name) = part.name().map(|n| n.to_ascii_lowercase()) else {
+        let Ok(name) = part.name().map(|n| in_lower(&n)) else {
             continue;
         };
         let Some((folder, _)) = name
@@ -227,27 +272,52 @@ fn streamed(zip: &mut Zip<'_>, one: u64) -> HashSet<String> {
         let mut xml = Vec::new();
         // A longer one is refused when the parts are counted.
         let _ = part.take(one).read_to_end(&mut xml);
-        let Ok(rels) = xml::parse(&xml) else {
+        let Some(rels) = relationships(&xml) else {
             // What it names is not known.
             return HashSet::new();
         };
-        let mut open = vec![&rels.root];
-        while let Some(rel) = open.pop() {
-            open.extend(rel.els());
-            let (Some(kind), Some(target)) = (rel.get("Type"), rel.get("Target")) else {
-                continue;
-            };
+        for (kind, target) in rels {
             let kind = kind.rsplit('/').next().unwrap_or_default();
-            *named.entry(resolved(folder, target)).or_insert(true) &= STREAMED.contains(&kind);
+            *named.entry(resolved(folder, &target)).or_insert(true) &= STREAMED.contains(&kind);
         }
     }
     named.retain(|_, streamed| *streamed);
     named.into_keys().collect()
 }
 
+/// The type and target of every relationship within the package, wherever in the part it is: the
+/// engine takes them as they come. `None` when it is not XML to the end.
+fn relationships(xml: &[u8]) -> Option<Vec<(String, String)>> {
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    reader.config_mut().check_end_names = false;
+    let mut block = Vec::new();
+    let mut all = Vec::new();
+    loop {
+        block.clear();
+        let rel = match reader.read_event_into(&mut block).ok()? {
+            Event::Start(rel) | Event::Empty(rel) => rel,
+            Event::Eof => return Some(all),
+            _ => continue,
+        };
+        let get = |key: &str| {
+            let mut all = rel.attributes();
+            let mut all = all.with_checks(false).flatten();
+            let found = all.find(|a| a.key.as_ref() == key)?;
+            quick_xml::escape::unescape(&found.value)
+                .ok()
+                .map(|v| v.into_owned())
+        };
+        if let (Some(kind), Some(target)) = (get("Type"), get("Target"))
+            && get("TargetMode").as_deref() != Some("External")
+        {
+            all.push((kind, target));
+        }
+    }
+}
+
 /// The name of the part that a relationship of a part in `folder` points to, in lower case.
 fn resolved(folder: &str, target: &str) -> String {
-    let target = target.replace('\\', "/").to_ascii_lowercase();
+    let target = in_lower(target);
     let from = if target.starts_with('/') { "" } else { folder };
     let mut parts: Vec<&str> = Vec::new();
     for part in from.split('/').chain(target.split('/')) {
@@ -409,6 +479,73 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_relationship_counts_wherever_it_is() {
+        let large = swollen("styleSheet", 9 << 20);
+        let rel = |kind: &str| {
+            format!(r#"<Relationship Id="r" Type="http://x/{kind}" Target="styles.xml"/>"#)
+        };
+        let one = |rels: &str| format!("<Relationships>{rels}</Relationships>");
+        let (sheet, styles) = (one(&rel("worksheet")), one(&rel("styles")));
+        let both = format!("{sheet}{styles}");
+        let twice = [
+            ("xl/_rels/workbook.xml.rels", both.as_bytes()),
+            ("xl/styles.xml", &large),
+        ];
+        assert!(refused(
+            &package("xl/workbook.xml", &twice),
+            true,
+            MAX_TREE_BYTES
+        ));
+        let other = [
+            ("xl/_rels/a.xml.rels", sheet.as_bytes()),
+            ("xl\\_rels\\workbook.xml.rels", styles.as_bytes()),
+            ("xl\\Styles.xml", &large),
+        ];
+        assert!(refused(
+            &package("xl/workbook.xml", &other),
+            true,
+            MAX_TREE_BYTES
+        ));
+        // One that points out of the package names no part of it.
+        let out = sheet.replace("/>", r#" TargetMode="External"/>"#);
+        let out = [
+            ("xl/_rels/workbook.xml.rels", out.as_bytes()),
+            ("xl/styles.xml", &large),
+        ];
+        assert!(refused(
+            &package("xl/workbook.xml", &out),
+            true,
+            MAX_TREE_BYTES
+        ));
+    }
+
+    #[test]
+    fn the_filter_of_a_sheet_counts_and_its_cells_do_not() {
+        let cells = swollen("sheetData", 12 << 20);
+        let rel = ("worksheet", "sheet1.xml");
+        let sheet = |filter: usize| {
+            let filter = swollen("autoFilter", filter);
+            [&b"<worksheet>"[..], &cells, &filter, b"</worksheet>"].concat()
+        };
+        let file = |sheet: &[u8]| workbook(&[rel], &[("xl/sheet1.xml", sheet)]);
+        assert!(!refused(&file(&sheet(1 << 20)), true, MAX_TREE_BYTES));
+        assert!(refused(&file(&sheet(9 << 20)), true, MAX_TREE_BYTES));
+    }
+
+    #[test]
+    fn a_filter_is_found_where_two_blocks_meet() {
+        let text = "<a>\u{1ec7} fill <x:autoFilter/>".as_bytes();
+        for at in 0..=text.len() {
+            let mut xml = Xml {
+                from: Counted::Filter,
+                ..Xml::default()
+            };
+            assert!(xml.add(&text[..at]) && xml.add(&text[at..]));
+            assert_eq!(xml.bytes, 13, "{at}");
+        }
+    }
+
+    #[test]
     fn what_comes_before_the_first_tag_hides_nothing() {
         let large = swollen("document", 9 << 20);
         for before in [&b"GIF89a"[..], &[b' '; 40_000], &[0; 5000]] {
@@ -418,7 +555,7 @@ pub(super) mod tests {
         }
         // The engine reads no further than a byte that is not UTF-8, so this is no XML part.
         let part = [&[0x89], &large[..]].concat();
-        assert!(xml::parse(&part).is_err());
+        assert!(amba_office::verifier::xml::parse(&part).is_err());
         let file = package("word/document.xml", &[("word/document.xml", &part)]);
         assert!(!refused(&file, false, MAX_TREE_BYTES));
     }
