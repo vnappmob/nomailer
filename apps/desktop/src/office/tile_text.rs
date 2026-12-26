@@ -15,7 +15,7 @@ use amba_office::xlsx::tile_codec::{
 /// Pixels of a tile for each character. One of the smallest readable text takes about 30.
 const PIXELS: f64 = 16.0;
 /// The most characters of a tile, however large its cells are, and the fewest.
-const MOST: usize = 128 << 10;
+const MOST: usize = 256 << 10;
 const FEWEST: usize = 2 << 10;
 /// What a cut text ends with.
 const CUT: &str = "\u{2026}";
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_tile_stays_as_it_is() {
-        for (count, length) in [(63, 40), (2, 4000)] {
+        for (count, length) in [(63, 40), (1, 4000)] {
             let tile = tile("", &rows(count, length));
             assert_eq!(fitted(tile.clone(), || 1.0).unwrap(), tile);
         }
@@ -261,7 +261,7 @@ mod tests {
         let whole = decode_tile(&long).unwrap();
         let cut = decode_tile(&fitted(long.clone(), || 1.0).unwrap()).unwrap();
         // 1024 by 1280 pixels.
-        assert!((100_000..200_000).contains(&chars(&cut)), "{}", chars(&cut));
+        assert!((60_000..100_000).contains(&chars(&cut)), "{}", chars(&cut));
         assert_eq!(cut.cells.len(), whole.cells.len());
         for (cut, whole) in cut.cells.iter().zip(&whole.cells) {
             assert_eq!(
