@@ -379,7 +379,9 @@ fn open_with_system(path: &Path) -> Result<(), String> {
     };
     let url = NSURL::fileURLWithPath(&NSString::from_str(text));
     let workspace = NSWorkspace::sharedWorkspace();
-    if workspace.URLForApplicationToOpenURL(&url).is_none() {
+    // For a file that is gone the system names no application either; opening
+    // it says what is wrong.
+    if path.exists() && workspace.URLForApplicationToOpenURL(&url).is_none() {
         return Err(NO_APP.into());
     }
     let configuration = NSWorkspaceOpenConfiguration::configuration();

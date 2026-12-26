@@ -567,7 +567,7 @@ Checked on 2026-11-21 against the reference server (Stalwart, test account, synt
 
 Status: designed and built on 2026-12-26, after a trial; not released (D120 (6), "Before a release" below). Word, Excel and PowerPoint attachments open for reading in a window of their own. Editing is card ux-143. The web client keeps its present behaviour: the engine has no `wasm32` build.
 
-**Opening.** A click, Enter or Open on the chip of a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm` or `.pptm` file, in the reading pane, a message window, an opened `.eml` file, a calendar event or the composer, opens it as "Open Office files in" says: in NoMailer (default) or in the system's default application. The chip's menu offers the other way (`ui/src/lib/officeFiles.ts`). The older formats always go to the system's application, which refuses the file types it refused before. On macOS the shell asks the system whether an application is registered for a file; when none is, a dialog says so and offers NoMailer where it can read the file, and Save. Windows and Linux do not say so yet: opening fails there with the system's own error.
+**Opening.** A click, Enter or Open on the chip of a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm` or `.pptm` file, in the reading pane, a message window, an opened `.eml` file, a calendar event or the composer, opens it as "Open Office files in" says: in NoMailer (default) or in the system's default application. The chip's menu offers the other way (`ui/src/lib/officeFiles.ts`). The older formats always go to the system's application, which refuses the file types it refused before. On macOS the shell asks the system whether an application is registered for a file; when none is, a dialog says so and offers NoMailer where it can read the file, and Save. Opening an attachment in another application is not supported on Windows and Linux yet, for any file; the error says to save it.
 
 **Window.** One window per attachment; opening it again brings its window forward. The title is the file name; the row under it holds Open in default app, Save… and Find; the foot holds sheets or page numbers and the zoom. The window remembers its size, not its position. Esc closes Find, never the window. It stays open when the message or the main window closes. It has a capability of its own (`office.json`) with only the commands it needs: it can read its own file, and no message, account or other file.
 
@@ -577,7 +577,7 @@ Status: designed and built on 2026-12-26, after a trial; not released (D120 (6),
 
 - answers a fixed list of questions about that file, all of them reads; a write is refused in the interface, in the bridge and in the process;
 - has no command that reaches the network, the store or the secret store;
-- ends when its window closes, when nothing of a file can be drawn within 20 seconds or a later question takes that long, or when it uses more than 512 MB. The limit is enforced from outside, because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file: on Windows a job object, on Linux `RLIMIT_DATA`, on macOS, which gives a process no such limit, the shell, which looks at the child's physical footprint every 4 ms while it works and once a second at rest. On macOS a reader can therefore pass the limit for a moment; the highest seen was 536 MB. The largest accepted file tried needs 223 MB, ordinary ones 3 to 14 MB;
+- ends when its window closes, when nothing of a file can be drawn within 20 seconds or a later question takes that long, or when it uses more than 512 MB. The limit is enforced from outside, because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file: on Windows a job object, on Linux `RLIMIT_DATA`, on macOS, which gives a process no such limit, the shell, which looks at the child's physical footprint every 4 ms while it works and once a second at rest. On macOS a reader can therefore pass the limit for a moment. The largest accepted file tried needs 223 MB, ordinary ones 3 to 14 MB;
 - is not yet confined by an operating-system sandbox. Whether that is practical on each platform is an open question for the security review.
 
 A reader that ends for any of these reasons leaves the window with an explanation, Open in default app and Save…; the rest of the app is not affected.
@@ -599,14 +599,15 @@ A reader that ends for any of these reasons leaves the window with an explanatio
 | D120 (4) | Target | Measured |
 |---|---|---|
 | Normal Word, Excel, PowerPoint file on screen (12 runs each) | 1 s | 0.14, 0.16, 0.15 s |
-| Word and Excel files of 5 MB, PowerPoint of 10 MB | 3 s for 5 MB | 0.15, 0.16, 0.10 s |
+| Word, Excel, PowerPoint file of about 5 MB (the last with 20 pictures) | 3 s | 0.15, 0.16, 0.18 s |
+| PowerPoint file of 5 MB that is text only, 4,000 slides | 3 s | **3.5 s, not met** |
 | Highest memory on opening | 350 MB | 285, 321, 214 MB |
 | Memory after 45 seconds | 150 MB | 108, 130, 64 MB |
 | 100 files opened and closed | no growth | 132 MB before, 122 MB 30 seconds after |
 | No Office file open, against the app without the feature (5 runs each) | nothing measurable | first list 476 and 478 ms, 120 and 120 MB, at rest 0.25 and 0.23 % of a core, ranges overlapping |
 | Compressed macOS disk image (UDZO) | +6 MB | **+9.8 MB, not met** with all fonts; +4.9 MB in the trial with two |
 
-A deck of 4,000 slides takes 3.5 s. Damaged, mislabelled, password-protected and oversized files are reported within 0.12 s; a file that reaches the memory limit is stopped and reported in 1.1 to 1.6 s. Scrolling was measured in the trial only: 60 frames a second.
+A deck of 8,000 text slides (10 MB) is over the limit for XML and refused. Damaged, mislabelled, password-protected and oversized files are reported within 0.12 s. Scrolling was measured in the trial only: 60 frames a second.
 
 **Before a release** (D120 (6)): the bundled fonts, which need a later version of the engine, and with them the size target; and a separate security review.
 
