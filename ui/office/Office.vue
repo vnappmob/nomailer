@@ -6,6 +6,7 @@ import LinkWarning from "../src/lib/LinkWarning.svelte";
 import { showLinks } from "../src/lib/mailLinks";
 import { needsNoAppDialog } from "../src/lib/officeFiles";
 import OfficeNoApp from "../src/lib/OfficeNoApp.svelte";
+import { drawingEnded, installDrawLimit, resetDrawing } from "./drawLimit";
 import FindBar from "./FindBar.vue";
 import Foot from "./Foot.vue";
 import Glyph from "./Glyph.vue";
@@ -14,6 +15,7 @@ import { MAC } from "./parts";
 import { NOTICES, stateOf, type State } from "./states";
 import type { OfficeLink } from "./shell/types";
 import SveltePart from "./SveltePart.vue";
+import { installTextWidths } from "./textWidths";
 import { nextZoom, type View } from "./view";
 
 // One view per window: the other two are never loaded.
@@ -45,14 +47,20 @@ const width = ref(window.innerWidth);
 const narrow = computed(() => width.value < NARROW);
 const onResize = () => (width.value = window.innerWidth);
 
+const TOO_LARGE: Failure = { kind: "failed", code: "too_large", message: "" };
 function fail(why: Failure) {
-  failed.value = stateOf(why);
+  // What fails after a drawing was ended fails for that.
+  failed.value = stateOf(drawingEnded() ? TOO_LARGE : why);
   finding.value = false;
   performance.mark("office-content");
 }
 
+installDrawLimit(() => fail(TOO_LARGE));
+installTextWidths();
+
 let timer = 0;
 async function start() {
+  resetDrawing();
   failed.value = null;
   file.value = null;
   slow.value = false;
