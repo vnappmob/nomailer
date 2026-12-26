@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { placeInFile } from "../office/cellLinks.ts";
-import { clampZoom, countText, nextZoom } from "../office/view.ts";
+import { clampZoom, countText, nextZoom, placeText } from "../office/view.ts";
 
 test("a place in a workbook, as its links name it", () => {
   assert.deepEqual(placeInFile("Rates!B3"), { sheet: "Rates", row: 2, col: 1 });
@@ -31,4 +31,10 @@ test("what Find counts", () => {
   assert.equal(countText({ ...find, hits: 0 }), "No matches");
   assert.equal(countText({ ...find, hits: 0, busy: true }), "");
   assert.equal(countText({ ...find, query: " ", hits: 0 }), "");
+});
+
+test("the place in a file, and that a file shown in part has more", () => {
+  assert.equal(placeText("Page", 0, 4, false), "Page 1 of 4");
+  assert.equal(placeText("Slide", 1, 2000, true), "Slide 2 of 2000+");
+  assert.equal(placeText("Page", 0, 0, false), "");
 });

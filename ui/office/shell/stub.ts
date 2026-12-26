@@ -4,7 +4,7 @@
  *
  * `&live=<address>` asks a reader behind that address instead, `&fails=<code>` refuses to open the
  * file, `&failsAt=<method>` refuses that one question, `&macros` and `&simplified` say so of the
- * file, `&slow=<ms>` waits before it opens. What the page asked for is in `window.__office`.
+ * file, `&cut` says it is longer than what is shown, `&slow=<ms>` waits before it opens. What the page asked for is in `window.__office`.
  */
 import type { MessageLink } from "../../src/bridge/types";
 import type { OfficeShell, Opened } from "./types";
@@ -47,7 +47,11 @@ async function answer(method: string, args?: Record<string, unknown>): Promise<u
     console.error(`Not recorded: ${key(method, args)}`);
     return fail("internal");
   }
-  if (found.bytes === undefined) return structuredClone(found.json);
+  if (found.bytes === undefined) {
+    const json = structuredClone(found.json);
+    if (params.has("cut") && (method === "deckLayout" || method === "wordLayout")) Object.assign(json as object, { truncated: true });
+    return json;
+  }
   return Uint8Array.from(atob(found.bytes), (c) => c.charCodeAt(0)).buffer;
 }
 

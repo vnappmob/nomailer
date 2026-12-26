@@ -245,6 +245,7 @@ const saveTip = MAC ? "Save… (⌘S)" : "Save… (Ctrl+S)";
     <template v-if="file && !failed">
       <p v-if="file.macros" class="line" role="status"><Glyph name="shield" :size="14" /><span>{{ NOTICES.macros }}</span></p>
       <p v-if="simplified" class="line" role="status"><Glyph name="info" :size="14" /><span>{{ NOTICES.simplified }}</span></p>
+      <p v-if="shown?.cut" class="line" role="status"><Glyph name="info" :size="14" /><span>{{ NOTICES.cut }}</span></p>
     </template>
     <FindBar v-if="finding && shown" ref="findBar" :find="shown.find" @search="shown?.search($event)" @next="shown?.nextHit($event)" @close="closeFind" />
   </div>

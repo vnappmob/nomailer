@@ -42,6 +42,8 @@ export interface View {
   focus(): void;
   /** "Page 1 of 4"; empty for a workbook. */
   place: string;
+  /** The file is longer than what the engine shows of it. */
+  cut: boolean;
   /** That the layout can differ from the program the file is for. */
   note: string;
   /** Sheets that can be shown; empty for the others. */
@@ -50,6 +52,9 @@ export interface View {
   showSheet(index: number): void;
   stats: Stat[];
 }
+
+/** "Page 1 of 4"; of a file shown in part the total is not known, only that it is more ("Slide 1 of 2000+"). */
+export const placeText = (what: "Page" | "Slide", index: number, count: number, cut: boolean): string => (count ? `${what} ${index + 1} of ${count}${cut ? "+" : ""}` : "");
 
 /** "3 of 9", "No matches" or nothing. */
 export function countText(find: FindState): string {

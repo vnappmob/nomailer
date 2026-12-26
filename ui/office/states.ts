@@ -4,6 +4,7 @@ import type { Failure } from "./host";
 export const NOTICES = {
   macros: "This file contains macros. They never run here, but may run if you open the file in another app.",
   simplified: "Some items are simplified here, such as charts, SmartArt or tracked changes. Open the file in your default app to see everything.",
+  cut: "Only the first part of this file is shown. Open it in your default app to see everything.",
 };
 
 /** `retry`: the file may open the next time. */

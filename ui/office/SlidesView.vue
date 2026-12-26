@@ -9,7 +9,7 @@ import { onFontsLoaded, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, type Failure } from "./host";
 import { closing, dialog, history, LOCALE, NoZoom, ownText, setting } from "./parts";
 import { listSlides } from "./slideList";
-import { type FindState, type View } from "./view";
+import { placeText, type FindState, type View } from "./view";
 import { PAD, PX_PER_PT, useOpeningSize } from "./zoom";
 
 const props = defineProps<{ name: string; narrow: boolean }>();
@@ -70,7 +70,8 @@ provideSlidePort<SlideTextKey>({
 const layout = computed(() => editor.value?.layout ?? null);
 const count = computed(() => layout.value?.slideCount ?? 0);
 const current = computed(() => editor.value?.current ?? 0);
-const place = computed(() => (count.value ? `Slide ${current.value + 1} of ${count.value}` : ""));
+const cut = computed(() => !!layout.value?.truncated);
+const place = computed(() => placeText("Slide", current.value, count.value, cut.value));
 
 watch(
   [() => props.narrow, editor],
@@ -142,6 +143,7 @@ defineExpose({
   },
   focus: () => root.value?.querySelector<HTMLElement>("[data-testid='slide-deck-viewer']")?.focus({ preventScroll: true }),
   place,
+  cut,
   note: "Layout may differ from PowerPoint.",
   sheets: [],
   sheet: 0,

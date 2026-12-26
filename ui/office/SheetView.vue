@@ -287,6 +287,7 @@ defineExpose({
   closeFind: () => find.close(),
   focus: () => shell.focusGrid(),
   place: "",
+  cut: false,
   note: "",
   sheets: computed(() => sheets.value.map((s) => s.name)),
   sheet: computed(() => shell.activeSheetIndex.value),

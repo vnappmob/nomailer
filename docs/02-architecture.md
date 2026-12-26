@@ -584,15 +584,17 @@ A reader that ends for any of these reasons leaves the window with an explanatio
 
 **Limits before parsing.** Files above 50 MB are refused. Every part of the package is inflated and counted up to a limit, whatever sizes it declares, and what is XML is told by its content, not its name: at most 8 MB for one XML part (4 MB for a presentation) and 16 MB together, without the parts of a workbook that the engine reads as a stream (sheets and shared strings), which have a limit of their own. Macros, embedded objects and media never run, and linked pictures or data are never fetched.
 
+**Long files.** The engine shows at most the first 2,000 slides of a presentation and the first 5,000 pages of a document, and says when it left something out. The window then has a line that says so, and its foot says "Slide 1 of 2000+" instead of a total. Find looks only at what is shown.
+
 **Temporary files.** The attachment is written to a private folder for the reader, readable by this user only, and removed when the window closes. The app holds a lock file in it; a folder whose lock can be taken was left by a crash and is removed at the next start.
 
 **Webview.** `ui/office.html` is a page of its own in the built UI (sources in `ui/office/`), so Vue and the viewer packages load in this window only. It runs under the app's content security policy, unchanged. Only the interface of the file's own type is loaded. Colours come from the design tokens through the packages' `--ao-*` variables; sheets and pages stay light in the dark theme, since the colours in a file are chosen for a white background.
 
-**What stands in for options the packages do not have yet.** The window hides the packages' own toolbars, tabs and Find by their class names, calls members their components expose, sets two colours in the sheet's palette, moves Tab out of the grid and the pages, adds the list-box roles of the small slides and scrolls a document by keys before its first click. None of this is promised by the packages, whose versions are pinned; `ui/e2e/ux-142-package.spec.ts` fails when an update renames a part the window relies on.
+**What stands in for options the packages do not have yet.** The window hides the packages' own toolbars, tabs and Find by their class names, calls members their components expose, sets two colours in the sheet's palette, moves Tab out of the grid and the pages, adds the list-box roles of the small slides and scrolls a document by keys before its first click. None of this is promised by the packages, whose versions are pinned; `ui/e2e/ux-142-package.spec.ts` fails when an update renames a part the window relies on, and names the version of the engine that is expected to replace each.
 
 **Fonts.** Carlito and Caladea (metric replacements for Calibri and Cambria) are what NoMailer wants to bundle; every other font would come from the computer, so line breaks can differ where a font is missing. Version 0.10 of the engine cannot leave out its other fonts through `amba-office-session`, so the build now contains all five metric-compatible families and two more. The reader already loads the computer's fonts when only the two are there; the change is then the engine's feature flags in `apps/desktop/Cargo.toml` and the font list of `scripts/third-party-notices.mjs`. By reading its source, the engine does not load fonts embedded in a file: that text is drawn in a replacement (not tried with such a file).
 
-**Tests.** The page runs in WebKit against answers recorded from a real reader for three synthetic files (`ui/e2e/office/`), and a Rust test fails when the reader answers differently. `apps/desktop/tests/office_reader.rs` runs the real reader process, its limits included. `shell_ui` runs the page in a real WKWebView under the app's policy.
+**Tests.** The page runs in WebKit against answers recorded from a real reader for three synthetic files (`ui/e2e/office/`), and a Rust test fails when the reader answers differently. `apps/desktop/tests/office_reader.rs` runs the real reader process. It tests the memory limit with a question that only debug builds have and that takes the memory itself, so the test does not depend on what the engine makes of a file. `shell_ui` runs the page in a real WKWebView under the app's policy.
 
 **Measured (2026-12-26, macOS, Apple M4 Pro, release build, synthetic files; medians).** Memory is what all processes of the app use beyond the moment before opening.
 
@@ -600,7 +602,7 @@ A reader that ends for any of these reasons leaves the window with an explanatio
 |---|---|---|
 | Normal Word, Excel, PowerPoint file on screen (12 runs each) | 1 s | 0.14, 0.16, 0.15 s |
 | Word, Excel, PowerPoint file of about 5 MB (the last with 20 pictures) | 3 s | 0.15, 0.16, 0.18 s |
-| PowerPoint file of 5 MB that is text only, 4,000 slides | 3 s | **3.5 s, not met** |
+| PowerPoint file of 5 MB that is text only, 4,000 slides, of which the first 2,000 are shown | 3 s | **3.5 s, not met** |
 | Highest memory on opening | 350 MB | 285, 321, 214 MB |
 | Memory after 45 seconds | 150 MB | 108, 130, 64 MB |
 | 100 files opened and closed | no growth | 132 MB before, 122 MB 30 seconds after |

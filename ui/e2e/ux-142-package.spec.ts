@@ -5,6 +5,14 @@ import { expect, test, type Page } from "@playwright/test";
  * promise: the classes and test ids it hides or styles, and members it exposes to its own parts. An
  * update that renames one of them fails here, not in front of a user. Each group names the option of
  * the package that would replace it.
+ *
+ * What should go with which version (told by its authors on 2026-12-26; check when it is there):
+ * - 0.11, expected 2027-01-09: the fonts can be chosen through the session (`apps/desktop/Cargo.toml`,
+ *   `scripts/third-party-notices.mjs`); "Edit cell" is hidden while a file is locked (`viewItems` in
+ *   `ui/office/parts.ts`); its "[?]" is corrected.
+ * - 0.12, expected 2027-01-23 or later: a view-only mode, which may replace the bars hidden below and
+ *   `readsOnly` in `ui/office/host.ts`; and limits in the session, beside those of
+ *   `apps/desktop/src/office/check.rs`. The memory limit of the reader process stays.
  */
 async function open(page: Page, file: string) {
   await page.goto(`/office.html?file=${file}`);

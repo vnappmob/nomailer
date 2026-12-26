@@ -8,7 +8,7 @@ import { onFontsLoaded, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, type Failure } from "./host";
 import { closing, dialog, history, NoZoom, ownText, setting, viewItems } from "./parts";
 import { failedParts } from "./failedParts";
-import { type FindState, type View } from "./view";
+import { placeText, type FindState, type View } from "./view";
 import { PAD, PX_PER_PT, useOpeningSize } from "./zoom";
 
 const props = defineProps<{ name: string }>();
@@ -71,7 +71,8 @@ provideWordPort<WordTextKey>({
 
 const layout = computed(() => editor.value?.layout ?? null);
 const pages = computed(() => layout.value?.pageCount ?? 0);
-const place = computed(() => (pages.value ? `Page ${(editor.value?.currentPage ?? 0) + 1} of ${pages.value}` : ""));
+const cut = computed(() => !!layout.value?.truncated);
+const place = computed(() => placeText("Page", editor.value?.currentPage ?? 0, pages.value, cut.value));
 
 const scroller = () => root.value?.querySelector<HTMLElement>("[data-testid='word-pages-body']") ?? null;
 const zoom = useOpeningSize({
@@ -134,6 +135,7 @@ defineExpose({
   closeFind: () => editor.value?.find.close(),
   focus: () => root.value?.querySelector<HTMLElement>("[data-testid='word-pages-viewer']")?.focus({ preventScroll: true }),
   place,
+  cut,
   note: "Page breaks may differ from Word.",
   sheets: [],
   sheet: 0,

@@ -249,6 +249,18 @@ test("the notices of macros and of what is simplified", async ({ page }) => {
   ]);
 });
 
+test("a file shown in part says so, and its foot gives no total", async ({ page }) => {
+  const notice = "Only the first part of this file is shown. Open it in your default app to see everything.";
+  for (const [file, place] of [[DECK, "Slide 1 of 5"], [DOC, "Page 1 of 4"]]) {
+    await open(page, file, { cut: "" });
+    await expect(page.locator(".line")).toHaveText([notice]);
+    await expect(page.locator(".foot .place")).toHaveText(`${place}+`);
+    await open(page, file);
+    await expect(page.locator(".foot .place")).toHaveText(place);
+    await expect(page.locator(".line")).toHaveCount(0);
+  }
+});
+
 test("Save, the default app, and no app for the file", async ({ page }) => {
   await open(page, SHEET, { noApp: "" });
   await expect(cell(page)).toBeAttached();
