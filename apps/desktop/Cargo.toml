@@ -26,7 +26,7 @@ nomailer-store-sqlite.workspace = true
 # only Carlito and Caladea (D120, the size target) needs a feature that 0.10
 # lacks, in all three crates. When it exists: turn the default features off
 # here and name the two families; nothing else depends on the others.
-amba-office = "=0.10.1"
+amba-office = "=0.10.2"
 amba-office-session = "=0.1.1"
 # Counts what the parts of such a file inflate to before one is parsed;
 # already built for amba-office (MIT).

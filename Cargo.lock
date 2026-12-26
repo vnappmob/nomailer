@@ -100,9 +100,9 @@ dependencies = [
 
 [[package]]
 name = "amba-office"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cde176ba3af54dfdc4780f6ce85e84faab776a576290ee984bf9b789db81478"
+checksum = "80a8a73ce13cc7f5b317bf7924e257f97e72f782f827ef9c6dd5b7ce3a73b4b3"
 dependencies = [
  "allsorts-azul",
  "calamine",
@@ -150,9 +150,9 @@ dependencies = [
 
 [[package]]
 name = "amba-office-view"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2cee54b4ea8add8339768e341074896bf64a7350686ead110ba2a264f9903ff"
+checksum = "26ee07e2adda4cb176b5a7e55b01f0daefe4c3e23a9d7501c3cf241f02908278"
 
 [[package]]
 name = "ammonia"
