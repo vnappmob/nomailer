@@ -577,7 +577,7 @@ Status: designed and built on 2026-12-26, after a trial; not released (D120 (6),
 
 - answers a fixed list of questions about that file, all of them reads; a write is refused in the interface, in the bridge and in the process;
 - has no command that reaches the network, the store or the secret store;
-- ends when its window closes, when nothing of a file can be drawn within 20 seconds or a later question takes that long, or when it uses more than 512 MB. The limit is enforced from outside, because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file: on Windows a job object, on Linux `RLIMIT_DATA`, on macOS, which gives a process no such limit, the shell, which looks at the child's physical footprint every 4 ms while it works and once a second at rest. On macOS a reader can therefore pass the limit for a moment. The largest accepted file tried needs 223 MB, ordinary ones 3 to 14 MB;
+- ends when its window closes, when nothing of a file can be drawn within 20 seconds or a later question takes that long, or when it uses more than 512 MB. The limit is enforced from outside, because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file: on Windows a job object, on Linux `RLIMIT_DATA`, on macOS, which gives a process no such limit, the shell, which looks at the child's physical footprint every 4 ms while it works and once a second at rest. On macOS a reader can therefore pass the limit for a moment. The largest accepted file tried needs 323 MB, ordinary ones 3 to 14 MB;
 - on macOS shuts itself in a sandbox before it opens the file (`sandbox.rs`, `sandbox_init` with a profile that denies everything else): it reads that one file, writes nothing, has no network, starts no program and reaches no service of the system, the Keychain among them. When it cannot enter, it ends without reading the file. Apple marks the function as deprecated in favour of the App Sandbox, which covers a whole app and not one of its processes. The folders of the computer's fonts are added to the profile when the reader starts to use them ("Fonts" below). Checked in a debug build by a question that tries each of these, and with an ad hoc signature under the hardened runtime; not yet with a notarized release. **Windows and Linux have no sandbox for the reader yet**: there it runs with the user's rights, on Windows inside the job object, which also stops it from starting programs.
 
 A reader that ends for any of these reasons leaves the window with an explanation, Open in default app and Save…; the rest of the app is not affected.
@@ -591,7 +591,7 @@ A reader that ends for any of these reasons leaves the window with an explanatio
 - *Pictures* (`ui/office/pictures.ts`). The size is read from the head of the picture before it is decoded (PNG, JPEG, GIF, BMP, WebP and TIFF). One above 55 megapixels, or in a format that does not say its size there, is not drawn and its place stays blank. The others are decoded one at a time and kept at up to 6 megapixels each and 64 together; above that, those not drawn for the longest time are made small and decoded again when they come back into view.
 - *A page that ends.* On macOS the system can end the web process of a window. Tauri loads the page again, which for a file that needs too much memory would repeat for ever. The window of an Office file is loaded again without reading its file and shows the "too large" explanation; after the second time its page is not loaded again. Other windows are loaded again as before.
 
-**Long files.** The engine shows at most the first 2,000 slides of a presentation and the first 5,000 pages of a document, and says when it left something out. The window then has a line that says so, and its foot says "Slide 1 of 2000+" instead of a total. Find looks only at what is shown.
+**Long files.** The engine shows at most the first 2,000 slides of a presentation and the first 5,000 pages of a document, fewer when very much content repeats on every page, and says when it left something out. The window then has a line that says so, and its foot says "Slide 1 of 2000+" instead of a total. Find looks only at what is shown.
 
 **Temporary files.** The attachment is written to a private folder for the reader, readable by this user only, and removed when the window closes. The app holds a lock file in it; a folder whose lock can be taken was left by a crash and is removed at the next start.
 
@@ -603,22 +603,22 @@ A reader that ends for any of these reasons leaves the window with an explanatio
 
 **Tests.** The page runs in WebKit against answers recorded from a real reader for three synthetic files (`ui/e2e/office/`), and a Rust test fails when the reader answers differently. `apps/desktop/tests/office_reader.rs` runs the real reader process. It checks the longest answers and, on macOS, what the reader can reach. It tests the memory limit with a question that only debug builds have and that takes the memory itself, so the test does not depend on what the engine makes of a file. `shell_ui` runs the page in a real WKWebView under the app's policy.
 
-**Measured (2026-12-26, macOS, Apple M4 Pro, release build, synthetic files; medians).** Memory is what all processes of the app use beyond the moment before opening.
+**Measured (2026-12-26, macOS, Apple M4 Pro, release build with version 0.10.2 of the engine, synthetic files; medians).** Memory is what all processes of the app use beyond the moment before opening.
 
 | D120 (4) | Target | Measured |
 |---|---|---|
 | Normal Word, Excel, PowerPoint file on screen (12 runs each) | 1 s | 0.14, 0.16, 0.15 s |
-| Word, Excel, PowerPoint file of about 5 MB (the last with 20 pictures) | 3 s | 0.15, 0.16, 0.18 s |
-| PowerPoint file of 5 MB that is text only, 4,000 slides, of which the first 2,000 are shown | 3 s | **3.5 s, not met** |
-| Highest memory on opening | 350 MB | 285, 321, 214 MB |
-| Memory after 45 seconds | 150 MB | 108, 130, 64 MB |
-| 100 files opened and closed | no growth | 132 MB before, 122 MB 30 seconds after |
-| No Office file open, against the app without the feature (5 runs each) | nothing measurable | first list 476 and 478 ms, 120 and 120 MB, at rest 0.25 and 0.23 % of a core, ranges overlapping |
-| Compressed macOS disk image (UDZO) | +6 MB | **+9.8 MB, not met** with all fonts; +4.9 MB in the trial with two |
+| Word, Excel, PowerPoint file of about 5 MB (the last with 20 pictures) | 3 s | 0.15, 0.16, 0.17 s |
+| PowerPoint file of 5 MB that is text only, 4,000 slides, of which the first 2,000 are shown | 3 s | **4.0 s, not met** (3.5 to 4.0 s from one round of measurements to another, with the same result for the versions before) |
+| Highest memory on opening | 350 MB | 286, 328, 235 MB |
+| Memory after 45 seconds | 150 MB | 114, 133, 69 MB |
+| 100 files opened and closed | no growth | 129 MB before, 116 MB 30 seconds after |
+| No Office file open, against the app without the feature (5 runs each) | nothing measurable | first list 470 ms without and 503 ms with it, 120 and 120 MB, at rest 0.20 and 0.18 % of a core, ranges overlapping |
+| Compressed macOS disk image (UDZO) | +6 MB | **+9.9 MB, not met** with all fonts; +4.9 MB in the trial with two |
 
 A deck of 8,000 text slides (10 MB) is over the limit for XML and refused. Damaged, mislabelled, password-protected and oversized files are reported within 0.12 s. Scrolling was measured in the trial only: 60 frames a second.
 
-**Files of about 5 MB** are above the memory of an ordinary file, for which the target of 350 MB is meant: at the peak a Word file takes 333 to 354 MB and an Excel file 412 to 416 MB, most of it in the web process; 45 seconds later 146 and 207 MB (three runs each).
+**Files of about 5 MB** are above the memory of an ordinary file, for which the target of 350 MB is meant: at the peak a Word file takes 363 to 369 MB and an Excel file 410 to 411 MB, most of it in the web process; 45 seconds later 158 and 216 MB (three runs each; the review measured 333 to 354 and 412 to 416 MB with the version before).
 
 **Before a release** (D120 (6)): the bundled fonts, which need a later version of the engine, and with them the size target. A separate security review was made on 2026-12-26; what it asked for before a release is built (the limits after reading, the sandbox on macOS, the links) and has to be looked at again by the reviewer. The release workflow checks that no measuring build is shipped (`scripts/check-release-binary.sh`).
 
