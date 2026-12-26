@@ -31,15 +31,23 @@ const FEWEST: usize = 2 << 10;
 const CUT: &str = "\u{2026}";
 const NO_NUMBER: &str = "###";
 
-/// The most characters that filling one cell may make: more than twice the width of a large screen.
-const FILLED: f64 = 4096.0;
+/// The part of the size of its font a character takes of the width of a cell at least. The page
+/// makes it so when it fills a cell, at every zoom and in every font (`ui/office/textWidths.ts`).
+const LEAST: f64 = 0.1;
+/// The most characters that filling one cell may make. Most take twice the least or more, so these
+/// are more than twice the width of a large screen.
+const FILLED: f64 = 8192.0;
 /// Pixels of a tile for each character that filling its cells makes, and the most of them.
-const FILLED_PIXELS: f64 = 24.0;
+const FILLED_PIXELS: f64 = 12.0;
 const FILLED_MOST: f64 = (1 << 20) as f64;
 /// The horizontal alignments of a style, and where the style has it.
 const ALIGN_AT: usize = 9;
 const ALIGN_FILL: u8 = 4;
 const ALIGN_LEFT: u8 = 1;
+/// Where a style says that a text shrinks to its cell, and the smallest size it gets, in points.
+const SHRINKS_AT: usize = 11;
+const SHRINKS: u8 = 2;
+const SMALLEST: f64 = 1.0;
 
 /// The widest column there can be, in characters, and the last one.
 const WIDEST: f64 = 255.0;
@@ -324,18 +332,6 @@ fn longest(texts: &[Text], room: usize) -> Option<usize> {
     Some(fits)
 }
 
-/// The least a character may take of the width of a line, in a font of `px` pixels. Nothing for
-/// those that may not show, and for a font so small that the page rounds its characters away.
-fn narrowest(c: char, px: f64) -> f64 {
-    let plain = c == ' '
-        || c.is_ascii_graphic()
-        || matches!(c, '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{24f}' | '\u{1ea0}'..='\u{1eff}')
-        || matches!(c, '\u{2010}'..='\u{2015}' | '\u{2022}' | '\u{2026}' | '\u{2190}'..='\u{21ff}')
-        || matches!(c, '\u{2500}'..='\u{25ff}' | '\u{3041}'..='\u{3096}' | '\u{4e00}'..='\u{9fff}');
-    let width = px / 5.0;
-    if plain && width >= 1.0 { width } else { 0.0 }
-}
-
 impl Tile<'_> {
     /// The records of the cells that ask for more than they get.
     fn overfilled(&self, sheet: &Sheet) -> Vec<&Cell> {
@@ -379,19 +375,22 @@ impl Tile<'_> {
     fn filled(&self, cell: &Cell, sheet: &Sheet) -> Option<f64> {
         let style = self.style(cell)?;
         let text = std::str::from_utf8(self.strings.get(cell.text)?).ok()?;
-        let mut one = [0; 4];
-        let repeated = match cell.filler {
+        let points = f64::from(f32::from_le_bytes(style.get(4..8)?.try_into().ok()?));
+        let mut points = if points > 0.0 { points } else { 11.0 };
+        let count = match cell.filler {
             // The page fills with the character even where the style asks for the text.
-            Some((c, _)) => c.encode_utf8(&mut one),
-            None if style.get(ALIGN_AT) == Some(&ALIGN_FILL) => text,
+            Some((c, _)) => c.len_utf16(),
+            None if style.get(ALIGN_AT) == Some(&ALIGN_FILL) => {
+                // It gets smaller first, and is then repeated.
+                if style.get(SHRINKS_AT)? & SHRINKS != 0 {
+                    points = points.min(SMALLEST);
+                }
+                text.encode_utf16().count()
+            }
             None => return None,
         };
-        let points = f64::from(f32::from_le_bytes(style.get(4..8)?.try_into().ok()?));
-        let px = if points > 0.0 { points } else { 11.0 } * 4.0 / 3.0;
-        // The page takes half a pixel for the least a character is wide.
-        let once: f64 = repeated.chars().map(|c| narrowest(c, px)).sum();
-        let times = self.width(cell, sheet) / once.max(0.5);
-        Some(times * repeated.chars().count() as f64)
+        let least = points * 4.0 / 3.0 * LEAST;
+        Some((self.width(cell, sheet) / least).max(count as f64))
     }
 }
 
@@ -510,8 +509,9 @@ mod tests {
         (tile, Sheet::from(&sheet_layout(&sheet)))
     }
 
-    /// The styles 1, aligned to fill, and 2, a format that fills with dots.
-    const STYLES: &str = r#"<styleSheet><numFmts count="2"><numFmt numFmtId="170" formatCode="0*."/><numFmt numFmtId="171" formatCode="LONG"/></numFmts><fonts count="2"><font><sz val="11"/></font><font><sz val="1"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="5"><xf/><xf applyAlignment="1"><alignment horizontal="fill"/></xf><xf numFmtId="170" applyNumberFormat="1"/><xf fontId="1" applyFont="1" applyAlignment="1"><alignment horizontal="fill"/></xf><xf numFmtId="171" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    /// The styles 1, aligned to fill, 2, a format that fills with dots, and 5, that fills after it
+    /// shrank.
+    const STYLES: &str = r#"<styleSheet><numFmts count="2"><numFmt numFmtId="170" formatCode="0*."/><numFmt numFmtId="171" formatCode="LONG"/></numFmts><fonts count="2"><font><sz val="11"/></font><font><sz val="1"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="6"><xf/><xf applyAlignment="1"><alignment horizontal="fill"/></xf><xf numFmtId="170" applyNumberFormat="1"/><xf fontId="1" applyFont="1" applyAlignment="1"><alignment horizontal="fill"/></xf><xf numFmtId="171" applyNumberFormat="1"/><xf applyAlignment="1"><alignment horizontal="fill" shrinkToFit="1"/></xf></cellXfs></styleSheet>"#;
 
     /// Rows of 16 cells with a text of `length` characters each, and a number and a formula.
     fn rows(count: usize, length: usize) -> String {
@@ -602,6 +602,12 @@ mod tests {
         assert!(fitted(Vec::new(), &Sheet::default()).is_none());
     }
 
+    #[test]
+    fn the_page_counts_on_the_same_least_width() {
+        let page = include_str!("../../../../ui/office/textWidths.ts");
+        assert!(page.contains(&format!("export const LEAST = {LEAST};")));
+    }
+
     fn text_cell(at: &str, style: u32, text: &str) -> String {
         format!(r#"<c r="{at}" s="{style}" t="inlineStr"><is><t>{text}</t></is></c>"#)
     }
@@ -668,9 +674,9 @@ mod tests {
     }
 
     #[test]
-    fn many_small_or_unseen_characters_do_not_fill_a_tile() {
+    fn small_characters_do_not_fill_a_whole_tile() {
         // Each cell alone is within what one cell may take.
-        for (style, text) in [(3, "."), (1, "\u{200b}\u{200b}\u{200b}.")] {
+        for (style, text) in [(3, "."), (5, "=-=-")] {
             let row = |r: u32| {
                 let cells: String = ('A'..='P')
                     .map(|c| text_cell(&format!("{c}{r}"), style, text))

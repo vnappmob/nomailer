@@ -8,8 +8,10 @@ import { watchAppearance } from "../src/lib/prefs";
 import { repaint, requestFonts } from "./fonts";
 import Office from "./Office.vue";
 import { installPictures } from "./pictures";
+import { installTextWidths } from "./textWidths";
 
 watchAppearance();
 setFontRequester(requestFonts);
 installPictures(repaint);
+installTextWidths();
 createApp(Office).mount("#office");
