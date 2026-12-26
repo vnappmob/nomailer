@@ -22,7 +22,7 @@ nomailer-backend-dav.workspace = true
 nomailer-store-sqlite.workspace = true
 # Reads Word, Excel and PowerPoint files for the viewer windows, in a process
 # of its own per file (`src/office`, card ux-142, D120). Exact versions: the
-# API is 0.x. The engine brings four font families it can do without; choosing
+# API is 0.x. The engine brings five font families it can do without; choosing
 # only Carlito and Caladea (D120, the size target) needs a feature that 0.10
 # lacks, in all three crates. When it exists: turn the default features off
 # here and name the two families; nothing else depends on the others.

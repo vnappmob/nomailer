@@ -4,6 +4,10 @@ All notable user-visible changes. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+
+- **Word, Excel and PowerPoint attachments open in NoMailer.** They open for reading in a window of their own, with Find, zoom, sheets and slides, so no other program is needed. Macros never run. To use another program, choose Open in default app in the file's menu, or change Open Office files in under Settings, General. Older files such as `.doc` and `.xls` open in the default app as before.
+
 ## [0.1.38] - 2026-12-25
 
 ### Added

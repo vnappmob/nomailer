@@ -40,6 +40,7 @@
 
 - Conversation view, local and server search, rules, automatic replies, signatures, templates and quick text, categories, follow-up flags, snooze, pin and mute.
 - Compose in HTML or plain text with an Outlook-style formatting toolbar, paste options, tables, find and replace, @mentions and a sensitivity label; replies and forwards keep the original in the body; send later with an undo delay, delivery and read receipts, forward as attachment, attachment preview.
+- Read Word, Excel and PowerPoint attachments in a window of NoMailer, without another program (built, not in a release yet).
 - Links that look suspicious ask before they open; a link's real address shows when you point at it.
 - Shared mailboxes and sending on behalf of their owner, the organization's directory in autocomplete, mailbox quota, Unsubscribe for mailing-list mail.
 - Unified Inboxes, Unread and Flagged across accounts; message lists and recent bodies are kept on this computer, so the app works offline and queues changes until the server is reachable.

@@ -565,30 +565,52 @@ Checked on 2026-11-21 against the reference server (Stalwart, test account, synt
 
 ### Office files (card ux-142, D120)
 
-Status: designed on 2026-12-26 after a trial; not built yet. Word, Excel and PowerPoint attachments open for reading in a window of their own. Editing is card ux-143. The web client keeps its present behaviour: the engine has no `wasm32` build.
+Status: designed and built on 2026-12-26, after a trial; not released (D120 (6), "Before a release" below). Word, Excel and PowerPoint attachments open for reading in a window of their own. Editing is card ux-143. The web client keeps its present behaviour: the engine has no `wasm32` build.
 
-**Opening.** A click, Enter or Open on the chip of a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm` or `.pptm` file, in the reading pane, a message window, an opened `.eml` file, a calendar event or the composer, opens it as "Open Office files in" says: in NoMailer (default) or in the system's default application. The chip's menu offers the other way. The older formats always go to the system's application, which must still refuse the file types it refuses today. When the system has no application for a file, a dialog says so and offers NoMailer where it can read the file, and Save. How each platform tells that no application exists is unverified.
+**Opening.** A click, Enter or Open on the chip of a `.docx`, `.xlsx`, `.pptx`, `.docm`, `.xlsm` or `.pptm` file, in the reading pane, a message window, an opened `.eml` file, a calendar event or the composer, opens it as "Open Office files in" says: in NoMailer (default) or in the system's default application. The chip's menu offers the other way (`ui/src/lib/officeFiles.ts`). The older formats always go to the system's application, which refuses the file types it refused before. On macOS the shell asks the system whether an application is registered for a file; when none is, a dialog says so and offers NoMailer where it can read the file, and Save. Windows and Linux do not say so yet: opening fails there with the system's own error.
 
 **Window.** One window per attachment; opening it again brings its window forward. The title is the file name; the row under it holds Open in default app, Save… and Find; the foot holds sheets or page numbers and the zoom. The window remembers its size, not its position. Esc closes Find, never the window. It stays open when the message or the main window closes. It has a capability of its own (`office.json`) with only the commands it needs: it can read its own file, and no message, account or other file.
 
-**Reader process.** The shell starts itself again with a private argument as a child process and gives it one file. The process:
+**Links.** A cell's web link is checked by the core like a link in mail and opens in the browser; a place in the file is gone to. A `mailto:` address is shown, not followed. Links in documents and presentations are text to read and copy.
+
+**Reader process** (`apps/desktop/src/office/`). The shell starts its own binary again with a private argument and gives it one file; questions and answers go over its pipes. The process:
 
 - answers a fixed list of questions about that file, all of them reads; a write is refused in the interface, in the bridge and in the process;
 - has no command that reaches the network, the store or the secret store;
-- ends when its window closes, when a file is not ready within 20 seconds, or when it uses more memory than its limit. The limit is enforced from outside it, by a means of each platform (a job object on Windows; the shell watching the child's footprint on macOS), because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file. The limit is above what the largest accepted normal file needs (191 MB for 1,500 pages of text in the trial) and is set and tested when built;
+- ends when its window closes, when nothing of a file can be drawn within 20 seconds or a later question takes that long, or when it uses more than 512 MB. The limit is enforced from outside, because a small file can make the engine use many times its size and a limit on the file alone does not catch every such file: on Windows a job object, on Linux `RLIMIT_DATA`, on macOS, which gives a process no such limit, the shell, which looks at the child's physical footprint every 4 ms while it works and once a second at rest. On macOS a reader can therefore pass the limit for a moment; the highest seen was 536 MB. The largest accepted file tried needs 223 MB, ordinary ones 3 to 14 MB;
 - is not yet confined by an operating-system sandbox. Whether that is practical on each platform is an open question for the security review.
 
 A reader that ends for any of these reasons leaves the window with an explanation, Open in default app and Save…; the rest of the app is not affected.
 
 **Limits before parsing.** Files above 50 MB are refused. Every part of the package is inflated and counted up to a limit, whatever sizes it declares, and what is XML is told by its content, not its name: at most 8 MB for one XML part (4 MB for a presentation) and 16 MB together, without the parts of a workbook that the engine reads as a stream (sheets and shared strings), which have a limit of their own. Macros, embedded objects and media never run, and linked pictures or data are never fetched.
 
-**Temporary files.** The attachment is written to a private folder for the reader and removed when the window closes; copies left by a crash are removed at the next start.
+**Temporary files.** The attachment is written to a private folder for the reader, readable by this user only, and removed when the window closes. The app holds a lock file in it; a folder whose lock can be taken was left by a crash and is removed at the next start.
 
-**Webview.** The page is part of the built UI and runs under the app's content security policy, unchanged. Only the interface of the file's own type is loaded. Colours come from the design tokens through the packages' `--ao-*` variables; sheets and pages stay light in the dark theme, since the colours in a file are chosen for a white background.
+**Webview.** `ui/office.html` is a page of its own in the built UI (sources in `ui/office/`), so Vue and the viewer packages load in this window only. It runs under the app's content security policy, unchanged. Only the interface of the file's own type is loaded. Colours come from the design tokens through the packages' `--ao-*` variables; sheets and pages stay light in the dark theme, since the colours in a file are chosen for a white background.
 
-**Fonts.** Carlito and Caladea (metric replacements for Calibri and Cambria) are bundled; every other font comes from the computer, so line breaks can differ where a font is missing. Version 0.10 of the engine cannot leave out its other fonts through `amba-office-session`; a version that can is a condition of the release (D120).
+**What stands in for options the packages do not have yet.** The window hides the packages' own toolbars, tabs and Find by their class names, calls members their components expose, sets two colours in the sheet's palette, moves Tab out of the grid and the pages, adds the list-box roles of the small slides and scrolls a document by keys before its first click. None of this is promised by the packages, whose versions are pinned; `ui/e2e/ux-142-package.spec.ts` fails when an update renames a part the window relies on.
 
-**Checked in the trial (2026-12-26, macOS, synthetic files, release build).** The figures in D120; 60 frames a second while scrolling; processor use at rest about 0.2 % of one core with a window open; damaged, mislabelled, password-protected and oversized files reported within 0.2 s; no violation of the content security policy. A deck of 4,000 slides takes 3.5 s. **Not checked:** Windows, Linux, real documents, VoiceOver, a computer with little memory.
+**Fonts.** Carlito and Caladea (metric replacements for Calibri and Cambria) are what NoMailer wants to bundle; every other font would come from the computer, so line breaks can differ where a font is missing. Version 0.10 of the engine cannot leave out its other fonts through `amba-office-session`, so the build now contains all five metric-compatible families and two more. The reader already loads the computer's fonts when only the two are there; the change is then the engine's feature flags in `apps/desktop/Cargo.toml` and the font list of `scripts/third-party-notices.mjs`. By reading its source, the engine does not load fonts embedded in a file: that text is drawn in a replacement (not tried with such a file).
+
+**Tests.** The page runs in WebKit against answers recorded from a real reader for three synthetic files (`ui/e2e/office/`), and a Rust test fails when the reader answers differently. `apps/desktop/tests/office_reader.rs` runs the real reader process, its limits included. `shell_ui` runs the page in a real WKWebView under the app's policy.
+
+**Measured (2026-12-26, macOS, Apple M4 Pro, release build, synthetic files; medians).** Memory is what all processes of the app use beyond the moment before opening.
+
+| D120 (4) | Target | Measured |
+|---|---|---|
+| Normal Word, Excel, PowerPoint file on screen (12 runs each) | 1 s | 0.14, 0.16, 0.15 s |
+| Word and Excel files of 5 MB, PowerPoint of 10 MB | 3 s for 5 MB | 0.15, 0.16, 0.10 s |
+| Highest memory on opening | 350 MB | 285, 321, 214 MB |
+| Memory after 45 seconds | 150 MB | 108, 130, 64 MB |
+| 100 files opened and closed | no growth | 132 MB before, 122 MB 30 seconds after |
+| No Office file open, against the app without the feature (5 runs each) | nothing measurable | first list 476 and 478 ms, 120 and 120 MB, at rest 0.25 and 0.23 % of a core, ranges overlapping |
+| Compressed macOS disk image (UDZO) | +6 MB | **+9.8 MB, not met** with all fonts; +4.9 MB in the trial with two |
+
+A deck of 4,000 slides takes 3.5 s. Damaged, mislabelled, password-protected and oversized files are reported within 0.12 s; a file that reaches the memory limit is stopped and reported in 1.1 to 1.6 s. Scrolling was measured in the trial only: 60 frames a second.
+
+**Before a release** (D120 (6)): the bundled fonts, which need a later version of the engine, and with them the size target; and a separate security review.
+
+**Not checked:** Windows and Linux in use (the reader and its limits compile for both; the window code was not compiled there), real documents, a computer with little memory, and VoiceOver: roles, names and focus order were checked in the accessibility tree only.
 
 ## P1: conversation view
 
