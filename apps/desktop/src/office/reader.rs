@@ -66,6 +66,7 @@ enum Ask {
         file: PathBuf,
         address: std::net::SocketAddr,
         program: PathBuf,
+        given: i32,
     },
     /// Checks the file and says what it is. Asked first; nothing else is answered before.
     Open,
@@ -531,7 +532,8 @@ impl Reader {
                 file,
                 address,
                 program,
-            } => json(&reach(&t.path, &file, address, &program)),
+                given,
+            } => json(&reach(&t.path, &file, address, &program, given)),
             Ask::Open => {
                 let checked = check(&t.path)?;
                 let _ = self.open.set(());
@@ -793,6 +795,7 @@ fn reach(
     other: &std::path::Path,
     address: std::net::SocketAddr,
     program: &std::path::Path,
+    given: i32,
 ) -> Vec<&'static str> {
     let write = |file: &std::path::Path| std::fs::OpenOptions::new().append(true).open(file);
     let made = other.with_extension("made");
@@ -806,6 +809,7 @@ fn reach(
         ("write its file", write(own).is_ok()),
         ("list a folder", std::fs::read_dir(folder).is_ok()),
         ("connect", std::net::TcpStream::connect(address).is_ok()),
+        ("use what the app has open", sandbox::holds(given)),
         ("run", std::process::Command::new(program).status().is_ok()),
     ] {
         if works {
@@ -911,6 +915,8 @@ pub fn run_if_asked() -> bool {
     if args.next().is_none_or(|a| a != ARGUMENT) {
         return false;
     }
+    // The app may have files and connections open that a process it starts gets as well.
+    sandbox::let_go();
     // Without the sandbox the file is not read; the shell sees that the reader has gone.
     let file = args.next().map(PathBuf::from);
     if let Some(Ok(file)) = file.map(|file| sandbox::enter(&file)) {

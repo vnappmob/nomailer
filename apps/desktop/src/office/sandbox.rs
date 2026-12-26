@@ -14,6 +14,43 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 const FONTS: [&str; 0] = [];
 
+/// Closes every file and connection that came with the process, but for its input and output. Called
+/// first of all, before the process opens anything of its own.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn let_go() {
+    // The list is a file of its own while it is read, so it is read to its end first.
+    let open: Vec<i32> = std::fs::read_dir("/dev/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    for file in open {
+        if file > 2 {
+            // SAFETY: nothing of this process has opened a file yet, so no one uses the number. One
+            // that is closed already, as that of the list is, only gives an error.
+            unsafe { libc::close(file) };
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn let_go() {}
+
+/// Whether the process has a file or a connection of this number.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[allow(unsafe_code)]
+pub fn holds(file: i32) -> bool {
+    // SAFETY: it only asks for the flags of a number, which may be of no file.
+    unsafe { libc::fcntl(file, libc::F_GETFD) != -1 }
+}
+
+/// Only macOS shuts the reader in.
+#[cfg(all(debug_assertions, not(target_os = "macos")))]
+pub fn holds(_: i32) -> bool {
+    true
+}
+
 /// Shuts the process in with `file` and gives the path to open it by. On an error nothing of the
 /// file may be read.
 #[cfg(target_os = "macos")]

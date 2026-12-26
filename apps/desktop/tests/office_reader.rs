@@ -221,16 +221,24 @@ fn an_answer_that_is_too_long_is_not_sent() {
 /// macOS only: the other systems have no sandbox for the reader yet. The question exists in debug
 /// builds only.
 #[cfg(all(debug_assertions, target_os = "macos"))]
+#[allow(unsafe_code)]
 #[test]
 fn a_reader_reaches_nothing_but_its_file() {
+    use std::os::fd::AsRawFd;
+
     let dir = Dir::new("sandbox");
-    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
     let other = dir.file("other.txt", b"private");
+    let open = std::fs::File::open(&other).unwrap();
+    // SAFETY: `open` is open. The copy, unlike what Rust opens, goes to the processes started here.
+    let given = unsafe { libc::fcntl(open.as_raw_fd(), libc::F_DUPFD, 200) };
+    assert!(given >= 200);
+    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let reach = json!({
         "file": other,
         "address": server.local_addr().unwrap(),
         "program": "/usr/bin/true",
+        "given": given,
     });
     let can = |reader: &Reader| asked(reader, "reach", reach.clone()).unwrap();
     asked(&reader, "open", Value::Null).unwrap();
