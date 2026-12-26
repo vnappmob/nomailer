@@ -1,0 +1,479 @@
+/* The window of an Office file: NoMailer's frame, its colours for amba-office-vue, and what of the package this window does not show. */
+
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --ao-color-background: var(--canvas);
+  --ao-color-foreground: var(--text);
+  --ao-color-primary: var(--accent);
+  --ao-color-primary-foreground: var(--accent-text);
+  --ao-color-primary-soft: var(--accent-soft);
+  --ao-color-border: var(--line);
+  --ao-color-input: var(--line-strong);
+  --ao-color-ring: var(--focus);
+  --ao-color-muted: var(--surface-sunken);
+  --ao-color-muted-foreground: var(--text-secondary);
+  --ao-color-popover: var(--surface-raised);
+  --ao-color-popover-foreground: var(--text);
+  --ao-color-card: var(--surface);
+  --ao-color-destructive: var(--danger);
+  --ao-color-destructive-solid: var(--danger);
+  --ao-color-warning: var(--orange);
+  --ao-color-warning-soft: var(--sun-soft);
+  --ao-color-warning-strong: var(--orange-text);
+  --ao-color-success: var(--success);
+  --ao-shadow-dropdown: var(--shadow-2);
+  --ao-shadow-tooltip: var(--shadow-2);
+  --ao-dialog-shade: var(--backdrop);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+
+#office {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+
+#office > * {
+  flex: none;
+}
+
+/* The parts of the package expect plain controls. Without weight, so their own classes win. */
+:where(.sheet, .pages, .slides) :where(button, input, select, textarea) {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.svelte-part {
+  display: contents;
+}
+
+.glyph {
+  flex: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- the frame ---- */
+
+.titlebar {
+  display: grid;
+  place-items: center;
+  height: var(--titlebar-h);
+  padding: 0 var(--traffic-light-inset);
+  background: var(--canvas);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.titlebar h1 {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commands {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.commands button {
+  gap: 6px;
+  height: 30px;
+  min-height: 0;
+  padding: 0 9px;
+  color: var(--text);
+}
+
+.commands button .glyph {
+  color: var(--text-secondary);
+}
+
+.commands .find {
+  margin-left: auto;
+}
+
+.commands .find.on {
+  background: var(--surface-selected);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.line .glyph {
+  color: var(--text-tertiary);
+}
+
+.line.warn,
+.line.warn .glyph {
+  color: var(--danger);
+}
+
+button.icon {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+}
+
+.findbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.findbar .field {
+  display: flex;
+  flex: 0 1 300px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-tertiary);
+}
+
+.findbar .field:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.findbar input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+
+.findbar .count {
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.findbar .end {
+  margin-left: auto;
+}
+
+#office > main {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-sunken);
+}
+
+/* Tab brought the focus to the content: the ring is inside, over the file. */
+main.keyed:has(.sheet :focus-visible, .pages :focus-visible, .slide-deck-viewer:focus-visible)::after {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  box-shadow: inset 0 0 0 2px var(--focus);
+  content: "";
+  pointer-events: none;
+}
+
+.sheet,
+.pages,
+.slides {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sheet > .canvas-sheet-viewer,
+.fills {
+  flex: 1 1 0;
+  min-height: 0;
+  outline: none;
+}
+
+.toast {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  margin: 0;
+  padding: 6px 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-sm);
+}
+
+.state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 24px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.state > .glyph {
+  margin-bottom: 6px;
+  color: var(--text-tertiary);
+  stroke-width: 1.25;
+}
+
+.state h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 650;
+}
+
+.state p {
+  max-width: 46ch;
+  margin: 0;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.state button {
+  margin-top: 10px;
+}
+
+.opening {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: turn 0.9s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+/* ---- the foot ---- */
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 36px;
+  padding: 0 8px 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.foot.workbook {
+  padding-left: 6px;
+}
+
+.foot .end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  margin-left: auto;
+}
+
+.foot .note {
+  color: var(--text-tertiary);
+}
+
+.stats {
+  display: flex;
+  gap: 14px;
+}
+
+.foot .zoom {
+  display: flex;
+  align-items: center;
+}
+
+.foot .percent {
+  justify-content: center;
+  min-width: 44px;
+  height: 28px;
+  min-height: 0;
+  padding: 0 4px;
+  font-size: var(--text-sm);
+}
+
+.tabs {
+  display: flex;
+  align-self: stretch;
+  min-width: 0;
+  margin-top: -1px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tabs button {
+  flex: none;
+  height: 100%;
+  min-height: 0;
+  padding: 0 14px;
+  border: 0;
+  border-top: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button[aria-selected="true"] {
+  border-top-color: var(--accent);
+  background: var(--surface-sunken);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+.tab-arrows {
+  display: flex;
+  flex: none;
+}
+
+.tab-arrows button {
+  width: 24px;
+}
+
+/*
+ * ---- what of the package is not shown ----
+ *
+ * Version 0.3 has no mode for viewing: its toolbars, its Find and its sheet tabs are always there.
+ * They are left out here by class and test id, which the package does not promise;
+ * `ui/e2e/ux-142-package.spec.ts` fails when one of them is renamed.
+ */
+
+.canvas-topbar,
+.canvas-footer,
+.canvas-findbar,
+.wpv-toolbar,
+.wpv-findbar,
+.sdv-toolbar,
+.sdv-findbar,
+.slide-smartart-note {
+  display: none !important;
+}
+
+/* A file that is only shown has no cell to type in. */
+.sel-active.read-only {
+  outline-style: solid !important;
+  outline-color: var(--ao-color-primary) !important;
+}
+
+/* The paper is white in both themes, so what is drawn on it has the light accent. */
+.sheet > .canvas-sheet-viewer {
+  --ao-color-primary: #0f766e;
+}
+
+#office .sel-range {
+  border: 2px solid var(--ao-color-primary);
+}
+
+/* The small slides (screen `office-slides`). */
+.sdv-thumbs {
+  width: 168px;
+  padding: 12px 12px 12px 8px !important;
+}
+
+#office .sdv-stage {
+  align-items: safe center;
+  min-width: max-content;
+  min-height: 100%;
+}
+
+.sdv-thumb-item:has([aria-current="true"]) {
+  font-weight: 650;
+}
+

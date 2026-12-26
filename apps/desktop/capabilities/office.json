@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "office",
-  "description": "Commands the window of a Word, Excel or PowerPoint file may invoke (card ux-142, D120): the name of the one file it was opened for, reading and checking it, asking for parts of it (`office_read`, reads only, answered by the reader process of that window), saving a copy of it where the user chooses or opening it in the default application, opening a web link of it in the browser, closing itself; hearing that the rest of a large sheet was read; dragging the window by its title bar. It reaches no message, no account, no other window's file and nothing that writes.",
+  "description": "Commands the window of a Word, Excel or PowerPoint file may invoke (card ux-142, D120): the name of the one file it was opened for, reading and checking it, asking for parts of it (`office_read`, reads only, answered by the reader process of that window), saving a copy of it where the user chooses or opening it in the default application, asking what the core says of a web link of it and opening it in the browser, closing itself; hearing that the rest of a large sheet was read; dragging the window by its title bar. It reaches no message, no account, no other window's file and nothing that writes.",
   "windows": [
     "office-*"
   ],
@@ -10,6 +10,7 @@
     "allow-office-open",
     "allow-office-read",
     "allow-office-save",
+    "allow-office-link",
     "allow-office-open-link",
     "allow-office-close",
     "core:event:allow-listen",

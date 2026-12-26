@@ -550,6 +550,7 @@ fn main() {
             office::office_open,
             office::office_read,
             office::office_save,
+            office::office_link,
             office::office_open_link,
             office::office_close,
             commands::mute_conversation,

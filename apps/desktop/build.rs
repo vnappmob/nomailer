@@ -161,6 +161,7 @@ fn main() {
             "office_open",
             "office_read",
             "office_save",
+            "office_link",
             "office_open_link",
             "office_close",
             "save_draft_attachment",

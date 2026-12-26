@@ -548,6 +548,21 @@ mod mac {
             include_str!("shell_ui/reader.js"),
         );
         text_links(handle);
+        for file in [
+            "warehouse-budget-2027.xlsx",
+            "contract-draft-v3.docx",
+            "q4-vendor-review.pptx",
+        ] {
+            check(
+                handle,
+                &format!(
+                    "Office file window: {file} is drawn, searched and closed again from Find under the app's policy (ux-142)"
+                ),
+                &format!("office.html?file={file}"),
+                include_str!("shell_ui/office.init.js"),
+                include_str!("shell_ui/office.js"),
+            );
+        }
         let wide = loaded(&wide_message(), false, "block");
         check(
             handle,

@@ -79,6 +79,9 @@ enum Ask {
     Spills {
         sheet: String,
     },
+    Links {
+        sheet: String,
+    },
     Region {
         sheet: String,
         row: u32,
@@ -380,6 +383,21 @@ struct Tabs {
     active_tab: usize,
 }
 
+/// Cell links read of one sheet; those after it are shown as text.
+const MAX_LINKS: usize = 20_000;
+
+/// A link over a block of cells, from 0: a web address or a place in the file.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    row: u32,
+    col: u32,
+    last_row: u32,
+    last_col: u32,
+    url: Option<String>,
+    location: Option<String>,
+}
+
 /// A large sheet is first answered from its head; this is the rest.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,6 +533,7 @@ impl Reader {
                 json(&())
             }
             Ask::Spills { sheet } => json(&s.spill_ranges(t, &sheet)?),
+            Ask::Links { sheet } => json(&self.links(&sheet)?),
             Ask::Region { sheet, row, col } => json(&self.region(&sheet, row, col)?),
             Ask::Stats {
                 sheet,
@@ -612,6 +631,28 @@ impl Reader {
                 json(&s.slide_format(t, &at, (from, to))?)
             }
         }
+    }
+
+    /// The links of a sheet's cells, in the order of the file.
+    fn links(&self, sheet: &str) -> Result<Vec<Link>, Failure> {
+        let workbook = self.session.workbook(&self.file)?;
+        let sheet = workbook
+            .sheet(sheet)
+            .map_err(|e| Failure::invalid("no_sheet", e.to_string()))?;
+        let link = |h: &amba_office::xlsx::view::Hyperlink| Link {
+            row: h.range.first_row,
+            col: h.range.first_col,
+            last_row: h.range.last_row,
+            last_col: h.range.last_col,
+            url: h.url.clone(),
+            location: h.location.clone(),
+        };
+        Ok(sheet
+            .hyperlinks()
+            .iter()
+            .take(MAX_LINKS)
+            .map(link)
+            .collect())
     }
 
     fn tabs(&self) -> Result<Tabs, Failure> {

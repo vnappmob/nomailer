@@ -1,5 +1,6 @@
 import { defineConfig, type ProxyOptions } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import vue from "@vitejs/plugin-vue";
 
 // The config runs in Node.js; the UI's type settings do not include Node's
 // globals, so the environment is read through `globalThis`.
@@ -46,7 +47,9 @@ export default defineConfig(({ mode }) => {
   const web = mode === "web";
   const e2e = mode === "e2e";
   return {
-    plugins: [svelte()],
+    // Vue only for the window of Office files (`office/`, card ux-142): its
+    // packages are Vue components. The other pages never load it.
+    plugins: [svelte(), vue()],
     // The server whose sign-in page the web build uses: in development the
     // one behind the proxy, in production (empty) the one serving the page.
     define: {
@@ -57,10 +60,15 @@ export default defineConfig(({ mode }) => {
       // Paths starting with "/" are relative to the UI's root folder.
       alias: {
         $shell: web ? "/src/bridge/web.ts" : e2e ? "/src/bridge/stub.ts" : "/src/bridge/native.ts",
+        // The bridge of the window of Office files, which has one of its own.
+        $office: e2e ? "/office/shell/stub.ts" : "/office/shell/native.ts",
         // Produced by scripts/build-web.sh; not committed.
         "nomailer-wasm": "/wasm-pkg/nomailer_wasm.js",
       },
     },
+    // This package ships its sources; bundled beforehand, some of its modules
+    // would exist twice in the development server.
+    optimizeDeps: { exclude: ["amba-office-vue"] },
     // The desktop shell loads the UI from a fixed port in development; the
     // server listens on the loopback interface only.
     server: {
@@ -71,6 +79,11 @@ export default defineConfig(({ mode }) => {
       host: web ? "127.0.0.1" : "localhost",
       proxy: web ? jmapProxy() : undefined,
     },
-    build: { target: "es2022", outDir: web ? "dist-web" : e2e ? "dist-e2e" : "dist" },
+    build: {
+      target: "es2022",
+      outDir: web ? "dist-web" : e2e ? "dist-e2e" : "dist",
+      // The web client has no reader for Office files.
+      rollupOptions: web ? {} : { input: ["index.html", "office.html"] },
+    },
   };
 });

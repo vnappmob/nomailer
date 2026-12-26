@@ -95,6 +95,22 @@ impl Attachment {
     }
 }
 
+impl Source {
+    /// Where the message of the file is, as far as links are concerned.
+    fn placement(&self, app: &App) -> Result<nomailer_core::links::Placement, String> {
+        match self {
+            Source::Mail(Attachment::Message { email_id, .. }) => {
+                crate::mail::link_placement(app, nomailer_core::model::EmailId(*email_id))
+            }
+            Source::Mail(Attachment::Draft { .. }) => Ok(nomailer_core::links::Placement {
+                junk: false,
+                own: true,
+            }),
+            _ => Ok(nomailer_core::links::Placement::default()),
+        }
+    }
+}
+
 fn of_message(raw: &[u8], index: usize) -> Result<(String, Vec<u8>), String> {
     let (info, bytes) =
         nomailer_core::attachment::extract(raw, index).ok_or("The attachment no longer exists.")?;
@@ -400,6 +416,25 @@ pub async fn office_save(window: WebviewWindow, open: bool) -> Result<Option<Str
         let (copy, name) = copy_of(window.app_handle(), window.label()).map_err(|e| e.message)?;
         let bytes = std::fs::read(&copy.file).map_err(|e| format!("Cannot read the file: {e}"))?;
         crate::files::save_or_open_bytes(&name, &bytes, open, window.label())
+    })
+    .await
+}
+
+/// What the core says of a link of the file with the text of its cell: the page shows where it
+/// goes, and asks before a suspicious one opens (card ux-101, D97). `None` for what is not a web
+/// address. A file from Junk asks for every link, as its message does.
+#[tauri::command]
+pub async fn office_link(
+    window: WebviewWindow,
+    offices: State<'_, Offices>,
+    url: String,
+    text: String,
+) -> Result<Option<crate::commands::LinkDto>, String> {
+    let (source, _, _) = own(&offices, window.label())?;
+    let handle = window.app_handle().clone();
+    blocking(move || {
+        let place = source.placement(&handle.state::<Arc<App>>())?;
+        Ok(nomailer_core::links::classify(&url, &[&text], place).map(Into::into))
     })
     .await
 }

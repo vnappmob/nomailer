@@ -49,6 +49,7 @@ test("stored values are read back, unknown values fall back", () => {
     commentMark: false,
     commentName: "",
     commentColour: "#0070c0",
+    officeFiles: "nomailer",
   });
   s.setItem(KEYS.theme, "purple");
   assert.equal(loadPrefs(() => s).theme, "system");

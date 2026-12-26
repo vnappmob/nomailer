@@ -2293,6 +2293,18 @@ fn placement(
     Ok(place)
 }
 
+/// Where a message is, as far as links are concerned (cards ux-101, ux-142).
+pub(crate) fn link_placement(
+    app: &App,
+    email: EmailId,
+) -> Result<nomailer_core::links::Placement, String> {
+    let place = placement(&app.store, email).map_err(|e| store_error(&e))?;
+    Ok(nomailer_core::links::Placement {
+        junk: place.junk,
+        own: place.own,
+    })
+}
+
 /// Whether the composer may load the remote pictures of a draft's original
 /// (card ux-134, D115): the decision of D52 for the message the draft
 /// answers or forwards, taken again every time the draft is opened. False

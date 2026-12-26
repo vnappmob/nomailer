@@ -240,3 +240,63 @@ fn shown(reader: &Reader) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The end-to-end tests of the window answer from recordings (`ui/e2e/office/record.mjs`). The
+/// reader must still know every question in them and answer in the same shape; an update of the
+/// engine that changes one of them means recording again.
+#[test]
+fn the_recorded_answers_are_still_those_of_the_reader() {
+    fn shape(value: &Value) -> Vec<String> {
+        match value {
+            Value::Object(fields) => fields.keys().cloned().collect(),
+            Value::Array(items) => items.first().map(shape).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+    /// The version of the file as an answer names it: it holds the time the file was written.
+    fn version(answers: &serde_json::Map<String, Value>) -> Option<String> {
+        let asked = answers.keys().find(|k| k.contains("\"version\":\""))?;
+        let rest = asked.split_once("\"version\":\"")?.1;
+        Some(rest.split_once('"')?.0.to_owned())
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/e2e/office");
+    let mut questions = 0;
+    for name in [
+        "warehouse-budget-2027.xlsx",
+        "contract-draft-v3.docx",
+        "q4-vendor-review.pptx",
+    ] {
+        let text = std::fs::read_to_string(folder.join(format!("{name}.json"))).unwrap();
+        let recorded: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap();
+        let reader = start(&folder.join(name), LIMIT);
+        asked(&reader, "open", Value::Null).unwrap();
+        let mut now: Option<String> = None;
+        // What gives the version comes first.
+        let mut keys: Vec<&String> = recorded.keys().filter(|k| *k != "open {}").collect();
+        keys.sort_by_key(|k| !k.contains("ayout "));
+        for key in keys {
+            let (method, args) = key.split_once(' ').unwrap();
+            let args = match (version(&recorded), &now) {
+                (Some(old), Some(new)) => args.replace(&old, new),
+                _ => args.to_owned(),
+            };
+            let args = match args.as_str() {
+                "{}" => Value::Null,
+                args => serde_json::from_str(args).unwrap(),
+            };
+            let answer =
+                asked(&reader, method, args).unwrap_or_else(|why| panic!("{name}: {key}: {why}"));
+            if let Some(v) = answer.get("fileVersion").and_then(Value::as_str) {
+                now = Some(v.to_owned());
+            }
+            if method != "fontFaces" {
+                match recorded[key].get("json") {
+                    Some(json) => assert_eq!(shape(&answer), shape(json), "{name}: {key}"),
+                    None => assert!(answer.as_u64() > Some(0), "{name}: {key}"),
+                }
+            }
+            questions += 1;
+        }
+    }
+    assert!(questions > 40);
+}
