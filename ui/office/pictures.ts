@@ -96,12 +96,14 @@ function shrink(p: Picture, px: number): void {
   resize(copy, 0, 0);
 }
 
-/** Milliseconds between two pictures for each million pixels of the first. */
+/** Milliseconds between two pictures for each million pixels of the first, from `LARGE` on. */
 const PAUSE_MS = 3;
+/** More pixels than most photos have, so that a page of photos waits for nothing. */
+const LARGE = 25 * MP;
 
 /**
  * One at a time: each takes the memory of the whole picture for a moment, and the web view gives it
- * back a moment after that, so the next one waits for as long.
+ * back a little later, so the next one waits after a large one.
  */
 let last: Promise<unknown> = Promise.resolve();
 let decoded = 0;
@@ -110,9 +112,9 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
   last = done
     .catch(() => {})
     .then(() => {
-      const pause = (decoded / MP) * PAUSE_MS;
+      const pause = decoded < LARGE ? 0 : (decoded / MP) * PAUSE_MS;
       decoded = 0;
-      return pause < 10 ? undefined : new Promise((next) => setTimeout(next, pause));
+      return pause ? new Promise((next) => setTimeout(next, pause)) : undefined;
     });
   return done;
 }
