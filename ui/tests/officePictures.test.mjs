@@ -1,5 +1,6 @@
 // How large the pictures of an Office file say they are, before anything decodes them (card ux-142).
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { pictureSize } from "../office/pictureSize.ts";
 
@@ -47,4 +48,11 @@ test("what does not say its size is not drawn", () => {
   none(bytes([1, 0, 0, 0], u32(108, true)));
   none(bytes(text("II"), u16(42, true), u32(8, true), u16(0, true), u32(8, true)));
   none(new Uint8Array(3));
+});
+
+// `ui/office/pictures.ts` takes the place of this global function. An update of the package that
+// decodes pictures another way fails here.
+test("the package decodes pictures with createImageBitmap", async () => {
+  const paint = await readFile(new URL("../node_modules/amba-office-render/dist/paint.js", import.meta.url), "utf8");
+  assert.match(paint, /=> createImageBitmap\(new Blob\(/);
 });
