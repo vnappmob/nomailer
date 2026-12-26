@@ -9,6 +9,7 @@
 //! The questions are [`Ask`], and all of them are reads. The session gets no
 //! revision store either, without which it refuses to write.
 
+use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -493,6 +494,9 @@ struct Reader {
     session: Session,
     /// The file passed [`check`].
     open: OnceLock<()>,
+    /// The zoom that sheets open at, in percent, from their layouts. To ask the workbook would
+    /// wait for the whole sheet.
+    zooms: Mutex<HashMap<String, u32>>,
 }
 
 impl Reader {
@@ -507,6 +511,7 @@ impl Reader {
             file: Target::without_revisions(path),
             session: Session::new(ports, limits),
             open: OnceLock::new(),
+            zooms: Mutex::default(),
         }
     }
 
@@ -543,7 +548,15 @@ impl Reader {
                 Err(Failure::invalid("not_open", "the file was not checked"))
             }
             Ask::Tabs => json(&self.tabs()?),
-            Ask::Layout { sheet } => json(&s.layout(t, sheet.as_deref().into())?),
+            Ask::Layout { sheet } => {
+                let info = s.layout(t, sheet.as_deref().into())?;
+                if let (Some(sheet), Some(zoom), Ok(mut zooms)) =
+                    (sheet, info.layout.zoom, self.zooms.lock())
+                {
+                    zooms.insert(sheet, zoom);
+                }
+                json(&info)
+            }
             Ask::Tile {
                 sheet,
                 area,
@@ -739,10 +752,7 @@ impl Reader {
             }
             read => read?,
         };
-        let opens_at = || {
-            let workbook = self.session.workbook(&self.file).ok()?;
-            workbook.sheet(sheet?).ok()?.zoom()
-        };
+        let opens_at = || self.zooms.lock().ok()?.get(sheet?).copied();
         fitted(tile, || {
             opens_at().map_or(1.0, |zoom| f64::from(zoom) / 100.0)
         })

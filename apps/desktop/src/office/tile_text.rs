@@ -12,10 +12,10 @@ use amba_office::xlsx::tile_codec::{
     KIND_NUMBER, KIND_TEXT, STYLE_LEN,
 };
 
-/// Pixels of a tile for each character. A character of the smallest readable text takes 30.
-const PIXELS: f64 = 8.0;
+/// Pixels of a tile for each character. One of the smallest readable text takes about 30.
+const PIXELS: f64 = 16.0;
 /// The most characters of a tile, however large its cells are, and the fewest.
-const MOST: usize = 256 << 10;
+const MOST: usize = 128 << 10;
 const FEWEST: usize = 2 << 10;
 /// What a cut text ends with.
 const CUT: &str = "\u{2026}";

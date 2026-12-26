@@ -50,6 +50,39 @@ impl Drop for Dir {
     }
 }
 
+/// A workbook of one sheet with `rows` rows of texts.
+fn workbook(rows: usize) -> Vec<u8> {
+    let mut sheet = String::from("<worksheet><sheetData>");
+    for n in 1..=rows {
+        sheet.push_str("<row>");
+        for c in 0..8 {
+            sheet.push_str(&format!(
+                r#"<c t="inlineStr"><is><t>Delivery {n} of round {c}, on time</t></is></c>"#
+            ));
+        }
+        sheet.push_str("</row>");
+    }
+    sheet.push_str("</sheetData></worksheet>");
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = |target: &str, what: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="{kind}/{what}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let book = format!(
+        r#"<workbook xmlns:r="{kind}"><sheets><sheet name="A" sheetId="1" r:id="r"/></sheets></workbook>"#
+    );
+    stored(&[
+        ("_rels/.rels", &rels("xl/workbook.xml", "officeDocument")),
+        ("xl/workbook.xml", &book),
+        (
+            "xl/_rels/workbook.xml.rels",
+            &rels("sheet.xml", "worksheet"),
+        ),
+        ("xl/sheet.xml", &sheet),
+    ])
+}
+
 /// A document of plain paragraphs whose text part is about `bytes` long.
 fn document(bytes: usize) -> Vec<u8> {
     let mut body = format!(r#"<w:document xmlns:w="{W}"><w:body>"#);
@@ -63,13 +96,17 @@ fn document(bytes: usize) -> Vec<u8> {
     body.push_str("</w:body></w:document>");
     let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, text) in [
+    stored(&[
         ("[Content_Types].xml", types),
         ("_rels/.rels", rels),
         ("word/document.xml", &body),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
+    ])
+}
+
+fn stored(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
@@ -214,6 +251,27 @@ fn a_reader_that_cannot_be_shut_in_reads_nothing() {
         asked(&reader, "open", Value::Null).unwrap_err(),
         "reader_stopped"
     );
+}
+
+/// The first cells of a large sheet do not wait for the rest of it.
+#[test]
+fn the_first_cells_come_before_the_whole_sheet_is_read() {
+    let dir = Dir::new("head");
+    let file = dir.file("file.xlsx", &workbook(60_000));
+    let (tell, told) = std::sync::mpsc::channel();
+    let program = Path::new(env!("CARGO_BIN_EXE_nomailer-desktop"));
+    let reader = Reader::start(program, &file, LIMIT, move |_| {
+        let _ = tell.send(());
+    })
+    .unwrap();
+    asked(&reader, "open", Value::Null).unwrap();
+    let layout = asked(&reader, "layout", json!({ "sheet": "A" })).unwrap();
+    assert_eq!(layout["complete"], false);
+    let area = json!({ "row": 0, "col": 0, "rows": 64, "cols": 16 });
+    let tile = json!({ "sheet": "A", "area": area, "locale": "en-US" });
+    asked(&reader, "tile", tile).unwrap();
+    assert!(told.try_recv().is_err(), "the whole sheet was waited for");
+    told.recv_timeout(Duration::from_secs(60)).unwrap();
 }
 
 #[test]
