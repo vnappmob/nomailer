@@ -34,7 +34,7 @@ use super::check::{MAX_FILE_BYTES, check};
 use super::failure::Failure;
 use super::host::ARGUMENT;
 use super::sandbox;
-use super::tile_text::{Sheet, fitted};
+use super::tile_text::{Sheet, fitted, tame};
 use super::wire::{self, Kind};
 
 /// Questions answered at the same time.
@@ -550,7 +550,8 @@ impl Reader {
             }
             Ask::Tabs => json(&self.tabs()?),
             Ask::Layout { sheet } => {
-                let info = s.layout(t, sheet.as_deref().into())?;
+                let mut info = s.layout(t, sheet.as_deref().into())?;
+                tame(&mut info.layout);
                 if let (Some(sheet), Ok(mut sheets)) = (sheet, self.sheets.lock()) {
                     sheets.insert(sheet, Arc::new(Sheet::from(&info.layout)));
                 }

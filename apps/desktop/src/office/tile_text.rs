@@ -9,6 +9,9 @@
 //! full. How much that makes is estimated from the width of the cell, the columns beyond the tile
 //! included, and the cells that ask for most show their text once.
 //!
+//! Sizes come from the file, which may name any number. Those the page works with are brought to
+//! what a workbook can have, in the tiles and in the layout of the sheet.
+//!
 //! The format is that of `amba_office::xlsx::tile_codec`.
 
 use std::collections::HashMap;
@@ -18,6 +21,7 @@ use amba_office::xlsx::tile_codec::{
     KIND_NUMBER, KIND_TEXT, STYLE_LEN,
 };
 use amba_office::xlsx::view::SheetLayout;
+use unicode_normalization::char::is_combining_mark;
 
 /// Pixels of a tile for each character. One of the smallest readable text takes about 30.
 const PIXELS: f64 = 16.0;
@@ -49,9 +53,59 @@ const SHRINKS_AT: usize = 11;
 const SHRINKS: u8 = 2;
 const SMALLEST: f64 = 1.0;
 
+/// The sizes of fonts and heights of rows there can be, in points, what a font that says none has,
+/// and where a style has the size.
+const FONTS: (f64, f64) = (1.0, 409.0);
+const FONT: f64 = 11.0;
+const FONT_AT: usize = 4;
+const TALLEST: f64 = 409.5;
+/// The pixels of a digit in the font of the workbook, and what it has in the usual one.
+const DIGITS: (f64, f64) = (1.0, 512.0);
+const DIGIT: f64 = 7.0;
+/// Percent.
+const ZOOMS: (u32, u32) = (10, 400);
+
 /// The widest column there can be, in characters, and the last one.
 const WIDEST: f64 = 255.0;
 const LAST_COL: u32 = 16_383;
+
+/// The size of a font as a workbook can have it.
+fn font_size(points: f64) -> f64 {
+    if points.is_finite() && points > 0.0 {
+        points.clamp(FONTS.0, FONTS.1)
+    } else {
+        FONT
+    }
+}
+
+/// The layout with every size as a workbook can have it.
+pub fn tame(layout: &mut SheetLayout) {
+    let within = |size: f64, most: f64| {
+        if size.is_nan() {
+            0.0
+        } else {
+            size.clamp(0.0, most)
+        }
+    };
+    layout.default_row_height = within(layout.default_row_height, TALLEST);
+    layout.default_col_width = within(layout.default_col_width, WIDEST);
+    for row in &mut layout.rows {
+        row.size = within(row.size, TALLEST);
+    }
+    for col in &mut layout.cols {
+        col.size = within(col.size, WIDEST);
+    }
+    let digit = layout.max_digit_width;
+    layout.max_digit_width = if digit.is_finite() && digit > 0.0 {
+        digit.clamp(DIGITS.0, DIGITS.1)
+    } else {
+        DIGIT
+    };
+    // The widest column, with room for how the pixels of a width are rounded.
+    let widest = (WIDEST + 1.0) * layout.max_digit_width;
+    layout.default_col_width_px = layout.default_col_width_px.min(widest as u32);
+    layout.zoom = layout.zoom.map(|zoom| zoom.clamp(ZOOMS.0, ZOOMS.1));
+}
 
 /// What a tile does not say of its sheet.
 pub struct Sheet {
@@ -69,7 +123,7 @@ impl Default for Sheet {
     fn default() -> Sheet {
         Sheet {
             zoom: 1.0,
-            digit: 7.0,
+            digit: DIGIT,
             col: WIDEST,
             cols: Vec::new(),
         }
@@ -375,9 +429,10 @@ impl Tile<'_> {
     fn filled(&self, cell: &Cell, sheet: &Sheet) -> Option<f64> {
         let style = self.style(cell)?;
         let text = std::str::from_utf8(self.strings.get(cell.text)?).ok()?;
-        let points = f64::from(f32::from_le_bytes(style.get(4..8)?.try_into().ok()?));
-        let mut points = if points > 0.0 { points } else { 11.0 };
+        let mut points = font_size(size_of(style)?);
         let count = match cell.filler {
+            // It belongs to the character before it, and more of them make one character still.
+            Some((c, _)) if is_combining_mark(c) => return Some(f64::INFINITY),
             // The page fills with the character even where the style asks for the text.
             Some((c, _)) => c.len_utf16(),
             None if style.get(ALIGN_AT) == Some(&ALIGN_FILL) => {
@@ -392,6 +447,26 @@ impl Tile<'_> {
         let least = points * 4.0 / 3.0 * LEAST;
         Some((self.width(cell, sheet) / least).max(count as f64))
     }
+}
+
+/// The size of the font of a style, as the file says it.
+fn size_of(style: &[u8; STYLE_LEN]) -> Option<f64> {
+    let bytes = style.get(FONT_AT..)?.first_chunk::<4>()?;
+    Some(f64::from(f32::from_le_bytes(*bytes)))
+}
+
+/// The styles with every size of a font as a workbook can have it.
+fn tamed_styles(styles: &[u8]) -> Vec<u8> {
+    let mut out = styles.to_vec();
+    for style in out.as_chunks_mut::<STYLE_LEN>().0 {
+        let Some(size) = size_of(style) else { continue };
+        if let Some(at) = style.get_mut(FONT_AT..FONT_AT + 4)
+            && font_size(size) != size
+        {
+            at.copy_from_slice(&(font_size(size) as f32).to_le_bytes());
+        }
+    }
+    out
 }
 
 /// Appends the strings of the tile, those of cells no longer than `cap`.
@@ -417,12 +492,18 @@ fn write_strings(tile: &Tile<'_>, cap: usize, out: &mut Vec<u8>) -> Option<()> {
 
 /// Appends the styles and the cells of the tile, without what fills the cells `once`. Those get
 /// styles of their own, since other cells may share the ones they have.
-fn write_cells(bytes: &[u8], tile: &Tile<'_>, once: &[&Cell], out: &mut Vec<u8>) -> Option<()> {
-    let count = tile.styles.len() / STYLE_LEN;
+fn write_cells(
+    bytes: &[u8],
+    tile: &Tile<'_>,
+    styles: &[u8],
+    once: &[&Cell],
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    let count = styles.len() / STYLE_LEN;
     let mut own: HashMap<usize, u16> = HashMap::new();
     let mut added = Vec::new();
     for cell in once {
-        let mut style = *tile.style(cell)?;
+        let mut style = *styles.as_chunks::<STYLE_LEN>().0.get(cell.style)?;
         if style.get(ALIGN_AT) == Some(&ALIGN_FILL) && !own.contains_key(&cell.style) {
             *style.get_mut(ALIGN_AT)? = ALIGN_LEFT;
             own.insert(cell.style, u16::try_from(count + own.len()).ok()?);
@@ -431,7 +512,7 @@ fn write_cells(bytes: &[u8], tile: &Tile<'_>, once: &[&Cell], out: &mut Vec<u8>)
     }
     let count = u32::try_from(count + own.len()).ok()?;
     out.extend_from_slice(&count.to_le_bytes());
-    out.extend_from_slice(tile.styles);
+    out.extend_from_slice(styles);
     out.extend_from_slice(&added);
     let mut from = tile.cells_at;
     for cell in once {
@@ -452,8 +533,8 @@ fn write_cells(bytes: &[u8], tile: &Tile<'_>, once: &[&Cell], out: &mut Vec<u8>)
     Some(())
 }
 
-/// The tile with its longest texts cut to what there is room for, and without what fills the
-/// cells that would take too much of it; `None` when `bytes` is not a tile.
+/// The tile with its longest texts cut to what there is room for, without what fills the cells that
+/// would take too much of it, and with sizes of fonts as a workbook can have them; `None` when `bytes` is not a tile.
 pub fn fitted(bytes: Vec<u8>, sheet: &Sheet) -> Option<Vec<u8>> {
     let tile = read(&bytes, sheet)?;
     let zoom = sheet.zoom.min(1.0);
@@ -461,12 +542,13 @@ pub fn fitted(bytes: Vec<u8>, sheet: &Sheet) -> Option<Vec<u8>> {
     let room = room.max(tile.shown * EACH).clamp(FEWEST, MOST);
     let cap = longest(&tile.texts, room);
     let once = tile.overfilled(sheet);
-    if cap.is_none() && once.is_empty() {
+    let styles = tamed_styles(tile.styles);
+    if cap.is_none() && once.is_empty() && styles == tile.styles {
         return Some(bytes);
     }
     let mut out = bytes.get(..HEADER_LEN)?.to_vec();
     write_strings(&tile, cap.unwrap_or(usize::MAX), &mut out)?;
-    write_cells(&bytes, &tile, &once, &mut out)?;
+    write_cells(&bytes, &tile, &styles, &once, &mut out)?;
     out.extend_from_slice(bytes.get(tile.cells_end..)?);
     Some(out)
 }
@@ -487,9 +569,25 @@ mod tests {
     }
 
     fn tile_and_sheet(before: &str, rows: &str, after: &str) -> (Vec<u8>, Sheet) {
+        tile_of(STYLES, before, rows, after)
+    }
+
+    fn layout_of(before: &str, rows: &str) -> SheetLayout {
+        sheet_layout(&book(STYLES, before, rows, "").sheet("A").unwrap())
+    }
+
+    fn tile_of(styles: &str, before: &str, rows: &str, after: &str) -> (Vec<u8>, Sheet) {
+        let book = book(styles, before, rows, after);
+        let sheet = book.sheet("A").unwrap();
+        let styles = book.style_table(Locale::default()).unwrap();
+        let tile = encode_tile(&sheet, &styles, 0, 0..64, 0..16);
+        (tile, Sheet::from(&sheet_layout(&sheet)))
+    }
+
+    fn book(styles: &str, before: &str, rows: &str, after: &str) -> ViewWorkbook {
         let sheet = format!("<worksheet>{before}<sheetData>{rows}</sheetData>{after}</worksheet>");
         // Format 4 makes a long text of any number.
-        let many = STYLES.replace("LONG", &format!("&quot;{}&quot;0", "x".repeat(240)));
+        let many = styles.replace("LONG", &format!("&quot;{}&quot;0", "x".repeat(240)));
         let book = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="A" sheetId="1" r:id="s"/></sheets></workbook>"#;
         let rels = r#"<Relationships><Relationship Id="s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="sheet.xml"/><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
         let file = package(
@@ -502,11 +600,7 @@ mod tests {
             ],
         );
         let limits = Limits::VIEW.with_max_ratio(u64::MAX);
-        let book = ViewWorkbook::from_bytes_with_limits(file, &limits).unwrap();
-        let sheet = book.sheet("A").unwrap();
-        let styles = book.style_table(Locale::default()).unwrap();
-        let tile = encode_tile(&sheet, &styles, 0, 0..64, 0..16);
-        (tile, Sheet::from(&sheet_layout(&sheet)))
+        ViewWorkbook::from_bytes_with_limits(file, &limits).unwrap()
     }
 
     /// The styles 1, aligned to fill, 2, a format that fills with dots, and 5, that fills after it
@@ -695,6 +789,91 @@ mod tests {
                 "{filled}"
             );
         }
+    }
+
+    #[test]
+    fn a_mark_does_not_fill_a_cell() {
+        for (filler, stays) in [
+            (".", true),
+            ("\u{4e2d}", true),
+            ("\u{301}", false),
+            ("\u{eb1}", false),
+        ] {
+            let styles = STYLES.replace("0*.", &format!("0*{filler}"));
+            let (tile, sheet) = tile_of(&styles, "", r#"<row><c s="2"><v>7</v></c></row>"#, "");
+            let shown = decode_tile(&fitted(tile, &sheet).unwrap()).unwrap();
+            assert_eq!(shown.cells[0].fill.is_some(), stays, "{filler:?}");
+            assert_eq!(shown.cells[0].text.as_deref(), Some("7"));
+        }
+    }
+
+    #[test]
+    fn sizes_are_those_a_workbook_can_have() {
+        for (size, shown) in [
+            ("11", 11.0),
+            ("409", 409.0),
+            ("0.2", 1.0),
+            ("-5", 11.0),
+            ("inf", 11.0),
+            ("NaN", 11.0),
+            ("1e25", 409.0),
+            ("1e300", 11.0),
+        ] {
+            let styles = STYLES.replacen(r#"<sz val="11"/>"#, &format!(r#"<sz val="{size}"/>"#), 1);
+            let row = format!(r#"<row r="1">{}</row>"#, text_cell("A1", 1, "=-"));
+            let (tile, sheet) = tile_of(&styles, "", &row, "");
+            let tile = decode_tile(&fitted(tile, &sheet).unwrap()).unwrap();
+            let size_shown = tile.styles[tile.cells[0].style as usize].font_size;
+            assert!(
+                (f64::from(size_shown) - shown).abs() < 1e-6,
+                "{size}: {size_shown}"
+            );
+        }
+        for size in ["-5", "0", "1e-9", "15", "1e300", "inf", "NaN"] {
+            let before = format!(
+                r#"<sheetViews><sheetView zoomScale="4000000000"/></sheetViews><sheetFormatPr defaultColWidth="{size}" defaultRowHeight="{size}" customHeight="1"/><cols><col min="2" max="3" width="{size}" customWidth="1"/></cols>"#
+            );
+            let row = format!(
+                r#"<row r="1" ht="{size}" customHeight="1">{}</row>"#,
+                text_cell("A1", 1, "=-")
+            );
+            let mut layout = layout_of(&before, &row);
+            tame(&mut layout);
+            let rows = layout
+                .rows
+                .iter()
+                .map(|r| r.size)
+                .chain([layout.default_row_height]);
+            let cols = layout
+                .cols
+                .iter()
+                .map(|c| c.size)
+                .chain([layout.default_col_width]);
+            assert!(
+                rows.into_iter().all(|h| (0.0..=TALLEST).contains(&h)),
+                "{size}"
+            );
+            assert!(
+                cols.into_iter().all(|w| (0.0..=WIDEST).contains(&w)),
+                "{size}"
+            );
+            assert!((1.0..=512.0).contains(&layout.max_digit_width));
+            assert!(layout.default_col_width_px <= 2048);
+            assert!(layout.zoom.is_none_or(|z| (10..=400).contains(&z)));
+        }
+    }
+
+    #[test]
+    fn an_ordinary_layout_stays_as_it_is() {
+        let before = r#"<sheetViews><sheetView zoomScale="85"/></sheetViews><sheetFormatPr defaultColWidth="9.140625" defaultRowHeight="15"/><cols><col min="1" max="1" width="255" customWidth="1"/><col min="2" max="3" width="0" hidden="1"/></cols>"#;
+        let row = format!(
+            r#"<row r="1" ht="409.5" customHeight="1">{}</row>"#,
+            text_cell("A1", 1, "=-")
+        );
+        let layout = layout_of(before, &row);
+        let mut tamed = layout.clone();
+        tame(&mut tamed);
+        assert_eq!(tamed, layout);
     }
 
     #[test]
