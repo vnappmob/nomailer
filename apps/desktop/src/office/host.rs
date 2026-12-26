@@ -27,8 +27,13 @@ const DRAWINGS: [&str; 3] = ["tile", "wordPage", "deckSlide"];
 
 /// `Err` holds a [`Failure`] as JSON.
 type Answer = Result<InvokeResponseBody, String>;
-/// Who waits for the answer to which question; `None` once the reader has gone.
-type Waiting = Mutex<Option<HashMap<u64, oneshot::Sender<Answer>>>>;
+/// Who waits for an answer, and how long it may be.
+struct Asked {
+    tell: oneshot::Sender<Answer>,
+    longest: u32,
+}
+/// The questions without an answer; `None` once the reader has gone.
+type Waiting = Mutex<Option<HashMap<u64, Asked>>>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -244,7 +249,15 @@ impl Reader {
             .name("office-answers".into())
             .spawn(move || {
                 let mut from = BufReader::new(from);
-                while let Ok(Some(frame)) = wire::read(&mut from) {
+                // Nothing is taken that nobody asked for.
+                let longest = |kind, id: u64| match kind {
+                    Kind::Json | Kind::Bytes => lock(&process.waiting)
+                        .as_ref()
+                        .and_then(|w| w.get(&id))
+                        .map_or(0, |asked| asked.longest),
+                    _ => wire::SMALL,
+                };
+                while let Ok(Some(frame)) = wire::read(&mut from, longest) {
                     let text = |bytes| String::from_utf8(bytes).unwrap_or_default();
                     let answer = match frame.kind {
                         Kind::Json => Ok(InvokeResponseBody::Json(text(frame.payload))),
@@ -260,7 +273,7 @@ impl Reader {
                         .as_mut()
                         .and_then(|w| w.remove(&frame.id));
                     if let Some(asked) = asked {
-                        let _ = asked.send(answer);
+                        let _ = asked.tell.send(answer);
                     }
                 }
                 process.has_gone();
@@ -305,7 +318,13 @@ impl Reader {
         };
         let (tell, answer) = oneshot::channel();
         match lock(&process.waiting).as_mut() {
-            Some(waiting) => waiting.insert(id, tell),
+            Some(waiting) => waiting.insert(
+                id,
+                Asked {
+                    tell,
+                    longest: wire::longest(method),
+                },
+            ),
             None => return Err(process.gone()),
         };
         process.news.notify_all();

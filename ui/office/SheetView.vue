@@ -26,6 +26,10 @@ Object.assign(LIGHT_PALETTE, {
 });
 
 const sheets = ref<SheetTab[]>([]);
+/** Of every sheet, also those without a tab. */
+let names: string[] = [];
+/** The sheets that are shown up to a point only. */
+const cutSheets = shallowRef<string[]>([]);
 const menu = shallowRef<SheetMenuRequest | null>(null);
 const fail = (e: unknown) => emit("failed", isFailure(e) ? e : { kind: "failed", code: "internal", message: String(e) });
 
@@ -70,7 +74,14 @@ const shell = useSheetShell<SheetTab>({
               },
             }
           : null,
-      onSheetComplete: (cb) => host.onSheetComplete(cb),
+      onSheetComplete: (cb) =>
+        host.onSheetComplete(async ({ sheetIndex, fileVersion, error }) => {
+          const sheet = names[sheetIndex];
+          const whole = error || !sheet ? null : await read<SheetLayoutData>("layout", { sheet }).catch(() => null);
+          // The head stays, which is then all there is to see of this sheet.
+          if (!whole && sheet) cutSheets.value = [...cutSheets.value, sheet];
+          cb({ sheetIndex, fileVersion, layout: whole, error });
+        }),
       fonts: { preload: preloadFonts, onLoaded: onFontsLoaded, request: requestFonts },
     },
     zoom: { key: () => "file", load: () => null, save: () => {} },
@@ -225,6 +236,7 @@ const spoken = {
 onMounted(async () => {
   try {
     const list = await read<{ sheets: SheetTab[]; activeTab: number }>("tabs");
+    names = list.sheets.map((s) => s.name);
     // Hidden sheets have no tab, and a sheet that is only a chart cannot be drawn yet.
     const usable = list.sheets.filter((s) => s.state === "visible" && !s.chart);
     if (!usable.length) return fail({ kind: "failed", code: "unsupported", message: "no sheet to show" });
@@ -287,7 +299,7 @@ defineExpose({
   closeFind: () => find.close(),
   focus: () => shell.focusGrid(),
   place: "",
-  cut: false,
+  cut: computed(() => cutSheets.value.includes(shell.currentSheet.value?.name ?? "")),
   note: "",
   sheets: computed(() => sheets.value.map((s) => s.name)),
   sheet: computed(() => shell.activeSheetIndex.value),

@@ -4,10 +4,13 @@
  *
  * `&live=<address>` asks a reader behind that address instead, `&fails=<code>` refuses to open the
  * file, `&failsAt=<method>` refuses that one question, `&macros` and `&simplified` say so of the
- * file, `&cut` says it is longer than what is shown, `&slow=<ms>` waits before it opens. What the page asked for is in `window.__office`.
+ * file, `&cut` says it is longer than what is shown, `&slow=<ms>` waits before it opens.
+ * `&head=<rows>` answers a sheet with its first rows and says a moment later that the rest was read,
+ * which with `&cut` is more than is shown. `&bare` puts a link on the empty cell B19. What the page
+ * asked for is in `window.__office`.
  */
 import type { MessageLink } from "../../src/bridge/types";
-import type { OfficeShell, Opened } from "./types";
+import type { OfficeShell, Opened, SheetRead } from "./types";
 
 interface Answer {
   json?: unknown;
@@ -33,6 +36,17 @@ function key(method: string, args: Record<string, unknown> = {}) {
   return `${method} ${plain}`;
 }
 
+let sheetRead: (e: SheetRead) => void = () => {};
+const heads = new Set<string>();
+/** The first rows of a sheet, the first time it is asked for. */
+function head(whole: { sheetIndex: number; fileVersion: string }, sheet: string): unknown {
+  if (heads.has(sheet)) return params.has("cut") ? fail("too_large") : whole;
+  heads.add(sheet);
+  setTimeout(() => sheetRead({ sheetIndex: whole.sheetIndex, fileVersion: whole.fileVersion, error: null }), 300);
+  const rows = Number(params.get("head"));
+  return { ...whole, complete: false, rowsRead: rows, lastRow: rows - 1 };
+}
+
 async function answer(method: string, args?: Record<string, unknown>): Promise<unknown> {
   if (say.failsAt === method) return fail("corrupt");
   if (method === "findCancel") return null;
@@ -50,6 +64,8 @@ async function answer(method: string, args?: Record<string, unknown>): Promise<u
   if (found.bytes === undefined) {
     const json = structuredClone(found.json);
     if (params.has("cut") && (method === "deckLayout" || method === "wordLayout")) Object.assign(json as object, { truncated: true });
+    if (params.has("head") && method === "layout") return head(json as never, String(args?.sheet));
+    if (params.has("bare") && method === "links") (json as unknown[]).push({ row: 18, col: 1, lastRow: 18, lastCol: 3, url: "https://harbor.example/other", location: null });
     return json;
   }
   return Uint8Array.from(atob(found.bytes), (c) => c.charCodeAt(0)).buffer;
@@ -85,5 +101,8 @@ export const shell: OfficeShell = {
     asked.push("close");
     return Promise.resolve();
   },
-  onSheetComplete: () => Promise.resolve(() => {}),
+  onSheetComplete(done) {
+    sheetRead = done;
+    return Promise.resolve(() => {});
+  },
 };

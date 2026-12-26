@@ -14,6 +14,7 @@ mod failure;
 mod host;
 mod memory;
 pub mod reader;
+mod tile_text;
 mod wire;
 
 use std::collections::HashMap;
@@ -22,6 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nomailer_core::attachment::safe_file_name;
+use nomailer_core::links::Placement;
+use nomailer_core::model::EmailId;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeResponseBody, Response};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -40,6 +43,9 @@ const PREFIX: &str = "office-";
 /// Sent to a window when the rest of a large sheet was read.
 const SHEET_COMPLETE: &str = "office-sheet-complete";
 const MIN: (f64, f64) = (480.0, 400.0);
+/// How often the page of a window that ended is loaded again.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const RELOADS: u8 = 2;
 
 /// An attachment, as the page that shows its chip names it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -76,7 +82,7 @@ impl Attachment {
         let app = handle.state::<Arc<App>>();
         match self {
             Attachment::Message { email_id, index } => {
-                let id = nomailer_core::model::EmailId(*email_id);
+                let id = EmailId(*email_id);
                 let raw = tauri::async_runtime::block_on(crate::mail::raw(&app, id))?;
                 of_message(&raw, *index)
             }
@@ -96,17 +102,12 @@ impl Attachment {
 }
 
 impl Source {
-    /// Where the message of the file is, as far as links are concerned.
-    fn placement(&self, app: &App) -> Result<nomailer_core::links::Placement, String> {
+    /// The stored message whose place says how careful a link of the file has to be. None for a
+    /// file of a draft: what is forwarded is somebody else's, so it is treated as received.
+    fn message(&self) -> Option<EmailId> {
         match self {
-            Source::Mail(Attachment::Message { email_id, .. }) => {
-                crate::mail::link_placement(app, nomailer_core::model::EmailId(*email_id))
-            }
-            Source::Mail(Attachment::Draft { .. }) => Ok(nomailer_core::links::Placement {
-                junk: false,
-                own: true,
-            }),
-            _ => Ok(nomailer_core::links::Placement::default()),
+            Source::Mail(Attachment::Message { email_id, .. }) => Some(EmailId(*email_id)),
+            _ => None,
         }
     }
 }
@@ -134,6 +135,8 @@ struct Shown {
     /// Kept while the window is open, so that Save works when the message is gone.
     copy: Option<Arc<Copy>>,
     reader: Option<Arc<Reader>>,
+    /// How often the process of its page ended by itself.
+    ended: u8,
 }
 
 /// The open windows, by label.
@@ -153,6 +156,28 @@ impl Offices {
     pub fn close_all(&self) {
         let shown = std::mem::take(&mut *self.lock());
         drop(shown);
+    }
+
+    /// Notes that the page of a window ended by itself, which stops its reader. Whether the page
+    /// may load again: it then says why the file is not shown, and is not loaded for ever.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn page_ended(&self, label: &str) -> bool {
+        let mut shown = self.lock();
+        let Some(own) = shown.get_mut(label) else {
+            return false;
+        };
+        own.ended = own.ended.saturating_add(1);
+        let (reader, again) = (own.reader.take(), own.ended <= RELOADS);
+        drop(shown);
+        // Not here: this is the main thread, and the process is waited for.
+        std::thread::spawn(move || drop(reader));
+        again
+    }
+
+    /// The reason a window shows no file any more after its page ended.
+    fn refused(&self, label: &str) -> Option<Failure> {
+        let ended = self.lock().get(label)?.ended > 0;
+        ended.then(|| Failure::failed("memory", "the page of the file has ended"))
     }
 
     #[cfg(feature = "office-measure")]
@@ -232,6 +257,7 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
                 source,
                 copy: None,
                 reader: None,
+                ended: 0,
             },
         );
         label
@@ -264,6 +290,18 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
         }
     });
     Ok(label)
+}
+
+/// The process of a page has ended, most likely because it needed too much memory. A window of the
+/// app loads its page again, as Tauri does when nobody asks; the window of an Office file does not
+/// read the file again, which would only end the same way.
+#[cfg(target_os = "macos")]
+pub fn on_page_ended(webview: &tauri::Webview) {
+    let label = webview.label();
+    let again = !label.starts_with(PREFIX) || webview.state::<Offices>().page_ended(label);
+    if again {
+        let _ = webview.reload();
+    }
 }
 
 /// Opens an attachment in a window that shows it. `name` is the name on its chip; it chooses the
@@ -341,6 +379,9 @@ pub async fn office_open(
     offices: State<'_, Offices>,
 ) -> Result<Opened, String> {
     let label = window.label().to_owned();
+    if let Some(why) = offices.refused(&label) {
+        return Err(why.text());
+    }
     let internal = |e: String| Failure::failed("internal", e).text();
     let to = window.clone();
     let start = move || -> Result<(Reader, String), Failure> {
@@ -433,7 +474,10 @@ pub async fn office_link(
     let (source, _, _) = own(&offices, window.label())?;
     let handle = window.app_handle().clone();
     blocking(move || {
-        let place = source.placement(&handle.state::<Arc<App>>())?;
+        let place = match source.message() {
+            Some(id) => crate::mail::link_placement(&handle.state::<Arc<App>>(), id)?,
+            None => Placement::default(),
+        };
         Ok(nomailer_core::links::classify(&url, &[&text], place).map(Into::into))
     })
     .await
@@ -483,6 +527,39 @@ mod tests {
         ] {
             assert_eq!(format(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_file_whose_page_ended_is_not_read_again() {
+        let offices = Offices::default();
+        for label in ["office-1", "office-2"] {
+            let shown = Shown {
+                name: "a.docx".into(),
+                source: Source::Local(label.into()),
+                copy: None,
+                reader: None,
+                ended: 0,
+            };
+            offices.lock().insert(label.into(), shown);
+        }
+        assert_eq!(offices.refused("office-1"), None);
+        assert!(offices.page_ended("office-1"));
+        assert_eq!(offices.refused("office-1").unwrap().code, "memory");
+        assert_eq!(offices.refused("office-2"), None);
+        // A page that ends even without the file is left alone in the end.
+        assert!(offices.page_ended("office-1") && !offices.page_ended("office-1"));
+        assert!(!offices.page_ended("office-9"));
+    }
+
+    #[test]
+    fn links_of_a_draft_are_as_those_of_a_received_file() {
+        let source = |text: &str| Source::Mail(serde_json::from_str(text).unwrap());
+        let of_message = source(r#"{"kind":"message","emailId":7,"index":0}"#);
+        assert_eq!(of_message.message(), Some(EmailId(7)));
+        let of_draft = source(r#"{"kind":"draft","draftId":7,"attachmentId":1}"#);
+        assert_eq!(of_draft.message(), None);
+        let place = Placement::default();
+        assert!(!place.own && !place.junk);
     }
 
     #[test]

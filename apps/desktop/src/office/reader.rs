@@ -24,14 +24,15 @@ use amba_office_session::document_text::{ParaTarget, Span, scope_of, within};
 use amba_office_session::stats::{check_stats, selection_stats};
 use amba_office_session::{
     Area, CellArea, Dir, DocumentEditError, DocumentStep, EventSink, FindAsk, FontSource,
-    LayoutAsk, Limits, OpenError, Ports, Session, SessionError, SessionEvent, SheetInfo,
-    ShownLayout, Side, StepBy, StepFrom, Target, TileArea, Version,
+    LayoutAsk, Limits, OpenError, Ports, Session, SessionError, SessionEvent, ShownLayout, Side,
+    StepBy, StepFrom, Target, TileArea, Version,
 };
 use serde::{Deserialize, Serialize};
 
 use super::check::{MAX_FILE_BYTES, check};
 use super::failure::Failure;
 use super::host::ARGUMENT;
+use super::tile_text::fitted;
 use super::wire::{self, Kind};
 
 /// Questions answered at the same time.
@@ -51,6 +52,11 @@ enum Ask {
     #[cfg(debug_assertions)]
     Hold {
         megabytes: usize,
+    },
+    /// Debug builds only, for the test of the limits of an answer: one of this length.
+    #[cfg(debug_assertions)]
+    Long {
+        bytes: usize,
     },
     /// Checks the file and says what it is. Asked first; nothing else is answered before.
     Open,
@@ -404,14 +410,24 @@ struct Link {
     location: Option<String>,
 }
 
-/// A large sheet is first answered from its head; this is the rest.
+/// A large sheet is first answered from its head; this says that the rest was read. The page asks
+/// for the layout then, as for any other.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetComplete {
     sheet_index: u32,
     file_version: String,
-    layout: Option<Box<SheetInfo>>,
     error: Option<String>,
+}
+
+/// What a message of the engine may be long: it can hold text of the file.
+const MESSAGE: usize = 1000;
+
+fn short(mut message: String) -> String {
+    if let Some((at, _)) = message.char_indices().nth(MESSAGE) {
+        message.truncate(at);
+    }
+    message
 }
 
 enum Answer {
@@ -453,15 +469,10 @@ impl EventSink for Out {
         else {
             return;
         };
-        let (layout, error) = match layout {
-            Ok(layout) => (Some(layout), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
         let done = SheetComplete {
             sheet_index: sheet,
             file_version: version.to_string(),
-            layout,
-            error,
+            error: layout.err().map(|e| short(e.to_string())),
         };
         if let Ok(done) = serde_json::to_vec(&done) {
             self.send(Kind::Event, 0, &done);
@@ -501,6 +512,8 @@ impl Reader {
                     (0..megabytes).map(|n| vec![n as u8 | 1; 1 << 20]).collect();
                 json(&std::hint::black_box(&held).len())
             }
+            #[cfg(debug_assertions)]
+            Ask::Long { bytes } => Ok(Answer::Bytes(vec![7; bytes])),
             Ask::Open => {
                 let checked = check(&t.path)?;
                 let _ = self.open.set(());
@@ -704,14 +717,23 @@ impl Reader {
             self.session
                 .tile(&self.file, sheet.into(), area, locale, version)
         };
-        Ok(Answer::Bytes(match read(version.as_ref()) {
+        let tile = match read(version.as_ref()) {
             Err(SessionError::Conflict { .. }) => {
                 let mut bytes = read(None)?;
                 mark_other_version(&mut bytes);
                 bytes
             }
             read => read?,
-        }))
+        };
+        let opens_at = || {
+            let workbook = self.session.workbook(&self.file).ok()?;
+            workbook.sheet(sheet?).ok()?.zoom()
+        };
+        fitted(tile, || {
+            opens_at().map_or(1.0, |zoom| f64::from(zoom) / 100.0)
+        })
+        .map(Answer::Bytes)
+        .ok_or_else(|| Failure::failed("internal", "not a tile"))
     }
 
     /// The filled cells around a cell: what "select all" takes first.
@@ -753,14 +775,49 @@ fn seen_layout(seen: &str, markup: Option<bool>) -> Result<ShownLayout, Failure>
     Ok(held)
 }
 
-fn respond(reader: &Reader, out: &Out, id: u64, ask: Result<Ask, String>) {
+/// A question, and how long its answer may be.
+struct Question {
+    id: u64,
+    ask: Result<Ask, String>,
+    longest: u32,
+}
+
+impl Question {
+    fn read(frame: &wire::Frame) -> Question {
+        #[derive(Deserialize)]
+        struct Named {
+            method: String,
+        }
+        let named = serde_json::from_slice::<Named>(&frame.payload);
+        Question {
+            id: frame.id,
+            ask: serde_json::from_slice(&frame.payload).map_err(|e| e.to_string()),
+            longest: named.map_or(0, |n| wire::longest(&n.method)),
+        }
+    }
+}
+
+fn respond(reader: &Reader, out: &Out, question: Question) {
+    let Question { id, ask, longest } = question;
     let answer = ask
         .map_err(|e| Failure::invalid("bad_question", e))
-        .and_then(|ask| reader.answer(ask));
+        .and_then(|ask| reader.answer(ask))
+        .and_then(|answer| {
+            let length = match &answer {
+                Answer::Json(text) => text.len(),
+                Answer::Bytes(bytes) => bytes.len(),
+            };
+            if length > longest as usize {
+                let why = "there is more here than is shown";
+                return Err(Failure::failed("too_large", why));
+            }
+            Ok(answer)
+        });
     match answer {
         Ok(Answer::Json(text)) => out.send(Kind::Json, id, text.as_bytes()),
         Ok(Answer::Bytes(bytes)) => out.send(Kind::Bytes, id, &bytes),
-        Err(why) => {
+        Err(mut why) => {
+            why.message = short(why.message);
             let why = serde_json::to_vec(&why).unwrap_or_else(|_| b"{}".to_vec());
             out.send(Kind::Error, id, &why);
         }
@@ -771,7 +828,7 @@ fn respond(reader: &Reader, out: &Out, id: u64, ask: Result<Ask, String>) {
 fn serve(path: PathBuf) {
     let out = Out(Arc::new(Mutex::new(io::stdout())));
     let reader = Arc::new(Reader::new(path, out.clone()));
-    let (work, queue) = mpsc::channel::<(u64, Result<Ask, String>)>();
+    let (work, queue) = mpsc::channel::<Question>();
     let queue = Arc::new(Mutex::new(queue));
     for _ in 0..WORKERS {
         let (reader, out, queue) = (Arc::clone(&reader), out.clone(), Arc::clone(&queue));
@@ -781,18 +838,18 @@ fn serve(path: PathBuf) {
             .spawn(move || {
                 loop {
                     let next = queue.lock().map(|q| q.recv());
-                    let Ok(Ok((id, ask))) = next else { return };
-                    respond(&reader, &out, id, ask);
+                    let Ok(Ok(question)) = next else { return };
+                    respond(&reader, &out, question);
                 }
             });
     }
     let mut from = BufReader::new(io::stdin());
-    while let Ok(Some(frame)) = wire::read(&mut from) {
-        let ask = serde_json::from_slice::<Ask>(&frame.payload).map_err(|e| e.to_string());
+    while let Ok(Some(frame)) = wire::read(&mut from, |_, _| wire::SMALL) {
+        let question = Question::read(&frame);
         // At once: every worker may be busy with the very search it stops.
-        if matches!(ask, Ok(Ask::FindCancel { .. })) {
-            respond(&reader, &out, frame.id, ask);
-        } else if work.send((frame.id, ask)).is_err() {
+        if matches!(question.ask, Ok(Ask::FindCancel { .. })) {
+            respond(&reader, &out, question);
+        } else if work.send(question).is_err() {
             break;
         }
     }

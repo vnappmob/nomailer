@@ -5,7 +5,6 @@
  * The window has a bridge of its own, because the app's (`src/bridge`) would pull the rest of the
  * UI into it, and its capability (`capabilities/office.json`) allows none of those commands.
  */
-import type { SheetComplete } from "amba-office-vue/sheet";
 import type { MessageLink } from "../../src/bridge/types";
 
 export type Format = "xlsx" | "docx" | "pptx";
@@ -18,6 +17,14 @@ export interface Opened {
   macros: boolean;
   /** Parts of the file are drawn simplified or left out. */
   simplified: boolean;
+}
+
+/** The rest of a large sheet was read, or `error` says why not. */
+export interface SheetRead {
+  /** Among all the sheets of the workbook. */
+  sheetIndex: number;
+  fileVersion: string;
+  error: string | null;
 }
 
 export interface OfficeShell {
@@ -33,6 +40,5 @@ export interface OfficeShell {
   link(url: string, text: string): Promise<MessageLink | null>;
   openLink(url: string): Promise<void>;
   close(): Promise<void>;
-  /** The rest of a large sheet was read. */
-  onSheetComplete(done: (e: SheetComplete) => void): Promise<() => void>;
+  onSheetComplete(done: (e: SheetRead) => void): Promise<() => void>;
 }

@@ -261,13 +261,13 @@ fn resolved(folder: &str, target: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::Write;
 
     use super::*;
 
     /// A package of these parts, deflated, with the relationship that names its main part.
-    fn package(main: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
+    pub fn package(main: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
         let rels = format!(

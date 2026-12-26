@@ -166,6 +166,21 @@ fn a_reader_above_its_limit_is_ended_and_says_why() {
     asked(&reader, "wordLayout", layout()).unwrap();
 }
 
+/// The questions of this length exist in debug builds only.
+#[cfg(debug_assertions)]
+#[test]
+fn an_answer_that_is_too_long_is_not_sent() {
+    let dir = Dir::new("long");
+    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    asked(&reader, "open", Value::Null).unwrap();
+    let long = |bytes: u32| asked(&reader, "long", json!({ "bytes": bytes }));
+    let most = wire::longest("long");
+    assert_eq!(long(most).unwrap(), json!(most));
+    assert_eq!(long(most + 1).unwrap_err(), "too_large");
+    // The reader goes on.
+    asked(&reader, "wordLayout", layout()).unwrap();
+}
+
 #[test]
 fn a_reader_that_ends_on_its_own_is_noticed() {
     let dir = Dir::new("ended");

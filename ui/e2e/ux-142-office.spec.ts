@@ -106,6 +106,40 @@ test("links of cells: a web address opens, a suspicious one asks, a place in the
   await expect(cell(page)).toHaveAccessibleName(/^B3, /);
 });
 
+test("a link on a cell without text asks before it opens", async ({ page }) => {
+  await open(page, SHEET, { bare: "" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await page.waitForTimeout(200);
+  await press(page, 19, 1);
+  const warning = page.getByRole("alertdialog");
+  await expect(warning).toContainText("https://harbor.example/other");
+  await expect(warning.getByRole("listitem")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Don't open" })).toBeFocused();
+  expect(await asked(page)).toEqual([]);
+  await page.getByRole("button", { name: "Open anyway" }).click();
+  await expect.poll(() => asked(page)).toEqual(["link https://harbor.example/other"]);
+});
+
+test("a large sheet shows its first rows, then the rest as far as there is not too much of it", async ({ page }) => {
+  const notice = page.getByText("Only the first part of this file is shown.");
+  await open(page, SHEET, { head: "12" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await page.waitForTimeout(600);
+  await page.keyboard.press("ControlOrMeta+End");
+  await expect(cell(page)).toHaveAccessibleName(/^H21/);
+  await expect(notice).toHaveCount(0);
+
+  await open(page, SHEET, { head: "12", cut: "" });
+  await expect(cell(page)).toHaveAccessibleName(/^A1/);
+  await expect(notice).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+End");
+  await expect(cell(page)).toHaveAccessibleName(/^H12/);
+  said.length = 0;
+  // The other sheets are whole, as far as they were read.
+  await page.getByRole("tab", { name: "Rates" }).click();
+  await expect(notice).toHaveCount(0, { timeout: 200 });
+});
+
 test("a document: pages, size and its text for screen readers", async ({ page }) => {
   await open(page, DOC, {}, { width: 900, height: 800 });
   await expect(foot(page).getByRole("status")).toHaveText("Page 1 of 4");

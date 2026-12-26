@@ -308,7 +308,10 @@ fn main() {
     if office::reader::run_if_asked() {
         return;
     }
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(office::on_page_ended);
+    let result = builder
         .on_window_event(drop_in::note)
         .plugin(tauri_plugin_notification::init())
         .plugin(updates::plugin())
