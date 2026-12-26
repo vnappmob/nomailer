@@ -3,8 +3,9 @@
 //!
 //! Every quit the user starts comes here: Quit NoMailer in the tray menu,
 //! the app menu's Quit NoMailer and Cmd+Q, Quit in the Dock menu (through
-//! `quit_guard` on macOS), and closing the main window when it is the last
-//! window and the tray icon is off. When the Outbox holds messages not yet
+//! `quit_guard` on macOS), and closing the last window: the main window
+//! while the tray icon is off (through `tray::keep_running`), or any other
+//! window closed last (through `last_window`). When the Outbox holds messages not yet
 //! sent, or the app holds messages sent later (the server holds none of
 //! them), a native dialog asks first, with Cancel as the default button.
 //! "Quit anyway" changes nothing: the messages stay queued and are sent the
@@ -22,7 +23,7 @@ use nomailer_core::pim::event::{self, ViewerZone};
 use nomailer_core::queue::{self, MIN_SERVER_HOLD_SECONDS, OutboxEntry};
 use nomailer_core::shell::{Clock, Store};
 use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager};
 
 use crate::mail::App;
 use crate::platform::SystemClock;
@@ -158,25 +159,52 @@ fn quits(platform: Platform, answer: &MessageDialogResult) -> bool {
     }
 }
 
+/// What follows the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Quit,
+    Stay,
+    /// A dialog is already shown, and its answer decides.
+    Asked,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Exit,
+    Nothing,
+    OpenMain,
+}
+
+/// A kept app needs a window: with every window gone and the tray icon off
+/// nothing else leads back to it.
+fn next(answer: Answer, windows: usize) -> Next {
+    match answer {
+        Answer::Quit => Next::Exit,
+        Answer::Stay if windows == 0 => Next::OpenMain,
+        Answer::Stay | Answer::Asked => Next::Nothing,
+    }
+}
+
 /// A quit the user started: asks if mail waits, then quits.
 pub fn request(handle: &AppHandle) {
     let handle = handle.clone();
-    spawn(move || {
-        if confirmed(&handle) {
-            handle.exit(0);
-        }
-    });
+    spawn(
+        move || match next(answer(&handle), handle.webview_windows().len()) {
+            Next::Exit => handle.exit(0),
+            Next::OpenMain => {
+                if let Err(e) = crate::open_main_window(&handle) {
+                    crate::logging::warn("app", &format!("cannot open the main window: {e}"));
+                }
+            }
+            Next::Nothing => {}
+        },
+    );
 }
 
-/// The main window closing as the last window while the tray icon is off,
-/// which quits the app: asks if mail waits, then closes it.
-pub fn request_close(window: &WebviewWindow) {
-    let window = window.clone();
-    spawn(move || {
-        if confirmed(window.app_handle()) {
-            let _ = window.destroy();
-        }
-    });
+/// The last window closed, which quits the app: the same question, and the
+/// main window opens again if the app is to keep running.
+pub fn last_window_closed(handle: &AppHandle) {
+    request(handle);
 }
 
 fn spawn(work: impl FnOnce() + Send + 'static) {
@@ -188,15 +216,14 @@ fn spawn(work: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// True when the app may quit: nothing waits, or the user chose Quit
-/// anyway. False while a dialog is already shown.
-fn confirmed(handle: &AppHandle) -> bool {
+/// Quit when nothing waits or the user chose Quit anyway.
+fn answer(handle: &AppHandle) -> Answer {
     if ASKING.swap(true, Ordering::SeqCst) {
-        return false;
+        return Answer::Asked;
     }
-    let answer = ask(handle);
+    let quit = ask(handle);
     ASKING.store(false, Ordering::SeqCst);
-    answer
+    if quit { Answer::Quit } else { Answer::Stay }
 }
 
 fn ask(handle: &AppHandle) -> bool {
@@ -391,6 +418,16 @@ mod tests {
         // 2027-02-28 was a Sunday; 2028-02-29 a Tuesday.
         assert_eq!(day(1_803_772_800), "Sun 28 Feb");
         assert_eq!(day(1_835_395_200), "Tue 29 Feb");
+    }
+
+    #[test]
+    fn staying_with_no_window_left_opens_the_main_window() {
+        assert_eq!(next(Answer::Quit, 0), Next::Exit);
+        assert_eq!(next(Answer::Quit, 2), Next::Exit);
+        assert_eq!(next(Answer::Stay, 0), Next::OpenMain);
+        assert_eq!(next(Answer::Stay, 1), Next::Nothing);
+        // The open dialog's own answer opens it.
+        assert_eq!(next(Answer::Asked, 0), Next::Nothing);
     }
 
     #[test]

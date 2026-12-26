@@ -147,6 +147,7 @@ mod http;
 mod imap_pool;
 mod import;
 mod import_pim;
+mod last_window;
 mod logging;
 mod mail;
 mod menu;
@@ -302,6 +303,56 @@ fn open_app(handle: &tauri::AppHandle) -> Result<(mail::App, Receiver<()>), Star
     Ok((app, woken))
 }
 
+/// Builds the main window, at start and again when the app keeps running
+/// after its last window closed (card ux-144). It is described in
+/// `tauri.conf.json` with `create: false` and built here, so that it gets the
+/// same download handler ("Save Image…") and title bar as the windows opened
+/// later.
+fn open_main_window(handle: &tauri::AppHandle) -> tauri::Result<()> {
+    let Some(config) = handle
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+    else {
+        return Ok(());
+    };
+    let painted = Arc::clone(&handle.state::<window_state::MainPainted>().0);
+    painted.store(false, std::sync::atomic::Ordering::Release);
+    let min = (
+        config.min_width.unwrap_or(0.0),
+        config.min_height.unwrap_or(0.0),
+    );
+    // Built hidden and shown once the page has loaded, when the launch splash
+    // of `index.html` is drawn, or at the UI's first view (`window_ready`) if
+    // that comes first, so the window never appears blank; the canvas colour
+    // covers any frame before the page paints.
+    let builder = tauri::WebviewWindowBuilder::from_config(handle, config)?
+        .on_download(native::on_download)
+        .on_page_load(window_state::show_on_page_load(&painted))
+        .visible(false)
+        .background_color(chrome::canvas(false));
+    let maximized = window_state::waits_for_maximized(handle, "main", window_state::Scope::Full);
+    let builder = window_state::restore(handle, builder, "main", min, window_state::Scope::Full);
+    let window = chrome::overlay(builder).build()?;
+    if window.theme().is_ok_and(|t| t == tauri::Theme::Dark) {
+        let _ = window.set_background_color(Some(chrome::canvas(true)));
+    }
+    window_state::track(&window, "main", window_state::Scope::Full);
+    // Closing hides the window while the tray icon is shown (card ux-107,
+    // D102).
+    tray::keep_running(&window);
+    window_state::reveal(
+        &window,
+        window_state::Until {
+            maximized,
+            painted: Some(painted),
+        },
+    );
+    Ok(())
+}
+
 fn main() {
     let result = tauri::Builder::default()
         .on_window_event(drop_in::note)
@@ -322,55 +373,9 @@ fn main() {
             if let Some(menu) = menu::menu(app.handle())? {
                 app.set_menu(menu)?;
             }
-            // The main window is described in `tauri.conf.json` with
-            // `create: false` and built here, so that it gets the same
-            // download handler ("Save Image…") and title bar as the windows
-            // opened later.
             let painted = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            app.manage(window_state::MainPainted(Arc::clone(&painted)));
-            if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") {
-                let min = (
-                    config.min_width.unwrap_or(0.0),
-                    config.min_height.unwrap_or(0.0),
-                );
-                // Built hidden and shown once the page has loaded, when the
-                // launch splash of `index.html` is drawn, or at the UI's first
-                // view (`window_ready`) if that comes first, so the window
-                // never appears blank; the canvas colour covers any frame
-                // before the page paints.
-                let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
-                    .on_download(native::on_download)
-                    .on_page_load(window_state::show_on_page_load(&painted))
-                    .visible(false)
-                    .background_color(chrome::canvas(false));
-                let maximized = window_state::waits_for_maximized(
-                    app.handle(),
-                    "main",
-                    window_state::Scope::Full,
-                );
-                let builder = window_state::restore(
-                    app.handle(),
-                    builder,
-                    "main",
-                    min,
-                    window_state::Scope::Full,
-                );
-                let window = chrome::overlay(builder).build()?;
-                if window.theme().is_ok_and(|t| t == tauri::Theme::Dark) {
-                    let _ = window.set_background_color(Some(chrome::canvas(true)));
-                }
-                window_state::track(&window, "main", window_state::Scope::Full);
-                // Closing hides the window while the tray icon is shown
-                // (card ux-107, D102).
-                tray::keep_running(&window);
-                window_state::reveal(
-                    &window,
-                    window_state::Until {
-                        maximized,
-                        painted: Some(painted),
-                    },
-                );
-            }
+            app.manage(window_state::MainPainted(painted));
+            open_main_window(app.handle())?;
             let _ = state.handle.set(app.handle().clone());
             // A password change interrupted by a stop is finished before
             // anything connects (card ux-41, D51).
@@ -676,6 +681,7 @@ fn main() {
         .build(tauri::generate_context!());
     match result {
         Ok(app) => app.run(|handle, event| {
+            last_window::on_run_event(handle, &event);
             // A click on the Dock icon brings back the main window, which
             // is hidden while the tray keeps the app running (card ux-107).
             #[cfg(target_os = "macos")]

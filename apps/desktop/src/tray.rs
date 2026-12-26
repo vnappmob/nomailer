@@ -583,7 +583,7 @@ pub fn keep_running(window: &WebviewWindow) {
             // mail waits to be sent.
             if handle.webview_windows().len() == 1 {
                 api.prevent_close();
-                crate::quit::request_close(&hidden);
+                crate::quit::request(&handle);
             }
             return;
         }
