@@ -301,6 +301,15 @@ fn visible(text: &str) -> String {
         .collect()
 }
 
+/// Whether nothing of `text` shows: it is empty or holds only blanks and characters that do not
+/// show. A link on such a text says nothing of where it goes.
+#[must_use]
+pub fn shows_nothing(text: &str) -> bool {
+    // U+2800 is a Braille cell without dots, which is no blank to Unicode.
+    text.chars()
+        .all(|c| ignorable(c) || c.is_whitespace() || c.is_control() || c == '\u{2800}')
+}
+
 /// Punctuation that may surround an address in running text.
 const SURROUNDING: &[char] = &[
     '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', ':', '!', '?', '.', '*', '«', '»',

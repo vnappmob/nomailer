@@ -1,7 +1,6 @@
 <script setup lang="ts">
 /** The frame of the window of a Word, Excel or PowerPoint file (card ux-142, D120): title bar, commands, notices, Find, the file and the foot. */
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from "vue";
-import type { MessageLink } from "../src/bridge/types";
 import LinkChip from "../src/lib/LinkChip.svelte";
 import LinkWarning from "../src/lib/LinkWarning.svelte";
 import { showLinks } from "../src/lib/mailLinks";
@@ -13,6 +12,7 @@ import Glyph from "./Glyph.vue";
 import { isFailure, open, shell, watchReader, type Failure, type Format, type Opened } from "./host";
 import { MAC } from "./parts";
 import { NOTICES, stateOf, type State } from "./states";
+import type { OfficeLink } from "./shell/types";
 import SveltePart from "./SveltePart.vue";
 import { nextZoom, type View } from "./view";
 
@@ -117,12 +117,12 @@ function closeFind() {
 // ---- links of cells ----------------------------------------------------------
 
 const hovered = shallowRef<{ link: string; at: DOMRect } | null>(null);
-const warning = shallowRef<MessageLink | null>(null);
+const warning = shallowRef<OfficeLink | null>(null);
 let pointer = { x: 0, y: 0 };
 let asked = 0;
 let forget = () => {};
 /** The core's answer for a link and the text of its cell; the same link is asked about once. */
-const known = new Map<string, Promise<MessageLink | null>>();
+const known = new Map<string, Promise<OfficeLink | null>>();
 function about(url: string, text: string) {
   const key = `${url}\n${text}`;
   let answer = known.get(key);
@@ -143,7 +143,7 @@ async function onLink(url: string, text: string) {
   // Only web addresses open from here; the chip shows any other.
   if (!link) return;
   // Without a text of its own a cell can show that of its neighbour, which may name another site.
-  if (link.reasons.length || !text.trim()) warning.value = link;
+  if (link.reasons.length || link.blank) warning.value = link;
   else await openLink(link.url);
 }
 async function openLink(url: string) {

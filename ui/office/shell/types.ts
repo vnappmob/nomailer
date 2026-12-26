@@ -27,6 +27,11 @@ export interface SheetRead {
   error: string | null;
 }
 
+export interface OfficeLink extends MessageLink {
+  /** Nothing of the text it is shown with can be seen. */
+  blank: boolean;
+}
+
 export interface OfficeShell {
   /** The name of the file, before anything of it was read. */
   name(): Promise<string>;
@@ -37,7 +42,7 @@ export interface OfficeShell {
   /** Saves the file where the user chooses, or with `open` opens it in the default application. */
   save(open: boolean): Promise<void>;
   /** What the core says of a web link and the text it is shown with; null for any other address. */
-  link(url: string, text: string): Promise<MessageLink | null>;
+  link(url: string, text: string): Promise<OfficeLink | null>;
   openLink(url: string): Promise<void>;
   close(): Promise<void>;
   onSheetComplete(done: (e: SheetRead) => void): Promise<() => void>;

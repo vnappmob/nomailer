@@ -462,6 +462,14 @@ pub async fn office_save(window: WebviewWindow, open: bool) -> Result<Option<Str
     .await
 }
 
+#[derive(Serialize)]
+pub struct OfficeLink {
+    #[serde(flatten)]
+    link: crate::commands::LinkDto,
+    /// Nothing of the text it is shown with can be seen.
+    blank: bool,
+}
+
 /// What the core says of a link of the file with the text of its cell: the page shows where it
 /// goes, and asks before a suspicious one opens (card ux-101, D97). `None` for what is not a web
 /// address. A file from Junk asks for every link, as its message does.
@@ -471,7 +479,7 @@ pub async fn office_link(
     offices: State<'_, Offices>,
     url: String,
     text: String,
-) -> Result<Option<crate::commands::LinkDto>, String> {
+) -> Result<Option<OfficeLink>, String> {
     let (source, _, _) = own(&offices, window.label())?;
     let handle = window.app_handle().clone();
     blocking(move || {
@@ -479,7 +487,11 @@ pub async fn office_link(
             Some(id) => crate::mail::link_placement(&handle.state::<Arc<App>>(), id)?,
             None => Placement::default(),
         };
-        Ok(nomailer_core::links::classify(&url, &[&text], place).map(Into::into))
+        let link = nomailer_core::links::classify(&url, &[&text], place);
+        Ok(link.map(|link| OfficeLink {
+            link: link.into(),
+            blank: nomailer_core::links::shows_nothing(&text),
+        }))
     })
     .await
 }

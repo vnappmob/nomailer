@@ -9,8 +9,7 @@
  * which with `&cut` is more than is shown. `&bare` puts a link on the empty cell B19. What the page
  * asked for is in `window.__office`.
  */
-import type { MessageLink } from "../../src/bridge/types";
-import type { OfficeShell, Opened, SheetRead } from "./types";
+import type { OfficeLink, OfficeShell, Opened, SheetRead } from "./types";
 
 interface Answer {
   json?: unknown;
@@ -89,7 +88,7 @@ export const shell: OfficeShell = {
     if (!/^https?:/.test(url)) return Promise.resolve(null);
     const host = new URL(url).hostname;
     const shownHost = /^www\.[\w.]+$/.exec(text)?.[0].slice(4);
-    const link: MessageLink = { href: url, url, host, asciiHost: host, registrable: host, reasons: [] };
+    const link: OfficeLink = { href: url, url, host, asciiHost: host, registrable: host, reasons: [], blank: !text.trim() };
     if (shownHost && shownHost !== host) Object.assign(link, { shownHost, reasons: ["mismatch"], href: "https://nomailer-link.invalid/0123456789abcdef" });
     return Promise.resolve(link);
   },
