@@ -5,6 +5,7 @@ import { ContextMenu } from "amba-office-vue";
 import { installDocumentFonts, provideSlidePort, SlideEditor, slideText, type DocumentMenuRequest, type SlideHost, type SlideTextKey } from "amba-office-vue/slides";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { failedParts } from "./failedParts";
+import { limited, MOST_HITS } from "./findLimit";
 import { onFontsLoaded, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, type Failure } from "./host";
 import { closing, dialog, history, LOCALE, NoZoom, ownText, setting } from "./parts";
@@ -122,7 +123,11 @@ watch(current, async () => {
   root.value?.querySelector<HTMLElement>(`[data-testid='slides-thumbs'] [data-slide="${current.value}"]`)?.focus();
 });
 
-const find = computed<FindState>(() => ({ query: editor.value?.query ?? "", hits: editor.value?.hits.length ?? 0, index: editor.value?.hitIndex ?? -1, more: false, busy: false }));
+const more = ref(false);
+/** Looks for the matches now, up to the limit; the package takes them from here. */
+const look = () => (more.value = limited(MOST_HITS, () => editor.value?.hits.length).more);
+watch(layout, look, { flush: "sync" });
+const find = computed<FindState>(() => ({ query: editor.value?.query ?? "", hits: editor.value?.hits.length ?? 0, index: editor.value?.hitIndex ?? -1, more: more.value, busy: false }));
 function nextHit(dir: 1 | -1) {
   const e = editor.value;
   if (!e?.hits.length) return;
@@ -135,8 +140,15 @@ defineExpose({
   zoomTo: (percent) => zoom.to(percent),
   zoomReset: () => zoom.reset(),
   find,
-  openFind: () => editor.value && (editor.value.findOpen = true),
-  search: (query) => editor.value && (editor.value.query = query),
+  most: 400,
+  openFind() {
+    if (editor.value) editor.value.findOpen = true;
+    look();
+  },
+  search(query) {
+    if (editor.value) editor.value.query = query;
+    look();
+  },
   nextHit,
   closeFind() {
     if (editor.value) editor.value.findOpen = false;

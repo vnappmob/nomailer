@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { placeInFile } from "../office/cellLinks.ts";
-import { clampZoom, countText, nextZoom, placeText } from "../office/view.ts";
+import { clampZoom, countText, mostZoom, nextZoom, placeText } from "../office/view.ts";
 
 test("a place in a workbook, as its links name it", () => {
   assert.deepEqual(placeInFile("Rates!B3"), { sheet: "Rates", row: 2, col: 1 });
@@ -22,6 +22,18 @@ test("the zoom steps, from any size and within its ends", () => {
   assert.equal(nextZoom(10, -1), 10);
   assert.equal(clampZoom(5000), 400);
   assert.equal(clampZoom(1), 10);
+});
+
+test("a very large page has a smaller largest size", () => {
+  const [a4, a3] = [[794, 1123], [1123, 1587]];
+  for (const [w, h] of [a4, a3]) for (const dpr of [1, 2]) assert.equal(mostZoom(w, h, dpr), 400);
+  const most = mostZoom(2112, 2112, 2);
+  assert.ok(most > 200 && most < 300, String(most));
+  assert.ok((2112 * 2 * most) / 100 < 11_400);
+  assert.equal(nextZoom(250, 1, most), most);
+  assert.equal(nextZoom(most, -1, most), 250);
+  assert.equal(clampZoom(400, most), most);
+  assert.equal(mostZoom(0, 0, 2), 400);
 });
 
 test("what Find counts", () => {

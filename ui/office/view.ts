@@ -3,12 +3,21 @@
 /** Sizes that the zoom buttons and keys step through. */
 const STEPS = [10, 25, 50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
 
-export const clampZoom = (percent: number): number => Math.min(400, Math.max(10, Math.round(percent)));
+const LARGEST = 400;
+export const clampZoom = (percent: number, most = LARGEST): number => Math.min(most, Math.max(10, Math.round(percent)));
 
-/** The next size above (1) or below (-1) `percent`. */
-export function nextZoom(percent: number, dir: 1 | -1): number {
-  if (dir > 0) return STEPS.find((s) => s > percent) ?? 400;
+/** The next size above (1) or below (-1) `percent`, up to `most`. */
+export function nextZoom(percent: number, dir: 1 | -1, most = LARGEST): number {
+  if (dir > 0) return Math.min(most, STEPS.find((s) => s > percent) ?? LARGEST);
   return STEPS.findLast((s) => s < percent) ?? 10;
+}
+
+/** The pixels of one page that is drawn: 512 MB, enough for A3 at the largest size on a Retina display. */
+const PAGE_PIXELS = 128_000_000;
+/** The largest size of a page so many CSS pixels wide and high at 100 %. */
+export function mostZoom(width: number, height: number, dpr: number): number {
+  const area = width * height * dpr * dpr;
+  return area > 0 ? Math.max(10, Math.min(LARGEST, Math.floor(Math.sqrt(PAGE_PIXELS / area) * 100))) : LARGEST;
 }
 
 export interface FindState {
@@ -30,6 +39,8 @@ export interface Stat {
 export interface View {
   /** The size of the file in percent of its opening size on screen. */
   percent: number;
+  /** The largest it can have, 400 for all but very large pages. */
+  most: number;
   zoomTo(percent: number): void;
   /** Back to the size the file opened with. */
   zoomReset(): void;

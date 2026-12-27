@@ -213,7 +213,7 @@ function onKey(e: KeyboardEvent) {
   else if (key === "s" && !e.shiftKey) act(() => save(false));
   // The menu bar has it on macOS.
   else if (key === "w" && !MAC) act(() => shell.close());
-  else if (now && (key === "+" || key === "=")) act(() => now.zoomTo(nextZoom(now.percent, 1)));
+  else if (now && (key === "+" || key === "=")) act(() => now.zoomTo(nextZoom(now.percent, 1, now.most)));
   else if (now && (key === "-" || key === "_")) act(() => now.zoomTo(nextZoom(now.percent, -1)));
   else if (now && key === "0") act(() => now.zoomReset());
 }

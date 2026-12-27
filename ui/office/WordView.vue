@@ -2,13 +2,15 @@
 /** A document: the pages of the package, with their text beside them for screen readers. */
 import "amba-office-vue/dist/word.css";
 import { ContextMenu } from "amba-office-vue";
-import { installWordFonts, provideWordPort, WordEditor, wordText, type WordHost, type WordMenuRequest, type WordTextKey } from "amba-office-vue/word";
+import { installWordFonts, provideWordPort, WordEditor, wordText, type DocxComment, type DocxLayoutUpdate, type WordHost, type WordMenuRequest, type WordTextKey } from "amba-office-vue/word";
 import { computed, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { firstComments } from "./comments";
+import { limited, MOST_HITS } from "./findLimit";
 import { onFontsLoaded, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, type Failure } from "./host";
 import { closing, dialog, history, NoZoom, ownText, setting, viewItems } from "./parts";
 import { failedParts } from "./failedParts";
-import { placeText, type FindState, type View } from "./view";
+import { mostZoom, placeText, type FindState, type View } from "./view";
 import { PAD, PX_PER_PT, useOpeningSize } from "./zoom";
 
 const props = defineProps<{ name: string }>();
@@ -22,17 +24,31 @@ const parts = failedParts((page) => `.wpv-page[data-page="${page}"]`);
 
 /** Why the first layout failed; the package passes on only a text. */
 let why: Failure | null = null;
-const laidOut = <T>(answer: Promise<T>): Promise<T> =>
-  answer.catch((e: unknown) => {
+const laidOut = <T extends { comments?: DocxComment[] }>(answer: Promise<T>): Promise<T> =>
+  answer.then(commented, (e: unknown) => {
     if (isFailure(e)) why = e;
     throw e;
   });
+/** Some comments have no card. */
+const fewer = ref(false);
+function commented<T extends { comments?: DocxComment[] }>(part: T): T {
+  if (part.comments) {
+    const first = firstComments(part.comments);
+    fewer.value = first !== part.comments;
+    part.comments = first;
+  }
+  return part;
+}
 
 const host = readsOnly<WordHost>(
   {
     layout: (markup, lines) => laidOut(read("wordLayout", { markup, lines })),
     firstPages: (firstPages, markup, lines) => laidOut(read("wordLayout", { markup, lines, firstPages })),
-    layoutUpdate: (base, basePartial, markup, lines) => read("wordUpdate", { base, basePartial, markup, lines }),
+    layoutUpdate: async (base, basePartial, markup, lines) => {
+      const update = await read<DocxLayoutUpdate>("wordUpdate", { base, basePartial, markup, lines });
+      commented(update.layout);
+      return update;
+    },
     page: (page, version, markup, lines) =>
       parts.watch(page, async () => {
         const drawing = await read<ArrayBuffer>("wordPage", { page, version, markup, lines });
@@ -75,16 +91,21 @@ const cut = computed(() => !!layout.value?.truncated);
 const place = computed(() => placeText("Page", editor.value?.currentPage ?? 0, pages.value, cut.value));
 
 const scroller = () => root.value?.querySelector<HTMLElement>("[data-testid='word-pages-body']") ?? null;
+const most = computed(() => {
+  const sizes = layout.value?.pages.map((p) => mostZoom(p.width * PX_PER_PT, p.height * PX_PER_PT, window.devicePixelRatio)) ?? [];
+  return sizes.reduce((a, b) => Math.min(a, b), 400);
+});
 const zoom = useOpeningSize({
   body: scroller,
   // The width of the page when the window is narrower than it.
   opening(width) {
     const widest = Math.max(0, ...(layout.value?.pages.map((p) => p.width) ?? []));
-    return widest && width ? Math.min(100, ((width - 2 * PAD) / (widest * PX_PER_PT)) * 100) : null;
+    return widest && width ? Math.min(100, most.value, ((width - 2 * PAD) / (widest * PX_PER_PT)) * 100) : null;
   },
   now: () => (editor.value ? (editor.value.scale / PX_PER_PT) * 100 : 100),
   set: (percent) => editor.value && (editor.value.zoom = percent),
   relative: false,
+  most: () => most.value,
 });
 
 // Tracked changes are shown as accepted, which the reader cannot tell before the layout.
@@ -119,9 +140,23 @@ function onKey(e: KeyboardEvent) {
   body.scrollTop += by;
 }
 
+const more = ref(false);
+/** Looks for the matches now, up to the limit; the package takes them from here. */
+const look = () => (more.value = limited(MOST_HITS, () => editor.value?.find.hits.value.length).more);
+watch(layout, look, { flush: "sync" });
+watch(
+  editor,
+  (e) => {
+    if (!e) return;
+    // The matches of a page are looked for again when it is drawn.
+    const marks = e.find.marksFor;
+    e.find.marksFor = (page) => limited(MOST_HITS, () => marks(page)).found;
+  },
+  { flush: "sync" },
+);
 const find = computed<FindState>(() => {
   const f = editor.value?.find;
-  return { query: f?.query.value ?? "", hits: f?.hits.value.length ?? 0, index: f?.index.value ?? -1, more: false, busy: !!layout.value?.partial };
+  return { query: f?.query.value ?? "", hits: f?.hits.value.length ?? 0, index: f?.index.value ?? -1, more: more.value, busy: !!layout.value?.partial };
 });
 
 defineExpose({
@@ -129,13 +164,20 @@ defineExpose({
   zoomTo: (percent) => zoom.to(percent),
   zoomReset: () => zoom.reset(),
   find,
-  openFind: () => editor.value && (editor.value.find.open.value = true),
-  search: (query) => editor.value && (editor.value.find.query.value = query),
+  most,
+  openFind() {
+    if (editor.value) editor.value.find.open.value = true;
+    look();
+  },
+  search(query) {
+    if (editor.value) editor.value.find.query.value = query;
+    look();
+  },
   nextHit: (dir) => (dir > 0 ? editor.value?.find.next() : editor.value?.find.prev()),
   closeFind: () => editor.value?.find.close(),
   focus: () => root.value?.querySelector<HTMLElement>("[data-testid='word-pages-viewer']")?.focus({ preventScroll: true }),
   place,
-  cut,
+  cut: computed(() => cut.value || fewer.value),
   note: "Page breaks may differ from Word.",
   sheets: [],
   sheet: 0,

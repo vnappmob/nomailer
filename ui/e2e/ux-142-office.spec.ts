@@ -279,6 +279,40 @@ test("a presentation: the small slides, the keys and the text of the slide", asy
   expect(Math.abs(slide.y - body.y - (body.y + body.height - slide.y - slide.height))).toBeLessThanOrEqual(2);
 });
 
+test("a document with very many comments or matches, or a very large page, shows a part", async ({ page }) => {
+  const notice = page.getByText("Only the first part of this file is shown");
+  const cards = page.getByText(/^Comment \d+$/);
+  await open(page, DOC, { comments: "20" });
+  await expect(cards).toHaveCount(20);
+  await expect(notice).toHaveCount(0);
+  await open(page, DOC, { comments: "1500" });
+  await expect(cards).toHaveCount(1000);
+  await expect(notice).toBeVisible();
+  // The document itself is whole.
+  await expect(foot(page).getByRole("status")).toHaveText("Page 1 of 4");
+
+  const found = page.getByRole("search").getByRole("status");
+  for (const [words, count, last] of [["4000", "1 of 4000", "4000 of 4000"], ["6000", "1 of 5000+", "5000 of 5000+"]]) {
+    await open(page, DOC, { words });
+    await expect(percent(page)).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+f");
+    await page.keyboard.type("zebra");
+    await expect(found).toHaveText(count);
+    await page.keyboard.press("Shift+Enter");
+    await expect(found).toHaveText(last);
+    await page.keyboard.press("Enter");
+    await expect(found).toHaveText(count);
+  }
+
+  const larger = page.getByRole("button", { name: "Zoom in" });
+  for (const [size, most] of [["842", "400%"], ["6000", "141%"]]) {
+    await open(page, DOC, { page: size });
+    await expect(percent(page)).toBeVisible();
+    for (let i = 0; i < 25 && (await larger.isEnabled()); i++) await larger.click();
+    await expect(percent(page)).toHaveText(most);
+  }
+});
+
 for (const [file, query, count, second] of [
   [SHEET, "delivery", "1 of 2", "2 of 2"],
   [DOC, "delivery", "1 of 5", "2 of 5"],

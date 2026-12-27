@@ -12,6 +12,8 @@ export interface Sized {
   set: (percent: number) => void;
   /** Percent shown for the package's percent, and back: a slide is at 100 % when it fits. */
   relative: boolean;
+  /** The largest percent of the package. */
+  most?: () => number;
 }
 
 /** CSS pixels of a point at 100 %, and the space the package leaves around a page. */
@@ -39,6 +41,8 @@ export function useOpeningSize(o: Sized) {
   watch(o.now, (now) => {
     // A pinch or ⌘ with the wheel: the package changed the size itself.
     if (mine !== null && Math.abs(now - mine) > 1) follows.value = false;
+    const most = o.most?.();
+    if (most && now > most + 1) put(most);
   });
   let observer: ResizeObserver | null = null;
   onMounted(() => {
@@ -56,7 +60,7 @@ export function useOpeningSize(o: Sized) {
     reset,
     to(percent: number) {
       follows.value = false;
-      put(clampZoom(percent) * unit());
+      put(clampZoom(percent, o.most?.()) * unit());
     },
   };
 }

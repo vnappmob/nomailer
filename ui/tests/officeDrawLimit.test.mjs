@@ -10,7 +10,13 @@ globalThis.MessageChannel = class {
   port1 = {};
   port2 = { postMessage: () => ((asked += 1), (turn = () => this.port1.onmessage())) };
 };
+Object.assign(Canvas.prototype, { fill() {}, drawImage() {} });
 globalThis.CanvasRenderingContext2D = Canvas;
+globalThis.OffscreenCanvas = class {
+  constructor(width, height) {
+    Object.assign(this, { width, height });
+  }
+};
 const { drawingEnded, installDrawLimit, MOST, resetDrawing } = await import("../office/drawLimit.ts");
 let ends = 0;
 installDrawLimit(() => (ends += 1));
@@ -73,4 +79,29 @@ test("short texts are repeated as ever", () => {
   assert.equal("ab".repeat(3), "ababab");
   assert.equal("x".repeat(5000).length, 5000);
   assert.throws(() => "x".repeat(-1), RangeError);
+});
+
+test("shapes, gradients and layers of pictures count, and ordinary numbers of them stay", () => {
+  const canvas = new Canvas(() => 0);
+  const layer = new OffscreenCanvas(2200, 1200);
+  const inPage = { width: 2200, height: 1200, isConnected: true };
+  const picture = { width: 3000, height: 2000, isConnected: false };
+  const times = (n, what) => {
+    resetDrawing();
+    turn();
+    for (let i = 0; i < n; i++) what();
+  };
+  const tooMany = /too much to draw/;
+  times(20_000, () => canvas.fill());
+  assert.throws(() => times(400_000, () => canvas.fill()), tooMany);
+  assert.throws(() => times(400_000, () => canvas.clip()), tooMany);
+  for (const from of [layer, inPage]) {
+    times(500, () => canvas.drawImage(from, 0, 0));
+    assert.throws(() => times(5000, () => canvas.drawImage(from, 0, 0)), tooMany);
+  }
+  // A picture that is shown many times is no layer.
+  times(20_000, () => canvas.drawImage(picture, 0, 0));
+  // The borders of a large sheet at its smallest.
+  times(720_000, () => canvas.stroke());
+  resetDrawing();
 });

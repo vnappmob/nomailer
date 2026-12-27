@@ -302,6 +302,7 @@ const opened = computed(() => (grid.layout.value as { zoom?: number } | null)?.z
 
 defineExpose({
   percent: computed(() => zoom.pct.value),
+  most: 400,
   zoomTo: (percent) => zoom.set(clampZoom(percent)),
   zoomReset: () => zoom.set(clampZoom(opened.value)),
   find: findNow,

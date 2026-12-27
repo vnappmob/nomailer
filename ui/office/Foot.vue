@@ -58,7 +58,7 @@ async function onKey(e: KeyboardEvent) {
       <span class="zoom" role="group" aria-label="Zoom">
         <button type="button" class="quiet nm icon" :title="`Zoom out (${mod}−)`" aria-label="Zoom out" :disabled="view.percent <= 10" @click="emit('zoom', nextZoom(view.percent, -1))"><Glyph name="minus" :size="13" /></button>
         <button type="button" class="quiet nm percent" :title="`Back to the starting size (${mod}0)`" :aria-label="`Zoom ${clampZoom(view.percent)}%, back to the starting size`" @click="emit('reset')">{{ view.percent }}%</button>
-        <button type="button" class="quiet nm icon" :title="`Zoom in (${mod}+)`" aria-label="Zoom in" :disabled="view.percent >= 400" @click="emit('zoom', nextZoom(view.percent, 1))"><Glyph name="plus" :size="13" /></button>
+        <button type="button" class="quiet nm icon" :title="`Zoom in (${mod}+)`" aria-label="Zoom in" :disabled="view.percent >= view.most" @click="emit('zoom', nextZoom(view.percent, 1, view.most))"><Glyph name="plus" :size="13" /></button>
       </span>
     </span>
   </footer>
