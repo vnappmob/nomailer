@@ -1,0 +1,48 @@
+# Temporary, on this branch only: an unsigned Windows installer to try the
+# Office viewer before a release. Never merged into main.
+name: Trial installer (Windows)
+
+on:
+  push:
+    branches: [tmp/ux-142-windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install npm dependencies
+        run: |
+          npm ci
+          npm --prefix ui ci
+      # No update archive: that needs the signing key, which a trial never gets.
+      - name: Build the installer
+        shell: bash
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > trial.conf.json
+          npx tauri build --config apps/desktop/tauri.release.conf.json --config trial.conf.json --bundles nsis
+      - name: Check that this is no measuring build
+        shell: bash
+        run: scripts/check-release-binary.sh target/release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nomailer-windows-trial
+          path: target/release/bundle/nsis/*.exe
+          retention-days: 14
+          if-no-files-found: error

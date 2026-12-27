@@ -9,7 +9,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, tmp/ux-142-windows]
   pull_request:
 
 # No job needs more than read access to the repository contents.
