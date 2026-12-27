@@ -481,6 +481,8 @@ for (const file of [SHEET, DOC, DECK])
     const zoom = ["foot", "foot", "foot"];
     expect(stops.slice(0, file === DOC ? 4 : 5)).toEqual({ [SHEET]: ["file", "foot", ...zoom], [DOC]: ["file", ...zoom], [DECK]: ["file", "file", ...zoom] }[file]);
     if (file === DECK) return;
+    // The grid is only read: its field for typing takes nothing, and the system asks nothing about it.
+    if (file === SHEET) await expect(page.locator(".canvas-cell-standby")).toHaveJSProperty("readOnly", true);
     await page.evaluate(() => document.querySelector<HTMLElement>(".canvas-cell-standby, main [tabindex='0']")!.focus());
     await page.keyboard.press(`Shift+${tab}`);
     await expect(page.getByRole("button", { name: "Find" })).toBeFocused();

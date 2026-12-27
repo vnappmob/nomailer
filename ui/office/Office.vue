@@ -6,6 +6,7 @@ import LinkWarning from "../src/lib/LinkWarning.svelte";
 import { showLinks } from "../src/lib/mailLinks";
 import { needsNoAppDialog } from "../src/lib/officeFiles";
 import OfficeNoApp from "../src/lib/OfficeNoApp.svelte";
+import { installFontNames } from "./fontNames";
 import { drawingEnded, installDrawLimit, resetDrawing } from "./drawLimit";
 import FindBar from "./FindBar.vue";
 import Foot from "./Foot.vue";
@@ -57,6 +58,7 @@ function fail(why: Failure) {
 
 installDrawLimit(() => fail(TOO_LARGE));
 installTextWidths();
+installFontNames();
 
 let timer = 0;
 async function start() {

@@ -6,7 +6,7 @@ import {
   installDocumentFonts, SheetEditor, sheetText, useSheetFrozenView, useSheetLinks, useSheetShell, useSheetStats,
   type SheetEditTransport, type SheetLayoutData, type SheetMenuRequest, type SheetTextKey,
 } from "amba-office-vue/sheet";
-import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { placeInFile, type CellLink } from "./cellLinks";
 import { covered } from "./covered";
 import { onFontsLoaded, preloadFonts, requestFonts } from "./fonts";
@@ -223,6 +223,17 @@ shell.attach({
   },
 });
 const onDown = (e: PointerEvent) => (pressed = shell.cellUnder(e));
+/**
+ * The grid keeps the focus in a hidden text field, so that typing opens a cell. Nothing is typed
+ * here. While a field takes text, macOS asks the page for its selection, and holds the view until
+ * the page answers: one that never does would outlive its window (docs/02-architecture.md,
+ * "Limits after reading").
+ */
+const root = useTemplateRef<HTMLElement>("root");
+onMounted(() => {
+  for (const field of root.value?.querySelectorAll("textarea") ?? []) field.readOnly = true;
+});
+
 /** Return opens the link of the selected cell, as the click does. */
 function onKey(e: KeyboardEvent) {
   if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -322,7 +333,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="sheet" @pointerdown.capture="onDown" @keydown.capture="onKey">
+  <div ref="root" class="sheet" @pointerdown.capture="onDown" @keydown.capture="onKey">
     <SheetEditor :shell="spoken" />
     <ContextMenu v-if="menu?.items" :at="menu" :items="menu.items" label="Cell" @close="menu = null" />
     <p v-if="missing" class="toast" role="status">{{ missing }}</p>
