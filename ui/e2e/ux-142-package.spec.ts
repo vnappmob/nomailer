@@ -7,9 +7,6 @@ import { expect, test, type Page } from "@playwright/test";
  * the package that would replace it.
  *
  * What should go with which version (told by its authors on 2026-12-26; check when it is there):
- * - 0.11, expected 2027-01-09: the fonts can be chosen through the session (`apps/desktop/Cargo.toml`,
- *   `scripts/third-party-notices.mjs`); "Edit cell" is hidden while a file is locked (`viewItems` in
- *   `ui/office/parts.ts`); its "[?]" is corrected.
  * - 0.12, expected 2027-01-23 or later: a view-only mode, which may replace the bars hidden below and
  *   `readsOnly` in `ui/office/host.ts`; and limits in the session, beside those of
  *   `apps/desktop/src/office/check.rs`. The memory limit of the reader process stays.
@@ -45,3 +42,9 @@ for (const [file, { hidden, used }] of Object.entries(PARTS))
     const controls = page.locator("main :is(button, input, select, [role=toolbar]):visible");
     expect(await controls.evaluateAll((all) => [...new Set(all.map((c) => c.className.toString().split(" ")[0]))])).toEqual(file.endsWith("pptx") ? ["sdv-thumb"] : []);
   });
+test("the menu of a cell offers nothing that changes the file", async ({ page }) => {
+  await open(page, "warehouse-budget-2027.xlsx");
+  await page.locator(".canvas-sheet-viewer").click({ button: "right", position: { x: 160, y: 80 } });
+  await expect(page.getByText("Copy", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Edit|Paste|Insert|Delete|Clear/)).toHaveCount(0);
+});

@@ -20,8 +20,8 @@
   "dependencies": {
     "@nomailer/editor": "*",
     "@tauri-apps/api": "2.12.5",
-    "amba-office-render": "0.4.1",
-    "amba-office-vue": "0.3.1",
+    "amba-office-render": "0.5.0",
+    "amba-office-vue": "0.4.0",
     "pdfjs-dist": "6.5.438",
     "reka-ui": "2.13.0",
     "vue": "3.5.48"

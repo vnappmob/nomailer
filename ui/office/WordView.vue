@@ -8,7 +8,7 @@ import { firstComments } from "./comments";
 import { limited, MOST_HITS } from "./findLimit";
 import { onFontsLoaded, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, type Failure } from "./host";
-import { closing, dialog, history, NoZoom, ownText, setting, viewItems } from "./parts";
+import { closing, dialog, history, NoZoom, ownText, setting, sameItems } from "./parts";
 import { failedParts } from "./failedParts";
 import { mostZoom, placeText, type FindState, type View } from "./view";
 import { PAD, PX_PER_PT, useOpeningSize } from "./zoom";
@@ -76,7 +76,7 @@ provideWordPort<WordTextKey>({
   useBusy: () => ({ busy: ref(false) }),
   closing,
   setting,
-  groupMenu: viewItems,
+  groupMenu: sameItems,
   useHighlightDismiss: () => {},
   dialog,
   PicturePicker: null,

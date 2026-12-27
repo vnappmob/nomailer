@@ -100,16 +100,20 @@ dependencies = [
 
 [[package]]
 name = "amba-office"
-version = "0.10.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80a8a73ce13cc7f5b317bf7924e257f97e72f782f827ef9c6dd5b7ce3a73b4b3"
+checksum = "58202d4d71b54001336b84b644aa7cd2850c7803dc9b74f48f67fae33a9907c6"
 dependencies = [
+ "aes 0.9.4",
  "allsorts-azul",
  "calamine",
+ "cbc 0.2.1",
  "chrono",
  "cosmic-text",
  "encoding_rs",
  "flate2",
+ "getrandom 0.4.3",
+ "hmac",
  "image",
  "lopdf",
  "md-5 0.10.6",
@@ -132,9 +136,9 @@ dependencies = [
 
 [[package]]
 name = "amba-office-session"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4abef4ac70abe48b3f959b359ed244176e431ec6ef0e76bbf85bb375a5e445c1"
+checksum = "7aa7735d045f26c4f559a4f5462ba6b4083271b8611b4da19f29098a5966b288"
 dependencies = [
  "amba-office",
  "amba-office-view",

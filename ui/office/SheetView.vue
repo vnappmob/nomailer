@@ -11,7 +11,7 @@ import { placeInFile, type CellLink } from "./cellLinks";
 import { covered } from "./covered";
 import { onFontsLoaded, preloadFonts, requestFonts } from "./fonts";
 import { contentRead, isFailure, partText, read, readsOnly, shell as host, type Failure } from "./host";
-import { LOCALE, MAC, ownText, viewItems } from "./parts";
+import { LOCALE, MAC, ownText, sameItems } from "./parts";
 import { clampZoom, type FindState, type Stat, type View } from "./view";
 
 const props = defineProps<{ name: string }>();
@@ -119,7 +119,7 @@ const shell = useSheetShell<SheetTab>({
     dark: () => false,
     placeKey: (place) => JSON.stringify(place),
     lockShownElsewhere: () => true,
-    groupMenu: viewItems,
+    groupMenu: sameItems,
     fileVersion: () => (sheets.value.length ? "file" : undefined),
     busy: () => false,
     locked: () => true,

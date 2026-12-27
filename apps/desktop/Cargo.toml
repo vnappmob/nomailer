@@ -22,12 +22,12 @@ nomailer-backend-dav.workspace = true
 nomailer-store-sqlite.workspace = true
 # Reads Word, Excel and PowerPoint files for the viewer windows, in a process
 # of its own per file (`src/office`, card ux-142, D120). Exact versions: the
-# API is 0.x. The engine brings five font families it can do without; choosing
-# only Carlito and Caladea (D120, the size target) needs a feature that 0.10
-# lacks, in all three crates. When it exists: turn the default features off
-# here and name the two families; nothing else depends on the others.
-amba-office = "=0.10.2"
-amba-office-session = "=0.1.1"
+# API is 0.x. Of the engine's fonts only `bundled-fonts`, those with the widths
+# of Office's own: without them it also takes the wrong width for the columns of
+# a workbook. The session asks for `pdf`, `legacy` and `encryption` of the
+# engine itself, so they cannot be turned off here (D121).
+amba-office = { version = "=0.11.0", default-features = false, features = ["bundled-fonts"] }
+amba-office-session = { version = "=0.2.0", default-features = false }
 # Counts what the parts of such a file inflate to before one is parsed;
 # already built for amba-office (MIT).
 zip = { version = "9.9", default-features = false, features = ["deflate"] }

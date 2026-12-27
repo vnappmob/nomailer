@@ -83,11 +83,13 @@ function readTexts(dir) {
 
 // Fonts compiled into a crate have licences of their own, which ask to be shipped with them: the
 // texts beside the fonts in the crate (amba-office: fonts/Carlito-OFL.txt and others, card ux-142).
+// The build leaves out the fonts of its feature `fallback-fonts` (apps/desktop/Cargo.toml).
 const FONT_CRATES = new Set(["amba-office"]);
+const FONTS_LEFT_OUT = /^(NotoSans|FiraMono)-/;
 function fontTexts(name, dir) {
   if (!FONT_CRATES.has(name)) return [];
   const fonts = join(dir, "fonts");
-  const texts = readdirSync(fonts).sort().filter((n) => /-(OFL|Apache-2\.0)\.txt$/.test(n));
+  const texts = readdirSync(fonts).sort().filter((n) => /-(OFL|Apache-2\.0)\.txt$/.test(n) && !FONTS_LEFT_OUT.test(n));
   if (texts.length === 0) throw new Error(`${fonts}: no licence text for the bundled fonts`);
   return texts.map((n) => `Bundled fonts (${n.replace(/\.txt$/, "")})\n\n${readFileSync(join(fonts, n), "utf8").replace(/\r\n/g, "\n").trim()}`);
 }

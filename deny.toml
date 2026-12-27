@@ -82,8 +82,8 @@ ignore = [
   # Both come in through the reader of Office files (card ux-142, D120, D105)
   # and shape and measure text. It runs in a process of its own with a memory
   # limit, no write commands and no network, and reads only the fonts bundled
-  # with the engine and those installed on the computer, not fonts embedded in
-  # a file. They go when the engine moves to maintained crates.
+  # with the engine, not those of the computer nor fonts embedded in a
+  # file. They go when the engine moves to maintained crates.
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, no vulnerability; only via amba-office, in the reader process of Office files" },
   { id = "RUSTSEC-2026-0206", reason = "rustybuzz: unmaintained, no vulnerability; only via amba-office, in the reader process of Office files" },
 ]

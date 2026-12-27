@@ -320,7 +320,9 @@ impl From<SessionError> for Failure {
             SessionError::Busy { .. } => Failure::new("busy", "busy", message),
             SessionError::Invalid { code, .. } => Failure::invalid(&code, message),
             SessionError::NotFound => Failure::failed("not_found", message),
-            SessionError::Open(OpenError::Locked(_)) => Failure::invalid("password", message),
+            SessionError::Open(OpenError::Locked(_) | OpenError::LockedPackage) => {
+                Failure::invalid("password", message)
+            }
             SessionError::Open(e) => Failure::failed(e.code().unwrap_or("corrupt"), message),
             SessionError::Cancelled => Failure::failed("cancelled", message),
             _ => Failure::failed("internal", message),
@@ -377,11 +379,9 @@ impl FontSource for Fonts {
     fn fonts(&self) -> &FontLibrary {
         self.0.get_or_init(|| {
             let mut fonts = FontLibrary::bundled();
-            // Built with Carlito and Caladea only: Arial, Times New Roman and Courier New are
-            // the machine's own.
-            if METRIC_COMPATIBLE_TTFS.len() < FAMILIES.len() * 4 {
-                fonts.load_system_fonts();
-            }
+            // For letters a font lacks, such as those of Vietnamese in the one for Cambria, and
+            // for fonts nothing is known of. The engine's own choice, Noto Sans, is not built in.
+            fonts.set_fallback(&["Liberation Sans"]);
             fonts
         })
     }

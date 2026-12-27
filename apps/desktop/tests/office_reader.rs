@@ -83,14 +83,14 @@ fn workbook(rows: usize) -> Vec<u8> {
     ])
 }
 
-/// A document of plain paragraphs whose text part is about `bytes` long.
-fn document(bytes: usize) -> Vec<u8> {
+/// A document of plain paragraphs whose text part is about `bytes` long. `run` begins each text.
+fn document(bytes: usize, run: &str) -> Vec<u8> {
     let mut body = format!(r#"<w:document xmlns:w="{W}"><w:body>"#);
     let mut n = 0;
     while body.len() < bytes {
         n += 1;
         body.push_str(&format!(
-            "<w:p><w:r><w:t>Paragraph {n} of a synthetic document about nothing in particular.</w:t></w:r></w:p>"
+            "<w:p>{run}<w:t>Paragraph {n} of a synthetic document about nothing in particular.</w:t></w:r></w:p>"
         ));
     }
     body.push_str("</w:body></w:document>");
@@ -146,7 +146,7 @@ fn runs(pid: u32) -> bool {
 #[test]
 fn a_document_is_read_within_the_limit_and_the_reader_goes_with_its_window() {
     let dir = Dir::new("normal");
-    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    let reader = start(&dir.file("file.docx", &document(20_000, "<w:r>")), LIMIT);
     // Nothing is told of a file that was not checked.
     assert_eq!(
         asked(&reader, "wordLayout", layout()).unwrap_err(),
@@ -180,7 +180,7 @@ fn a_document_is_read_within_the_limit_and_the_reader_goes_with_its_window() {
 #[test]
 fn a_reader_above_its_limit_is_ended_and_says_why() {
     let dir = Dir::new("memory");
-    let file = dir.file("file.docx", &document(20_000));
+    let file = dir.file("file.docx", &document(20_000, "<w:r>"));
     let hold = |megabytes: u64| json!({ "megabytes": megabytes });
 
     let reader = start(&file, LIMIT);
@@ -208,7 +208,7 @@ fn a_reader_above_its_limit_is_ended_and_says_why() {
 #[test]
 fn an_answer_that_is_too_long_is_not_sent() {
     let dir = Dir::new("long");
-    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    let reader = start(&dir.file("file.docx", &document(20_000, "<w:r>")), LIMIT);
     asked(&reader, "open", Value::Null).unwrap();
     let long = |bytes: u32| asked(&reader, "long", json!({ "bytes": bytes }));
     let most = wire::longest("long");
@@ -232,7 +232,7 @@ fn a_reader_reaches_nothing_but_its_file() {
     // SAFETY: `open` is open. The copy, unlike what Rust opens, goes to the processes started here.
     let given = unsafe { libc::fcntl(open.as_raw_fd(), libc::F_DUPFD, 200) };
     assert!(given >= 200);
-    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    let reader = start(&dir.file("file.docx", &document(20_000, "<w:r>")), LIMIT);
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let reach = json!({
         "file": other,
@@ -249,12 +249,43 @@ fn a_reader_reaches_nothing_but_its_file() {
     assert!(!dir.0.join("other.made").exists());
 }
 
+/// The fonts of Office have stand-ins of the same widths in the app. A font nothing is known of is
+/// laid out with one of them too, which the page can draw it with.
+#[test]
+fn a_document_is_laid_out_with_the_fonts_of_the_app() {
+    let dir = Dir::new("fonts");
+    for (named, used) in [
+        ("Calibri", "Carlito"),
+        ("Cambria", "Caladea"),
+        ("Arial", "Liberation Sans"),
+        ("Times New Roman", "Liberation Serif"),
+        ("Of No Computer", "Liberation Sans"),
+    ] {
+        let fonts =
+            format!(r#"<w:r><w:rPr><w:rFonts w:ascii="{named}" w:hAnsi="{named}"/></w:rPr>"#);
+        let text = document(2_000, &fonts);
+        let reader = start(&dir.file(&format!("{named}.docx"), &text), LIMIT);
+        asked(&reader, "open", Value::Null).unwrap();
+        let seen = asked(&reader, "wordLayout", layout()).unwrap()["seen"].clone();
+        let page = json!({ "page": 0, "version": seen, "markup": false, "lines": true });
+        let answer = tauri::async_runtime::block_on(reader.ask("wordPage", page)).unwrap();
+        let InvokeResponseBody::Raw(page) = answer else {
+            panic!("a page is bytes");
+        };
+        let used = format!("\"{used}\"");
+        assert!(
+            page.windows(used.len()).any(|w| w == used.as_bytes()),
+            "{named} is not laid out with {used}"
+        );
+    }
+}
+
 /// A path that no rule of the sandbox can name.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_reader_that_cannot_be_shut_in_reads_nothing() {
     let dir = Dir::new("no-sandbox");
-    let reader = start(&dir.file("a\nb.docx", &document(20_000)), LIMIT);
+    let reader = start(&dir.file("a\nb.docx", &document(20_000, "<w:r>")), LIMIT);
     assert_eq!(
         asked(&reader, "open", Value::Null).unwrap_err(),
         "reader_stopped"
@@ -285,7 +316,7 @@ fn the_first_cells_come_before_the_whole_sheet_is_read() {
 #[test]
 fn a_reader_that_ends_on_its_own_is_noticed() {
     let dir = Dir::new("ended");
-    let reader = start(&dir.file("file.docx", &document(20_000)), LIMIT);
+    let reader = start(&dir.file("file.docx", &document(20_000, "<w:r>")), LIMIT);
     asked(&reader, "open", Value::Null).unwrap();
     #[cfg(unix)]
     {

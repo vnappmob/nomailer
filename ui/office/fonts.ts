@@ -1,6 +1,5 @@
 /**
- * The fonts that stand in for Calibri and Cambria (and, until the engine can leave them out, for
- * Arial, Times New Roman and Courier New). They come from the reader; a face is loaded when a text
+ * The fonts that stand in for Calibri, Cambria, Arial, Times New Roman and Courier New. They come from the reader; a face is loaded when a text
  * first needs it, and the pages are then painted again.
  */
 import { registerFonts } from "amba-office-render";

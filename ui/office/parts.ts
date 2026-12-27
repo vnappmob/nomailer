@@ -35,6 +35,6 @@ export const closing = {
 const CHOICES: Partial<Record<string, string>> = { notesOpen: "0", markup: "final" };
 export const setting = { load: (name: string) => CHOICES[name] ?? null, save: () => {} };
 
-/** Menu entries that would change the file are left out, not shown switched off. */
-export const viewItems = <T extends { id: string }>(items: T[]): T[] => items.filter((i) => i.id !== "edit-cell");
+/** The menus as the package makes them: for a locked file they have no entry that changes it. */
+export const sameItems = <T>(items: T[]): T[] => items;
 export const history = { view: ref(null), close: () => {}, undo: () => {} };
