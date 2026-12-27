@@ -3740,6 +3740,48 @@ pub fn list_draft_attachments(
     draft_attachments(&app, DraftId(draft_id))
 }
 
+/// The name and content of one file attached to a draft; the file must belong
+/// to the draft.
+pub(crate) fn attachment_of_draft(
+    app: &App,
+    draft_id: i64,
+    attachment_id: i64,
+) -> Result<(String, Vec<u8>), String> {
+    let gone = || "The attachment no longer exists.".to_string();
+    let listed = queue::attachments(&app.store, DraftId(draft_id)).map_err(|e| queue_error(&e))?;
+    let found = listed.into_iter().find(|a| a.id.0 == attachment_id);
+    let name = found.ok_or_else(gone)?.name;
+    let data = app
+        .store
+        .draft_attachment_data(AttachmentId(attachment_id))
+        .map_err(|e| store_error(&e))?
+        .ok_or_else(gone)?;
+    Ok((name, data))
+}
+
+/// Saves a file attached to a draft where the user chooses, or with `open`
+/// opens a copy of it with the system's default application (Office files in
+/// the composer, card ux-142). A composer window reaches its own draft only.
+#[tauri::command]
+pub async fn save_draft_attachment(
+    webview: tauri::Webview,
+    app: AppState<'_>,
+    draft_id: i64,
+    attachment_id: i64,
+    open: bool,
+) -> Result<Option<String>, String> {
+    let caller = webview.label();
+    if caller != "main" && caller != format!("composer-{draft_id}") {
+        return Err("This window can only reach its own draft.".into());
+    }
+    let app = Arc::clone(&app);
+    blocking(move || {
+        let (name, data) = attachment_of_draft(&app, draft_id, attachment_id)?;
+        crate::files::save_or_open_bytes(&name, &data, open, &format!("d{attachment_id}"))
+    })
+    .await
+}
+
 /// The bytes of one file attached to a draft, for the composer's preview and
 /// for placing a picture in the body (card ux-96). Read only; the file must
 /// belong to the draft.
@@ -3751,16 +3793,7 @@ pub async fn draft_attachment_data(
 ) -> Result<tauri::ipc::Response, String> {
     let app = Arc::clone(&app);
     blocking(move || {
-        let listed =
-            queue::attachments(&app.store, DraftId(draft_id)).map_err(|e| queue_error(&e))?;
-        if !listed.iter().any(|a| a.id.0 == attachment_id) {
-            return Err("The attachment no longer exists.".to_string());
-        }
-        let data = app
-            .store
-            .draft_attachment_data(AttachmentId(attachment_id))
-            .map_err(|e| store_error(&e))?
-            .ok_or("The attachment no longer exists.")?;
+        let (_, data) = attachment_of_draft(&app, draft_id, attachment_id)?;
         Ok(tauri::ipc::Response::new(data))
     })
     .await

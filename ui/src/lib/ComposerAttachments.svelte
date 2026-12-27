@@ -2,8 +2,9 @@
   /**
    * The attachment chips of the composer (card ux-96, screens
    * `cmp-attach-preview` and `cmp-attach-picture`). A click on a chip
-   * previews the file in the shared attachment viewer (pictures, PDF, text;
-   * other files are not previewed); the arrow opens a menu with Preview,
+   * previews the file in the shared attachment viewer (pictures, PDF, text)
+   * or opens an Office file as Settings says (card ux-142; screen
+   * `office-entry-composer`); the arrow opens a menu with Preview,
    * Remove and, for a PNG, JPEG, GIF or WebP picture, Show in message. The
    * parent owns the list and does the changes through the queue.
    */
@@ -14,6 +15,8 @@
   import Icon from "./Icon.svelte";
   import { fileSize } from "./format";
   import { safeImageSrc } from "./safeImage";
+  import OfficeNoApp from "./OfficeNoApp.svelte";
+  import { needsNoAppDialog, officeSupport, officeWays, openOffice } from "./officeFiles";
   import { neighbour, previewKind } from "./preview";
   import { canShowInMessage } from "./composerExtras";
   import { finishPending, type Pending } from "./composerWindow";
@@ -43,11 +46,46 @@
 
   let menu = $state<{ id: number; x: number; y: number } | null>(null);
   let previewing = $state<number | null>(null);
+  /** What opening or saving an Office file said (card ux-142). */
+  let status = $state<string | null>(null);
+  let noApp = $state<DraftAttachment | null>(null);
 
   const previewable = $derived(attachments.filter((f) => previewKind(f.name, f.contentType) !== null).map((f) => f.id));
   const shown = $derived(previewing === null ? null : (attachments.find((f) => f.id === previewing) ?? null));
 
+  /** Office files can be opened and saved from here (card ux-142); on the web nothing changes. */
+  const isOffice = (file: DraftAttachment) => bridge.showsOfficeFiles && officeSupport(file.name) !== null;
+
+  /** Saves a file, or opens a copy of it with the system's app: a change there does not reach the draft. */
+  async function handle(file: DraftAttachment, open: boolean) {
+    status = null;
+    try {
+      const name = await bridge.saveDraftAttachment(draftId, file.id, open);
+      if (name !== null) status = open ? `Opened a copy of ${name}.` : `Saved ${name}.`;
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      if (open && needsNoAppDialog(file.name, why)) noApp = file;
+      else status = why;
+    }
+  }
+  const show = async (file: DraftAttachment) =>
+    (status = await openOffice(bridge, { kind: "draft", draftId, attachmentId: file.id }, file.name));
+  const openFile = (file: DraftAttachment) => (officeWays(bridge, file.name)?.here ? show(file) : handle(file, true));
+
+  function officeItems(file: DraftAttachment): MenuItem[] {
+    const ways = officeWays(bridge, file.name);
+    return grouped(
+      [
+        { label: "Open", onselect: () => { menu = null; void openFile(file); } },
+        ways !== null && { label: ways.other, onselect: () => { menu = null; void (ways.here ? handle(file, true) : show(file)); } },
+      ],
+      [{ label: "Save…", onselect: () => { menu = null; void handle(file, false); } }],
+      [{ label: "Remove", danger: true, onselect: () => { menu = null; onremove(file.id); } }],
+    );
+  }
+
   function items(file: DraftAttachment): MenuItem[] {
+    if (isOffice(file)) return officeItems(file);
     return grouped(
       canShowInMessage(file.contentType, file.name)
         ? [
@@ -72,9 +110,10 @@
           class="open"
           type="button"
           disabled={busy}
-          title={previewKind(file.name, file.contentType) !== null ? `Preview ${file.name}` : file.name}
+          title={isOffice(file) ? `Open ${file.name}` : previewKind(file.name, file.contentType) !== null ? `Preview ${file.name}` : file.name}
           onclick={() => {
-            if (previewKind(file.name, file.contentType) !== null) previewing = file.id;
+            if (isOffice(file)) void openFile(file);
+            else if (previewKind(file.name, file.contentType) !== null) previewing = file.id;
           }}
         >
           {#if thumbs[file.name]}
@@ -121,6 +160,20 @@
   </ul>
 {/if}
 
+{#if status}
+  <p class="file-status" role="status">{status}</p>
+{/if}
+
+{#if noApp}
+  {@const file = noApp}
+  <OfficeNoApp
+    name={file.name}
+    onopenhere={officeSupport(file.name) === "shown" ? () => { void show(file); noApp = null; } : undefined}
+    onsave={() => { void handle(file, false); noApp = null; }}
+    onclose={() => (noApp = null)}
+  />
+{/if}
+
 {#if menu}
   {@const file = attachments.find((f) => f.id === menu?.id)}
   {#if file}
@@ -152,6 +205,12 @@
 {/if}
 
 <style>
+  .file-status {
+    margin: 0;
+    padding: 0 var(--space-5) var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
   .attached {
     list-style: none;
     margin: 0;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-office-read"
+description = "Enables the office_read command without any pre-configured scope."
+commands.allow = ["office_read"]
+
+[[permission]]
+identifier = "deny-office-read"
+description = "Denies the office_read command without any pre-configured scope."
+commands.deny = ["office_read"]

@@ -24,6 +24,22 @@ fn reasons(address: &str, text: &str, place: Placement) -> Vec<LinkReason> {
 }
 
 #[test]
+fn a_text_of_what_does_not_show_shows_nothing() {
+    for text in [
+        "",
+        " \t\u{a0}\u{3000}",
+        "\u{200b}",
+        "\u{ad}\u{2060} ",
+        "\u{3164}\u{2800}",
+    ] {
+        assert!(shows_nothing(text), "{text:?}");
+    }
+    for text in ["a", " \u{200b}1", ".", "\u{4e00}"] {
+        assert!(!shows_nothing(text), "{text:?}");
+    }
+}
+
+#[test]
 fn a_differing_link_text_asks() {
     let link = classify(
         "https://login.harbor-billing.example.net/session?x=1",

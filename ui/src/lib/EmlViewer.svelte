@@ -212,6 +212,7 @@
       onconfirm={() => undefined}
       oncancel={() => undefined}
       onattachment={attachment}
+      officeFile={(index) => ({ kind: "eml", token: file.token, index })}
       onshowimages={(choice) => void showImages(choice)}
     />
   </div>

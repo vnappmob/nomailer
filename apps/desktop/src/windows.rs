@@ -148,7 +148,7 @@ fn cascade(
 
 /// Applies the cascade to a builder: it follows the window of the same kind
 /// opened last that is still open, or the main window when there is none.
-fn cascaded<'a>(
+pub(crate) fn cascaded<'a>(
     handle: &AppHandle,
     builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
     prefix: &str,
@@ -194,7 +194,7 @@ fn cascaded<'a>(
 }
 
 /// Remembers a new window for the cascade and forgets those that are gone.
-fn remember_opened(handle: &AppHandle, label: &str) {
+pub(crate) fn remember_opened(handle: &AppHandle, label: &str) {
     if let Ok(mut list) = opened().lock() {
         list.retain(|l| handle.get_webview_window(l).is_some());
         list.push(label.to_owned());

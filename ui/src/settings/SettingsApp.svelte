@@ -297,6 +297,14 @@
   let calendarChoices = $state<{ accountId: number; name: string; calendars: CalendarInfo[] }[]>([]);
   let calendarChoicesLoaded = $state(false);
   let newEventOpen = $state(false);
+  /** "Open Office files in" (card ux-142). */
+  const OFFICE_CHOICES = [
+    { value: "nomailer", label: "NoMailer", detail: "Opens in a window of its own. View only." },
+    { value: "system", label: "System default app", detail: "The app this computer uses for them." },
+  ];
+  let officeOpen = $state(false);
+  let officeButton = $state<HTMLButtonElement | null>(null);
+  const officeChoice = $derived(OFFICE_CHOICES.find((c) => c.value === prefs.officeFiles)?.label ?? "NoMailer");
   let newEventButton = $state<HTMLButtonElement | null>(null);
   const severalCalendarAccounts = $derived(calendarChoices.length > 1);
   const everyCalendar = $derived(calendarChoices.flatMap((g) => g.calendars));
@@ -2785,7 +2793,39 @@
             </div>
             <Switch label="Follow-up reminders" checked={prefs.followUpReminders} onchange={(on) => setPref("followUpReminders", on)} />
           </div>
+          {#if bridge?.showsOfficeFiles}
+            <div class="row">
+              <div class="text">
+                <span class="label" id="office-files-label">Open Office files in</span>
+                <span class="desc">What a click on an attached Word, Excel or PowerPoint file does. The file’s menu always offers the other way.</span>
+              </div>
+              <button
+                type="button"
+                class="choice"
+                bind:this={officeButton}
+                aria-haspopup="listbox"
+                aria-expanded={officeOpen}
+                aria-label="Open Office files in: {officeChoice}"
+                onclick={() => (officeOpen = !officeOpen)}
+              >
+                <span class="choice-text">{officeChoice}</span><Icon name="chevronDown" size={12} />
+              </button>
+            </div>
+          {/if}
         </section>
+        {#if officeOpen && officeButton}
+          <PopList
+            anchor={officeButton}
+            groups={[{ items: OFFICE_CHOICES }]}
+            selected={prefs.officeFiles}
+            label="Open Office files in"
+            onselect={(v) => {
+              setPref("officeFiles", v === "system" ? "system" : "nomailer");
+              officeOpen = false;
+            }}
+            onclose={() => (officeOpen = false)}
+          />
+        {/if}
         {#if tray && bridge?.setTrayStatus !== undefined}
           {@const t = tray}
           <section class="section" aria-label={trayWords.block}>

@@ -2379,6 +2379,14 @@ fn find_attachment(
     Ok((object.account, found))
 }
 
+/// The name and content of an event attachment, for the window of an Office file (card ux-142).
+/// Blocks; downloads it when it is not stored.
+pub fn attachment_of(app: &App, event_id: i64, key: &str) -> Result<(String, Vec<u8>), String> {
+    let (account, found) = find_attachment(app, event_id, key)?;
+    let data = block_on(crate::mail::event_attachment(app, account, &found))?;
+    Ok((found.name, data))
+}
+
 /// The bytes of an event attachment, for the preview (card p4-22): from the
 /// store, or downloaded on this action.
 #[tauri::command]

@@ -5,6 +5,8 @@
     label: string;
     /** A small line after the label: why this row is chosen, or what it is. */
     note?: string | null;
+    /** A small line under the label, for a choice the label does not explain. */
+    detail?: string;
     /** Custom properties of a colour swatch before the label (`--c`). */
     swatch?: string;
     /** Shown dimmed and not chosen: kept so the user sees why it is not on offer. */
@@ -196,7 +198,7 @@
       >
         <span class="check" aria-hidden="true">{selected === item.value ? "✓" : ""}</span>
         {#if item.swatch}<span class="swatch" style={item.swatch} aria-hidden="true"></span>{/if}
-        <span class="name">{item.label}</span>
+        <span class="name">{item.label}{#if item.detail}<span class="detail">{item.detail}</span>{/if}</span>
         {#if item.note}<small>{item.note}</small>{/if}
       </button>
     {/each}
@@ -286,6 +288,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .detail {
+    display: block;
+    padding-bottom: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-tertiary);
+  }
+  button:has(.detail) {
+    align-items: start;
+    padding-top: var(--space-2);
+  }
+  button:focus-visible .detail,
+  button:hover:not(:disabled) .detail {
+    color: inherit;
   }
   small {
     margin-left: var(--space-6);

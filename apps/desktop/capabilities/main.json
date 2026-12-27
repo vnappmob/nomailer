@@ -152,6 +152,8 @@
     "allow-save-attachment",
     "allow-save-all-attachments",
     "allow-attachment-data",
+    "allow-open-office-file",
+    "allow-save-draft-attachment",
     "allow-mute-conversation",
     "allow-snooze-email",
     "allow-unsnooze-email",

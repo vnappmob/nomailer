@@ -271,6 +271,12 @@ pub fn save_all_in_chosen_folder<E>(
     Ok(Some((folder, save_all(&raw, indexes, &dir))))
 }
 
+/// The answer of "Open" when no application is registered for a file. The UI
+/// knows it by its text (`NO_APP` in `ui/src/lib/officeFiles.ts`) and shows a
+/// dialog with the other ways for an Office file (card ux-142).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const NO_APP: &str = "No app on this computer can open this file. Use Save instead.";
+
 /// Saves `bytes` as `name` where the user chooses, or with `open` writes
 /// them to a private temporary folder (named after `tag`, which keeps two
 /// files of the same name apart) and opens them with the system's default
@@ -372,6 +378,12 @@ fn open_with_system(path: &Path) -> Result<(), String> {
         return Err("Cannot open the file: its path is not valid text.".into());
     };
     let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+    let workspace = NSWorkspace::sharedWorkspace();
+    // For a file that is gone the system names no application either; opening
+    // it says what is wrong.
+    if path.exists() && workspace.URLForApplicationToOpenURL(&url).is_none() {
+        return Err(NO_APP.into());
+    }
     let configuration = NSWorkspaceOpenConfiguration::configuration();
     configuration.setActivates(true);
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -391,11 +403,7 @@ fn open_with_system(path: &Path) -> Result<(), String> {
         };
         let _ = tx.send(result);
     });
-    NSWorkspace::sharedWorkspace().openURL_configuration_completionHandler(
-        &url,
-        &configuration,
-        Some(&handler),
-    );
+    workspace.openURL_configuration_completionHandler(&url, &configuration, Some(&handler));
     // A slow launch is not a failure: the handler's answer only matters when
     // it is an error.
     rx.recv_timeout(OPEN_ANSWER_WAIT).unwrap_or(Ok(()))

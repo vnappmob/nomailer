@@ -14,6 +14,10 @@
     ShowAs,
   } from "../bridge";
   import { bookable, initialShowAs, showAsChoices, splitAttendees, type Room } from "./rooms";
+  import ContextMenu from "../lib/ContextMenu.svelte";
+  import { grouped } from "../lib/contextMenus";
+  import OfficeNoApp from "../lib/OfficeNoApp.svelte";
+  import { needsNoAppDialog, officeSupport, officeWays, openOffice } from "../lib/officeFiles";
   import AttachmentPreview from "../lib/AttachmentPreview.svelte";
   import Icon from "../lib/Icon.svelte";
   import { DEFAULT_MAX_ATTACHMENT, fileProblem, toBase64 } from "../lib/eventFiles";
@@ -189,8 +193,36 @@
     try {
       await bridge.saveEventAttachment(event.eventId, key, name, open);
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      const why = e instanceof Error ? e.message : String(e);
+      if (open && needsNoAppDialog(name, why)) noApp = { key, name };
+      else error = why;
     }
+  }
+
+  /** The menu of an attached Office file, and the one no app can open (card ux-142). */
+  let officeMenu = $state<{ key: string; name: string; x: number; y: number } | null>(null);
+  let noApp = $state<{ key: string; name: string } | null>(null);
+  const isOffice = (name: string) => bridge.showsOfficeFiles && officeSupport(name) !== null;
+
+  async function showOffice(key: string, name: string) {
+    if (event) error = await openOffice(bridge, { kind: "event", eventId: event.eventId, key }, name);
+  }
+  const openOfficeFile = (key: string, name: string) =>
+    officeWays(bridge, name)?.here ? showOffice(key, name) : openFile(key, name, true);
+
+  function officeItems({ key, name }: { key: string; name: string }) {
+    const ways = officeWays(bridge, name);
+    const then = (run: () => unknown) => () => {
+      officeMenu = null;
+      void run();
+    };
+    return grouped(
+      [
+        { label: "Open", onselect: then(() => openOfficeFile(key, name)) },
+        ways !== null && { label: ways.other, onselect: then(() => (ways.here ? openFile(key, name, true) : showOffice(key, name))) },
+      ],
+      [{ label: "Save…", onselect: then(() => openFile(key, name, false)) }],
+    );
   }
   let showAs = $state<ShowAs>(init.showAs);
   let isPrivate = $state(init.private);
@@ -617,14 +649,33 @@
           <div class="line chips files" role="group" aria-labelledby="event-files-label">
             {#each initialFiles.filter((a) => keptFiles.includes(a.key)) as a (a.key)}
               <span class="chip file" title={a.name}>
-                <span class="file-name">{a.name}</span>
+                {#if event && isOffice(a.name)}
+                  <button type="button" class="quiet office-name" title={`Open ${a.name}`} onclick={() => void openOfficeFile(a.key, a.name)}>
+                    <span class="file-name">{a.name}</span>
+                  </button>
+                {:else}
+                  <span class="file-name">{a.name}</span>
+                {/if}
                 <small>{a.pending ? "Waiting to upload" : a.size !== null ? fileSize(a.size) : ""}</small>
                 {#if event && previewKind(a.name, a.contentType) !== null}
                   <button type="button" class="quiet x" aria-label={`Preview ${a.name}`} title="Preview" onclick={() => (previewKey = a.key)}>
                     <Icon name="search" size={12} />
                   </button>
                 {/if}
-                {#if event}
+                {#if event && isOffice(a.name)}
+                  <button
+                    type="button"
+                    class="quiet x"
+                    aria-label={`More actions for ${a.name}`}
+                    aria-haspopup="menu"
+                    onclick={(e) => {
+                      const box = e.currentTarget.getBoundingClientRect();
+                      officeMenu = { key: a.key, name: a.name, x: box.left, y: box.bottom };
+                    }}
+                  >
+                    <Icon name="chevronDown" size={12} />
+                  </button>
+                {:else if event}
                   <button type="button" class="quiet x" aria-label={`Open ${a.name}`} title="Open" onclick={() => void openFile(a.key, a.name, true)}>
                     <Icon name="external" size={12} />
                   </button>
@@ -805,6 +856,19 @@
   />
 {/if}
 
+{#if officeMenu}
+  <ContextMenu x={officeMenu.x} y={officeMenu.y} label="Attachment" items={officeItems(officeMenu)} onclose={() => (officeMenu = null)} />
+{/if}
+{#if noApp}
+  {@const file = noApp}
+  <OfficeNoApp
+    name={file.name}
+    onopenhere={officeSupport(file.name) === "shown" ? () => { void showOffice(file.key, file.name); noApp = null; } : undefined}
+    onsave={() => { void openFile(file.key, file.name, false); noApp = null; }}
+    onclose={() => (noApp = null)}
+  />
+{/if}
+
 {#if previewKey && event}
   {@const ev = event}
   {@const file = initialFiles.find((a) => a.key === previewKey)}
@@ -822,6 +886,11 @@
 {/if}
 
 <style>
+  .office-name {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+  }
   .form {
     display: flex;
     flex-direction: column;

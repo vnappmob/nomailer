@@ -321,6 +321,10 @@ export const nativeBridge: CoreBridge = {
     new Uint8Array(await invoke<ArrayBuffer>("event_attachment_data", { eventId, key })),
   saveEventAttachment: (eventId, key, _name, open) =>
     invoke<string | null>("save_event_attachment", { eventId, key, open }),
+  showsOfficeFiles: true,
+  openOfficeFile: (file, name) => invokeChecked<void>("open_office_file", { file, name }),
+  saveDraftAttachment: (draftId, attachmentId, open) =>
+    invokeChecked<string | null>("save_draft_attachment", { draftId, attachmentId, open }),
   muteConversation: (emailId, muted) => invoke<void>("mute_conversation", { emailId, muted }),
   snoozeEmail: (emailId, mailboxId, until, conversation) =>
     invoke<void>("snooze_email", { emailId, mailboxId, until, conversation }),

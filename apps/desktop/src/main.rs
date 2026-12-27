@@ -156,6 +156,7 @@ mod notices;
 mod notify;
 mod oauth;
 mod oauth_sign_in;
+mod office;
 mod os_notify;
 // Built everywhere for its tests; shown on Windows only.
 mod outside;
@@ -354,7 +355,14 @@ fn open_main_window(handle: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
-    let result = tauri::Builder::default()
+    // Before anything of the app starts: this may be the reader of an Office file.
+    if office::reader::run_if_asked() {
+        return;
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(office::on_page_ended);
+    let result = builder
         .on_window_event(drop_in::note)
         .plugin(tauri_plugin_notification::init())
         .plugin(updates::plugin())
@@ -414,6 +422,11 @@ fn main() {
             app.manage(drop_in::Dropped::default());
             app.manage(Arc::new(exports::Exports::default()));
             app.manage(updates::Pending::default());
+            app.manage(office::Offices::default());
+            // Copies of Office files that a crash left; not worth waiting for.
+            std::thread::spawn(office::sweep);
+            #[cfg(feature = "office-measure")]
+            office::control::start(app.handle());
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -539,6 +552,15 @@ fn main() {
             commands::save_attachment,
             commands::save_all_attachments,
             commands::attachment_data,
+            commands::save_draft_attachment,
+            office::open_office_file,
+            office::office_name,
+            office::office_open,
+            office::office_read,
+            office::office_save,
+            office::office_link,
+            office::office_open_link,
+            office::office_close,
             commands::mute_conversation,
             commands::snooze_email,
             commands::unsnooze_email,
@@ -696,6 +718,12 @@ fn main() {
             ) && let Some(states) = handle.try_state::<window_state::WindowStates>()
             {
                 states.flush();
+            }
+            // Their readers and copies go as well (card ux-142).
+            if matches!(event, tauri::RunEvent::Exit)
+                && let Some(offices) = handle.try_state::<office::Offices>()
+            {
+                offices.close_all();
             }
         }),
         Err(error) => {
