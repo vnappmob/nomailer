@@ -4,7 +4,7 @@
 //! The page (`ui/office.html`) is a page of its own, so the rest of the app never loads the
 //! packages it is made of. The file is read by a process of its own per window ([`reader`]),
 //! which answers reads only and ends with the window, after a time limit or above a memory
-//! limit ([`host`], [`memory`]).
+//! limit ([`host`], [`memory`]). A page that no longer answers is ended too ([`watch`]).
 
 mod check;
 #[cfg(feature = "office-measure")]
@@ -16,11 +16,12 @@ mod memory;
 pub mod reader;
 mod sandbox;
 mod tile_text;
+mod watch;
 mod wire;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nomailer_core::attachment::safe_file_name;
@@ -45,7 +46,6 @@ const PREFIX: &str = "office-";
 const SHEET_COMPLETE: &str = "office-sheet-complete";
 const MIN: (f64, f64) = (480.0, 400.0);
 /// How often the page of a window that ended is loaded again.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const RELOADS: u8 = 2;
 
 /// An attachment, as the page that shows its chip names it.
@@ -136,8 +136,27 @@ struct Shown {
     /// Kept while the window is open, so that Save works when the message is gone.
     copy: Option<Arc<Copy>>,
     reader: Option<Arc<Reader>>,
-    /// How often the process of its page ended by itself.
+    /// How often the process of its page ended by itself, or was ended.
     ended: u8,
+    /// The dialogs the user has open for it.
+    asking: Arc<AtomicUsize>,
+}
+
+/// A dialog of a window, for as long as it is open.
+struct Asking(Arc<AtomicUsize>);
+
+impl Asking {
+    fn of(offices: &Offices, label: &str) -> Option<Asking> {
+        let count = Arc::clone(&offices.lock().get(label)?.asking);
+        count.fetch_add(1, Ordering::Relaxed);
+        Some(Asking(count))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The open windows, by label.
@@ -159,9 +178,33 @@ impl Offices {
         drop(shown);
     }
 
-    /// Notes that the page of a window ended by itself, which stops its reader. Whether the page
-    /// may load again: it then says why the file is not shown, and is not loaded for ever.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Whether a window is one of a file, and its page may still be ended.
+    fn watched(&self, label: &str) -> bool {
+        self.lock().get(label).is_some_and(|s| s.ended <= RELOADS)
+    }
+
+    fn asking(&self, label: &str) -> bool {
+        let shown = self.lock();
+        shown
+            .get(label)
+            .is_some_and(|s| s.asking.load(Ordering::Relaxed) > 0)
+    }
+
+    fn label(&self) -> String {
+        format!("{PREFIX}{}", self.next.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Gives the file of a window to another one, which takes its place. The name of the file.
+    fn hand_over(&self, from: &str, to: &str) -> Option<String> {
+        let mut shown = self.lock();
+        let own = shown.remove(from)?;
+        let name = own.name.clone();
+        shown.insert(to.to_owned(), own);
+        Some(name)
+    }
+
+    /// Notes that the page of a window ended, which stops its reader. Whether the page may load
+    /// again: it then says why the file is not shown, and is not loaded for ever.
     fn page_ended(&self, label: &str) -> bool {
         let mut shown = self.lock();
         let Some(own) = shown.get_mut(label) else {
@@ -249,7 +292,7 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
             }
             return Ok(label);
         }
-        let label = format!("{PREFIX}{}", offices.next.fetch_add(1, Ordering::Relaxed));
+        let label = offices.label();
         // Before the window: its page asks for the file as soon as it runs.
         shown.insert(
             label.clone(),
@@ -259,29 +302,49 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
                 copy: None,
                 reader: None,
                 ended: 0,
+                asking: Arc::default(),
             },
         );
         label
     };
-    let builder = WebviewWindowBuilder::new(handle, &label, WebviewUrl::App("office.html".into()))
-        .title(&name)
+    if let Err(e) = build(handle, &label, &name, kind, None) {
+        offices.lock().remove(&label);
+        return Err(e.to_string());
+    }
+    Ok(label)
+}
+
+/// Makes the window of a file that [`Offices`] holds under `label`. `instead`: the window it
+/// takes the place of; it is then not shown yet.
+fn build(
+    handle: &AppHandle,
+    label: &str,
+    name: &str,
+    kind: &'static Kind,
+    instead: Option<&Place>,
+) -> tauri::Result<WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(handle, label, WebviewUrl::App("office.html".into()))
+        .title(name)
         .inner_size(kind.size.0, kind.size.1)
         .min_inner_size(MIN.0, MIN.1)
         .on_download(crate::native::on_download);
     #[cfg(feature = "office-measure")]
     let builder = builder.focused(!control::running());
-    let builder = restore(handle, builder, kind.key, MIN, Scope::SizeOnly);
-    let builder = crate::windows::cascaded(handle, builder, PREFIX, kind.key, MIN, kind.size);
-    let window = match crate::chrome::overlay(builder).build() {
-        Ok(window) => window,
-        Err(e) => {
-            offices.lock().remove(&label);
-            return Err(e.to_string());
+    let builder = match instead {
+        Some(place) => builder
+            .inner_size(place.size.0, place.size.1)
+            .position(place.at.0, place.at.1)
+            .focused(false)
+            .visible(false),
+        None => {
+            let builder = restore(handle, builder, kind.key, MIN, Scope::SizeOnly);
+            crate::windows::cascaded(handle, builder, PREFIX, kind.key, MIN, kind.size)
         }
     };
-    crate::windows::remember_opened(handle, &label);
+    let window = crate::chrome::overlay(builder).build()?;
+    crate::windows::remember_opened(handle, label);
     track(&window, kind.key, Scope::SizeOnly);
-    let (app, closed) = (handle.clone(), label.clone());
+    let (app, closed) = (handle.clone(), label.to_owned());
     window.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) {
             // Stops the reader, whatever it is doing, and deletes the copy of the file. On a
@@ -290,7 +353,130 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
             std::thread::spawn(move || drop(gone));
         }
     });
-    Ok(label)
+    let (open, held, stuck) = (handle.clone(), handle.clone(), handle.clone());
+    let own = label.to_owned();
+    let (own_open, own_held) = (own.clone(), own.clone());
+    watch::watch(
+        window.clone(),
+        move || open.state::<Offices>().watched(&own_open),
+        move || held.state::<Offices>().asking(&own_held),
+        move || replace(&stuck, &own),
+    );
+    Ok(window)
+}
+
+/// Where a window is and how it is seen, in logical pixels.
+struct Place {
+    at: (f64, f64),
+    size: (f64, f64),
+    focused: bool,
+    visible: bool,
+    minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
+}
+
+impl Place {
+    fn of(window: &WebviewWindow) -> tauri::Result<Place> {
+        let scale = window.scale_factor()?;
+        let at = window.outer_position()?.to_logical::<f64>(scale);
+        let size = window.inner_size()?.to_logical::<f64>(scale);
+        Ok(Place {
+            at: (at.x, at.y),
+            size: (size.width, size.height),
+            focused: window.is_focused()?,
+            visible: window.is_visible()?,
+            minimized: window.is_minimized()?,
+            maximized: window.is_maximized()?,
+            fullscreen: window.is_fullscreen()?,
+        })
+    }
+
+    /// Shows `new` as `old` was seen. It takes the focus only from `old` itself, and otherwise
+    /// comes in front of nothing the user works in.
+    fn take(&self, old: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
+        if self.minimized {
+            return new.minimize();
+        }
+        if !self.visible {
+            return Ok(());
+        }
+        if self.maximized {
+            new.maximize()?;
+        }
+        if self.fullscreen {
+            new.set_fullscreen(true)?;
+        }
+        if self.focused {
+            new.show()?;
+            return new.set_focus();
+        }
+        show_beside(old, new)
+    }
+}
+
+/// Shows a window right behind another one, without the focus.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn show_beside(old: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
+    let (old, shown) = (old.clone(), new.clone());
+    new.run_on_main_thread(move || {
+        let (Ok(old), Ok(new)) = (old.ns_window(), shown.ns_window()) else {
+            return;
+        };
+        let (old, new) = (
+            old.cast::<objc2::runtime::AnyObject>(),
+            new.cast::<objc2::runtime::AnyObject>(),
+        );
+        // `NSWindowBelow`.
+        const BELOW: isize = -1;
+        // SAFETY: both are the `NSWindow`s of windows that `old` and `shown` keep, used on the main
+        // thread; `windowNumber` takes nothing and returns an `NSInteger`, and
+        // `orderWindow:relativeTo:` takes an `NSInteger` for the order and one for the window.
+        unsafe {
+            let number: isize = objc2::msg_send![&*old, windowNumber];
+            let _: () = objc2::msg_send![&*new, orderWindow: BELOW, relativeTo: number];
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_beside(_old: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
+    new.show()
+}
+
+/// Ends the page of a window that no longer answers. A page cannot be made to stop, but its window
+/// can go, and its process goes with it. Another window takes its place first, so that the app is
+/// never without one; its page says that the file is too large, as after a page that ended by
+/// itself. Not on the main thread.
+fn replace(handle: &AppHandle, label: &str) {
+    let offices = handle.state::<Offices>();
+    let Some(old) = handle.get_webview_window(label) else {
+        return;
+    };
+    // Counts as an end whatever follows, and stops the reader.
+    if !offices.page_ended(label) {
+        return;
+    }
+    let new = offices.label();
+    let Some(name) = offices.hand_over(label, &new) else {
+        return;
+    };
+    crate::logging::warn("office", "a page did not answer and was ended");
+    let made = || -> tauri::Result<()> {
+        let kind = kind_of(&name).ok_or(tauri::Error::WindowNotFound)?;
+        let place = Place::of(&old)?;
+        let window = build(handle, &new, &name, kind, Some(&place))?;
+        place.take(&old, &window)
+    };
+    if let Err(e) = made() {
+        crate::logging::warn("office", &format!("a window could not be replaced: {e}"));
+        // Without a window nobody would close the file.
+        if handle.get_webview_window(&new).is_none() {
+            offices.lock().remove(&new);
+        }
+    }
+    let _ = old.destroy();
 }
 
 /// The process of a page has ended, most likely because it needed too much memory. A window of the
@@ -454,7 +640,9 @@ pub async fn office_read(
 /// shown.
 #[tauri::command]
 pub async fn office_save(window: WebviewWindow, open: bool) -> Result<Option<String>, String> {
+    let asking = Asking::of(&window.state::<Offices>(), window.label());
     blocking(move || {
+        let _asking = asking;
         let (copy, name) = copy_of(window.app_handle(), window.label()).map_err(|e| e.message)?;
         let bytes = std::fs::read(&copy.file).map_err(|e| format!("Cannot read the file: {e}"))?;
         crate::files::save_or_open_bytes(&name, &bytes, open, window.label())
@@ -552,6 +740,7 @@ mod tests {
                 copy: None,
                 reader: None,
                 ended: 0,
+                asking: Arc::default(),
             };
             offices.lock().insert(label.into(), shown);
         }
@@ -562,6 +751,37 @@ mod tests {
         // A page that ends even without the file is left alone in the end.
         assert!(offices.page_ended("office-1") && !offices.page_ended("office-1"));
         assert!(!offices.page_ended("office-9"));
+    }
+
+    #[test]
+    fn the_window_in_place_of_another_has_its_file_and_does_not_read_it() {
+        let offices = Offices::default();
+        let (old, new) = (offices.label(), offices.label());
+        assert_ne!(old, new);
+        let shown = Shown {
+            name: "a.pptx".into(),
+            source: Source::Local("a".into()),
+            copy: None,
+            reader: None,
+            ended: 0,
+            asking: Arc::default(),
+        };
+        offices.lock().insert(old.clone(), shown);
+        assert!(offices.watched(&old) && !offices.asking(&old));
+        let asking = Asking::of(&offices, &old);
+        assert!(offices.asking(&old));
+        drop(asking);
+        assert!(!offices.asking(&old));
+        assert!(offices.page_ended(&old));
+        assert_eq!(offices.hand_over(&old, &new).as_deref(), Some("a.pptx"));
+        // Nothing asks about the old one any more, and the new one says why there is no file.
+        assert!(!offices.watched(&old) && offices.watched(&new));
+        assert_eq!(offices.refused(&new).unwrap().code, "memory");
+        assert_eq!(offices.hand_over(&old, "office-9"), None);
+        assert!(Asking::of(&offices, &old).is_none());
+        // Its page is not replaced for ever either.
+        while offices.page_ended(&new) {}
+        assert!(!offices.watched(&new));
     }
 
     #[test]

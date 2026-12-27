@@ -47,6 +47,28 @@ enum Command {
         label: String,
         hidden: bool,
     },
+    /// Puts a window in the Dock or takes it out again.
+    Minimize {
+        label: String,
+        minimized: bool,
+    },
+    Resize {
+        label: String,
+        size: (f64, f64),
+    },
+    /// Keeps the main thread for so many milliseconds. `mode`: with a run loop in that mode, as an
+    /// open menu, a resize or a modal dialog does on macOS.
+    Hold {
+        ms: u64,
+        mode: Option<String>,
+    },
+    /// The dialog of a window that its user has open.
+    Asking {
+        label: String,
+        ms: u64,
+    },
+    /// The windows of files: name, place, size, and how each is seen.
+    Windows,
     Pids,
 }
 
@@ -111,6 +133,51 @@ fn run(app: &AppHandle, command: Command) -> Result<Value, String> {
             let window = window(&label)?;
             if hidden { window.hide() } else { window.show() }.map_err(told)?;
             Ok(Value::Null)
+        }
+        Command::Minimize { label, minimized } => {
+            let window = window(&label)?;
+            if minimized {
+                window.minimize()
+            } else {
+                window.unminimize()
+            }
+            .map_err(told)?;
+            Ok(Value::Null)
+        }
+        Command::Resize { label, size } => {
+            let size = tauri::LogicalSize::new(size.0, size.1);
+            window(&label)?.set_size(size).map_err(told)?;
+            Ok(Value::Null)
+        }
+        Command::Hold { ms, mode } => {
+            let time = Duration::from_millis(ms);
+            app.run_on_main_thread(move || match mode {
+                Some(mode) => run_loop(&mode, time),
+                None => std::thread::sleep(time),
+            })
+            .map_err(told)?;
+            Ok(Value::Null)
+        }
+        Command::Asking { label, ms } => {
+            let asking = super::Asking::of(&app.state::<Offices>(), &label);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                drop(asking);
+            });
+            Ok(Value::Null)
+        }
+        Command::Windows => {
+            let mut all = app.webview_windows();
+            all.retain(|label, _| label.starts_with(super::PREFIX));
+            let seen = all.iter().map(|(label, w)| {
+                let place = super::Place::of(w).map_err(told)?;
+                Ok(json!({
+                    "label": label, "title": w.title().map_err(told)?, "at": place.at,
+                    "size": place.size, "focused": place.focused, "visible": place.visible,
+                    "minimized": place.minimized,
+                }))
+            });
+            Ok(Value::Array(seen.collect::<Result<_, String>>()?))
         }
         Command::Pids => Ok(json!(app.state::<Offices>().readers())),
     }
@@ -197,4 +264,30 @@ pub fn start(app: &AppHandle) {
             }
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn run_loop(mode: &str, time: Duration) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_foundation::NSString;
+    let mode = NSString::from_str(mode);
+    let until = std::time::Instant::now() + time;
+    while std::time::Instant::now() < until {
+        // SAFETY: on the main thread; `currentRunLoop` and `dateWithTimeIntervalSinceNow:` return
+        // autoreleased objects, which live until the pool of the main loop is drained, and
+        // `runMode:beforeDate:` takes both and returns a `BOOL`.
+        unsafe {
+            let own: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+            let soon: *mut AnyObject =
+                msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: 0.05f64];
+            let _: Bool = msg_send![own, runMode: &*mode, beforeDate: soon];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_loop(_mode: &str, time: Duration) {
+    std::thread::sleep(time);
 }
