@@ -140,6 +140,25 @@ struct Shown {
     ended: u8,
     /// The dialogs the user has open for it.
     asking: Arc<AtomicUsize>,
+    /// The user has closed it: nothing takes its place any more.
+    closing: bool,
+    /// The window it takes the place of, until that one has gone.
+    instead_of: Option<String>,
+}
+
+impl Shown {
+    fn new(name: String, source: Source) -> Shown {
+        Shown {
+            name,
+            source,
+            copy: None,
+            reader: None,
+            ended: 0,
+            asking: Arc::default(),
+            closing: false,
+            instead_of: None,
+        }
+    }
 }
 
 /// A dialog of a window, for as long as it is open.
@@ -194,13 +213,44 @@ impl Offices {
         format!("{PREFIX}{}", self.next.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Gives the file of a window to another one, which takes its place. The name of the file.
+    /// Gives the file of a window to another one, which takes its place. The name of the file;
+    /// `None` when the user has closed the window meanwhile.
     fn hand_over(&self, from: &str, to: &str) -> Option<String> {
         let mut shown = self.lock();
-        let own = shown.remove(from)?;
+        if shown.get(from)?.closing {
+            return None;
+        }
+        let mut own = shown.remove(from)?;
+        own.instead_of = Some(from.to_owned());
         let name = own.name.clone();
         shown.insert(to.to_owned(), own);
         Some(name)
+    }
+
+    fn holds(&self, label: &str) -> bool {
+        self.lock().contains_key(label)
+    }
+
+    /// The user closes a window. While another one takes its place, that one is what the user means
+    /// too: its label and what it held, which is no longer held here.
+    fn close_asked(&self, label: &str) -> Option<(String, Shown)> {
+        let mut shown = self.lock();
+        if let Some(own) = shown.get_mut(label) {
+            own.closing = true;
+            return None;
+        }
+        let taking = |s: &Shown| s.instead_of.as_deref() == Some(label);
+        let new = shown.iter().find(|(_, s)| taking(s))?.0.clone();
+        shown.remove_entry(&new)
+    }
+
+    /// A window has gone: what it held. The one that took its place is on its own from now on.
+    fn closed(&self, label: &str) -> Option<Shown> {
+        let mut shown = self.lock();
+        for other in shown.values_mut() {
+            other.instead_of.take_if(|old| old == label);
+        }
+        shown.remove(label)
     }
 
     /// Notes that the page of a window ended, which stops its reader. Whether the page may load
@@ -294,17 +344,7 @@ fn open_window(handle: &AppHandle, name: String, source: Source) -> Result<Strin
         }
         let label = offices.label();
         // Before the window: its page asks for the file as soon as it runs.
-        shown.insert(
-            label.clone(),
-            Shown {
-                name: name.clone(),
-                source,
-                copy: None,
-                reader: None,
-                ended: 0,
-                asking: Arc::default(),
-            },
-        );
+        shown.insert(label.clone(), Shown::new(name.clone(), source));
         label
     };
     if let Err(e) = build(handle, &label, &name, kind, None) {
@@ -345,13 +385,25 @@ fn build(
     crate::windows::remember_opened(handle, label);
     track(&window, kind.key, Scope::SizeOnly);
     let (app, closed) = (handle.clone(), label.to_owned());
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
-            // Stops the reader, whatever it is doing, and deletes the copy of the file. On a
-            // thread of its own: waiting for a process has no place on the main one.
-            let gone = app.state::<Offices>().lock().remove(&closed);
+    // What a window held goes on a thread of its own: that stops the reader, whatever it is doing,
+    // and deletes the copy of the file, and waiting for a process has no place on the main one.
+    window.on_window_event(move |event| match event {
+        // Only when the user closes the window, not when it is destroyed to be replaced.
+        tauri::WindowEvent::CloseRequested { .. } => {
+            if let Some((new, gone)) = app.state::<Offices>().close_asked(&closed) {
+                let window = app.get_webview_window(&new);
+                std::thread::spawn(move || {
+                    // Not there yet: `replace` finds that its file has gone.
+                    let _ = window.map(|w| w.destroy());
+                    drop(gone);
+                });
+            }
+        }
+        tauri::WindowEvent::Destroyed => {
+            let gone = app.state::<Offices>().closed(&closed);
             std::thread::spawn(move || drop(gone));
         }
+        _ => {}
     });
     let (open, held, stuck) = (handle.clone(), handle.clone(), handle.clone());
     let own = label.to_owned();
@@ -448,7 +500,8 @@ fn show_beside(_old: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
 /// Ends the page of a window that no longer answers. A page cannot be made to stop, but its window
 /// can go, and its process goes with it. Another window takes its place first, so that the app is
 /// never without one; its page says that the file is too large, as after a page that ended by
-/// itself. Not on the main thread.
+/// itself. When the user closes the old window meanwhile, the other one goes too. Not on the main
+/// thread.
 fn replace(handle: &AppHandle, label: &str) {
     let offices = handle.state::<Offices>();
     let Some(old) = handle.get_webview_window(label) else {
@@ -467,7 +520,16 @@ fn replace(handle: &AppHandle, label: &str) {
         let kind = kind_of(&name).ok_or(tauri::Error::WindowNotFound)?;
         let place = Place::of(&old)?;
         let window = build(handle, &new, &name, kind, Some(&place))?;
-        place.take(&old, &window)
+        // Closed before there was a window to destroy. From here on closing the old one finds it.
+        if !offices.holds(&new) {
+            return window.destroy();
+        }
+        let taken = place.take(&old, &window);
+        // Never left where nobody sees it.
+        if taken.is_err() && place.visible {
+            return window.show();
+        }
+        taken
     };
     if let Err(e) = made() {
         crate::logging::warn("office", &format!("a window could not be replaced: {e}"));
@@ -734,14 +796,7 @@ mod tests {
     fn a_file_whose_page_ended_is_not_read_again() {
         let offices = Offices::default();
         for label in ["office-1", "office-2"] {
-            let shown = Shown {
-                name: "a.docx".into(),
-                source: Source::Local(label.into()),
-                copy: None,
-                reader: None,
-                ended: 0,
-                asking: Arc::default(),
-            };
+            let shown = Shown::new("a.docx".into(), Source::Local(label.into()));
             offices.lock().insert(label.into(), shown);
         }
         assert_eq!(offices.refused("office-1"), None);
@@ -758,14 +813,7 @@ mod tests {
         let offices = Offices::default();
         let (old, new) = (offices.label(), offices.label());
         assert_ne!(old, new);
-        let shown = Shown {
-            name: "a.pptx".into(),
-            source: Source::Local("a".into()),
-            copy: None,
-            reader: None,
-            ended: 0,
-            asking: Arc::default(),
-        };
+        let shown = Shown::new("a.pptx".into(), Source::Local("a".into()));
         offices.lock().insert(old.clone(), shown);
         assert!(offices.watched(&old) && !offices.asking(&old));
         let asking = Asking::of(&offices, &old);
@@ -782,6 +830,55 @@ mod tests {
         // Its page is not replaced for ever either.
         while offices.page_ended(&new) {}
         assert!(!offices.watched(&new));
+    }
+
+    #[test]
+    fn a_window_closed_while_it_is_replaced_leaves_nothing() {
+        let shown = || {
+            let offices = Offices::default();
+            let own = Shown::new("a.xlsx".into(), Source::Local("a".into()));
+            offices.lock().insert("old".into(), own);
+            offices
+        };
+        let empty = |offices: &Offices| offices.lock().is_empty();
+
+        // Closed before its file is handed over: nothing takes its place, and the file goes with it.
+        let offices = shown();
+        assert!(offices.close_asked("old").is_none());
+        assert!(offices.hand_over("old", "new").is_none() && !offices.holds("new"));
+        assert!(offices.closed("old").is_some() && empty(&offices));
+
+        // After that, whether the new window is there yet or not: the file goes at once.
+        let offices = shown();
+        assert!(offices.hand_over("old", "new").is_some() && offices.holds("new"));
+        let (new, _) = offices.close_asked("old").unwrap();
+        assert_eq!(new, "new");
+        assert!(!offices.holds("new") && empty(&offices));
+        assert!(offices.closed("old").is_none() && offices.closed("new").is_none());
+
+        // The old one is destroyed by the shell: the new one stays, and closes like any other.
+        let offices = shown();
+        assert!(offices.hand_over("old", "new").is_some());
+        assert!(offices.closed("old").is_none() && offices.holds("new"));
+        assert!(offices.close_asked("old").is_none() && offices.holds("new"));
+        assert!(offices.close_asked("new").is_none() && offices.holds("new"));
+        assert!(offices.closed("new").is_some() && empty(&offices));
+    }
+
+    #[test]
+    fn closing_a_window_leaves_the_others_that_are_replaced() {
+        let offices = Offices::default();
+        for (old, new) in [("old-1", "new-1"), ("old-2", "new-2")] {
+            let own = Shown::new("a.docx".into(), Source::Local(old.into()));
+            offices.lock().insert(old.into(), own);
+            assert!(offices.hand_over(old, new).is_some());
+        }
+        assert_eq!(offices.close_asked("old-2").unwrap().0, "new-2");
+        assert!(offices.holds("new-1") && !offices.holds("new-2"));
+        // The one that took a place can be replaced in its turn.
+        assert!(offices.closed("old-1").is_none());
+        assert!(offices.hand_over("new-1", "next").is_some());
+        assert_eq!(offices.close_asked("new-1").unwrap().0, "next");
     }
 
     #[test]
